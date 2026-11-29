@@ -98,8 +98,8 @@ const seatEditor = (server) => { const ws = server.dial(); answerChallenge(ws, S
 // A fake launcher process: enough for createSandboxCliSession to spawn through, read synchronously.
 function launcherSpawn() {
   const calls = [];
-  const spawnFn = (bin, args) => {
-    calls.push(args);
+  const spawnFn = (bin, args, opts) => {
+    calls.push({ args, opts });
     const proc = new EventEmitter();
     proc.stdout = new EventEmitter(); proc.stdout.setEncoding = () => {};
     proc.stderr = new EventEmitter(); proc.stderr.setEncoding = () => {};
@@ -109,12 +109,13 @@ function launcherSpawn() {
   };
   return { spawn: spawnFn, calls };
 }
-const setEnvOf = (args) => (args.includes('-SetEnv') ? JSON.parse(args[args.indexOf('-SetEnv') + 1]) : []);
+// win32: the launcher's setEnv list rides its env as EGPT_BOX_SETENV, never its argv.
+const setEnvOf = (call) => (call.opts?.env?.EGPT_BOX_SETENV ? JSON.parse(call.opts.env.EGPT_BOX_SETENV) : []);
 // A deterministic secret so a test can look for it everywhere it must NOT be.
 const fixedBytes = (fill) => (n) => Buffer.alloc(n, fill);
 
 describe('REPRODUCE: a boxed being has no way to ask the spine for its browser', () => {
-  it('a boxed ccode session is handed a browser credential through the ONE -SetEnv element', async () => {
+  it('a boxed ccode session is handed a browser credential through the ONE setEnv list', async () => {
     const f = launcherSpawn();
     const minted = [];
     const beingLink = { mint: () => { minted.push(1); return { env: ['EGPT_BEING_TOKEN=minted-secret'], revoke: () => {} }; } };
@@ -428,7 +429,7 @@ describe('the mint: a boxed ccode session is handed its credential, and loses it
     return { s, f, logs };
   };
 
-  it('four NAME=VALUE entries join the ONE -SetEnv element, after the existing ones; nothing else in the argv moves', () => {
+  it('four NAME=VALUE entries join the ONE setEnv list, after the existing ones; nothing in the argv moves', () => {
     const link = createBeingLink({ port: 23475, clientPath: 'C:/x/ask-spine.mjs', startBrowser: async () => ({ ok: true }), randomBytes: fixedBytes(5) });
     const plain = build();
     const withLink = build({ beingLink: link.forBeing(E_IN_ACIM) });
@@ -437,9 +438,7 @@ describe('the mint: a boxed ccode session is handed its credential, and loses it
       ...setEnvOf(plain.f.calls[0]),
       `${SPINE_PORT_ENV}=23475`, `${BEING_TOKEN_ENV}=${secret}`, `${ASK_SPINE_ENV}=C:/x/ask-spine.mjs`, `${CDP_MODULE_ENV}=file:///C:/x/being-cdp.mjs`,
     ]);
-    expect(withLink.f.calls[0].filter((a) => a === '-SetEnv')).toHaveLength(1);
-    const blank = (args) => args.map((v, i) => (args[i - 1] === '-SetEnv' ? '<setenv>' : v));
-    expect(blank(withLink.f.calls[0])).toEqual(blank(plain.f.calls[0]));
+    expect(withLink.f.calls[0].args).toEqual(plain.f.calls[0].args);
     // the value is in the child's environment and NOWHERE the node logs
     for (const l of withLink.logs) expect(l).not.toContain(secret);
     plain.s.close(); withLink.s.close();

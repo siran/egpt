@@ -27,7 +27,8 @@
 // ready-made — it does NOT recompute bin/args — and just wraps it in the
 // powershell.exe/launcher invocation, forwarding spawnOpts UNCHANGED (so the
 // launcher's own stdio is exactly what warm-cli-session.mjs expects claude's
-// stdio to be, and it runs from the same cwd).
+// stdio to be, and it runs from the same cwd) — plus, on win32, EGPT_BOX_SETENV
+// in its env (see launchCommand).
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -51,11 +52,13 @@ function boxUnavailable(platform, boxLauncher) {
   return existsSync(boxLauncher) ? null : `the Linux box launcher ${boxLauncher} is not installed (docker/Dockerfile installs it, with its sudoers line)`;
 }
 
-// The launcher per platform, given launcherArgv's parameters.
-function launchCommand(platform, params, boxLauncher) {
-  return platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LAUNCHER_PATH, ...params]]
-    : ['sudo', ['-n', boxLauncher, ...params]];
+// The launcher per platform, given launcherArgv's parameters: [cmd, argv, spawnOpts]. On win32
+// setEnv rides the launcher's own environment as EGPT_BOX_SETENV, never its argv: powershell.exe's
+// command line is logged (Windows PowerShell event 400) where the pool accounts can read it.
+function launchCommand(platform, { setEnv = [], ...params }, boxLauncher, spawnOpts) {
+  if (platform !== 'win32') return ['sudo', ['-n', boxLauncher, ...launcherArgv({ ...params, setEnv })], spawnOpts];
+  const opts = setEnv.length ? { ...spawnOpts, env: { ...(spawnOpts?.env ?? process.env), EGPT_BOX_SETENV: JSON.stringify(setEnv) } } : spawnOpts;
+  return ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LAUNCHER_PATH, ...launcherArgv(params)], opts];
 }
 
 // THE ONE variable a sandboxed turn is ever handed, and the only reason the launcher's
@@ -458,8 +461,8 @@ export function createSandboxCliSession(options = {}) {
     // options.cwd only for the (untested-in-practice) case spawnProc ran
     // with no cwd at all.
     const targetFolder = spawnOpts?.cwd ?? options.cwd;
-    const [cmd, argv] = launchCommand(platform, launcherArgv({ targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts, pin, bin, args }), boxLauncher);
-    const proc = _spawn(cmd, argv, spawnOpts);
+    const [cmd, argv, opts] = launchCommand(platform, { targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts, pin, bin, args }, boxLauncher, spawnOpts);
+    const proc = _spawn(cmd, argv, opts);
     if (onLog) tapLaunchLine(proc?.stderr, onLog);
     return proc;
   }
@@ -507,6 +510,7 @@ function launcherArgv({ targetFolder, sharePaths = [], sharePathsReadOnly = [], 
     // (The launcher's Set-EnvBlockEntry re-sorts the block itself, so the order here is only
     // for readers.) A codex/pi turn has no store, so with a token alone this is byte-identical
     // to what it was, and with neither it still contributes ZERO argv elements.
+    // Linux only: on win32 launchCommand moves this list into EGPT_BOX_SETENV.
     ...(setEnv.length ? ['-SetEnv', JSON.stringify(setEnv)] : []),
     // The node's read mounts, same shape, its own flag; absent when the node has none.
     ...(readMounts.length ? ['-ReadMounts', JSON.stringify(readMounts)] : []),
@@ -594,8 +598,8 @@ export function spawnBoxedCommand({ targetFolder, command, commandFile, readMoun
     ...(win ? [`${GIT_BASH_ENV}=${bash}`, MSYS2_PATH_TYPE_ENTRY] : []),
     ...(link ? link.env : []),
   ];
-  const [cmd, argv] = launchCommand(platform, launcherArgv({ targetFolder, setEnv, readMounts: readMountEntriesOf(readMounts), bin: bash, args }), boxLauncher);
-  const proc = spawn(cmd, argv, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: targetFolder });
+  const [cmd, argv, opts] = launchCommand(platform, { targetFolder, setEnv, readMounts: readMountEntriesOf(readMounts), bin: bash, args }, boxLauncher, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: targetFolder });
+  const proc = spawn(cmd, argv, opts);
   lowerChild(proc?.pid, { onLog, setPriority });
   if (link) { proc?.once?.('close', link.revoke); proc?.once?.('error', link.revoke); }
   proc?.stdin?.end?.();   // a beat has no input: a command that reads stdin gets EOF, not a wait

@@ -231,7 +231,7 @@ const PORTABLE_BY_DESIGN = [
   },
   {
     file: 'src/sandbox-cli-session.mjs',
-    code: "? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LAUNCHER_PATH, ...params]]",
+    code: "return ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LAUNCHER_PATH, ...launcherArgv(params)], opts]",
     why: 'THE LAUNCHER PER PLATFORM (EDW 2026-10-24; was debt since 2026-09-04): the win32 branch of launchCommand. Linux runs docker/egpt-box through sudo with the same parameters; any other platform is refused by boxUnavailable before this is reached.',
   },
   {

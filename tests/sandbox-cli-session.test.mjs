@@ -104,6 +104,8 @@ function jsonArgOf(args, flag) {
 }
 
 const innerArgvOf = (args) => jsonArgOf(args, '-InnerArgs');
+// win32: the -SetEnv list rides the launcher's env as EGPT_BOX_SETENV, never its argv. Null when none.
+const boxSetEnvOf = (call) => (call.opts?.env?.EGPT_BOX_SETENV === undefined ? null : JSON.parse(call.opts.env.EGPT_BOX_SETENV));
 
 describe('sandbox-cli-session — wraps warm-cli-session with the OS-isolation launcher', () => {
   it('spawns powershell.exe running the launcher with TargetFolder/InnerBin, not claude.exe directly', async () => {
@@ -299,7 +301,7 @@ describe('sandbox-cli-session — -SetEnv CLAUDE_CODE_OAUTH_TOKEN (config sandbo
     await s.turn('hi');
     s.close();
     expect(f.spawnCount()).toBe(1);
-    return f.calls[0].args;
+    return f.calls[0];
   }
 
   // The unguarded engine, so the no-token half of the diff is buildable. pi does not speak the
@@ -323,50 +325,40 @@ describe('sandbox-cli-session — -SetEnv CLAUDE_CODE_OAUTH_TOKEN (config sandbo
     s.turn('hi').catch(() => {});
     s.close();
     expect(calls.length).toBe(1);
-    return calls[0].args;
+    return calls[0];
   }
 
   it('with NO token there is no -SetEnv at all, and -TargetFolder is still followed straight by -InnerBin', () => {
-    const args = piArgvFor();
+    const { args, opts } = piArgvFor();
     expect(args).not.toContain('-SetEnv');
+    expect(opts.env).toBeUndefined();
     const tfIdx = args.indexOf('-TargetFolder');
     expect(args[tfIdx + 2]).toBe('-InnerBin');   // nothing inserted between them
   });
 
-  it('a token inserts EXACTLY [-SetEnv, ["CLAUDE_CODE_OAUTH_TOKEN=<value>"]] before -InnerBin — and changes nothing else', () => {
+  it('a token puts EXACTLY ["CLAUDE_CODE_OAUTH_TOKEN=<value>"] in EGPT_BOX_SETENV — and changes nothing in the argv', () => {
     const plain = piArgvFor();
     const withTok = piArgvFor({ sandboxOauthToken: TOKEN });
-
-    const ibIdx = plain.indexOf('-InnerBin');
-    const expected = [...plain];
-    // ONE argv element, and it is a JSON ARRAY — not the bare `NAME=VALUE` token this used to
-    // push. -SetEnv was always a [string[]] on the launcher side, so a second pair would have
-    // spilled silently into the inner argv (`-SetEnv X=1 Y=2` -> SetEnv=[X=1], InnerArgs=[Y=2,
-    // ...]); there is only one entry today, and the shape now makes a second one safe.
-    expected.splice(ibIdx, 0, '-SetEnv', JSON.stringify([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`]));
-    expect(withTok).toEqual(expected);            // the WHOLE argv, not a probe for the flag
-
-    expect(withTok.filter((a) => a === '-SetEnv')).toHaveLength(1);   // never twice
-    expect(jsonArgOf(withTok, '-SetEnv')).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`]);
-    // ...and the inner argv is untouched by the token's presence:
-    expect(innerArgvOf(withTok)).toEqual(innerArgvOf(plain));
+    expect(withTok.args).toEqual(plain.args);            // the WHOLE argv, not a probe for the flag
+    expect(boxSetEnvOf(withTok)).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`]);
+    expect({ ...withTok.opts, env: undefined }).toEqual({ ...plain.opts, env: undefined });
   });
 
   it('the ccode argv carries ONE -SetEnv element — the token, this thread\'s store AND its bash — and its inner argv is still the stream-json one', async () => {
-    const args = await argvFor();
-    // THREE entries since 2026-09-14, still ONE argv element: a ccode turn is handed its
+    const call = await argvFor();
+    // THREE entries since 2026-09-14, still ONE list: a ccode turn is handed its
     // credential, the CLAUDE_CONFIG_DIR of its own jsonl store, and the CLAUDE_CODE_GIT_BASH_PATH
     // its Bash tool spawns (see sandbox-cli-session.mjs). A second -SetEnv FLAG would be the bug;
     // another entry inside the one JSON array is not. FOUR since 2026-09-27: the bash brings
     // MSYS2_PATH_TYPE=inherit with it, so that bash sees the Windows PATH (node among it).
-    expect(jsonArgOf(args, '-SetEnv')).toEqual([
+    expect(boxSetEnvOf(call)).toEqual([
       `CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`,
       `CLAUDE_CONFIG_DIR=${THREAD_STORE}`,
       `CLAUDE_CODE_GIT_BASH_PATH=${BASH}`,
       'MSYS2_PATH_TYPE=inherit',
     ]);
-    expect(args[args.indexOf('-SetEnv') + 2]).toBe('-InnerBin');
-    expect(innerArgvOf(args)[0]).toBe('--input-format');
+    expect(call.args).not.toContain('-SetEnv');
+    expect(innerArgvOf(call.args)[0]).toBe('--input-format');
   });
 
   it('a blank, whitespace-only or non-string token is NOT a credential on the unguarded engines either', () => {
@@ -388,7 +380,7 @@ describe('sandbox-cli-session — -SetEnv CLAUDE_CODE_OAUTH_TOKEN (config sandbo
     expect(logs.join('\n')).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');   // not even the name
   });
 
-  it("engine: 'codex' and 'pi' route through the SAME sandboxSpawn, so both get the -SetEnv too", () => {
+  it("engine: 'codex' and 'pi' route through the SAME sandboxSpawn, so both get the setEnv list too", () => {
     for (const engine of ['codex', 'pi']) {
       const calls = [];
       const spawn = (bin, args, opts) => {
@@ -402,10 +394,8 @@ describe('sandbox-cli-session — -SetEnv CLAUDE_CODE_OAUTH_TOKEN (config sandbo
       };
       const s = createSandboxCliSession({ spawn, cwd: process.cwd(), engine, platform: 'win32', sandboxOauthToken: TOKEN, jsonlStoreRoot: STORE });
       s.turn('hi').catch(() => {});
-      const seIdx = calls[0].args.indexOf('-SetEnv');
-      expect(seIdx, `engine ${engine} lost the -SetEnv`).toBeGreaterThanOrEqual(0);
-      expect(jsonArgOf(calls[0].args, '-SetEnv')).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`]);
-      expect(calls[0].args[seIdx + 2]).toBe('-InnerBin');
+      expect(boxSetEnvOf(calls[0]), `engine ${engine} lost the setEnv list`).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`]);
+      expect(calls[0].args).not.toContain('-SetEnv');
       s.close();
     }
   });
@@ -435,7 +425,7 @@ describe('sandbox-cli-session — -SetEnv CLAUDE_CODE_GIT_BASH_PATH (the sandbox
     await s.turn('hi');
     s.close();
     expect(f.spawnCount()).toBe(1);
-    return f.calls[0].args;
+    return f.calls[0];
   }
 
   function otherEngineArgv(engine, extra = {}) {
@@ -453,13 +443,13 @@ describe('sandbox-cli-session — -SetEnv CLAUDE_CODE_GIT_BASH_PATH (the sandbox
     s.turn('hi').catch(() => {});
     s.close();
     expect(calls.length).toBe(1);
-    return calls[0].args;
+    return calls[0];
   }
 
-  it('REPRODUCE-FIRST: a ccode turn is handed CLAUDE_CODE_GIT_BASH_PATH, in the ONE -SetEnv element', async () => {
-    const args = await ccodeArgv();
-    expect(args.filter((a) => a === '-SetEnv'), 'a second -SetEnv FLAG is the bug this rides inside the array to avoid').toHaveLength(1);
-    expect(jsonArgOf(args, '-SetEnv')).toContain(`CLAUDE_CODE_GIT_BASH_PATH=${BASH}`);
+  it('REPRODUCE-FIRST: a ccode turn is handed CLAUDE_CODE_GIT_BASH_PATH, in the ONE setEnv list', async () => {
+    const call = await ccodeArgv();
+    const { args } = call;
+    expect(boxSetEnvOf(call)).toContain(`CLAUDE_CODE_GIT_BASH_PATH=${BASH}`);
     // ...and nothing of it is loose where PowerShell's binder could reach it.
     expect(args).not.toContain('CLAUDE_CODE_GIT_BASH_PATH');
     expect(args).not.toContain(BASH);
@@ -471,47 +461,44 @@ describe('sandbox-cli-session — -SetEnv CLAUDE_CODE_GIT_BASH_PATH (the sandbox
   // tool found C:\Program Files\nodejs\node.exe and the request worked. msys64's /etc/profile reads
   // `case "${MSYS2_PATH_TYPE:-minimal}"`: unset drops the Windows PATH. The operator's bash is
   // started with `inherit` by the terminal that launches it; a pool account's env block has none.
-  it('REPRODUCE-FIRST: the bash is handed WITH MSYS2_PATH_TYPE=inherit, in the same ONE -SetEnv element', async () => {
-    const args = await ccodeArgv();
-    expect(args.filter((a) => a === '-SetEnv')).toHaveLength(1);
-    expect(jsonArgOf(args, '-SetEnv')).toContain('MSYS2_PATH_TYPE=inherit');
-    expect(args).not.toContain('MSYS2_PATH_TYPE=inherit');   // inside the JSON, never loose
+  it('REPRODUCE-FIRST: the bash is handed WITH MSYS2_PATH_TYPE=inherit, in the same ONE setEnv list', async () => {
+    const call = await ccodeArgv();
+    expect(boxSetEnvOf(call)).toContain('MSYS2_PATH_TYPE=inherit');
+    expect(call.args).not.toContain('MSYS2_PATH_TYPE=inherit');   // inside the JSON, never loose
   });
 
   it('MSYS2_PATH_TYPE rides ONLY with the bash — not when the node has none, never to codex/pi', async () => {
     const none = await ccodeArgv({ gitBashCandidates: [] });
-    expect(none.join('\u0000'), 'handed with no bash to read it').not.toContain('MSYS2_PATH_TYPE');
+    expect(boxSetEnvOf(none).join('\u0000'), 'handed with no bash to read it').not.toContain('MSYS2_PATH_TYPE');
     for (const engine of ['codex', 'pi']) {
-      // WITH a token, so these argvs DO carry a -SetEnv and the absence below is not vacuous; and
+      // WITH a token, so these spawns DO carry a setEnv list and the absence below is not vacuous; and
       // with a real bash candidate, so only the engine can be what keeps it out.
-      const args = otherEngineArgv(engine, { sandboxOauthToken: TOKEN });
-      expect(jsonArgOf(args, '-SetEnv')).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`]);
-      expect(args.join('\u0000'), `engine ${engine} was handed MSYS2_PATH_TYPE`).not.toContain('MSYS2_PATH_TYPE');
+      const call = otherEngineArgv(engine, { sandboxOauthToken: TOKEN });
+      expect(boxSetEnvOf(call)).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`]);
     }
   });
 
   it('codex and pi never get it — CLAUDE_CODE_GIT_BASH_PATH is a Claude Code variable', () => {
     for (const engine of ['codex', 'pi']) {
-      const args = otherEngineArgv(engine);
-      // Neither engine has a credential or a store here, so the whole flag is absent — and it
+      const call = otherEngineArgv(engine);
+      const { args } = call;
+      // Neither engine has a credential or a store here, so the whole list is absent — and it
       // must stay absent: the bash is the only thing that could have conjured one.
       expect(args, `engine ${engine} gained a -SetEnv out of nowhere`).not.toContain('-SetEnv');
+      expect(boxSetEnvOf(call), `engine ${engine} gained a setEnv list out of nowhere`).toBe(null);
       expect(args.join('\u0000'), `engine ${engine} was handed a git bash`).not.toContain('CLAUDE_CODE_GIT_BASH_PATH');
     }
   });
 
   it('NO candidate on the node contributes NOTHING — the argv is what it was before this existed', async () => {
     const none = await ccodeArgv({ gitBashCandidates: [] });
-    expect(jsonArgOf(none, '-SetEnv')).toEqual([
+    expect(boxSetEnvOf(none)).toEqual([
       `CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`,
       `CLAUDE_CONFIG_DIR=${THREAD_STORE}`,
     ]);
-    // Byte-identical everywhere else: the bash rides INSIDE the one -SetEnv value, so the two
-    // argvs differ in that single element and in nothing at all besides.
+    // Byte-identical argv: the bash rides INSIDE the one setEnv list, which is not in the argv.
     const withBash = await ccodeArgv();
-    const seValueIdx = none.indexOf('-SetEnv') + 1;
-    const blank = (a) => a.map((v, i) => (i === seValueIdx ? '<setenv>' : v));
-    expect(blank(withBash)).toEqual(blank(none));
+    expect(withBash.args).toEqual(none.args);
   });
 
   it('a candidate list of paths that do not exist resolves to null, same as an empty one', () => {
@@ -596,11 +583,10 @@ describe('sandbox-cli-session — the launcher argument contract (one argv eleme
     const inner = innerArgvOf(args);
     expect(inner).not.toContain('C:\\shared\\two');   // the old shape dropped it exactly here
     expect(inner[0]).toBe('--input-format');
-    // one flag, one value, then the next flag — nothing loose between them. (The next flag is
-    // -SetEnv rather than -InnerBin since 2026-09-06: the helper always supplies a token now,
-    // because a ccode session without one is refused.)
+    // one flag, one value, then the next flag — nothing loose between them. (On win32 the
+    // helper's token rides EGPT_BOX_SETENV, so the next flag is -InnerBin.)
     const spIdx = args.indexOf('-SharePath');
-    expect(args[spIdx + 2]).toBe('-SetEnv');
+    expect(args[spIdx + 2]).toBe('-InnerBin');
   });
 
   it('defect 3: an EMPTY argv element survives as an empty ELEMENT of -InnerArgs, and no empty element is ever loose in the launcher argv', async () => {
@@ -615,10 +601,9 @@ describe('sandbox-cli-session — the launcher argument contract (one argv eleme
 
   it('every caller-supplied list is EXACTLY ONE argv element — a flag, one value, then the next flag', async () => {
     const args = await argvFor({ sandboxOauthToken: 'sk-ant-oat01-FAKE', sandboxSharePaths: ['C:\\a', 'C:\\b'] });
-    expect(args.indexOf('-SharePath')).toBeLessThan(args.indexOf('-SetEnv'));
-    expect(args.indexOf('-SetEnv')).toBeLessThan(args.indexOf('-InnerBin'));
+    expect(args.indexOf('-SharePath')).toBeLessThan(args.indexOf('-InnerBin'));
     expect(args.indexOf('-InnerBin')).toBeLessThan(args.indexOf('-InnerArgs'));
-    for (const flag of ['-SharePath', '-SetEnv', '-InnerArgs']) {
+    for (const flag of ['-SharePath', '-InnerArgs']) {
       const next = args[args.indexOf(flag) + 2];
       expect(next === undefined || next.startsWith('-'), `${flag} carries more than one argv value`).toBe(true);
       expect(() => jsonArgOf(args, flag)).not.toThrow();
@@ -1023,11 +1008,11 @@ describe('sandbox-cli-session — spawnBoxedCommand: a being\'s heartbeat comman
   function run(command, extra = {}) {
     const f = fakeLauncherSpawn();
     const proc = spawnBoxedCommand({ targetFolder: ROOM, command, commandFile: join('heartbeats', 'primo.command.sh'), readMounts: MOUNTS, spawn: f.spawn, platform: 'win32', gitBashCandidates: BASH_CANDIDATES, ...extra });
-    return { f, proc, args: f.calls[0]?.args };
+    return { f, proc, args: f.calls[0]?.args, setEnv: boxSetEnvOf(f.calls[0] ?? {}) };
   }
 
   it('REPRODUCE-FIRST: a short command runs INLINE as <bash> -c <command>, through the launcher, from the room, with the node\'s read mounts', () => {
-    const { f, proc, args } = run('date +%F > hoy.txt');
+    const { f, proc, args, setEnv } = run('date +%F > hoy.txt');
     expect(f.spawnCount()).toBe(1);
     expect(proc).toBeTruthy();
     expect(f.calls[0].bin).toBe('powershell.exe');
@@ -1036,28 +1021,28 @@ describe('sandbox-cli-session — spawnBoxedCommand: a being\'s heartbeat comman
     expect(args[args.indexOf('-TargetFolder') + 1]).toBe(ROOM);
     expect(args[args.indexOf('-InnerBin') + 1]).toBe(BASH);
     expect(innerArgvOf(args)).toEqual(['-c', 'date +%F > hoy.txt']);
-    expect(jsonArgOf(args, '-SetEnv')).toEqual([`CLAUDE_CODE_GIT_BASH_PATH=${BASH}`, 'MSYS2_PATH_TYPE=inherit']);
+    expect(setEnv).toEqual([`CLAUDE_CODE_GIT_BASH_PATH=${BASH}`, 'MSYS2_PATH_TYPE=inherit']);
     expect(jsonArgOf(args, '-ReadMounts')).toEqual(['repos=C:\\Users\\user\\src\\siran']);
     expect(f.calls[0].opts).toMatchObject({ cwd: ROOM, windowsHide: true });
   });
 
   it('nothing of a TURN rides along: no credential, no CLI store, no share path', () => {
-    const { args } = run('date');
+    const { args, setEnv } = run('date');
     expect(args).not.toContain('-SharePath');
     expect(args).not.toContain('-SharePathReadOnly');
-    expect(jsonArgOf(args, '-SetEnv').some((e) => /^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR)=/.test(e))).toBe(false);
+    expect(setEnv.some((e) => /^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR)=/.test(e))).toBe(false);
   });
 
   // Boot hands every boxed beat the credential when config.yaml has one (operator 2026-09-28: "a
   // sandboxed being is running claude from sandbox credentials and thus executes any command with
   // those privileges") — the SAME variable, in the SAME one -SetEnv element a boxed turn uses.
   // Names only in the assertions: the value is never printed.
-  it('handed sandboxOauthToken: CLAUDE_CODE_OAUTH_TOKEN joins the one -SetEnv element, first, as in a turn; blank is none', () => {
-    const names = (args) => jsonArgOf(args, '-SetEnv').map((e) => e.slice(0, e.indexOf('=')));
-    const script = run('node t.mjs dj.x.md', { sandboxOauthToken: ` ${TOKEN} ` }).args;
+  it('handed sandboxOauthToken: CLAUDE_CODE_OAUTH_TOKEN joins the one setEnv list, first, as in a turn; blank is none', () => {
+    const names = (setEnv) => setEnv.map((e) => e.slice(0, e.indexOf('=')));
+    const script = run('node t.mjs dj.x.md', { sandboxOauthToken: ` ${TOKEN} ` }).setEnv;
     expect(names(script)).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
-    expect(jsonArgOf(script, '-SetEnv').includes(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`), 'trimmed, as createSandboxCliSession trims it').toBe(true);
-    expect(names(run('date', { sandboxOauthToken: '   ' }).args)).toEqual(['CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
+    expect(script.includes(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`), 'trimmed, as createSandboxCliSession trims it').toBe(true);
+    expect(names(run('date', { sandboxOauthToken: '   ' }).setEnv)).toEqual(['CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
   });
 
   it('ONE argv builder: up to -InnerBin it is the argv a boxed turn in the same room gets, minus the turn\'s own lists', async () => {
@@ -1066,10 +1051,10 @@ describe('sandbox-cli-session — spawnBoxedCommand: a being\'s heartbeat comman
     await s.turn('hi');
     s.close();
     const turn = f.calls[0].args;
-    const { args } = run('date');
+    const { args, setEnv } = run('date');
     expect(args.slice(0, 7)).toEqual(turn.slice(0, 7));   // -NoProfile … -File <launcher> -TargetFolder <room>
     expect(jsonArgOf(args, '-ReadMounts')).toEqual(jsonArgOf(turn, '-ReadMounts'));
-    expect(jsonArgOf(turn, '-SetEnv')).toEqual(expect.arrayContaining(jsonArgOf(args, '-SetEnv')));   // the same bash pair
+    expect(boxSetEnvOf(f.calls[0])).toEqual(expect.arrayContaining(setEnv));   // the same bash pair
   });
 
   it('a command that might not fit CreateProcessWithLogonW\'s 1024 characters goes through a FILE in the room — the argv names it relative, and stays under the limit', () => {
@@ -1127,9 +1112,9 @@ describe('sandbox-cli-session — the Linux box: same parameters through sudo -n
     expect(linux.args.slice(0, 2)).toEqual(['-n', BOX]);
     expect(win.bin).toBe('powershell.exe');
     expect(win.args.slice(0, 5)).toEqual(['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', expect.stringMatching(/sandbox-logon-launcher\.ps1$/)]);
-    const params = (args, n) => args.slice(n).map((a, i, all) => (all[i - 1] === '-SetEnv'
-      ? JSON.stringify(JSON.parse(a).filter((e) => !/^(CLAUDE_CODE_GIT_BASH_PATH|MSYS2_PATH_TYPE)=/.test(e))) : a));
-    expect(linux.args.slice(2)).toEqual(params(win.args, 5));
+    const withoutSetEnv = (args) => args.filter((a, i) => a !== '-SetEnv' && args[i - 1] !== '-SetEnv');
+    expect(withoutSetEnv(linux.args.slice(2))).toEqual(win.args.slice(5));
+    expect(jsonArgOf(linux.args, '-SetEnv')).toEqual(boxSetEnvOf(win).filter((e) => !/^(CLAUDE_CODE_GIT_BASH_PATH|MSYS2_PATH_TYPE)=/.test(e)));
     expect(jsonArgOf(linux.args, '-SetEnv').map((e) => e.split('=')[0])).toEqual(
       ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'EGPT_SPINE_PORT', 'EGPT_BEING_TOKEN', 'EGPT_ASK_SPINE', 'EGPT_CDP']);
     expect(jsonArgOf(linux.args, '-SharePath')).toEqual(['/w', THREAD_STORE]);
@@ -1147,13 +1132,14 @@ describe('sandbox-cli-session — the Linux box: same parameters through sudo -n
     expect(logs.some((l) => /sandbox_pin is Windows-only/.test(l))).toBe(true);
   });
 
-  it('win32 regression lock: the exact argv shape is unchanged', async () => {
-    const { bin, args } = await turnArgv('win32');
+  it('win32 regression lock: the exact argv shape, with the setEnv list in EGPT_BOX_SETENV', async () => {
+    const call = await turnArgv('win32');
+    const { bin, args } = call;
     expect(bin).toBe('powershell.exe');
     expect(args.slice(0, 7)).toEqual(['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', expect.stringMatching(/[\\/]setup[\\/]sandbox-logon-launcher\.ps1$/), '-TargetFolder', process.cwd()]);
     expect(args.filter((a) => a.startsWith('-') && !a.startsWith('--') && !a.startsWith('-['))).toEqual(
-      ['-NoProfile', '-ExecutionPolicy', '-File', '-TargetFolder', '-SharePath', '-SetEnv', '-InnerBin', '-InnerArgs']);
-    expect(jsonArgOf(args, '-SetEnv')).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`, `CLAUDE_CONFIG_DIR=${THREAD_STORE}`, `CLAUDE_CODE_GIT_BASH_PATH=${BASH}`, 'MSYS2_PATH_TYPE=inherit']);
+      ['-NoProfile', '-ExecutionPolicy', '-File', '-TargetFolder', '-SharePath', '-InnerBin', '-InnerArgs']);
+    expect(boxSetEnvOf(call)).toEqual([`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`, `CLAUDE_CONFIG_DIR=${THREAD_STORE}`, `CLAUDE_CODE_GIT_BASH_PATH=${BASH}`, 'MSYS2_PATH_TYPE=inherit']);
   });
 
   it('a linux heartbeat command runs /bin/bash through the same launcher, with no git-bash env', () => {
@@ -1176,5 +1162,68 @@ describe('sandbox-cli-session — the Linux box: same parameters through sudo -n
     expect(BOX_LAUNCHER).toBe('/usr/local/sbin/egpt-box');
     expect(readFileSync(join(root, 'docker', 'Dockerfile'), 'utf8')).toContain(`COPY --chmod=755 docker/egpt-box ${BOX_LAUNCHER}`);
     expect(readFileSync(join(root, 'docker', 'sudoers-egpt-box'), 'utf8')).toContain(`egpt ALL=(root) NOPASSWD: ${BOX_LAUNCHER}`);
+  });
+});
+
+// ── SECRETS OFF THE WINDOWS ARGV (2026-11-29). powershell.exe's command line is logged in full
+//    (Windows PowerShell event 400, HostApplication=…) and that log is readable by the pool accounts,
+//    so on win32 the setEnv list rides the launcher's own environment as EGPT_BOX_SETENV. Linux keeps -SetEnv. ──
+describe('sandbox-cli-session — win32 setEnv rides the launcher env (EGPT_BOX_SETENV), never its argv', () => {
+  const OAUTH = 'sk-ant-oat01-FAKE-ARGV-CANARY-0001';
+  const BEING = 'fake-being-token-ARGV-CANARY-0002';
+  const LINK = { mint: () => ({ env: ['EGPT_SPINE_PORT=1', `EGPT_BEING_TOKEN=${BEING}`, 'EGPT_ASK_SPINE=/a', 'EGPT_CDP=file:///c'], revoke: () => {} }) };
+  const LINK_ENV = LINK.mint().env;
+  const leaks = (args) => args.filter((a) => a.includes(OAUTH) || a.includes(BEING));
+  async function turnCall(platform) {
+    const f = fakeLauncherSpawn();
+    const s = createSandboxCliSession({ spawn: f.spawn, cwd: process.cwd(), platform, boxLauncher: BOX, sandboxOauthToken: OAUTH, jsonlStoreRoot: STORE, sessionId: THREAD, gitBashCandidates: BASH_CANDIDATES, beingLink: LINK });
+    await s.turn('hi');
+    s.close();
+    return f.calls[0];
+  }
+  const ROOM = join(STORE, 'room-setenv');
+  mkdirSync(ROOM, { recursive: true });
+  function beatCall(platform) {
+    const f = fakeLauncherSpawn();
+    spawnBoxedCommand({ targetFolder: ROOM, command: 'date', commandFile: 'x.sh', sandboxOauthToken: OAUTH, beingLink: LINK, spawn: f.spawn, platform, boxLauncher: BOX, gitBashCandidates: BASH_CANDIDATES });
+    return f.calls[0];
+  }
+
+  it('REPRODUCE-FIRST: a boxed turn on win32 — no setEnv value in the argv, the exact list in EGPT_BOX_SETENV', async () => {
+    const { args, opts } = await turnCall('win32');
+    expect(args).not.toContain('-SetEnv');
+    expect(leaks(args)).toEqual([]);
+    expect(opts.env.EGPT_BOX_SETENV).toBe(JSON.stringify([
+      `CLAUDE_CODE_OAUTH_TOKEN=${OAUTH}`, `CLAUDE_CONFIG_DIR=${THREAD_STORE}`, `CLAUDE_CODE_GIT_BASH_PATH=${BASH}`, 'MSYS2_PATH_TYPE=inherit', ...LINK_ENV]));
+    expect(opts.env.PATH ?? opts.env.Path).toBe(process.env.PATH ?? process.env.Path);   // the launcher still gets the spine's own env
+    expect(opts).toMatchObject({ cwd: process.cwd(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  });
+
+  it('REPRODUCE-FIRST: a boxed heartbeat command on win32 — same rule', () => {
+    const { args, opts } = beatCall('win32');
+    expect(args).not.toContain('-SetEnv');
+    expect(leaks(args)).toEqual([]);
+    expect(opts.env.EGPT_BOX_SETENV).toBe(JSON.stringify([`CLAUDE_CODE_OAUTH_TOKEN=${OAUTH}`, `CLAUDE_CODE_GIT_BASH_PATH=${BASH}`, 'MSYS2_PATH_TYPE=inherit', ...LINK_ENV]));
+    expect(opts).toMatchObject({ cwd: ROOM, windowsHide: true });
+  });
+
+  it('nothing to hand (a codex/pi turn with no token): win32 spawn options are passed through untouched', async () => {
+    const f = fakeLauncherSpawn();
+    const s = createSandboxCliSession({ spawn: f.spawn, cwd: process.cwd(), engine: 'codex', platform: 'win32' });
+    s.turn('hi').catch(() => {});
+    expect(f.calls[0].args).not.toContain('-SetEnv');
+    expect(f.calls[0].opts.env).toBeUndefined();
+    s.close();
+  });
+
+  it('linux lock: the argv is byte-identical to before (-SetEnv in argv) and no EGPT_BOX_SETENV is set', async () => {
+    const turn = await turnCall('linux');
+    expect(turn.args.slice(0, turn.args.indexOf('-InnerBin'))).toEqual([
+      '-n', BOX, '-TargetFolder', process.cwd(), '-SharePath', JSON.stringify([THREAD_STORE]),
+      '-SetEnv', JSON.stringify([`CLAUDE_CODE_OAUTH_TOKEN=${OAUTH}`, `CLAUDE_CONFIG_DIR=${THREAD_STORE}`, ...LINK_ENV])]);
+    expect(turn.opts.env).toBeUndefined();
+    const beat = beatCall('linux');
+    expect(beat.args).toEqual(['-n', BOX, '-TargetFolder', ROOM, '-SetEnv', JSON.stringify([`CLAUDE_CODE_OAUTH_TOKEN=${OAUTH}`, ...LINK_ENV]), '-InnerBin', '/bin/bash', '-InnerArgs', JSON.stringify(['-c', 'date'])]);
+    expect(beat.opts).toEqual({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: ROOM });
   });
 });

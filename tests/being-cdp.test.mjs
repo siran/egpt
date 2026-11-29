@@ -842,7 +842,9 @@ describe('mint — every being session gets its chat\'s group browser', () => {
     const s = createSandboxCliSession({ spawn: f.spawn, cwd: process.cwd(), platform: 'win32', sandboxOauthToken: 'tok', jsonlStoreRoot: join(process.env.EGPT_HOME, 'jsonl'), sessionId: 't', gitBashCandidates: [], beingLink: h });
     s.turn('hi').catch(() => {});
     expect(h.minted).toBe(1);
-    expect(f.calls[0].opts).not.toHaveProperty('env');
+    const { EGPT_BOX_SETENV, ...env } = f.calls[0].opts.env;
+    expect(JSON.parse(EGPT_BOX_SETENV)).toContain('EGPT_BEING_TOKEN=tok');
+    expect(env).toEqual({ ...process.env });   // not as variables of the launcher itself
     s.close();
     expect(h.revoked).toBe(1);
   });
@@ -851,7 +853,7 @@ describe('mint — every being session gets its chat\'s group browser', () => {
     const f = fakeSpawn();
     const h = handle();
     const proc = spawnBoxedCommand({ targetFolder: process.cwd(), command: 'echo hi', commandFile: 'x.sh', spawn: f.spawn, platform: 'win32', gitBashCandidates: [process.execPath], beingLink: h });
-    const setEnv = JSON.parse(f.calls[0].args[f.calls[0].args.indexOf('-SetEnv') + 1]);
+    const setEnv = JSON.parse(f.calls[0].opts.env.EGPT_BOX_SETENV);
     expect(setEnv).toContain('EGPT_BEING_TOKEN=tok');
     expect(h.revoked).toBe(0);
     proc.emit('close', 0);

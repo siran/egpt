@@ -92,11 +92,12 @@ function jsonArgOf(args, flag) {
   expect(args.filter((a) => a === flag), `${flag} appears more than once`).toHaveLength(1);
   return JSON.parse(args[i + 1]);
 }
-const setEnvOf = (args) => jsonArgOf(args, '-SetEnv');
+// win32: the launcher's setEnv list rides its env as EGPT_BOX_SETENV, never its argv.
+const setEnvOf = (call) => JSON.parse(call.opts.env.EGPT_BOX_SETENV);
 const sharePathsOf = (args) => (args.includes('-SharePath') ? jsonArgOf(args, '-SharePath') : []);
 const innerArgvOf = (args) => jsonArgOf(args, '-InnerArgs');
-const configDirOf = (args) => {
-  const hit = setEnvOf(args).find((e) => e.startsWith('CLAUDE_CONFIG_DIR='));
+const configDirOf = (call) => {
+  const hit = setEnvOf(call).find((e) => e.startsWith('CLAUDE_CONFIG_DIR='));
   return hit ? hit.slice('CLAUDE_CONFIG_DIR='.length) : null;
 };
 
@@ -111,7 +112,7 @@ async function coldStart(storeRoot, { sessionId = null, minted = 'sess-123', ...
   const r = await s.turn('hi');
   s.close();
   expect(f.calls.length).toBe(1);
-  return { args: f.calls[0].args, sessionId: r.sessionId };
+  return { args: f.calls[0].args, opts: f.calls[0].opts, sessionId: r.sessionId };
 }
 
 async function withRoot(fn) {
@@ -122,8 +123,7 @@ async function withRoot(fn) {
 describe('sandboxed CLI memory — the jsonl store lives at ~/.egpt-jsonl/<thread>, not in the scrubbed pool profile', () => {
   it('REPRODUCE-FIRST: a sandboxed ccode turn points CLAUDE_CONFIG_DIR at <store root>/<thread> — today it names no config dir at all, so the CLI writes into the profile step (f) empties', async () => {
     await withRoot(async (root) => {
-      const { args } = await coldStart(root, { sessionId: 'thread-A' });
-      const dir = configDirOf(args);
+      const dir = configDirOf(await coldStart(root, { sessionId: 'thread-A' }));
       expect(dir, 'the launcher argv carries no CLAUDE_CONFIG_DIR — the CLI falls back to %USERPROFILE%\\.claude inside the leased pool account, which Clear-SandboxProfileContents empties on every lease acquire').not.toBeNull();
       expect(dir).toBe(join(root, 'thread-A'));
       // ...and the directory is REAL by the time the launcher is spawned: step (d2) skips a
@@ -142,11 +142,11 @@ describe('sandboxed CLI memory — the jsonl store lives at ~/.egpt-jsonl/<threa
       expect(thread, 'the session must report the id we minted, or brainpool persists nothing to resume').toMatch(/^[0-9a-f]{8}-[0-9a-f-]{27}$/);
       expect(innerArgvOf(first.args)).toEqual(expect.arrayContaining(['--session-id', thread]));
       expect(innerArgvOf(first.args), 'a fresh thread has nothing to resume — and the CLI refuses both flags together').not.toContain('--resume');
-      expect(configDirOf(first.args)).toBe(join(root, thread));
+      expect(configDirOf(first)).toBe(join(root, thread));
 
       // THE COLD START AFTER AN EVICT: brainpool hands back the thread id it persisted.
       const second = await coldStart(root, { sessionId: thread });
-      expect(configDirOf(second.args), 'turn 1 of a fresh thread and the cold resume of that same thread must land in ONE store, or the resume has nothing to read').toBe(configDirOf(first.args));
+      expect(configDirOf(second), 'turn 1 of a fresh thread and the cold resume of that same thread must land in ONE store, or the resume has nothing to read').toBe(configDirOf(first));
       expect(innerArgvOf(second.args)).toEqual(expect.arrayContaining(['--resume', thread]));
       expect(innerArgvOf(second.args), '`--session-id` on an id that already exists is refused outright ("Session ID <id> is already in use.")').not.toContain('--session-id');
     });
@@ -174,14 +174,13 @@ describe('sandboxed CLI memory — the jsonl store lives at ~/.egpt-jsonl/<threa
       expect(innerArgvOf(f.calls[1].args)).not.toContain('--session-id');
       // ...and the re-spawn stays in the SAME store: a second directory here would be a second
       // thread's worth of memory that nothing ever reads again.
-      expect(configDirOf(f.calls[1].args)).toBe(configDirOf(f.calls[0].args));
+      expect(configDirOf(f.calls[1])).toBe(configDirOf(f.calls[0]));
     });
   });
 
   it('the store is OUTSIDE the pool profile and OUTSIDE the conversation folder (both are wiped — one by the scrub, one by /agents reset)', async () => {
     await withRoot(async (root) => {
-      const { args } = await coldStart(root, { sessionId: 'thread-C' });
-      const dir = configDirOf(args);
+      const dir = configDirOf(await coldStart(root, { sessionId: 'thread-C' }));
       expect(dir.toLowerCase()).not.toContain(`${sep}egpt-sbx-`.toLowerCase());
       expect(dir.startsWith(process.cwd()), 'the store must not live under the conversation folder — /agents reset archives that whole folder').toBe(false);
       expect(dir.startsWith(root)).toBe(true);
@@ -197,7 +196,7 @@ describe('sandboxed CLI memory — the jsonl store lives at ~/.egpt-jsonl/<threa
       expect(sharesA, "granting the ROOT would hand every lease every thread's transcripts").not.toContain(root.toLowerCase());
       expect(sharesA).not.toContain(join(root, 'thread-B').toLowerCase());
       // ...and the whole argv, not only the share list: thread B must be unnameable from A's turn.
-      expect(JSON.stringify(a.args)).not.toContain('thread-B');
+      expect(JSON.stringify([a.args, setEnvOf(a)])).not.toContain('thread-B');
       expect(JSON.stringify(b.args)).not.toContain('thread-A');
     });
   });

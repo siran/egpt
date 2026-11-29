@@ -1178,3 +1178,70 @@ Describe 'the session namespace grant (the launcher wiring)' {
     ($write -gt 0 -and $readBack -gt $write -and $verify -gt $readBack) | Should Be $true
   }
 }
+
+# THE -SetEnv LIST IN EGPT_BOX_SETENV (2026-11-29). powershell.exe's command line
+# is logged (Windows PowerShell event 400) where the pool accounts read it, so the
+# win32 spine moved the list off it. The launcher's own block is EXTRACTED and run
+# with the ONE parser; New-SandboxEnvironmentBlock is taken off the PARSED source
+# (parsing runs nothing) and run against the faked [SandboxLogon] above, with a
+# stand-in profile. Every value is fake.
+function Get-LauncherFunction([string]$Name) {
+  $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:LauncherScript, [ref]$null, [ref]$null)
+  $fn = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $Name }, $false))
+  if ($fn.Count -ne 1) { throw "expected exactly ONE launcher function $Name, found $($fn.Count)" }
+  return $fn[0].Extent.Text
+}
+$script:BoxSetEnvPattern = '^if \(\$env:EGPT_BOX_SETENV\) \{'
+$script:SetEnvParsePattern = '^\$SetEnvList\s+= ConvertFrom-JsonArgv'
+$script:FakeSetEnv = '["CLAUDE_CODE_OAUTH_TOKEN=fake-oauth-0001","EGPT_BEING_TOKEN=fake-being-0002","EMPTY="]'
+
+Describe 'the -SetEnv list arrives in EGPT_BOX_SETENV, off the logged command line' {
+  BeforeEach {
+    Remove-Item -LiteralPath Env:\EGPT_BOX_SETENV -ErrorAction SilentlyContinue
+    Invoke-Expression (Get-LauncherStatementBlock '^function ConvertFrom-JsonArgv')
+  }
+  AfterEach { Remove-Item -LiteralPath Env:\EGPT_BOX_SETENV -ErrorAction SilentlyContinue }
+
+  It 'EGPT_BOX_SETENV sets the entries, through the one JSON parser' {
+    $env:EGPT_BOX_SETENV = $script:FakeSetEnv
+    $SetEnv = ''
+    Invoke-Expression (Get-LauncherStatementBlock $script:BoxSetEnvPattern)
+    Invoke-Expression (Get-LauncherStatement $script:SetEnvParsePattern)
+    ($SetEnvList -join '|') | Should Be 'CLAUDE_CODE_OAUTH_TOKEN=fake-oauth-0001|EGPT_BEING_TOKEN=fake-being-0002|EMPTY='
+  }
+
+  It 'the variable is gone before anything runs, and the inner block gets the entries, never the blob' {
+    $env:EGPT_BOX_SETENV = $script:FakeSetEnv
+    # bInherit is $false: even while it is set, the real system block does not carry it.
+    @(Get-RealSystemEnvBlock | Where-Object { $_ -like 'EGPT_BOX_SETENV=*' }).Count | Should Be 0
+    $SetEnv = ''
+    Invoke-Expression (Get-LauncherStatementBlock $script:BoxSetEnvPattern)
+    Invoke-Expression (Get-LauncherStatement $script:SetEnvParsePattern)
+    [Environment]::GetEnvironmentVariable('EGPT_BOX_SETENV', 'Process') | Should Be $null
+    ((Get-LauncherLineIndex $script:BoxSetEnvPattern) -lt (Get-LauncherLineIndex "^\. \(Join-Path \`$PSScriptRoot 'sandbox-account\.ps1'\)")) | Should Be $true
+
+    Invoke-Expression (Get-LauncherFunction 'Set-EnvBlockEntry')
+    Invoke-Expression (Get-LauncherFunction 'New-SandboxEnvironmentBlock')
+    function Get-SandboxProfilePath { param($AccountName) return "C:\Users\$AccountName" }
+    function Log([string]$msg) { }
+    $info = New-SandboxEnvironmentBlock -AccountName 'egpt-sbx-08' -SetEnv $SetEnvList -WorkingDirectory 'C:\Users\egpt-sbx-08\egpt'
+    try { $block = @(Read-EnvBlock $info.Ptr) } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($info.Ptr) }
+    foreach ($e in @('CLAUDE_CODE_OAUTH_TOKEN=fake-oauth-0001', 'EGPT_BEING_TOKEN=fake-being-0002', 'EMPTY=')) { ($block -contains $e) | Should Be $true }
+    @($block | Where-Object { $_ -like 'EGPT_BOX_SETENV=*' -or $_ -like '*fake-oauth-0001*fake-being-0002*' }).Count | Should Be 0
+    ($info.Names -join ',') | Should Be 'CLAUDE_CODE_OAUTH_TOKEN,EGPT_BEING_TOKEN,EMPTY'
+  }
+
+  It '-SetEnv on the command line still works (a spine from before this)' {
+    $SetEnv = '["CLAUDE_CODE_OAUTH_TOKEN=fake-oauth-0001"]'
+    Invoke-Expression (Get-LauncherStatementBlock $script:BoxSetEnvPattern)
+    Invoke-Expression (Get-LauncherStatement $script:SetEnvParsePattern)
+    ($SetEnvList -join '|') | Should Be 'CLAUDE_CODE_OAUTH_TOKEN=fake-oauth-0001'
+  }
+
+  It 'both at once is REFUSED, not merged - and the variable is still dropped' {
+    $env:EGPT_BOX_SETENV = '["A=1"]'
+    $SetEnv = '["B=2"]'
+    { Invoke-Expression (Get-LauncherStatementBlock $script:BoxSetEnvPattern) } | Should Throw 'refusing to merge'
+    [Environment]::GetEnvironmentVariable('EGPT_BOX_SETENV', 'Process') | Should Be $null
+  }
+}

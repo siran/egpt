@@ -68,12 +68,12 @@ describe('spawn env', () => {
     await s.turn('hi'); s.close();
     expect(f.calls[0].opts.env).toBeUndefined();
   });
-  it('a boxed spawn gets them in -SetEnv', async () => {
+  it('a boxed spawn gets them in the launcher\'s setEnv list (EGPT_BOX_SETENV on win32)', async () => {
     const f = fakeSpawn();
     const s = createSandboxCliSession({ spawn: f.spawn, cwd: process.cwd(), platform: 'win32', sandboxOauthToken: 'tok', jsonlStoreRoot: mkdtempSync(join(tmpdir(), 'bga-')), backgroundAgentEnv: ENV });
     await s.turn('hi'); s.close();
-    const a = f.calls[0].args;
-    expect(JSON.parse(a[a.indexOf('-SetEnv') + 1])).toEqual(expect.arrayContaining(ENV));
-    expect(f.calls[0].opts.env).toBeUndefined();
+    const { EGPT_BOX_SETENV, ...env } = f.calls[0].opts.env;
+    expect(JSON.parse(EGPT_BOX_SETENV)).toEqual(expect.arrayContaining(ENV));
+    expect(env).toEqual({ ...process.env });   // not as variables of the launcher itself
   });
 });
