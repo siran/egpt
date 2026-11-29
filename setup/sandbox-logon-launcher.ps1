@@ -210,6 +210,7 @@ param(
   [string]$SharePathReadOnly = '',
   # A JSON array of NAME=VALUE strings. A VALUE may legitimately be empty
   # ("FOO="); it lives inside the JSON, so nothing out here has to allow for it.
+  # The win32 spine sends it in $env:EGPT_BOX_SETENV instead (below); kept for an older spine.
   [string]$SetEnv = '',
   # THE NODE'S READ MOUNTS (config.yaml global_read_paths, operator 2026-09-28):
   # a JSON array of NAME=PATH strings, the -SetEnv shape, validated by the spine
@@ -228,6 +229,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# THE -SetEnv LIST, OFF THE COMMAND LINE (2026-11-29): powershell.exe's command line is logged
+# (Windows PowerShell event 400) where the pool accounts read it, so the win32 spine sends the same
+# JSON array in EGPT_BOX_SETENV. Dropped from this process before anything runs; both at once is refused.
+if ($env:EGPT_BOX_SETENV) {
+  $boxSetEnv = $env:EGPT_BOX_SETENV
+  Remove-Item -LiteralPath Env:\EGPT_BOX_SETENV
+  if ($SetEnv) { throw 'sandbox-logon-launcher: -SetEnv and EGPT_BOX_SETENV are both set - refusing to merge them' }
+  $SetEnv = $boxSetEnv
+}
 
 # Account-provisioning constants/functions ($SandboxPoolSize,
 # $SandboxPoolPrefix, $CredDir, Log, New-RandomPassword, Get-SandboxCredential,

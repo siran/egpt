@@ -1101,21 +1101,23 @@ describe('createHeartbeatBoxRunner — a being\'s beat, boxed, handed the creden
     const calls = [];
     const run = createHeartbeatBoxRunner({
       loadState: async () => state, sandboxedOf: async () => ({ value: true, rung: 'level' }), getConfig: () => config,
-      spawn: (bin, args) => { calls.push({ bin, args }); return { stdin: { end() {} } }; },
+      spawn: (bin, args, opts) => { calls.push({ bin, args, opts }); return { stdin: { end() {} } }; },
       platform: 'win32', gitBashCandidates: [bash],
     });
     return { run, calls };
   }
-  const setEnvNames = (args) => JSON.parse(args[args.indexOf('-SetEnv') + 1]).map((e) => e.slice(0, e.indexOf('=')));
+  // win32: the launcher's setEnv list rides its env as EGPT_BOX_SETENV, never its argv.
+  const setEnvOf = (call) => JSON.parse(call.opts.env.EGPT_BOX_SETENV);
+  const setEnvNames = (call) => setEnvOf(call).map((e) => e.slice(0, e.indexOf('=')));
 
-  it('a script_path: beat — its -SetEnv carries CLAUDE_CODE_OAUTH_TOKEN, in the one element beside the bash pair', async () => {
+  it('a script_path: beat — its setEnv list carries CLAUDE_CODE_OAUTH_TOKEN, beside the bash pair', async () => {
     const { run, calls } = runner({ sandbox_oauth_token: `  ${TOKEN}  ` });
     await run({ ns: 'room/lab', name: 'room/lab:dj', cwd: room, command: 'node "textecute.mjs" "dj.x.md"', scriptPath: 'dj.x.md' });
     expect(calls).toHaveLength(1);
     expect(calls[0].bin).toBe('powershell.exe');
-    expect(calls[0].args.filter((a) => a === '-SetEnv')).toHaveLength(1);
-    expect(setEnvNames(calls[0].args)).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
-    expect(JSON.parse(calls[0].args[calls[0].args.indexOf('-SetEnv') + 1]).includes(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`), 'the token, trimmed as brainpool reads it').toBe(true);
+    expect(calls[0].args).not.toContain('-SetEnv');
+    expect(setEnvNames(calls[0])).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
+    expect(setEnvOf(calls[0]).includes(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}`), 'the token, trimmed as brainpool reads it').toBe(true);
   });
 
   // THE OPERATOR'S RULING (2026-09-28): "a sandboxed being is running claude from sandbox credentials
@@ -1124,14 +1126,14 @@ describe('createHeartbeatBoxRunner — a being\'s beat, boxed, handed the creden
   it('REPRODUCE-FIRST: a plain command: beat is handed the credential too, when config.yaml has one', async () => {
     const { run, calls } = runner({ sandbox_oauth_token: TOKEN });
     await run({ ns: 'room/lab', name: 'room/lab:date', cwd: room, command: 'date +%F' });
-    expect(setEnvNames(calls[0].args)).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
+    expect(setEnvNames(calls[0])).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
   });
 
   it('a plain command: beat with NO sandbox_oauth_token configured just runs — no entry, no refusal (a command does not need it)', async () => {
     for (const config of [{}, { sandbox_oauth_token: '   ' }]) {
       const { run, calls } = runner(config);
       await run({ ns: 'room/lab', name: 'room/lab:date', cwd: room, command: 'date +%F' });
-      expect(setEnvNames(calls[0].args), JSON.stringify(Object.keys(config))).toEqual(['CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
+      expect(setEnvNames(calls[0]), JSON.stringify(Object.keys(config))).toEqual(['CLAUDE_CODE_GIT_BASH_PATH', 'MSYS2_PATH_TYPE']);
     }
   });
 

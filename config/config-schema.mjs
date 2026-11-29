@@ -2921,9 +2921,10 @@ export const CONFIG_SCHEMA = {
     own empty profile, denied the operator's ~/.claude/.credentials.json by
     the very ACLs that make the sandbox a sandbox.
 
-    HOW IT REACHES THE TURN: setup/sandbox-logon-launcher.ps1's
-    "-SetEnv CLAUDE_CODE_OAUTH_TOKEN=<value>", overlaid onto that ONE child's
-    environment block. Deliberately NOT the two easier routes, both of which
+    HOW IT REACHES THE TURN: setup/sandbox-logon-launcher.ps1's -SetEnv list
+    ("CLAUDE_CODE_OAUTH_TOKEN=<value>"), overlaid onto that ONE child's
+    environment block. On win32 the list rides the launcher's environment
+    (EGPT_BOX_SETENV), never its command line, which Windows PowerShell logs. Deliberately NOT the two easier routes, both of which
     outlive the turn: writing it into the pool account's profile leaves it on
     disk for the NEXT lease of that account, and a machine-wide environment
     variable hands it to every process on the box.
@@ -2936,7 +2937,8 @@ export const CONFIG_SCHEMA = {
     NEVER LOGGED. src/warm-cli-session.mjs's "warm-cli: spawn ..." line prints
     the INNER claude argv, which is built AND logged before sandboxSpawn wraps
     it; the -SetEnv pair is added inside that wrapper, and the launcher's own
-    New-SandboxEnvironmentBlock logs nothing either.
+    New-SandboxEnvironmentBlock logs nothing either. (Before 2026-11-29 the
+    win32 -SetEnv rode powershell.exe's argv, so event 400 logged it.)
   `,
 
   radio_quick_reply_string: `
