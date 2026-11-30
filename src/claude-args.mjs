@@ -119,6 +119,16 @@ function _cleanList(v) {
   return (Array.isArray(v) ? v : []).filter((d) => d && typeof d === 'string');
 }
 
+// THE LAUNCH LINE as a hash (the warm pool's configuration guard compares it: a process keeps the argv it was spawned
+// with, so a code change in what the same options build must reach it). Never the argv itself: it is hashed, nothing
+// stored or logged in clear. EXCLUDED, because they legitimately vary without a new process: the session id and which
+// flag carries it (--resume <id> vs --session-id <id>), and model/effort (taken live: warm-cli-session RECONFIGURABLE).
+import { createHash } from 'node:crypto';
+export function launchFingerprint(options = {}) {
+  const { sessionId, newSessionId, model, effort, ...rest } = options;
+  return createHash('sha256').update(JSON.stringify(buildClaudeArgs(rest))).digest('hex').slice(0, 16);
+}
+
 export function buildClaudeArgs(options = {}) {
   const args = [...BASE_ARGS];
 

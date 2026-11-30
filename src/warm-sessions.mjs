@@ -41,6 +41,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { totalmem } from 'node:os';
+import { launchFingerprint } from './claude-args.mjs';
 
 const BACKGROUND_RECHECK_MS = 60_000;   // re-check for an always-evict (ttl 0) session held for background work
 const MB = 2 ** 20;
@@ -83,7 +84,9 @@ export function createWarmPool({
   keepWarm = () => false,            // (key) → true: never idle- or LRU-evicted (warm.keep)
   onLog = () => {},
   makeSession,                       // REQUIRED: the warm-session factory (injected)
+  launchOf = launchFingerprint,      // (spawn options) → a hash of the launch line they build (claude-args.mjs); null = unknown
 } = {}) {
+  const _launch = (o) => { try { return launchOf(o) ?? null; } catch { return null; } };
   if (typeof makeSession !== 'function') {
     throw new Error('createWarmPool: makeSession factory is required (e.g. createWarmCliSession)');
   }
@@ -279,14 +282,23 @@ export function createWarmPool({
     // for whatever is warm, not for "unset". Live background work defers the reopen (step B).
     // What the live process takes in place (session.reconfigurable — measured control requests) is
     // applied before the next turn, process and background work untouched; only the rest reopens.
+    // THE LAUNCH LINE is compared too (operator 2026-11-30): the same options can build a different argv once the
+    // CODE changes (a new --settings key, a new flag), and a process keeps the argv it was spawned with. `e.launch` is
+    // the hash of the line the process was launched with (recorded at open, and in the daemon's record for an adopted
+    // process); it is compared with the line the current code builds from what the entry was opened with plus what the
+    // caller states now. A different hash reopens by this same branch (idle-only, deferred by background work). An
+    // adopted process from before the record has none (undefined): it is treated as different, once.
     if (e && !e.errored && !e.busy) {
       const changed = Object.keys(spawnOptions(brainOptions)).filter((k) => brainOptions[k] != null && !isDeepStrictEqual(brainOptions[k], e.opened[k] ?? null));
       const live = changed.filter((k) => e.session.reconfigurable?.has(k));
       const rest = changed.filter((k) => !live.includes(k));
+      const now = e.launch === null ? null : _launch({ ...e.opened, ...pick(spawnOptions(brainOptions), Object.keys(spawnOptions(brainOptions)).filter((k) => brainOptions[k] != null)) });
+      const launchChanged = !rest.length && e.launch !== null && (e.launch === undefined || (now !== null && now !== e.launch));
       const n = e.session.background ?? 0;
-      if (rest.length && !n) { _evict(key, `configuration changed: ${_describe(pick(brainOptions, changed), e.opened)}`); e = null; }
+      const why = () => _describe({ ...pick(brainOptions, rest), ...(launchChanged ? { 'launch line': 1 } : {}) }, e.opened);
+      if ((rest.length || launchChanged) && !n) { _evict(key, `configuration changed: ${_describe({ ...pick(brainOptions, changed), ...(launchChanged ? { 'launch line': 1 } : {}) }, e.opened)}`); e = null; }
       else {
-        if (rest.length) onLog(`warm: configuration changed on ${key} (${_describe(pick(brainOptions, rest), e.opened)}) — reopen deferred: ${n} background task(s) still running`);
+        if (rest.length || launchChanged) onLog(`warm: configuration changed on ${key} (${why()}) — reopen deferred: ${n} background task(s) still running`);
         if (live.length) e.reconfig = { ...e.reconfig, ...pick(brainOptions, live) };
       }
     }
@@ -306,8 +318,9 @@ export function createWarmPool({
       // process was spawned with, kept on the entry because not every session exposes its own.
       const seam = onBackgroundDone ? { onBackgroundDone: (info) => _backgroundDone(key, info) } : {};
       const opened = spawnOptions(brainOptions);
+      const launch = _launch(opened);   // the hash of the launch line this process is spawned with (never the argv itself)
       // `pool`: what a daemon-held process needs to be adopted back into an entry like this one (boot).
-      e = { session: makeSession({ ...brainOptions, onLog, ...seam, pool: { key, klass, idleTtlMs, opened } }), klass, lastUsed: Date.now(), idleTimer: null, busy: false, errored: false, chain: Promise.resolve(), idleTtlMs: undefined, opened };
+      e = { session: makeSession({ ...brainOptions, onLog, ...seam, pool: { key, klass, idleTtlMs, opened, launch } }), klass, lastUsed: Date.now(), idleTimer: null, busy: false, errored: false, chain: Promise.resolve(), idleTtlMs: undefined, opened, launch };
       _s.set(key, e);
       onLog(`warm: opened ${key} (klass=${klass}); size=${_size()}`);
     }
@@ -409,11 +422,11 @@ export function createWarmPool({
   // A process the daemon held across a spine restart (src/cli-host.mjs) becomes this key's entry
   // again: no spawn, no --resume. brainOptions carries the adopted process (`adopt`); an adopted turn
   // still running keeps the entry busy until it ends.
-  function adopt(key, { brainOptions = {}, klass = 'sibling', idleTtlMs, opened = {} } = {}) {
+  function adopt(key, { brainOptions = {}, klass = 'sibling', idleTtlMs, opened = {}, launch } = {}) {
     if (_s.has(key)) { onLog(`warm: adopt ${key} refused — the key is already open`); return false; }
     const seam = onBackgroundDone ? { onBackgroundDone: (info) => _backgroundDone(key, info) } : {};
     const o = { ...opened };
-    const e = { session: makeSession({ ...brainOptions, onLog, ...seam, pool: { key, klass, idleTtlMs, opened: o } }), klass, lastUsed: Date.now(), idleTimer: null, busy: false, errored: false, chain: Promise.resolve(), idleTtlMs, opened: o };
+    const e = { session: makeSession({ ...brainOptions, onLog, ...seam, pool: { key, klass, idleTtlMs, opened: o, launch } }), klass, lastUsed: Date.now(), idleTimer: null, busy: false, errored: false, chain: Promise.resolve(), idleTtlMs, opened: o, launch };
     _s.set(key, e);
     const orphan = e.session.orphan;
     onLog(`warm: adopted ${key} (klass=${klass}${orphan ? ', a turn still running' : ''}); size=${_size()}`);
