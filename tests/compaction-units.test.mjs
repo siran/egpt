@@ -3,7 +3,8 @@
 import { describe, it, expect } from 'vitest';
 import { parseSize, parseDuration, compactionPolicy, windowForModel, compactionOverrideOf } from '../src/tools/compact-being.mjs';
 
-import { createCompaction, warnNotice, formatDuration } from '../src/spine/compaction.mjs';
+import { createIdleCompaction as createCompaction } from './idle-compaction.mjs';
+import { warnNotice, formatDuration } from '../src/spine/compaction.mjs';
 
 describe('parseSize', () => {
   it('accepts shares and token sizes, as a share of the window', () => {

@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { createCommands } from '../src/spine/commands.mjs';
 import { emptyState, ensureContact, patchContact, recordThread, slugDir, getContact, patchBeing } from '../src/conversations-state.mjs';
-import { createCompaction } from '../src/spine/compaction.mjs';
+import { createIdleCompaction as createCompaction } from './idle-compaction.mjs';  // the IDLE rule (on_idle: true); the size rule is tests/compaction-on-size.test.mjs
 import { dueForCompaction } from '../src/tools/compact-being.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -963,5 +963,17 @@ describe('/status: each being\'s threshold is the one compaction.mjs applies', (
     });
     await cmds.run({ body: '/status HFM', chatId: '!self', surface: 'whatsapp' });
     expect(sent.at(-1)?.text ?? '').toMatch(/context: 12345\/200000 tok \(compact at 50% of 400000\)/);
+    expect(sent.at(-1)?.text ?? '').toContain('compaction: on size (on_idle: false)');   // the default trigger (operator 2026-11-30)
+  });
+
+  it('/status <fragment> says which trigger applies: the conversation\'s own on_idle wins over the node\'s', async () => {
+    let st = recordThread(threeContacts(), 'whatsapp', '!hfm:beeper.local', 'sid-hfm', undefined, 'egpt');
+    st = patchBeing(st, 'whatsapp', '!hfm:beeper.local', 'egpt', { compaction: { on_idle: true } });
+    const { cmds, sent } = harness({
+      getConfig: () => ({ ...CFG8, compaction: { ratio: 0.20 } }), io: IO, gitOut: () => 'abc1234', loadState: async () => st,
+      dueFor: (t, o) => ({ due: false, tokens: 12_345, threshold: Math.round(t.window * o.ratio) }),
+    });
+    await cmds.run({ body: '/status HFM', chatId: '!self', surface: 'whatsapp' });
+    expect(sent.at(-1)?.text ?? '').toContain('compaction: when idle (on_idle: true)');
   });
 });

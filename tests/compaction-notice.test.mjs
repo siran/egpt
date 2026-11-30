@@ -5,7 +5,8 @@
 // logged and is never a failed compact. Where it is SAID (the admin channel) is boot's, and is
 // pinned in tests/admin-channel-notice.test.mjs.
 import { describe, it, expect } from 'vitest';
-import { createCompaction, compactedNotice, warnNotice } from '../src/spine/compaction.mjs';
+import { createIdleCompaction as createCompaction } from './idle-compaction.mjs';
+import { compactedNotice, warnNotice } from '../src/spine/compaction.mjs';
 
 function makeScheduler() {
   const s = {

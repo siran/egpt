@@ -523,11 +523,14 @@ networks:
 #   idle_ttl: 15m                 # idle timer, every conversation; unset = off (default), -1 = never, 0 = at turn end
 #   idle_ttl_by_class: { chatbox: 15m }   # idle timer per class: chatbox, conversation, sibling, resident, system; unset = off (default)
 #   # keep: true                  # per conversation (its conversations.yaml entry or folder config.yaml): never evicted
-# compaction: { enabled: true, ratio: 0.20, cooling: 2m }
+# compaction: { enabled: true, ratio: 0.20, on_idle: false }
+# on_idle (default false): the trigger is SIZE alone - the turn that ends past ratio is compacted at once, no wait.
+# on_idle: true restores the idle rule: cooling (default 2m) of quiet after the last reply, alert_before, critical_ratio.
+# Under false, cooling / alert_before / critical_ratio are not used. Works at all three tiers, like every key here.
 # Sizes (ratio, critical_ratio, warn_gap) are a share of the window (0.2, "20%") or tokens ("100k", "1.5m", 100000;
 # must be below the window). Durations (cooling, alert_before): "3h", "90m", "30s", "1h30m" or ms; cooling_ms is still read.
 # Every key works at all three tiers: this block, agents.<being>.conversation_defaults.compaction, and a conversation's own compaction:.
-# compaction: { ratio: 400k, critical_ratio: 800k, cooling: 3h, alert_before: 10m }   # alert_before: unset = no alert
+# compaction: { on_idle: true, ratio: 400k, critical_ratio: 800k, cooling: 3h, alert_before: 10m }   # idle rule only; alert_before: unset = no alert
 # Graceful compaction (all OPTIONAL; unset = today's behavior - no handoff turn, re-feed with no
 # welcome). {agent} is replaced with the being's handle, {YYMMDD-HHMM} with the warn's local time
 # (one stamp, so prompt, notice and welcome name the same file). Full reference: config/config-schema.mjs.
@@ -543,7 +546,7 @@ networks:
 # The PRE-COMPACTION admin notice, posted ONCE at the WARN threshold (top-level, not under compaction).
 # {agent} the being's handle, {percent} how full the conversation is, {path} the handoff file; unset falls back to this same default; blank disables it.
 # compaction_warn_notice: "the conversation is at {percent}%, handoff being written, compaction next. you can read the handoff here: {path}"
-# The PRE-COMPACTION alert, posted alert_before ahead of the cooling timer when a compaction is due (top-level). {agent}, {chat}, {in} time left, {percent}; unset = "compaction in {in}"; blank disables it.
+# The PRE-COMPACTION alert, posted alert_before ahead of the cooling timer when a compaction is due (top-level; only with compaction.on_idle: true). {agent}, {chat}, {in} time left, {percent}; unset = "compaction in {in}"; blank disables it.
 # compaction_alert_notice: "compaction in {in}"
 # language: es_VE                     # the pack of system_messages texts: config/locales/<language>.yaml (en_US, es_VE); unset = en_US; an unknown one refuses the config. Hot. Rendered with the node config (a per-conversation language is not wired yet).
 # EVERY LINE THE NODE POSTS TO ITS LOG CHANNEL (log_to_group, else admin_channel), one key per kind. Lookup: system_messages.<kind> here, else the `language` pack, else en_US;

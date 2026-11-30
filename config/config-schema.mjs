@@ -4423,14 +4423,18 @@ export const CONFIG_SCHEMA = {
 
   compaction: `
     Auto-compaction of a conversation's warm session (src/spine/compaction.mjs;
-    operator 2026-06-30): after a cooling period following the bot's last reply,
-    if the session has grown past the configured ratio of the model window,
-    native /compact it IN PLACE so warm turns + the first --resume after a
-    restart stay fast (the full record lives in transcript.md, nothing lost).
-    TWO triggers since 2026-09-14: that cooling wait, and critical_ratio —
-    a session already near the window is compacted immediately, because the
-    cooling timer re-arms on every turn and a busy conversation would otherwise
-    never reach quiet.
+    operator 2026-06-30): once the session has grown past the configured ratio of
+    the model window, native /compact it IN PLACE so warm turns + the first
+    --resume after a restart stay fast (the full record lives in transcript.md,
+    nothing lost).
+    WHAT TRIGGERS IT is on_idle (operator 2026-11-30: "there is no reason to
+    compact a conversation just because it's idle"). By DEFAULT (on_idle: false)
+    the trigger is SIZE alone: the turn that ends past ratio is compacted at once
+    (it queues behind that turn in the warm pool; there is no cooling wait).
+    With on_idle: true the 2026-06 rule applies: a cooling wait after the bot's
+    last reply, plus critical_ratio (since 2026-09-14) — a session already near
+    the window is compacted immediately, because the cooling timer re-arms on
+    every turn and a busy conversation would otherwise never reach quiet.
 
     EVERY KEY works at all three tiers, resolved most specific first: the
     conversation's own compaction: block (conversations.yaml), then
@@ -4448,6 +4452,18 @@ export const CONFIG_SCHEMA = {
     KEYS:
       enabled
         DEFAULT: on; false disables.
+      on_idle
+        DEFAULT: false (operator 2026-11-30). false = compact on SIZE alone: at the end
+        of a turn, a session past ratio is compacted right away (queued behind that turn
+        in the warm pool, never inside it). cooling and alert_before are then not used
+        (there is no wait to count down, so no "compaction in 10m" is said);
+        critical_ratio adds nothing (ratio already fires at once). Unchanged: the WARN
+        at ratio - warn_gap with its handoff turn and notice, the identity re-feed,
+        the admin "compacted" line. compact_after_handoff does not apply: the compact is
+        at ratio, the warn gap is the runway. true = the quiet-period rule (cooling,
+        alert_before, critical_ratio), exactly as before this key. A boolean; anything
+        else falls to the next tier. /status shows which mode applies. A node that
+        wants the old behaviour sets on_idle: true (no migration).
       ratio
         DEFAULT: 0.20 — compact once the session passes this share of the
         context window (a size, see above; "400k" on a 1M window = 0.4). This is the COMPACT threshold; warn_gap below sets a
@@ -4464,12 +4480,13 @@ export const CONFIG_SCHEMA = {
         booleans and negatives are rejected and fall back to the default.
       cooling
         DEFAULT: 2m — quiet period after the last reply before the size check
-        runs. A duration ("3h", "90m", "30s", "1h30m", or ms). Wins over cooling_ms
+        runs. Only with on_idle: true. A duration ("3h", "90m", "30s", "1h30m", or ms). Wins over cooling_ms
         when both are set.
       cooling_ms
         The same in ms (120000 = the default), still read; cooling wins.
       alert_before
-        DEFAULT: unset — no alert. A duration. When a cooling timer is armed, a
+        DEFAULT: unset — no alert. Only with on_idle: true (under on_idle: false it is
+        never said). A duration. When a cooling timer is armed, a
         second timer fires alert_before ahead of it and, if the session is then over
         the warn threshold (a compaction is due), the log channel gets
         compaction_alert_notice ("compaction in 10m"). A new turn cancels it and it
@@ -4477,7 +4494,8 @@ export const CONFIG_SCHEMA = {
         the critical_ratio no-wait path, and never when alert_before >= cooling.
         e.g. compaction: { ratio: 400k, critical_ratio: 800k, cooling: 3h, alert_before: 10m }
       critical_ratio
-        DEFAULT: unset — disabled, and the cooling wait is the only trigger.
+        DEFAULT: unset — disabled, and the cooling wait is the only trigger. Only
+        meaningful with on_idle: true (under false, ratio already compacts at once).
         When set (a size), a session ALREADY past this (higher) share of the window is
         compacted with NO wait at all. The cooling timer is re-armed on every
         turn, so a conversation that never goes quiet never compacts — and
@@ -4524,13 +4542,14 @@ export const CONFIG_SCHEMA = {
         welcome) runs right away instead of waiting for ratio. With work pending, it
         compacts at the next quiet tick past the warn threshold. A failed or empty
         handoff turn waits for ratio. false = compact only at ratio. critical_ratio is
-        unaffected.
+        unaffected. Only with on_idle: true; under on_idle: false it is always at ratio.
   `,
 
   compaction_alert_notice: `
     The PRE-COMPACTION alert posted to the log channel (same path and "node · chat"
     signature as compaction_warn_notice) compaction.alert_before ahead of the
-    cooling timer firing, when a compaction is due. Example line:
+    cooling timer firing, when a compaction is due. Only with compaction.on_idle: true;
+    under the default (false) there is no wait and the alert is not said. Example line:
     "🗜️ HQ · ana in Team: compaction in 10m".
 
     PLACEHOLDERS:

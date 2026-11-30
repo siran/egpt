@@ -3,7 +3,7 @@
 // Manual scheduler + fake pool + injected dueFor — no timers, no session files.
 import { describe, it, expect, vi } from 'vitest';
 import { join } from 'node:path';
-import { createCompaction } from '../src/spine/compaction.mjs';
+import { createIdleCompaction as createCompaction } from './idle-compaction.mjs';  // the IDLE rule (on_idle: true); the size rule is tests/compaction-on-size.test.mjs
 import { TEMPLATES } from '../src/tools/template.mjs';
 
 // The variables each fill call was handed, by template text: checked against TEMPLATES.

@@ -10,7 +10,7 @@
 //
 // Manual scheduler + fake pool + injected dueFor: no timers, no warm pool, no filesystem.
 import { describe, it, expect } from 'vitest';
-import { createCompaction } from '../src/spine/compaction.mjs';
+import { createIdleCompaction as createCompaction } from './idle-compaction.mjs';  // the IDLE rule (on_idle: true); the size rule is tests/compaction-on-size.test.mjs
 
 // Records the delay it was armed with (the cooling period) as well as the callback, so a
 // per-conversation `cooling_ms` is observable without waiting for it.

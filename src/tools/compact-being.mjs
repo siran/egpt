@@ -149,11 +149,20 @@ export function compactionOverrideOf(beingView, config, being) {
 // `compaction.context_window`, else the MODEL's own window. `model` is the being's resolved model
 // (brainpool passes def.model on afterTurn); a null model reads DEFAULT_WINDOW, exactly as the
 // spine does.
+//
+// `onIdle` (operator 2026-11-30): WHAT TRIGGERS the compact. false (the default) = SIZE alone: the
+// turn that ends past `ratio` compacts at once. true = the quiet-period rule (`cooling`,
+// `alert_before`). Resolved on the same rungs as the rest (override, then node), booleans only:
+// anything else falls to the next rung, then to false.
+export function onIdleOf(o, config) {
+  for (const v of [o?.on_idle, config?.compaction?.on_idle]) if (typeof v === 'boolean') return v;
+  return false;
+}
 export function compactionPolicy(config, model, over = null) {
   const o = (over && typeof over === 'object' && !Array.isArray(over)) ? over : null;
   const window = positiveOrNull(o?.context_window) ?? (Number(config?.compaction?.context_window) || windowForModel(model));
   const ratio = parseSize(o?.ratio, window) ?? compactionRatio(config, window);
-  return { ratio, window, threshold: Math.round(window * ratio) };
+  return { ratio, window, threshold: Math.round(window * ratio), onIdle: onIdleOf(o, config) };
 }
 
 // ── pure: the real context size (tokens) of the most recent turn, from Claude

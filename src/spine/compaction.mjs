@@ -1,15 +1,20 @@
-// compaction.mjs — the §2c auto-compaction service (operator 2026-06-30): after a
-// COOLING PERIOD following the bot's last reply in a conversation, if that
-// conversation's warm session has grown past `ratio` of the model window, compact
-// it IN PLACE with Anthropic's NATIVE /compact — sent through the warm pool for the
+// compaction.mjs — the §2c auto-compaction service (operator 2026-06-30). THE TRIGGER IS SIZE BY
+// DEFAULT, AND IDLE ONLY WHEN `compaction.on_idle: true` (operator 2026-11-30: "there is no reason
+// to compact a conversation just because it's idle"):
+//   on_idle false (default): when a turn ends with the session past `ratio` of the model window,
+//     compact at once - no cooling wait, no alert_before (there is no wait to count down).
+//   on_idle true: after a COOLING PERIOD following the bot's last reply, if the session is past
+//     `ratio` (or critical_ratio, with no wait), compact - the 2026-06 behaviour, unchanged.
+// Either way the compact is the NATIVE /compact, IN PLACE with Anthropic's NATIVE /compact — sent through the warm pool for the
 // session's own key (the egpt compact-being mechanism). The session stays thin, so
 // warm turns + the first `--resume` after a restart stay fast; the full record
 // lives in transcript.md, so nothing is lost (E reads it for history).
 //
-// brainpool calls afterTurn() once per turn; it (re)arms a per-conversation cooling
-// timer. When the conversation goes quiet for the cooling period, we read the
-// session's live token size and /compact only if it's over threshold. /compact
-// queues behind any in-flight turn in the warm pool (never woven into one).
+// brainpool calls afterTurn() once per turn. With on_idle true it (re)arms a per-conversation
+// cooling timer; when the conversation goes quiet for the cooling period, we read the session's
+// live token size and /compact only if it's over threshold. With on_idle false it checks the size
+// right there (a bounded tail read, then fire()) and no timer is armed. /compact queues behind any
+// in-flight turn in the warm pool (never woven into one) in both modes.
 //
 // AND THE IDENTITY IS RE-FED AFTERWARDS (operator 2026-09-10): the feed rides start, refresh,
 // rethread and compaction. A native /compact rewrites the context in place, so the kickoff feed
@@ -271,7 +276,10 @@ export function createCompaction({
       // Short of the compact ratio. COMPACT AFTER HANDOFF (operator 2026-10-17): a handoff just
       // written on an idle conversation compacts now; with work pending, at the next quiet tick past
       // warn. A failed/empty handoff, or the switch off, waits for `ratio`.
+      // ON SIZE (on_idle false) there is no quiet tick to compact "after the handoff": the warn gap
+      // is the runway, and the compact is at `ratio` (the next turn that ends past it).
       if (!due) {
+        if (target.onIdle === false) return { compacted: false, tokens };
         if (cfg().compact_after_handoff === false) return { compacted: false, tokens };
         if (written) { if (!idle(key)) { warn.ready = true; return { compacted: false, tokens }; } }
         else if (!warn.ready) return { compacted: false, tokens };
@@ -335,12 +343,30 @@ export function createCompaction({
       // `noticeCompacted` / `noticeWarn` are frozen for the same reason: each is bound to the being
       // and the conversation of the turn that armed this compaction, which is what the line names.
       const { window, ratio: frozenRatio } = compactionPolicy(getConfig(), model, over);
-      const target = { klass, sessionId, model, window, ratio: frozenRatio, warnGap: warnGapFor(over, window), chat, armIdentityRefresh, noticeCompacted, noticeWarn, brainOptions: { sessionId, cwd, model, allowedTools } };
+      const { onIdle } = compactionPolicy(getConfig(), model, over);
+      const target = { klass, sessionId, model, window, ratio: frozenRatio, onIdle, warnGap: warnGapFor(over, window), chat, armIdentityRefresh, noticeCompacted, noticeWarn, brainOptions: { sessionId, cwd, model, allowedTools } };
       targets.set(key, target);   // kept even with compaction off: /agents compact is asked for
       if (!enabledFor(over)) return;
       const prev = pending.get(key);
-      if (prev !== undefined) scheduler.clear(prev);
+      if (prev !== undefined) { scheduler.clear(prev); pending.delete(key); }
       clearAlert(key);
+      // ON SIZE (on_idle false, the default; operator 2026-11-30): no timer, no alert_before. The
+      // turn that just ended is checked now, and fire() runs the SAME warn -> handoff -> compact ->
+      // re-feed -> admin line sequence as the idle path; its /compact queues behind this turn in the
+      // warm pool. The probe is the bounded TAIL read (this runs after every turn; fire() reads the
+      // whole jsonl), at the WARN threshold so the warn still comes before the compact. A probe that
+      // throws goes straight to fire(), which reads properly; one that cannot see (false) waits for
+      // the next turn. Under warn: the once-guard is re-armed, as fire() does for a fresh thread.
+      if (!onIdle) {
+        const warnRatio = Math.max(0, frozenRatio - target.warnGap);
+        let past = true;
+        if (warnRatio > 0) {
+          try { past = criticalOver(target, { ratio: warnRatio }) === true; }
+          catch (e) { onLog(`compact ${key}: size probe failed, reading the whole session: ${e?.message ?? e}`); }
+        }
+        if (past) fire(key, target); else warned.delete(key);
+        return;
+      }
       // ALREADY CRITICAL? Then do not wait for a quiet that may never come. The probe reads a
       // BOUNDED TAIL of the session jsonl rather than the whole file (compact-being's
       // criticallyOver): this runs after every single turn, and the ordinary check's

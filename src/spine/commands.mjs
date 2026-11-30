@@ -4718,7 +4718,7 @@ export function createCommands({
     // dueForCompaction — never re-derived here, and the ratio is the one the SPINE applies.
     // Omitted entirely when no thread has started: there is nothing to measure, and a
     // fabricated 0 would read as "empty" rather than "not yet".
-    let context = null;
+    let context = null, trigger = null;
     if (b?.threadId) {
       try {
         const model = previewDef?.model ?? cfg().default_brain?.model ?? 'haiku';
@@ -4729,6 +4729,8 @@ export function createCommands({
         const { tokens, threshold } = dueFor({ sessionId: b.threadId, model, window: p.window }, { ratio: p.ratio });
         const limit = threshold ?? p.threshold;
         if (tokens != null) context = `${tokens}/${limit} tok (compact at ${Math.round(p.ratio * 100)}% of ${p.window})`;
+        // WHICH TRIGGER applies (compactionPolicy.onIdle, operator 2026-11-30): size alone, or size then a quiet wait.
+        trigger = p.onIdle ? 'when idle (on_idle: true)' : 'on size (on_idle: false)';
       } catch { context = null; }
     }
 
@@ -4756,6 +4758,7 @@ export function createCommands({
       `personality: ${personality}`,
       `thread_id: ${b?.threadId ?? 'not started'}`,
       ...(context ? [`context: ${context}`] : []),
+      ...(trigger ? [`compaction: ${trigger}`] : []),
       `members: ${members}`,
     ];
     if (hb != null) lines.push(`heartbeats: ${hb}`);

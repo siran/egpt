@@ -8,7 +8,7 @@
 // itself is unchanged and stays locked in spine-compaction.test.mjs. Manual scheduler, fake
 // pool, injected probes: no timers, no warm pool, no filesystem.
 import { describe, it, expect } from 'vitest';
-import { createCompaction } from '../src/spine/compaction.mjs';
+import { createIdleCompaction as createCompaction } from './idle-compaction.mjs';  // the IDLE rule (on_idle: true); the size rule is tests/compaction-on-size.test.mjs
 import { tailContextTokens, criticallyOver, TAIL_PROBE_BYTES } from '../src/tools/compact-being.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
