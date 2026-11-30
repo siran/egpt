@@ -1441,10 +1441,16 @@ function fuzzyHits(state, surface, term, { skip = [] } = {}) {
     const name = String(entry.pushedName ?? entry.slug);
     const parent = needle.includes('/') ? bucket[jid.replace(/\/[^/]+$/, '')] : null;
     const full = parent && parent !== entry && parent.slug ? `${parent.pushedName ?? parent.slug}/${name}` : '';
-    if ([name, entry.slug, full].some((s) => plain(s).includes(needle))) hits.push({ jid, name });
+    const fields = [name, entry.slug, full];
+    if (fields.some((s) => plain(s).includes(needle))) hits.push({ jid, name, exact: fields.some((s) => s && plain(s) === needle) });
   }
   return hits;
 }
+// Exactly one exact hit wins over partial ones; several exact stay ambiguous; none exact keeps all hits. Drops the `exact` flag.
+const narrowExact = (hits) => {
+  const exact = hits.filter((h) => h.exact);
+  return (exact.length === 1 ? exact : hits).map(({ exact: _e, ...h }) => h);
+};
 
 export function resolveTarget(state, term, surface, { skip = [] } = {}) {
   if (/[@!]|:beeper/.test(term)) {
@@ -1463,14 +1469,15 @@ export function resolveTarget(state, term, surface, { skip = [] } = {}) {
     }
     return { error: `no chat matches "${term}" — E hasn't seen that chat id` };
   }
-  const ownHits = fuzzyHits(state, surface, term, { skip });
+  const ownHits = narrowExact(fuzzyHits(state, surface, term, { skip }));
   if (ownHits.length === 1) return { ...ownHits[0], surface };
   if (ownHits.length > 1) return { error: `"${term}" matches ${ownHits.length}: ${ownHits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific` };
-  const crossHits = [];
+  const rawCross = [];
   for (const s of Object.keys(state?.contacts ?? {})) {
     if (s === surface) continue;
-    for (const h of fuzzyHits(state, s, term, { skip })) crossHits.push({ ...h, surface: s });
+    for (const h of fuzzyHits(state, s, term, { skip })) rawCross.push({ ...h, surface: s });
   }
+  const crossHits = narrowExact(rawCross);
   if (!crossHits.length) return { error: `no chat matches "${term}" — try the exact name or its @jid` };
   if (crossHits.length > 1) return { error: `"${term}" matches ${crossHits.length}: ${crossHits.slice(0, 6).map((h) => `${h.name} (${h.surface})`).join(', ')} — be more specific` };
   return crossHits[0];
