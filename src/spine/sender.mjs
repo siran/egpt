@@ -307,8 +307,6 @@ export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onLog 
       // A chat a limb owns is the limb's to answer (boot makeLimbAwareBridge `reactsAsBeing`, 2026-11-03):
       // the chatbox and the console have no reactions, whatever else this node holds.
       reacts: () => out.bridge?.reactsAsBeing?.(chatId) ?? (!!peerMouth || out.bridge?.beingAccount === true),
-      // Is the account here the being's own (a bot)? No other node marks through it (the train, 2026-11-25).
-      ownAccount: () => (out.bridge?.reactsAsBeing?.(chatId) ?? out.bridge?.beingAccount) === true,
       // CAN A TEMPORARY MARK GO ON A MESSAGE HERE AND COME BACK OFF — react()'s own branches for
       // `temporary`, nothing placed (the emoji train, 2026-11-03): the mouth's own room, or the holder
       // when it is the mouth; never a peer link (no verb takes one back), never a chat the mouth is not in.

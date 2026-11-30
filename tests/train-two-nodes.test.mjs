@@ -134,11 +134,11 @@ async function play({ acct, g, kg, nu }, line) {
 }
 
 describe('two nodes, one account: no stale glyph once both turns end', () => {
-  it('REPRODUCE (live 2026-11-25): "enu hola" — kg\'s E (on) is not addressed and stays silent; nu\'s ENU answers', async () => {
+  it('REPRODUCE (live 2026-11-25): "enu hola" with both nodes on — both trains run, and no glyph is left once both end', async () => {
     const p = pair({ egpt: '…', enu: 'Hola.' }, ['kg+👾', 'nu+👾', 'kg+🤔', 'nu+🤔']);
     await play(p, 'enu hola');
+    expect(p.acct.log.filter((s) => s.startsWith('kg')).slice(0, 2)).toEqual(['kg+👾', 'kg+🤔']);
     expect(p.acct.shown()).toEqual([]);
-    expect(p.acct.log.filter((s) => s.startsWith('kg'))).toEqual([]);      // (1) kg runs no train on it
     expect(p.kg.bridge.posts).toEqual([]);                                  // E's '…' stays unposted
     expect(p.nu.bridge.posts).toEqual(['Hola.']);
   });
@@ -152,19 +152,18 @@ describe('two nodes, one account: no stale glyph once both turns end', () => {
     expect(p.nu.bridge.posts).toEqual(['Hola.']);
   });
 
-  it('(2) "hola" addresses no one: neither node marks it; a being that answers posts its reply, as before', async () => {
-    const p = pair({ egpt: 'Hola, An.', enu: '…' });
+  it('"hola" addresses no one: both on-mode nodes train it and leave nothing; a being that answers posts its reply', async () => {
+    const p = pair({ egpt: 'Hola, An.', enu: '…' }, ['kg+👾', 'nu+👾', 'kg+🤔', 'nu+🤔']);
     await play(p, 'hola');
-    expect(p.acct.log).toEqual([]);
+    expect(p.acct.shown()).toEqual([]);
     expect(p.kg.bridge.posts).toEqual(['Hola, An.']);
     expect(p.nu.bridge.posts).toEqual([]);
   });
 });
 
 describe('one node (lock): 👾 → 🤔 → frames → off; an addressed silence shows "…"', () => {
-  // Ruling 2026-11-25: the rule is a group's. A 1:1's line is for the being; a bot's account is its own.
-  for (const [where, opts] of [['a 1:1', { chatType: 'private' }], ["a group on the being's own account (a bot)", { own: true }]]) {
-    it(`${where}: an unaddressed 'on' line still gets 👾 → 🤔, off at the end`, async () => {
+  for (const [where, opts] of [['a group', {}], ['a 1:1', { chatType: 'private' }], ["a group on the being's own account (a bot)", { own: true }]]) {
+    it(`${where}: an unaddressed 'on' line gets 👾 → 🤔, off at the end`, async () => {
       const acct = account(), g = gate();
       const kg = node('kg', acct, { agents: E, ...opts, work: () => g.p.then(() => ({ text: '…' })) });
       const done = kg.emit('hola');
