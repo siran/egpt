@@ -860,11 +860,11 @@ describe('telegram limb — formatting: Markdown goes out as Telegram HTML', () 
   it('each chunk of a long text converts on its own', async () => {
     const api = fakeApi();
     const { bridge } = start(api);
-    await bridge.send(`**a** ${'x'.repeat(4500)} **b**`, { chatId: 'tg:42' });
+    await bridge.send(`**a** ${'x'.repeat(3500)} ${'y'.repeat(1000)} **b**`, { chatId: 'tg:42' });
     const texts = api.of('sendMessage').map((c) => c.body.text);
     expect(texts).toHaveLength(2);
     expect(texts[0].startsWith('<b>a</b> x')).toBe(true);
-    expect(texts[1].endsWith('x <b>b</b>')).toBe(true);
+    expect(texts[1].endsWith('y <b>b</b>')).toBe(true);
     bridge.stop();
   });
 });
@@ -1151,5 +1151,63 @@ describe('telegram limb — ids and the token file', () => {
       expect(readTelegramToken(home, 'main', { platform: 'win32' })).toMatchObject({ token: TOKEN, warn: null });
       if (process.platform !== 'win32') expect(readTelegramToken(home, 'main').warn).toMatch(/expected 600/);
     } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
+describe('long text splits at a break, never mid-word', () => {
+  const sendOf = async (text) => {
+    const api = fakeApi();
+    const { bridge } = start(api);
+    await bridge.send(text, { chatId: 'tg:42' });
+    bridge.stop();
+    return api.of('sendMessage').map((c) => c.body.text);
+  };
+  // 'ab ' shifts the words so a plain cut at 4000 would land inside one (w684x) — the old code-point split did.
+  const words = (n) => 'ab ' + Array.from({ length: n }, (_, i) => `w${i}x`).join(' ');
+
+  it('a 4100-char text of words: no piece starts or ends mid-word', async () => {
+    const text = words(900).slice(0, 4100);
+    expect(text.length).toBe(4100);
+    const [a, b, ...more] = await sendOf(text.replace(/\S+$/, ''));
+    expect(more).toEqual([]);
+    expect(a.length).toBeLessThanOrEqual(4000);
+    const orig = words(900).slice(0, 4100).replace(/\S+$/, '');
+    expect(a + b).toBe(orig);                        // lossless, separator kept at the end of the first piece
+    expect(/\s$/.test(a) || /^\s/.test(b)).toBe(true);
+    const tokens = orig.split(/\s+/).filter(Boolean);
+    expect([...a.split(/\s+/), ...b.split(/\s+/)].filter(Boolean)).toEqual(tokens);
+  });
+
+  it('cuts at the blank line when there is one', async () => {
+    const p1 = 'a'.repeat(1000), p2 = 'b '.repeat(1400).trim(), p3 = 'c'.repeat(1500);
+    const texts = await sendOf(`${p1}\n\n${p2}\n\n${p3}`);
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toBe(`${p1}\n\n${p2}\n\n`);
+    expect(texts[1]).toBe(p3);
+  });
+
+  it('cuts at the line break when there is no blank line', async () => {
+    const line = 'l'.repeat(97);                     // 98 per line: 4000 falls mid-line, so only a break-aware cut ends on '\n'
+    const text = Array.from({ length: 60 }, () => line).join('\n');
+    const texts = await sendOf(text);
+    expect(texts).toHaveLength(2);
+    expect(texts[0].endsWith('\n')).toBe(true);
+    expect(texts[0].length).toBeLessThanOrEqual(4000);
+    expect(texts.join('')).toBe(text);
+  });
+
+  it('one giant token still splits by code point, never inside a surrogate pair', async () => {
+    const text = '\u{1F600}'.repeat(2501) + 'z'.repeat(5);   // 5002 + 5 units, no whitespace
+    const texts = await sendOf(text);
+    expect(texts.length).toBeGreaterThan(1);
+    for (const t of texts) { expect(t.length).toBeLessThanOrEqual(4000); expect(t).not.toMatch(/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/); }
+    expect(texts.join('')).toBe(text);
+    expect(await sendOf('x'.repeat(5000))).toHaveLength(2);
+  });
+
+  it('a short text is one piece, and spaces alone never make a blank piece', async () => {
+    expect(await sendOf('hello world')).toEqual(['hello world']);
+    const texts = await sendOf('a' + ' '.repeat(5000) + 'b');
+    for (const t of texts) expect(t.trim()).not.toBe('');
   });
 });
