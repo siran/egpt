@@ -301,7 +301,12 @@ export function buildClaudeArgs(options = {}) {
   // --settings is an ADDITIONAL, overriding source that overrides only the keys it
   // names and loads even with --setting-sources '', so it clobbers neither the
   // user's other settings nor the deny rules — the two just share one object.
-  const settings = { cleanupPeriodDays: 3650000 };
+  //
+  // NO IDLE COMPACTION (operator 2026-11-30): Claude Code compacts a long conversation on its own while the session
+  // is idle (`idleCompaction`, default true: shortly before a 1h prompt cache expires, once past ~100k tokens). Compaction
+  // is the spine's (config `compaction:` — ratio, cooling, critical_ratio, its warn and handoff), so the CLI's is off on
+  // every turn, in the same overlay. Its auto-compact at a full window stays: the last resort the spine's ratio precedes.
+  const settings = { cleanupPeriodDays: 3650000, idleCompaction: false };
 
   // Read-only grants — NATIVE deny rules (operator 2026-06-12: use Claude's CLI
   // options, NOT a hand-rolled hook). `permissions.deny` blocks the write-class
