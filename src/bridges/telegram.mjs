@@ -75,15 +75,32 @@ const MEDIA_SEND = {
   document: { method: 'sendDocument', field: 'document' },
 };
 
-// Split on code points so a surrogate pair is never cut.
+// Split into pieces of at most TEXT_MAX, at the last blank line in the window, else the last line break,
+// else the last whitespace; only a window with none of these (one giant word or URL) is cut by code point,
+// never inside a surrogate pair. Lossless: the separator stays at the END of the piece before the cut (Telegram
+// trims trailing whitespace), so the pieces rejoin to the original. A cut never leaves a blank piece.
+// The text is plain markdown here (each piece goes through mdToTgHtml on its own), not HTML.
+// Stable while a stream grows: once the text passes TEXT_MAX the first window is fixed, so the first piece
+// never moves again (before that the text is one piece).
 function chunks(text) {
+  const s = String(text ?? '');
   const out = [];
-  let cur = '';
-  for (const ch of String(text ?? '')) {
-    if (cur.length + ch.length > TEXT_MAX) { out.push(cur); cur = ''; }
-    cur += ch;
+  let pos = 0;
+  while (s.length - pos > TEXT_MAX) {
+    let end = pos + TEXT_MAX;
+    const c = s.charCodeAt(end);
+    if (c >= 0xDC00 && c <= 0xDFFF) end--;                  // end would split a surrogate pair
+    const win = s.slice(pos, end + 1);                      // one past the cut, so a separator AT end counts
+    const at = (i) => (win.slice(0, i).trim() ? Math.min(pos + i, end) : -1);
+    let cut = -1;
+    for (const m of win.matchAll(/\n[ \t]*\n\s*/g)) cut = Math.max(cut, at(m.index + m[0].length));
+    if (cut < 0) { const i = win.lastIndexOf('\n'); if (i >= 0) cut = at(i + 1); }
+    if (cut < 0) { const m = [...win.matchAll(/\s/g)].pop(); if (m) cut = at(m.index + 1); }
+    if (cut <= pos) cut = end;
+    out.push(s.slice(pos, cut));
+    pos = cut;
   }
-  out.push(cur);
+  out.push(s.slice(pos));
   return out;
 }
 
