@@ -44,10 +44,10 @@ function world({ mute = () => false } = {}) {
       onLog: (m) => poolLogs.push(m),
     });
     // boot's adoption loop, in small.
-    const adoptAll = async (extra = () => ({})) => {
+    const adoptAll = async (extra = () => ({}), { legacy = false } = {}) => {   // legacy: a record from before the launch hash
       for (const h of await cli.list()) {
         const a = await cli.adopt(h.hid);
-        pool.adopt(h.key, { brainOptions: { ...h.meta.opened, sessionId: a.sessionId, adopt: a, ...extra(h) }, klass: h.meta.klass, idleTtlMs: h.meta.idleTtlMs, opened: h.meta.opened });
+        pool.adopt(h.key, { brainOptions: { ...h.meta.opened, sessionId: a.sessionId, adopt: a, ...extra(h) }, klass: h.meta.klass, idleTtlMs: h.meta.idleTtlMs, opened: h.meta.opened, launch: legacy ? undefined : (h.meta.launch ?? undefined) });
       }
     };
     return { pair, cli, pool, woken, adoptAll, poolLogs };
@@ -76,6 +76,25 @@ describe('a spine restart never ends a claude session', () => {
     expect(claude.killed).toBe(false);
     expect(claude.ended).toBe(false);
     expect(claude.lines).toEqual(['hola', 'sigues ahí?']);
+  });
+
+  it('(a2) the launch hash rides the daemon record: an adopted process of the same code is kept; one adopted with no record is reopened once, by resume', async () => {
+    const w = world();
+    const one = w.spine();
+    await run(one, 'hola');
+    one.pair.drop();
+    const two = w.spine();
+    await two.adoptAll();
+    await run(two, 'dos', { model: 'sonnet', sessionId: 'sess-1' });
+    expect(w.spawns).toHaveLength(1);                  // the recorded launch hash matches what this code builds
+    two.pair.drop();
+    const three = w.spine();
+    await three.adoptAll(undefined, { legacy: true });  // an old record: no launch hash
+    await run(three, 'tres', { model: 'sonnet', sessionId: 'sess-1' });
+    expect(w.spawns).toHaveLength(2);
+    expect(w.spawns[1].args).toContain('--resume');
+    await run(three, 'cuatro', { model: 'sonnet', sessionId: 'sess-1' });
+    expect(w.spawns).toHaveLength(2);                  // recorded from then on
   });
 
   it('(b) a background task that finishes while no spine is connected is buffered, then wakes the being after the reconnect', async () => {
