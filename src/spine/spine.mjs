@@ -1193,6 +1193,14 @@ export function createSpine({
     return g ? dispatchTarget(ev, g) : null;
   }
 
+  // A LINE NOBODY ANSWERED, RUN AGAIN (/<handle> retry, commands.mjs): the line is already on the record from when
+  // it arrived, so — as for an approved one — it is built as that sender's event (identity.build, the same
+  // payload shape the bridge hands handleInbound) and goes straight to the being's gate and per-target path,
+  // neither recorded nor routed again. The being is the command's, so its mention is as a command's.
+  async function retryLine({ being, body, from }) {
+    return dispatchApproved({ ev: identity.build({ body, from }), target: { being, mention: COMMAND_MENTION } });
+  }
+
   // ONE TARGET'S PATH (operator 2026-10-23: every target, primary or not, runs THIS — the auto +
   // isSender rule, the dwell, the steer, the cycle, the mesh forward, the reply). Returns
   // `{ turn }` when a turn was opened, else undefined (wrapped, so awaiting this never awaits the turn).
@@ -2022,5 +2030,5 @@ export function createSpine({
     note('spine: stopped');
   }
 
-  return { start, stop, tick, handleInbound, stats, drainForRestart, noteStoppedBackground, resumedAt, backlogOf, wakeOnBackground, commandTurn, dispatchApproved };
+  return { start, stop, tick, handleInbound, stats, drainForRestart, noteStoppedBackground, resumedAt, backlogOf, wakeOnBackground, commandTurn, dispatchApproved, retryLine };
 }

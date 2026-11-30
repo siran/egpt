@@ -62,7 +62,7 @@ import { freemem } from 'node:os';
 import { helpText, COMMAND_SET, parseBeingCommand } from '../interpreter.mjs';
 import { uploadNote, radioNoteFilename, pickSpeaker } from '../radio-relay.mjs';
 import { stripNodeSignature, stripRenderedNodeSignature, decodeChatCanary } from '../node-signature.mjs';
-import { bodyForMessageId } from '../transcript-log.mjs';
+import { bodyForMessageId, lastUnansweredLine } from '../transcript-log.mjs';
 import { htmlToMarkdown } from '../html-to-markdown.mjs';
 import { readRoomConfig, readBrowserGroups, setBrowserGroup, readBrowserColors } from '../rooms-file.mjs';
 import { hhmm, dayBoundary } from '../dispatch-line.mjs';
@@ -214,7 +214,9 @@ const quoteLeadingCommand = (text) => String(text ?? '').replace(/^\/([a-z0-9_-]
 
 // The commands anyone in a chat may run (operator 2026-10-19): config.yaml public_commands, or the
 // chat's own conversations.yaml list, which replaces it. Everything else is the node's allowed users'.
-const PUBLIC_COMMANDS_DEFAULT = ['split', 'send', 'end', 'side'];
+// retry is public because it holds its own rule (retryUnanswered: whoever may wake the being here, the operator always),
+// and the team of a chatbox is not the operator.
+const PUBLIC_COMMANDS_DEFAULT = ['split', 'send', 'end', 'side', 'retry'];
 // Bare /agents: a non-operator gets agentsPublic where public_commands lists agents.
 const AGENTS_BARE_CMD = /^\/agents\s*$/i;
 // /<handle> super <message> (operator 2026-11-04): a turn of the chat's superintendent, agents.super.
@@ -601,6 +603,14 @@ export function createCommands({
   timeZone = null,
   // /super's turn: ({ being, ev }) → { turn } | null, THE SPINE's commandTurn, late-bound by boot like backlogOf.
   commandTurn = async () => null,
+  // /retry's turn: ({ being, body, from }) → { turn } | null, THE SPINE's retryLine (a line already on the record, run again as
+  // its sender: no second record), late-bound by boot like commandTurn.
+  retryLine = async () => null,
+  // A chatbox conversation's before_line hook, run before /retry's turn as before any visitor line: ({ chatId }) → true (go on) | false (blocked, its fail_text said).
+  beforeRetry = async () => true,
+  // The fs seam of the records /retry reads (transcript.md, the chat's member stats): boot's own io, the one the writers
+  // file through, so a reader never looks at a different disk than the writer. Absent: this module's io.
+  recordIo = null,
   // ── /split + /send + /end seams (operator 2026-10-03) ─────────────────────────────────────
   // /split backs a new side-group with a NEW conversation diverged from this one (the automatic group
   // aliases one to it); /send relays a chosen message back to the original chat;
@@ -808,9 +818,14 @@ export function createCommands({
     if (isOperator(ev)) return true;
     if (ev?.fromNode != null) return false;
     const word = body.slice(1).split(/[\s=]/)[0].toLowerCase();
+    // A team topic's line is the team's, whatever the chatbox's own list says: /retry holds its own rule.
+    if (word === 'retry' && teamView(ev)) return true;
     // A public agents is its bare list (agentsPublic); every /agents verb stays the allowed users'.
     return (await publicCommandsOf(ev)).includes(word) && (word !== 'agents' || AGENTS_BARE_CMD.test(body));
   }
+  // A line the room relay tunnelled out of a chatbox's team topic (room-relay tunnelOf): it runs in the visitor's
+  // conversation (ev.surface http), and ev.origin is the topic it was typed in.
+  const teamView = (ev) => !!(ev?.fromMember && ev.origin?.chatId && surfaceOf(ev) === 'http');
   // The chat's own conversations.yaml list (a chat with no entry yet: its seed's), else config.yaml's,
   // else the default; words without '/'.
   async function publicCommandsOf(ev) {
@@ -1102,6 +1117,9 @@ export function createCommands({
     // /msg <target> <text> — a finished message into ANOTHER chat this being answers in (msgTo).
     const msgMatch = /^\/msg\b[\s\S]*$/i.exec(line);
     if (msgMatch) { return await msgTo(ev); }
+    // /retry — answer the chat's last unanswered line again, as its sender (retryUnanswered).
+    const retryMatch = /^\/retry\b[\s\S]*$/i.exec(line);
+    if (retryMatch) return await retryUnanswered(ev);
     const endMatch = /^\/end\b[\s\S]*$/i.exec(line);
     if (endMatch) { return await end(ev); }   // end() returns its outcome string (archived / no-op) for the audit line
 
@@ -4069,6 +4087,55 @@ export function createCommands({
     const key = `${surface}\u0000${ev.chatId}`;
     if (!autoCreating.has(key)) autoCreating.set(key, openAutoSideGroup(ev, surface, setting, once).finally(() => autoCreating.delete(key)));
     return (await autoCreating.get(key)) ?? false;
+  }
+  // /<handle> retry (operator 2026-11-30): the last line in this conversation nobody answered is answered again, as
+  // if its sender had just written it — same chat, same sender, the answer where a normal one goes. A service restart
+  // can cut a conversation off mid-line; the team says retry instead of asking the visitor to write again.
+  //   · WHERE: a chat, or a chatbox's team topic (a view: the conversation it views, ev.chatId, is the one retried).
+  //   · THE LINE: transcript.md's last entry that is not a being's, the team's or a command — unless a being's reply
+  //     follows it (lastUnansweredLine). No new store.
+  //   · AS ITS SENDER: spine.retryLine builds the sender's event and runs the being's turn without recording the line again.
+  //   · WHO: the operator, or whoever may wake the being here (senderMayWake). Never from a chatbox: the visitor can write again.
+  //   · SAYS: a short system line where it was typed (a topic's own chat, never the visitor's widget).
+  async function retryUnanswered(ev) {
+    const where = teamView(ev) ? ev.origin.chatId : ev.chatId;
+    const say = (text) => send?.(where, text);
+    const refuse = async (why) => { await say(`retry: ${why}`); return `refused — ${why}`; };
+    const surface = surfaceOf(ev);
+    const being = ev.commandBeing;
+    if (surface === 'http' && !teamView(ev)) return refuse('not from a chatbox — write the line again');
+    if (!isOperator(ev) && !senderMayWake(await loadState(), surface, ev.chatId, ev, being)) return refuse(`you may not wake ${being} here`);
+    const scope = convScopeOf(ev);
+    const room = await resolveConvRoom(scope.surface, scope.chatId);
+    const path = (transcriptTarget && (await transcriptTarget(scope.surface, scope.chatId, { chatName: ev.chatName }))?.path) || room?.transcriptPath;
+    const rio = { ...io, ...(recordIo ?? {}) };
+    let text = null;
+    if (path) { try { text = await (rio.readFile ?? fsReadFile)(path, 'utf8'); } catch { text = null; } }
+    // A being's reply carries its name, its key or a handle; on a chatbox every speaker but the visitor is the team.
+    const labels = Object.entries(cfg().agents ?? {}).flatMap(([k, a]) => [k, a?.name, ...(Array.isArray(a?.handles) ? a.handles : [])]);
+    const line = text ? lastUnansweredLine(text, { beings: labels, skip: surface === 'http' ? (who) => who !== 'visitor' : undefined }) : null;
+    if (!line) { await say('nothing to retry: the last line was answered'); return 'nothing to retry'; }
+    const from = await retrySender(ev, surface, line, being, rio);
+    if (!from) return refuse(`I cannot tell who wrote the line from ${line.time} — ask them to write again`);
+    if (surface === 'http' && !(await beforeRetry({ chatId: ev.chatId }))) return 'blocked — before_line';
+    const ran = await retryLine({ being, body: line.body, from });
+    if (!ran) return refuse(`${being} is not answering here now (its mode, or a stop)`);
+    await say(`retrying the line from ${line.time}`);
+    return ran;
+  }
+  // The payload the bridge would have handed the spine for that line (identity.build's `from`): a chatbox visitor is its
+  // conversation (its claims are the conversation folder's, not the event's); anyone else is found by name in the chat's
+  // member stats, which keep the sender id of every line counted. null: the sender cannot be told.
+  async function retrySender(ev, surface, line, being, rio) {
+    const base = { chatId: ev.chatId, chatName: ev.chatName, network: surface, senderName: line.sender, msgKey: line.id, replyToId: line.replyToId, connection: ev.connection ?? null, isSender: false, atEStart: false, atEAnywhere: false, replyToBot: false, isReaction: false, isTranscriptFromVoice: false };
+    if (surface === 'http') return { ...base, chatType: 'private', userId: ev.chatId, firstName: line.sender, authorized: false, replyToBot: true, replyToBeing: being };
+    let senderId = null;
+    try {
+      const members = YAML.parse(await (rio.readFile ?? fsReadFile)(await statsPath(surface, ev.chatId, { name: ev.chatName, io: rio }), 'utf8'))?.members ?? {};
+      senderId = Object.entries(members).find(([, v]) => String(v?.name ?? '').toLowerCase() === line.sender.toLowerCase())?.[0] ?? null;
+    } catch { /* no stats file: the sender stays unknown */ }
+    if (!senderId) return null;
+    return { ...base, chatType: ev.raw?.chatType ?? null, userId: senderId, authorized: isKnownSender(senderId, cfg()) };
   }
   // /<handle> side <prompt>: ONE turn of the chat's being, in the chat's own thread, whose reply goes to its
   // automatic side group (autoSideGroup with `once`; made there when the chat has none). The chat gets one

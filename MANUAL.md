@@ -56,7 +56,7 @@ that being (`/e agents compact`). A chat whose conversations.yaml entry sets
 commands included (`[]` = by none).
 
 Anyone else in a chat runs only the commands `public_commands` names: the root
-key in config.yaml (default `[split, send, end, side]`), or the chat's own
+key in config.yaml (default `[split, send, end, side, retry]`), or the chat's own
 conversations.yaml entry, which replaces it (`[]` = none). A listed `agents`
 opens only the bare list; its verbs stay authorized-only.
 
@@ -207,6 +207,13 @@ being's own chat and the chat itself never are. `msg: false` in config.yaml turn
                                                operator's line; else one it answers
                                                in; anyone but chatbox; see the paragraph
                                                under /split; msg: false = off)
+/<handle> retry                                answer the conversation's last unanswered
+                                               line again, as its sender (a chatbox
+                                               visitor keeps its identity); nothing is
+                                               recorded twice. In a chat or a chatbox's
+                                               team topic; whoever may wake the being
+                                               (the operator always); never from a
+                                               chatbox. No unanswered line: says so
 /<handle> side <prompt>                        ONE turn of the chat's being, in the
                                                chat's own thread, answered in the
                                                chat's SI+ side group (made as

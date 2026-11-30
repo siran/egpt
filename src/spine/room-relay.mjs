@@ -70,6 +70,7 @@
 // Everything external is injected so the whole fan-out is exercisable against fakes (no live
 // Chrome, no socket): resolveMembers (the room roster), adapterOf (the driver module),
 // streamFromTab (the CDP relay engine), openStream (the member-stamped sender).
+import { parseBeingCommand } from '../interpreter.mjs';
 import { CHAT_MEMBER_KINDS } from '../room-core.mjs';
 
 export function createRoomRelay({
@@ -215,7 +216,8 @@ export function createRoomRelay({
       if (blocked()) break;                               // guard tripped — stop tunnelling
       // A chatbox's own chat (the visitor's widget) shows the line too, in the member's name
       // (its roster title, e.g. the team), before the turn it starts can answer it.
-      if (showsMembers(to.chatId)) {
+      // A command typed in the topic (`/<handle> retry`) is the team's to run, not a line the visitor is shown.
+      if (showsMembers(to.chatId) && !parseBeingCommand(ev.body)) {
         try { await openStream(to.member.title || speakerOf(ev), to.chatId, {}).finish({ text: ev.body }); }
         catch (e) { onLog(`show in '${to.chatId}': ${e?.message ?? e}`); }
       }

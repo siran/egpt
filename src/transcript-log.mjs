@@ -15,6 +15,7 @@
 import { renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
 import { formatDispatchLine, isDayBoundary, dayBoundary, hhmm } from './dispatch-line.mjs';
 import { VOICE_MARK, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from './incoming-media.mjs';
+import { parseBeingCommand } from './interpreter.mjs';
 
 /**
  * Bytes to append for one transcript line. Prepends the YAML front matter when
@@ -456,4 +457,46 @@ export function promptWithQuotedMessage(line, { id, body } = {}) {
   if (!text) return trigger;
   return `${trigger}\n\nTHE MESSAGE THIS REPLIES TO — #${id}. The prompt is a reply to it: `
     + `this is WHAT the prompt refers to, not what to answer.\n${text}`;
+}
+
+// ── THE LINE NOBODY ANSWERED (/<handle> retry) ─────────────────────────────────────────────────
+// transcript.md is the durable record of every inbound line AND every reply, so "this line got no
+// reply" is read from it and from nothing else (the spine's backlog is memory and dies with a restart).
+//
+// Walking the entries from the END: a day marker, a stage-direction (reaction/edit/limb), a typed
+// command (`/<handle> <command>`, the one asking for this), a `system` line and a `skip`ped speaker
+// (the team, where the conversation is a chatbox's) are not the conversation and are passed over. The
+// first other entry decides: a being's reply → everything above it was answered (null); anyone else's
+// → that is the line nobody answered.
+//
+// @param {string} text   transcript.md, front matter included
+// @param {{beings?: string[], skip?: (sender: string) => boolean}} opts
+//        beings — every label a being's reply can carry (its name, its map key, its handles), any case.
+//        skip   — speakers that are neither the asker nor a being (a chatbox's team and support lines).
+// @returns {{ sender: string, time: string, id: string|null, replyToId: string|null, body: string }|null}
+export function lastUnansweredLine(text, { beings = [], skip = () => false } = {}) {
+  const mine = new Set(beings.filter(Boolean).map((b) => String(b).toLowerCase()));
+  const entries = [];
+  for (const b of stripFrontMatter(String(text ?? '')).split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)) {
+    if (isDayBoundary(b)) continue;
+    if (_ENTRY_HEAD.test(b)) entries.push([b]);
+    else if (entries.length) entries.at(-1).push(b);      // a headerless block belongs to the entry above it
+  }
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const [first, ...more] = entries[i];
+    if (first.startsWith('[ ')) continue;                 // a stage-direction: not an utterance
+    if (/^\[@\S+\s+\(\d{1,2}:\d{2}\)\]:/.test(first)) return null;   // the oldest reply template: a being's line
+    const m = /^@?([^@\n]+)@\[[^\]]*\]\.\S+\s+\((\d{1,2}:\d{2})\)(?:\s+#([^\s:]+))?:[ \t]*([\s\S]*)$/.exec(first);
+    if (!m) continue;
+    const sender = m[1].trim();
+    const label = sender.toLowerCase();
+    if (label === 'system' || label === 'someone') continue;   // a command's or the node's own line (formatDispatchLine's name for a speaker with none)
+    if (mine.has(label) || mine.has(label.split('.')[0])) return null;   // a being replied after it
+    let body = [m[4], ...more].join('\n\n').trim();
+    const ref = _REPLY_REF.exec(body);
+    if (ref) body = body.slice(ref[0].length);
+    if (parseBeingCommand(body) || skip(sender) || !body) continue;
+    return { sender, time: m[2], id: m[3] ?? null, replyToId: ref?.[1] ?? null, body };
+  }
+  return null;
 }

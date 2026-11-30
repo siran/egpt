@@ -2169,6 +2169,7 @@ export async function boot({
   // BEFORE the spine exists, so until it does they meet "no resume, no backlog" (the cutoff stays
   // bridge start), never a reference to a spine that is not there yet. Bound right after createSpine.
   let spineLate = null;
+  let httpBeforeRetry = null;   // /retry on a chatbox conversation: its before_line hook (set where the http limb is built)
   // MEDIA-FLOOD auto-ban (src/flood-ban.mjs) — ONE instance, shared by every bridge connection
   // and by /unban + /bans. The bridge keys bans on the RAW account id it holds; the facade folds
   // it to the canonical surface (surfaceOf, the SAME fold isAllowedUser uses below) so a ban the
@@ -2375,6 +2376,51 @@ export async function boot({
         if (said) await sayOnce({ chatId: made.chatID, text: said, what: 'chatbox recap' });
       })().catch((e) => fail(e?.message ?? e)).finally(() => seating.delete(chatId)));
     };
+    // before_line (per chatbox), ONE function for the limb's line (beforeLine) and /retry (retryBeforeLine). Resolves when the hook
+    // passed or there is none; throws the blocked error (say(line): the visitor's line to the team topic when `line` is given, then fail_text).
+    const runBeforeLine = async ({ client, chatId, chatName, identity }) => {
+      const c = clients[client] ?? {};
+      // before_line (per chatbox): a command run before each visitor line (a typed one, the opening phrase), awaited. Exit 0:
+      // the line goes on. Anything else (nonzero, a spawn error, the timeout: killed): the being is not invoked; the limb
+      // records the line only and calls say(), the chatbox's being saying fail_text in this conversation (heartbeatSay).
+      const hook = c.before_line;
+      const argv = typeof hook?.command === 'string' ? [hook.command] : hook?.command;
+      if (Array.isArray(argv) && argv.length) {
+        const folder = slugDir('http', await httpSlug(chatId, chatName));
+        const vars = { folder, chat_id: chatId, client };
+        const timeout = Number(hook.timeout_ms) > 0 ? Number(hook.timeout_ms) : 8000;
+        const [cmd, ...args] = argv.map((a) => fill(String(a), vars));
+        const why = await new Promise((done) => {
+          const child = execFile(cmd, args, { timeout, killSignal: 'SIGKILL' }, (err, _out, stderr) => {
+            if (!err) return done(null);
+            const how = err.killed ? 'timeout' : typeof err.code === 'number' ? `exit ${err.code}` : String(err.code);
+            done(`${how}${stderr ? `: ${String(stderr).slice(0, 200)}` : ''}`);
+          });
+          child.stdin?.on('error', () => {});
+          child.stdin?.end(JSON.stringify({ folder, chat_id: chatId, client, claims: identity?.claims ?? null }));
+        });
+        if (why) {
+          const being = c.being;
+          const text = hook.fail_text;
+          throw Object.assign(new Error(`before_line: ${why}`), {
+            blocked: true,
+            // say(line): the visitor's line, then fail_text, as a line takes: to the team topic once seated (roomRelay fanOut,
+            // fanOutReply), and recorded + posted by heartbeatSay as the being (the transcript, the widget).
+            say: async (line) => {
+              await seating.get(chatId)?.catch(() => {});
+              const ev = { ...(await services.identity.spineEvent('http', chatId)), body: line ?? '', senderName: 'visitor' };
+              if (line != null) await roomRelay.fanOut(ev);   // a retry's line is already in the topic
+              if (!being || !text) return;
+              await heartbeatSay({
+                being, ns: chatId, ev, text, recordAs: being, what: 'before_line',
+                tag: { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), agentSigOpen: agentSignatureOpenOf(being), agentSigClose: agentSignatureCloseOf(being), persona: being },
+              });
+              await roomRelay.fanOutReply(ev, being, text);
+            },
+          });
+        }
+      }
+    };
     // A new conversation's folder starts with its verified user (desktop/user.json, desktop/user.md: the
     // desk's start, never the token) and a copy of its client's `seed` folder (relative: under EGPT_HOME).
     // The line never waits on Telegram; an init (the widget's page load) seats no team topic.
@@ -2438,45 +2484,24 @@ ${more}`, 'utf8');
         hlog(`${chatId}: its desk is seeded from ${from} (${n} files)`);
       }
       if (!init) seatTeamTopic(client, chatId, { isNew: fresh, recap, identity, chatName });
-      // before_line (per chatbox): a command run before each visitor line (a typed one, the opening phrase), awaited. Exit 0:
-      // the line goes on. Anything else (nonzero, a spawn error, the timeout: killed): the being is not invoked; the limb
-      // records the line only and calls say(), the chatbox's being saying fail_text in this conversation (heartbeatSay).
-      const hook = c.before_line;
-      const argv = typeof hook?.command === 'string' ? [hook.command] : hook?.command;
-      if (!init && Array.isArray(argv) && argv.length) {
-        const folder = slugDir('http', await httpSlug(chatId, chatName));
-        const vars = { folder, chat_id: chatId, client };
-        const timeout = Number(hook.timeout_ms) > 0 ? Number(hook.timeout_ms) : 8000;
-        const [cmd, ...args] = argv.map((a) => fill(String(a), vars));
-        const why = await new Promise((done) => {
-          const child = execFile(cmd, args, { timeout, killSignal: 'SIGKILL' }, (err, _out, stderr) => {
-            if (!err) return done(null);
-            const how = err.killed ? 'timeout' : typeof err.code === 'number' ? `exit ${err.code}` : String(err.code);
-            done(`${how}${stderr ? `: ${String(stderr).slice(0, 200)}` : ''}`);
-          });
-          child.stdin?.on('error', () => {});
-          child.stdin?.end(JSON.stringify({ folder, chat_id: chatId, client, claims: identity?.claims ?? null }));
-        });
-        if (why) {
-          const being = c.being;
-          const text = hook.fail_text;
-          throw Object.assign(new Error(`before_line: ${why}`), {
-            blocked: true,
-            // say(line): the visitor's line, then fail_text, as a line takes: to the team topic once seated (roomRelay fanOut,
-            // fanOutReply), and recorded + posted by heartbeatSay as the being (the transcript, the widget).
-            say: async (line) => {
-              await seating.get(chatId)?.catch(() => {});
-              const ev = { ...(await services.identity.spineEvent('http', chatId)), body: line, senderName: 'visitor' };
-              await roomRelay.fanOut(ev);
-              if (!being || !text) return;
-              await heartbeatSay({
-                being, ns: chatId, ev, text, recordAs: being, what: 'before_line',
-                tag: { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), agentSigOpen: agentSignatureOpenOf(being), agentSigClose: agentSignatureCloseOf(being), persona: being },
-              });
-              await roomRelay.fanOutReply(ev, being, text);
-            },
-          });
-        }
+      if (!init) await runBeforeLine({ client, chatId, chatName, identity });
+    };
+    // /retry on a chatbox conversation runs the SAME hook (runBeforeLine) before the being speaks. The token is gone by then, so the claims
+    // are the conversation's card (desktop/user.json, written from them), less what the card adds. true: go on; false: blocked, fail_text said.
+    httpBeforeRetry = async ({ chatId }) => {
+      const client = Object.keys(clients).find((k) => chatId.startsWith(`http:${k}-`));
+      if (!client) return true;
+      let claims = null;
+      try {
+        const { verified_at, title, subtitle, ...card } = JSON.parse(await readFile(join(slugDir('http', await httpSlug(chatId)), 'desktop', 'user.json'), 'utf8'));
+        claims = card;
+      } catch { /* an unsigned conversation has no card */ }
+      try { await runBeforeLine({ client, chatId, chatName: undefined, identity: claims ? { claims } : null }); return true; }
+      catch (e) {
+        if (!e?.blocked) throw e;
+        hlog(`${chatId}: retry blocked — ${e.message}`);
+        await e.say(null).catch((x) => hlog(`${chatId}: before_line fail_text not said — ${x?.message ?? x}`));
+        return false;
       }
     };
     // A visitor's "end conversation": a fresh thread in the same conversation (/agents rethread's
@@ -3635,6 +3660,7 @@ ${more}`, 'utf8');
     loadState: _loadState, writeState: _writeState,   // /agents … auto/reset/access_level persist into conversations.yaml
     logTranscript: (ev, reply) => services.transcript.log(ev, reply),   // THE reply writer — the same service commandTranscript wraps above; /agents rethread's accum boundary rides it instead of assembling a line of its own
     resolveConvRoom,                                  // (surface, chatId) → the conversation's Room — the SAME resolver the phase-4 relay reads members from, so /members writes where the relay reads (bug fix 2026-07-23)
+    recordIo: io,                                     // /retry reads transcript.md and the member stats through the writers' own fs
     transcriptTarget: contacts.transcriptTarget,      // (surface, chatId) → { slug, room, path } — the per-surface transcript FILE helper; /send + /read read the side-room's own transcript-<key>.md, the SAME file the writer files through
     // `/members add group <chat name>` — THE bridge's name→id resolver, the same one
     // mesh.mjs's canonRoute takes off this bridge (`bridge.resolveChatId`), so a chat NAME
@@ -3678,6 +3704,8 @@ ${more}`, 'utf8');
     backlogOf: (ev) => spineLate?.backlogOf(ev) ?? [],   // /recap — the spine's wake backlog for this chat (spineLate, above)
     timeZone: transcriptTimeZone,                        // …read out on the transcript's own clock
     commandTurn: async (o) => spineLate?.commandTurn(o) ?? null,   // /super — the spine's turn for the command's line
+    beforeRetry: (o) => httpBeforeRetry?.(o) ?? true,                 // /retry on a chatbox: its before_line hook first (false = blocked, fail_text said)
+    retryLine: async (o) => spineLate?.retryLine(o) ?? null,        // /retry — a line nobody answered, run again as its sender (no second record)
     // /fork + /send + /end (operator 2026-10-01) — the beeper ops the three verbs need, ALL off the
     // ear's PORT (the account chat C lives on; resolveChatId/listChats above already come off it).
     // editMessage/createGroup/archiveChat/getChatName are forwarded by the port to the raw beeper
