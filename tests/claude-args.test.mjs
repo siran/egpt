@@ -161,6 +161,10 @@ describe('session retention — cleanupPeriodDays effectively-never on EVERY tur
     expect(s.permissions).toBeUndefined();   // no RO dir → retention only
   });
 
+  it('every turn: idleCompaction false — compaction is the spine\'s, never the CLI\'s while the session is idle', () => {
+    for (const opts of [{}, { readOnlyDirs: ['/ro'] }, { sessionId: 'abc' }]) expect(settingsOf(buildClaudeArgs(opts)).idleCompaction).toBe(false);
+  });
+
   it('osConfined (boxed) turn: cleanupPeriodDays present, NO permissions (retention is not a CLI gate)', () => {
     const a = buildClaudeArgs({ readOnlyDirs: ['/c/ro'], addDirs: ['/c/work'], osConfined: true });
     const s = settingsOf(a);
@@ -305,7 +309,7 @@ describe('osConfined + an explicit tool list — CLI-enforced (dontAsk), no bypa
   it('the chatbox argv, exactly (the other boxed flags stay: --strict-mcp-config, --settings)', () => {
     expect(buildClaudeArgs({ ...boxed, model: 'sonnet', effort: 'medium' })).toEqual([
       ...BASE_ARGS, '--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep,Bash', '--strict-mcp-config',
-      '--allowedTools', 'Read Glob Grep Bash(dbq:*)', '--model', 'sonnet', '--effort', 'medium', '--settings', '{"cleanupPeriodDays":3650000}',
+      '--allowedTools', 'Read Glob Grep Bash(dbq:*)', '--model', 'sonnet', '--effort', 'medium', '--settings', '{"cleanupPeriodDays":3650000,"idleCompaction":false}',
     ]);
   });
 

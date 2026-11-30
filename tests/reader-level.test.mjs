@@ -64,7 +64,7 @@ const READER_ARGV = [
   '--setting-sources', '', '--permission-mode', 'default',
   '--model', 'haiku', '--effort', 'high',
   '--add-dir', '<cwd>',
-  '--settings', '{"cleanupPeriodDays":3650000}',
+  '--settings', '{"cleanupPeriodDays":3650000,"idleCompaction":false}',
 ];
 
 describe('reader is a fourth access level', () => {
@@ -169,7 +169,7 @@ const HEAD = ['--print', '--output-format', 'stream-json', '--verbose', '--inclu
 const NO_MCP = ['--strict-mcp-config'];
 const BYPASS = ['--dangerously-skip-permissions', '--permission-mode', 'bypassPermissions'];
 const TAIL = ['--model', 'haiku', '--effort', 'high'];
-const SETTINGS = ['--settings', '{"cleanupPeriodDays":3650000}'];
+const SETTINGS = ['--settings', '{"cleanupPeriodDays":3650000,"idleCompaction":false}'];
 const ALL_TOOLS = ['--allowedTools', 'Read Write Edit Glob Grep Bash Agent WebSearch WebFetch'];
 const RO = ['C:/Users/user/src/egpt', 'C:/Users/user/src', 'C:/Users/user/.egpt/conversations/whatsapp/other'];
 const deny = (d) => ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].map((t) => `${t}(${d}/**)`);
@@ -178,7 +178,7 @@ const SNAP = {
   'regular/linux': {
     argv: [...HEAD, ...NO_MCP, '--setting-sources', '', '--permission-mode', 'default', '--allowedTools', 'WebSearch WebFetch Task', ...TAIL,
       '--add-dir', '<cwd>', ...RO.flatMap((d) => ['--add-dir', d]),
-      '--settings', JSON.stringify({ cleanupPeriodDays: 3650000, permissions: { deny: RO.flatMap(deny) } })],
+      '--settings', JSON.stringify({ cleanupPeriodDays: 3650000, idleCompaction: false, permissions: { deny: RO.flatMap(deny) } })],
     boxed: false,
   },
   'all/win32': { argv: [...HEAD, ...BYPASS, ...NO_MCP, ...ALL_TOOLS, ...TAIL, ...SETTINGS], boxed: true },
