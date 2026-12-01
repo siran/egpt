@@ -9,14 +9,16 @@
 //
 // Effectful deps (conv-state load/write, fs) are injected so it's testable
 // in-memory; the pure slug/rename helpers are imported directly.
-import { slugDir, ensureContact, renameLogLine, mutateState, aliasTargetOf, aliasTranscriptKeyOf, forkKeyOf, getContact, reslug, chatFirstSeen, accumChatsOf } from '../conversations-state.mjs';
+import { slugDir, ensureContact, renameLogLine, mutateState, aliasTargetOf, aliasTranscriptKeyOf, forkKeyOf, getContact, reslug, chatFirstSeen, accumChatsOf, threadFolders } from '../conversations-state.mjs';
 import { Room } from '../room-core.mjs';
 import { renameRoomRow } from '../rooms-file.mjs';
 import { shortChatId } from '../bridges/chat-id.mjs';
+import { followMemory } from '../claude-memory.mjs';
 import { rename as fsRename, appendFile as fsAppendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false } = {}) {
+// jsonlStoreRoot / claudeProjectsRoot: the CLI roots a renamed folder's memory follows in (tests point them at a fixture).
+export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false, jsonlStoreRoot = null, claudeProjectsRoot = null } = {}) {
   if (typeof loadState !== 'function' || typeof writeState !== 'function') {
     throw new Error('createContacts: loadState + writeState are required');
   }
@@ -89,6 +91,9 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
             // stay in-memory-testable (operator: renames logged in the conv folder).
             try { await appendFile(join(newDir, 'renames.log'), renameLogLine(ens.renamedFrom, ens.renamedTo, 'name changed'), 'utf8'); }
             catch (e) { onLog(`renames.log "${ens.renamedTo}": ${e?.message ?? e}`); }
+            // Claude Code keys auto-memory by cwd: the memory of every thread that ran in the folder follows it.
+            const threadIds = threadFolders(state).filter((t) => t.surface === surface && t.slug === ens.renamedFrom).map((t) => t.threadId);
+            await followMemory({ fromCwd: slugDir(surface, ens.renamedFrom), toCwd: newDir, threadIds, jsonlStoreRoot, claudeProjectsRoot, io, onLog });
           } else if (failed.code !== 'ENOENT') {   // ENOENT = no folder yet → adopt the new name
             // Folder didn't move → entry and its forks stay on it (slug + path); a later sighting retries.
             onLog(`re-slug rename "${ens.renamedFrom}"→"${ens.renamedTo}" failed, kept old folder: ${failed.message ?? failed}`);

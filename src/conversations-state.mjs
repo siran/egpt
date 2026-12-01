@@ -31,6 +31,7 @@ import { preferNewer } from './prefer-newer.mjs';
 import { statCache } from './stat-cache.mjs';
 import { shortChatId } from './bridges/chat-id.mjs';
 import { MEDIA_LINE } from './media-kind.mjs';
+import { jsonlStoreDirOf } from './sandbox-cli-session.mjs';
 
 // This module lives in src/, but the SHIPPED asset dir (config/skeletons) sits at
 // the PACKAGE ROOT — hence the '..' below. Holds for both the dev repo and the
@@ -942,9 +943,8 @@ export function reverseSanitizeCwd(projectDir, candidateCwds = []) {
   // If the host provided a list of known cwds (e.g., from the
   // conversations registry), find one whose claude-sanitized form
   // matches the project-dir. This is the only reliable reverse.
-  const sanitize = (cwd) => String(cwd).replace(/[\\\/:._]/g, '-');
   for (const cwd of candidateCwds) {
-    if (sanitize(cwd) === projectDir) return cwd;
+    if (_legacyProjectName(cwd) === projectDir) return cwd;
   }
 
   // Fallback heuristic: drive-letter unambiguously maps to 'X--'.
@@ -959,6 +959,39 @@ export function reverseSanitizeCwd(projectDir, candidateCwds = []) {
     return '/' + projectDir.slice(1).replace(/-/g, '/');
   }
   return null;
+}
+
+// WHERE CLAUDE CODE FILES A CWD — its sessions and its auto-memory/ — at <root>/<cwd sanitized>, the root being a
+// boxed thread's own store (sandbox-cli-session.jsonlStoreDirOf) or, with no thread, ~/.claude/projects. Today's CLI
+// maps every non-alphanumeric char to '-' (over 200 chars: cut, + '-' + a hash); older ones only `\ / : . _`, and
+// their dirs are still on disk, so isOf takes both. Case-blind except on linux. The one place for this math
+// (contacts.resolve's memory-follows-rename, src/claude-memory.mjs, tools/claude-memory-repair.mjs).
+const CLI_NAME_MAX = 200;
+const _legacyProjectName = (cwd) => String(cwd).replace(/[\\\/:._]/g, '-');
+function _cliProjectName(cwd) {
+  const s = String(cwd);
+  const name = s.replace(/[^a-zA-Z0-9]/g, '-');
+  if (name.length <= CLI_NAME_MAX) return name;
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return `${name.slice(0, CLI_NAME_MAX)}-${Math.abs(h).toString(36)}`;
+}
+export function claudeProjects({ threadId = null, jsonlStoreRoot = null, claudeProjectsRoot = null, platform = process.platform } = {}) {
+  const store = threadId ? jsonlStoreDirOf(threadId, { jsonlStoreRoot }) : null;
+  const fold = platform === 'linux' ? (s) => String(s) : (s) => String(s).toLowerCase();
+  const forms = (cwd) => [_cliProjectName(cwd), _legacyProjectName(cwd)].map(fold);
+  return {
+    root: store ? join(store, 'projects') : (claudeProjectsRoot ?? join(homedir(), '.claude', 'projects')),
+    nameOf: _cliProjectName,
+    fold,
+    // a dir any CLI made for this cwd
+    isOf: (dir, cwd) => {
+      const d = fold(dir), [name, legacy] = forms(cwd);
+      return d === name || d === legacy || (name.length > CLI_NAME_MAX && d.startsWith(name.slice(0, CLI_NAME_MAX + 1)));
+    },
+    // a dir any CLI made for a cwd inside `parent`
+    isUnder: (dir, parent) => forms(parent).some((p) => fold(dir).startsWith(`${p}-`)),
+  };
 }
 
 // Scan ~/.claude/projects/*/<threadId>.jsonl. Returns { projectDir, cwd }
@@ -1411,6 +1444,22 @@ export function residentsOf(entry) {
     if (k !== 'agents' && _isLegacyBeingBlock(v)) out.add(k);
   }
   return [...out];
+}
+
+// Every being thread on record and the folder its CLI runs in: each entry's agents.<being>.threadId, a /split
+// fork's too (its own entry, in its parent's folder); an alias carries none. → [{ threadId, surface, slug, being }]
+export function threadFolders(state) {
+  const out = [];
+  for (const [surface, bucket] of Object.entries(state?.contacts ?? {})) {
+    for (const entry of Object.values(bucket ?? {})) {
+      if (!entry?.slug || entry.aliasOf) continue;
+      for (const being of residentsOf(entry)) {
+        const threadId = _beingBlock(entry, being)?.threadId;
+        if (typeof threadId === 'string' && threadId) out.push({ threadId, surface, slug: entry.slug, being });
+      }
+    }
+  }
+  return out;
 }
 
 // Resolve a target chat for `/agents=<slug> …`/`/status <fragment>` (so the operator can name
