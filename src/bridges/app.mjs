@@ -190,6 +190,7 @@ export async function startAppBridge({
   const feed = (s, cursor, chat, message) => {
     if (cursor <= s.last) return;
     s.last = cursor;
+    s.sent++;
     panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message, ...(workDone(message) ? { work_done: true } : {}) })}\n\n`);
   };
   function settled(chat, m) {
@@ -443,11 +444,16 @@ export async function startAppBridge({
     let top = 0;
     for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
-    const after = resume ? sinceOf(req, url) : top, s = { res, last: after };
+    const after = resume ? sinceOf(req, url) : top, s = { res, last: after, sent: 0 }, opened = now();
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
-    res.on('close', () => { open = false; feeds.delete(s); });
+    log(`events: ${device} opened (cursor ${after}, resume ${resume ? 'yes' : 'no'})`);
+    res.on('close', () => {
+      open = false;
+      feeds.delete(s);
+      log(`events: ${device} closed after ${Math.round((now() - opened) / 1000)}s, ${s.sent} sent`);
+    });
     inFeed(async () => {
       const missed = [...chats.values()].flatMap((chat) => chat.log.filter((m) => m.settled > after).map((m) => ({ chat, m })))
         .sort((a, b) => a.m.settled - b.m.settled).slice(-EVENTS_MAX);

@@ -1172,3 +1172,30 @@ describe('background work (v0.6)', () => {
     await again.close();
   });
 });
+
+describe('device events: the log', () => {
+  it('one line when a device opens /app/events (its cursor, whether it resumes) and one when it closes (how long, how many sent)', async () => {
+    const L = await limb();
+    const token = await L.pair('pixel');
+    await L.call('POST', 'chats', { being: 'e' });
+    await L.b.send('uno', { chatId: 'app:egpt' });
+    await L.b.send('dos', { chatId: 'app:egpt' });
+    const resumed = sse(`${L.base}events?since=0`, { Authorization: `Bearer ${token}` });
+    await resumed.until((ev) => ev.length === 2);
+    await resumed.close();
+    const live = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await live.until((_, s) => s.status === 200);
+    await live.close();
+    const end = Date.now() + 3000;
+    while (L.lines.filter((l) => l.includes('closed after')).length < 2 && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    const top = (await (await L.call('GET', 'chats/app%3Aegpt/messages')).json()).seq;
+    const said = L.lines.filter((l) => l.startsWith('events: '));
+    expect(said).toHaveLength(4);
+    expect(said).toEqual(expect.arrayContaining([
+      'events: pixel opened (cursor 0, resume yes)',
+      expect.stringMatching(/^events: pixel closed after \d+s, 2 sent$/),
+      `events: pixel opened (cursor ${top}, resume no)`,
+      expect.stringMatching(/^events: pixel closed after \d+s, 0 sent$/),
+    ]));
+  });
+});
