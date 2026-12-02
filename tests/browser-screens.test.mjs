@@ -488,6 +488,15 @@ describe('/<handle> browser [all] [<profile>] — shared by default, a named pro
     expect(w.calls.at(-1)).toMatchObject({ group: 'lola', profileDir: dirOf('lola') });
   });
 
+  it('a desktop node (no screens): the named profile is recorded too, so the being uses it next', async () => {
+    const w = build({ available: false, profiles: ['lola'] });
+    await w.run('!work', '/browser lola');
+    expect(w.calls[0]).toMatchObject({ group: 'lola', profileDir: dirOf('lola') });
+    expect(w.sent.at(-1).text).toContain('open as a normal window');
+    expect(await members(w, 'lola')).toEqual(['Work chat']);
+    expect(await members(w, 'work')).toEqual([]);
+  });
+
   it('`/browser shared` un-assigns: the chat is in `shared` again', async () => {
     const w = build();
     await w.run('!work', '/browser lola new');

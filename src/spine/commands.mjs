@@ -1482,7 +1482,12 @@ export function createCommands({
     if (!chromeHost) return `no browser for ${whose} — ${NO_CHROME_HOST}`;
     await _reattached;
     const up = async () => { if (_signin.has(profileDir)) return null; const r = await ensureChrome(conversation); return r.client ? null : `no browser for ${whose} — ${r.why}`; };
-    if (!hasScreens()) return (await up()) ?? `the "${group}" browser is open as a normal window on ${cfg().node_name ?? 'this PC'} — you are at that PC: no screen to share, no link.`;
+    if (!hasScreens()) {   // a desktop node: the window itself, and the chat moves to <profile> like on a container node
+      const refused = await up();
+      if (refused) return refused;
+      if (profile && profile !== base.group) await assignBrowserGroup(base.name, profile);
+      return `the "${group}" browser is open as a normal window on ${cfg().node_name ?? 'this PC'} — you are at that PC: no screen to share, no link.`;
+    }
     if (!all) { const admin = await adminChat(); if (!admin?.chatId) return noAdmin(ev, admin); }   // refused before anything starts
     try { await browserScreens.ensure(group); }   // a Chrome already up keeps its screen; a stopped screen starts again
     catch (e) { return `no screen for ${group} — ${e?.message ?? e}`; }
