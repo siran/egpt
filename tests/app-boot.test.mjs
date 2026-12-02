@@ -153,6 +153,20 @@ describe('limbs.app on a node with no Beeper', () => {
     n.node.stop();
   });
 
+  it('limbs.app.operator_name names the operator\'s lines in the transcript and the turn; the API still says from: operator', async () => {
+    const n = await bootApp({ app: { operator_name: 'An' } });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'chats', { being: 'e' });
+    await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' });
+    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
+    const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.md')) ?? '';
+    expect(transcript).toMatch(/^An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola$/m);
+    expect(transcript).not.toContain('operator@');
+    expect(n.turns[0].m).toMatch(/An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola/);
+    expect((await n.messages('app:egpt'))[0]).toMatchObject({ from: 'operator', text: 'hola' });
+    n.node.stop();
+  });
+
   it('/<handle> pair typed in the app is the operator\'s command: the code and the URL come back in the chat, and pair a second device', async () => {
     const n = await bootApp();
     await n.pairWith(n.node.appDevices.issue('pixel').code);
@@ -367,7 +381,8 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.spy.streams).toEqual([]);
     expect(n.spy.sent).toEqual([]);
     const doorLog = n.io.files.get(join(folder, 'transcript-e.Familia.md')) ?? '';
-    expect(doorLog).toContain('hola desde la app');
+    expect(doorLog).toMatch(/^operator@\[e\.Familia\]\.app \(\d\d:\d\d\) #\S+: hola desde la app$/m);   // typed in the app, filed in the group's folder
+    expect(n.turns[0].m).toMatch(/operator@\[e\.Familia\]\.app \(/);
     expect(doorLog).toMatch(/respuesta a/);
     expect(n.io.files.get(join(folder, 'transcript.md')) ?? '').not.toContain('hola desde la app');
     expect(getBeing(n.state(), 'whatsapp', GROUP, 'egpt').threadId).toBe('thread-familia');
@@ -377,7 +392,7 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.spy.streams.map((s) => s.chatId)).toEqual([GROUP, GROUP]);
     expect(n.turns.slice(1).map((t) => [t.cwd, t.sessionId]).sort()).toEqual([[folder, 'thread-familia'], [folder, 'thread-wren']]);
     expect((await n.messages(encodeURIComponent(door.id))).some((m) => /hola grupo/.test(m.text))).toBe(false);
-    expect(n.io.files.get(join(folder, 'transcript.md'))).toContain('hola grupo');
+    expect(n.io.files.get(join(folder, 'transcript.md'))).toMatch(/^An@\[Familia\]\.wa \(\d\d:\d\d\) #w1: hola grupo$/m);
     n.node.stop();
   });
 
@@ -386,7 +401,7 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren', conversation_defaults: { sandboxed: false } } } });
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
     const folder = folderOf('whatsapp', GROUP, n.state());
-    const answers = async () => (await n.messages(encodeURIComponent(door.id))).filter((m) => m.from === 'e' && m.done);   // a door shows any being's reply as its own being's (app.mjs view)
+    const answers = async () => (await n.messages(encodeURIComponent(door.id))).filter((m) => m.from !== 'operator' && m.done).map((m) => [m.from, m.emoji]);   // each reply from the being that said it
 
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'wren estás?' });
     await vi.waitFor(async () => expect(await answers()).toHaveLength(1), { timeout: 5000 });
@@ -395,13 +410,14 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.turns[0].m).toContain('estás?');
     expect(n.turns[0].cwd).not.toBe(folder);
     expect(n.turns[0].sessionId).not.toBe('thread-familia');
-    expect(await answers()).toHaveLength(1);
+    expect(await answers()).toEqual([['wren', '🐦']]);
 
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'y tú?' });
     await vi.waitFor(async () => expect(await answers()).toHaveLength(2), { timeout: 5000 });
     await new Promise((r) => setTimeout(r, 100));
     expect(n.turns).toHaveLength(2);
     expect(n.turns[1]).toMatchObject({ cwd: folder, sessionId: 'thread-familia' });
+    expect(await answers()).toEqual([['wren', '🐦'], ['e', '🐶']]);
     expect(n.spy.streams).toEqual([]);
     expect(n.spy.sent).toEqual([]);
     n.node.stop();

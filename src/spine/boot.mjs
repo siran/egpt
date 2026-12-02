@@ -2584,6 +2584,7 @@ ${more}`, 'utf8');
         return slug ? slugDir(surface, slug) : null;
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
+      operatorName: appBlock.operator_name,
       onLog: alog,
     }, { start: startAppBridge });
     return sendGuard.wrap({ ...port, owns: isAppChatId });

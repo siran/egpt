@@ -159,6 +159,39 @@ describe('chats', () => {
     expect(await (await call('GET', `chats/${encodeURIComponent(id)}/messages?since=${message.seq}`)).json()).toEqual({ seq: message.seq, messages: [] });
   });
 
+  it('operatorName (limbs.app.operator_name): the name the operator\'s lines and files enter under; from and userId stay "operator"', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-opname-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const saves = [];
+    const onMedia = async (meta) => { saves.push(meta); const dest = join(root, meta.fileName); await copyFile(meta.localPath, dest); return dest; };
+    const L = await limb({ operatorName: 'An', onMedia, folderOf: async () => root, mediaDir: join(root, 'uploads') });
+    const token = await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'wren' })).json();
+    const { message } = await (await L.call('POST', `chats/${id}/messages`, { text: 'hola' })).json();
+    expect(message.from).toBe('operator');
+    expect(L.got[0].from).toMatchObject({ userId: 'operator', senderName: 'An', firstName: 'An', authorized: true });
+    await fetch(`${L.base}chats/${id}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'text/plain', 'X-Filename': 'a.txt' }, body: 'x' });
+    await vi.waitFor(() => expect(L.got).toHaveLength(2));
+    expect(saves[0].senderName).toBe('An');
+    expect(L.got[1].from).toMatchObject({ userId: 'operator', senderName: 'An' });
+  });
+
+  it('a being\'s message is from the being that said it (the persona the port is handed), with its emoji; else the chat\'s being', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-persona-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'nota.txt'), 'n');
+    const { call, pair, b } = await limb({ folderOf: async () => root }, { viaPort: true });
+    await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e' })).json();
+    const s = b.startStream(id, '⏳', { persona: 'wren', bodyEmoji: '🐦', label: 'Wren' });
+    await s.finish('soy wren');
+    await b.send(id, 'wren otra vez', { persona: 'wren' });
+    await b.sendMedia(id, join(root, 'nota.txt'), { caption: 'la nota', persona: 'wren' });
+    await b.send(id, 'sin persona');
+    const said = (await (await call('GET', `chats/${id}/messages`)).json()).messages.map((m) => [m.text, m.from, m.emoji]);
+    expect(said).toEqual([['soy wren', 'wren', '🐦'], ['wren otra vez', 'wren', '🐦'], ['la nota', 'wren', '🐦'], ['sin persona', 'e', '🐶']]);
+  });
+
   it('a note reaches the being marked as a note; the panel keeps the text as typed, note: true', async () => {
     const { call, pair, got } = await limb();
     await pair();
@@ -555,11 +588,12 @@ describe('doors (v0.3)', () => {
     expect(got[0].text).toBe('hola familia');
     expect(got[0].from).toMatchObject({
       chatId: id, chatName: 'e.Familia', network: 'whatsapp', authorized: true, senderName: 'operator', replyToBot: true, replyToBeing: 'egpt', msgKey: message.id,
-      origin: { surface: 'app', chatId: id, chatName: 'e.Familia' }, lineMode: 'mention',
+      origin: { surface: 'app', chatId: id, chatName: 'e.Familia' }, lineMode: 'mention', via: 'app',
     });
     expect(got[1].from).toMatchObject({ chatId: 'app:egpt', network: 'app' });
     expect(got[1].from).not.toHaveProperty('origin');
     expect(got[1].from).not.toHaveProperty('lineMode');
+    expect(got[1].from).not.toHaveProperty('via');
     const s = b.startStream(id, '⏳', { persona: 'egpt' });
     await s.finish('hola desde la familia');
     expect((await (await call('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages.at(-1)).toMatchObject({ from: 'e', text: 'hola desde la familia', done: true });
@@ -617,7 +651,7 @@ describe('doors (v0.3)', () => {
     await vi.waitFor(() => expect(L.got).toHaveLength(1));
     expect(saves).toEqual([expect.objectContaining({ chatID: id, chatName: 'e.Familia', network: 'whatsapp', fileName: 'lista.txt' })]);
     expect(L.got[0].text).toBe('la lista\n(document lista.txt) [saved: media/lista.txt]');
-    expect(L.got[0].from).toMatchObject({ chatId: id, network: 'whatsapp', lineMode: 'mention' });
+    expect(L.got[0].from).toMatchObject({ chatId: id, network: 'whatsapp', lineMode: 'mention', via: 'app' });
     expect(await (await L.call('GET', `files/${message.file.id}`)).text()).toBe('pan');
   });
 });

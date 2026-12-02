@@ -120,15 +120,17 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
 
   // The port's outbound (the real-bridge side of beeper-port.mjs, as telegram.mjs): chatOf(chatId) → its panel or null;
   // missing: why a send to no panel fails. fileOf (a limb that serves files): (panel, path) → { file } or { why }.
+  // A send's persona (the being key the port is handed) is kept on its message as `being`.
   function outbound(chatOf, missing, { fileOf = null } = {}) {
     const failures = new Map();
+    const whose = (persona) => (persona ? { being: persona } : {});
     const ownMessage = (chat, msgId) => chat?.log.find((m) => m.id === String(msgId) && m.from === 'being') ?? null;
-    async function send(text, { chatId } = {}) {
+    async function send(text, { chatId, persona = null } = {}) {
       const chat = chatOf(chatId);
       if (!chat) { failures.set(chatId, missing); log(`send refused — ${chatId}: ${missing}`); return null; }
       text = stripInvisible(text);
       if (!text.trim()) return null;
-      const m = append(chat, 'being', text, true);
+      const m = append(chat, 'being', text, true, whose(persona));
       failures.delete(chatId);
       return { messageId: m.id, confirmedId: m.id };
     }
@@ -142,14 +144,14 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
       return true;
     }
     // The placeholder at once, each update an edit, the final text in the same message (done).
-    function startStreamMessage(initialText, { chatId, existingMsgId = null } = {}) {
+    function startStreamMessage(initialText, { chatId, persona = null, existingMsgId = null } = {}) {
       const chat = chatOf(chatId);
       let m = existingMsgId != null ? ownMessage(chat, existingMsgId) : null;
       let finished = false;
       const h = { delivered: false, lastError: null, get confirmedId() { return m ? m.id : null; } };
       if (!chat) h.lastError = missing;
       else if (m) { m.text = stripInvisible(initialText); m.done = false; changed(chat, m); }
-      else m = append(chat, 'being', stripInvisible(initialText), false);
+      else m = append(chat, 'being', stripInvisible(initialText), false, whose(persona));
       h.update = (t) => { if (finished || !t || !m) return; m.text = stripInvisible(t); changed(chat, m); };
       h.finish = async (t) => {
         if (finished) return;
@@ -164,11 +166,11 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
       return h;
     }
     // A file on a message of its own, the caption as its text.
-    async function sendMedia(chatId, filePath, { caption = null } = {}) {
+    async function sendMedia(chatId, filePath, { caption = null, persona = null } = {}) {
       const chat = chatOf(chatId);
       const f = chat ? await fileOf(chat, filePath) : { why: missing };
       if (!f.file) { failures.set(chatId, f.why); log(`media refused — ${chatId}: ${f.why}`); return null; }
-      const m = append(chat, 'being', stripInvisible(caption ?? ''), true, { file: f.file });
+      const m = append(chat, 'being', stripInvisible(caption ?? ''), true, { file: f.file, ...whose(persona) });
       failures.delete(chatId);
       return { messageId: m.id, confirmedId: m.id };
     }
