@@ -244,6 +244,11 @@
 //                    only when the resolver's inputs changed. A concurrent caller joins
 //                    the reload in flight, so a burst can't pile up concurrent reloads.
 //
+// PAUSE (API v0.7, the operator's app): a beat named in state/heartbeats-paused.json (`{ "<full name>": { at, by } }`)
+// is not fired by its schedule, and its readonly row says so; its yaml is never touched. Read once at activate, written
+// on each change, so a pause survives a reload and a restart. runNow() fires a beat once, paused or not. `alive` is the
+// deadman and is never paused. beats() lists every beat with its next fire and its last run's result (kept in memory).
+//
 // Every effectful edge is injected (the resolver / spawn / io.writeFile / io.mkdir
 // / now) so the whole loader is unit-testable
 // against fakes and never touches the real profile. Nothing here is fatal: a bad
@@ -253,6 +258,7 @@
 
 import { writeFile as fsWriteFile, mkdir as fsMkdir, readFile as fsReadFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve as resolvePath } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
@@ -662,6 +668,7 @@ export function createHeartbeatLoader({
   const aliveCwd = egptHome;
   const readonlyPath = resolver.paths.heartbeats;
   const ledgerPath = join(egptHome, 'state', 'heartbeats-daily.json');
+  const pausedPath = join(egptHome, 'state', 'heartbeats-paused.json');
 
   let _entries = null;    // set by collect(), consumed by activate()
   let _registry = null;   // bound in wrapRegistry() — the real registry reload replaces entries on
@@ -670,7 +677,11 @@ export function createHeartbeatLoader({
   let _reloading = null;  // the reload in flight — a concurrent caller joins it
   let _activated = false; // flipped by activate() — before it, reload() is a no-op (nothing loaded yet)
   let _ledger = null;     // beat name → what it last fired for: a daily: local date ("YYYY-MM-DD"), a when: instant (ISO); read from disk once, then authoritative in-process
-  let _ledgerWrite = Promise.resolve();   // serializes ledger writes (two beats can fire on one tick)
+  let _stateWrite = Promise.resolve();   // serializes the ledger's and the pause file's writes (two beats can fire on one tick)
+  let _paused = null;     // full beat name → { at, by? }: state/heartbeats-paused.json, read once at activate, then authoritative
+  const _last = new Map();     // full beat name → its last run's { ts, ok, ms, summary }
+  const _running = new Set();  // full beat names with a run still going
+  const _isPaused = (name) => !!_paused?.[name];
   const _placed = new Set();   // entity ns whose chat placeChat has already been asked about — once per process
   const _loggedOnce = new Set();   // keys _logOnce has already said — once per process, across every reload
   const _logOnce = (key, m) => { if (_loggedOnce.has(key)) return; _loggedOnce.add(key); onLog(m); };
@@ -746,7 +757,7 @@ export function createHeartbeatLoader({
       for (const [name, raw] of Object.entries(heartbeats)) {
         if (!raw || typeof raw !== 'object') { onLog(`${ns}:${name}: not a heartbeat block — skipped`); continue; }
         const e = _normalizeEntry({ name: `${ns}:${name}`, source: heartbeatSource[name], cwd: dir, raw, isAlive: false, aliveFallbackMs, aliveCommand, aliveCwd, ns, agents: agentsMap, beingWritten: beingWritten.has(name), timeZone, nowMs, onLog, logOnce: _logOnce });
-        if (e) { e.shortName = name; entries.push(e); }   // the beat's OWN name (un-namespaced) — what the firing announcement shows
+        if (e) { e.shortName = name; e.ns = ns; entries.push(e); }   // the beat's OWN name (un-namespaced) — what the firing announcement shows
       }
     }
 
@@ -787,13 +798,13 @@ export function createHeartbeatLoader({
         if (!out) failure = 'empty stdout — nothing posted';
         else if (typeof dispatchPost !== 'function') failure = 'no post dispatcher wired — boot injects dispatchPost';
         else {
-          try { await dispatchPost({ ns, name: entry.name, text, silent, to }); posted = ` — posted: ${_replyPrefix(text)}`; }
+          try { await dispatchPost({ ns, name: entry.name, text, silent, to }); posted = `posted: ${_replyPrefix(text)}`; }
           catch (e) { failure = `post failed: ${e?.message ?? e}`; }
         }
       }
       const el = _elapsed(now() - startedMs);
-      onLog(failure ? `${entry.name}: FAILED in ${el} — ${failure}` : `${entry.name}: ok in ${el}${posted}`);
-      onSettle?.();
+      onLog(failure ? `${entry.name}: FAILED in ${el} — ${failure}` : `${entry.name}: ok in ${el}${posted ? ` — ${posted}` : ''}`);
+      onSettle?.(!failure, String(failure ?? posted));
     };
     const watch = (child) => {
       if (post) { child?.stdout?.setEncoding?.('utf8'); child?.stdout?.on?.('data', (d) => { stdout += d; }); }
@@ -825,6 +836,7 @@ export function createHeartbeatLoader({
   // which is the only trace a turn otherwise leaves (its output is the script's business).
   async function _dispatchTurn(entry, startedMs, onSettle) {
     const { being, script, prompt: line, cwd, ns, beingWritten, browser, silent, to } = entry.action;
+    let ok = false, summary = '';
     try {
       if (typeof dispatchTurn !== 'function') throw new Error('no turn dispatcher wired — boot injects dispatchTurn');
       // A `prompt:` beat hands its one-liner over AS the trigger text — textecute's frame is for scripts.
@@ -835,12 +847,14 @@ export function createHeartbeatLoader({
       }
       if (browser) prompt = `${await _browserPreface(entry.name, ns)}${prompt}`;
       const res = await dispatchTurn({ being, ns, name: entry.name, prompt, beingWritten, silent, to });
-      const reply = _replyPrefix(res?.text);
-      onLog(`${entry.name}: ok in ${_elapsed(now() - startedMs)}${reply ? ` — ${reply}` : ''}`);
+      summary = _replyPrefix(res?.text);
+      ok = true;
+      onLog(`${entry.name}: ok in ${_elapsed(now() - startedMs)}${summary ? ` — ${summary}` : ''}`);
     } catch (e) {
-      onLog(`${entry.name}: FAILED in ${_elapsed(now() - startedMs)} — ${e?.message ?? e}`);
+      summary = String(e?.message ?? e);
+      onLog(`${entry.name}: FAILED in ${_elapsed(now() - startedMs)} — ${summary}`);
     } finally {
-      onSettle?.();
+      onSettle?.(ok, summary);
     }
   }
 
@@ -879,26 +893,27 @@ export function createHeartbeatLoader({
   // The firing announcement goes out HERE, fire-and-forget BEFORE the action, for every beat that
   // sends into a chat — so it precedes the output (a command settles only after its child exits; a
   // turn's reply only after it resolves) without awaiting it and stalling the spawn.
-  function _fire(entry, stats, onSettle) {
+  function _fire(entry, stats) {
     const a = entry.action;
     onLog(a.kind === 'turn' ? `${entry.name}: fire turn — ${a.being} ${a.script ?? `prompt: ${_replyPrefix(a.prompt)}`}` : `${entry.name}: fire ${a.beingWritten ? 'boxed ' : ''}command — ${a.command}`);
     if (_sendsToChat(a) && typeof dispatchPost === 'function') _announce(entry);
     const startedMs = now();
-    if (a.kind === 'turn') { _dispatchTurn(entry, startedMs, onSettle); return; }
-    _spawnAction(entry, stats, startedMs, onSettle);
+    _running.add(entry.name);
+    const settled = (ok, summary) => { _running.delete(entry.name); _last.set(entry.name, { ts: startedMs, ok, ms: now() - startedMs, summary }); };
+    if (a.kind === 'turn') { _dispatchTurn(entry, startedMs, settled); return; }
+    _spawnAction(entry, stats, startedMs, settled);
   }
 
   // A recurring action: on each due tick spawn the shell line / dispatch the turn. OVERLAP
   // GUARD — a still-running previous run skips this tick + logs, so a slow command (or a
   // slow being turn: onSettle fires only when the turn resolves) never piles up. This skip
   // line is the ONE per-tick log that stays: a beat skipped because the last run is still
-  // going is exactly the signal that something wedged. A failed run only logs (see _fire).
+  // going is exactly the signal that something wedged. A failed run only logs (see _fire). A paused beat is not fired.
   function _makeRecurringBeat(entry, stats) {
-    let running = false;
     return () => {
-      if (running) { onLog(`${entry.name}: previous run still active — skipping`); return; }
-      running = true;
-      _fire(entry, stats, () => { running = false; });
+      if (_isPaused(entry.name)) return;
+      if (_running.has(entry.name)) { onLog(`${entry.name}: previous run still active — skipping`); return; }
+      _fire(entry, stats);
     };
   }
 
@@ -917,6 +932,7 @@ export function createHeartbeatLoader({
     return async (nowTick) => {
       if (entry.fired) return;
       if (nowTick < entry.whenMs) return;
+      if (_isPaused(entry.name)) return;
       entry.fired = true;
       const at = new Date(entry.whenMs).toISOString();
       if (_ledger[entry.name] === at) return;
@@ -929,25 +945,27 @@ export function createHeartbeatLoader({
 
   // The fire ledger (daily: and when:): read ONCE (a missing file is an empty ledger), then the in-memory copy is
   // the truth for this process — a reload keeps it, a restart re-reads what the last fire wrote.
-  async function _ensureLedger() {
-    if (_ledger) return;
+  // The pause file, the same way.
+  async function _readJson(path, what) {
     try {
-      const j = JSON.parse(await readFile(ledgerPath, 'utf8'));
-      _ledger = (j && typeof j === 'object' && !Array.isArray(j)) ? j : {};
+      const j = JSON.parse(await readFile(path, 'utf8'));
+      return (j && typeof j === 'object' && !Array.isArray(j)) ? j : {};
     } catch (e) {
-      if (e?.code !== 'ENOENT') onLog(`daily ledger read: ${e?.message ?? e} — starting empty`);
-      _ledger = {};
+      if (e?.code !== 'ENOENT') onLog(`${what} read: ${e?.message ?? e} — starting empty`);
+      return {};
     }
   }
-  function _writeLedger() {
-    _ledgerWrite = _ledgerWrite.then(async () => {
+  function _writeJson(path, doc, what) {
+    _stateWrite = _stateWrite.then(async () => {
       try {
-        await mkdir(dirname(ledgerPath), { recursive: true });
-        await writeFile(ledgerPath, `${JSON.stringify(_ledger, null, 2)}\n`, 'utf8');
-      } catch (e) { onLog(`daily ledger write: ${e?.message ?? e}`); }
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      } catch (e) { onLog(`${what} write: ${e?.message ?? e}`); }
     });
-    return _ledgerWrite;
+    return _stateWrite;
   }
+  async function _ensureLedger() { _ledger ??= await _readJson(ledgerPath, 'daily ledger'); }
+  const _writeLedger = () => _writeJson(ledgerPath, _ledger, 'daily ledger');
 
   // The next instant a daily entry fires, from nowMs: the most recent slot while its window is
   // still open and unfired, else the following day's.
@@ -966,6 +984,7 @@ export function createHeartbeatLoader({
       const slot = _lastDailySlot(entry.daily, entry.timeZone, nowTick);
       if (nowTick - slot.at > _WHEN_GRACE_MS) return;
       if (_ledger[entry.name] === slot.date) return;
+      if (_isPaused(entry.name)) return;
       _ledger[entry.name] = slot.date;
       await _writeLedger();
       _fire(entry, stats);
@@ -1042,6 +1061,7 @@ export function createHeartbeatLoader({
     _stats = stats;
     _bootTickMs = tickMs;
     if (entries.some((e) => e.daily || e.whenMs != null)) await _ensureLedger();   // before any daily or when: beat can fire
+    _paused ??= await _readJson(pausedPath, 'paused beats');
     for (const entry of entries) _registerBeat(entry);
     await _writeReadonly(entries);
     await resolver.writeReadonly();   // the other two aggregates land with this one
@@ -1066,6 +1086,7 @@ export function createHeartbeatLoader({
     if (e.action.browser) row.browser = true;
     if (e.action.nativeShell && _bash) row.shell = 'native (liveness never runs under the POSIX bash)';
     if (e.action.kind === 'command' && e.action.beingWritten) row.shell = 'boxed — the conversation\'s pool account, through setup/sandbox-logon-launcher.ps1';
+    if (_isPaused(e.name)) row.paused = `since ${_paused[e.name].at}${_paused[e.name].by ? ` by ${_paused[e.name].by}` : ''} (state/heartbeats-paused.json)`;
     row.cwd = e.action.cwd;
     return row;
   }
@@ -1088,5 +1109,49 @@ export function createHeartbeatLoader({
     } catch (e) { onLog(`readonly write: ${e?.message ?? e}`); }
   }
 
-  return { collect, wrapRegistry, activate, reload };
+  // ── the operator's app (API v0.7): every beat, its pause, a run now ──
+  const _beatId = (name) => createHash('sha256').update(name).digest('base64url').slice(0, 16);
+  const _byId = (id) => (_activated ? (_entries ?? []).find((e) => _beatId(e.name) === id) ?? null : null);
+  function _nextMs(e, t) {
+    if (_isPaused(e.name)) return null;
+    if (e.whenMs != null) return e.fired || t - e.whenMs > _WHEN_GRACE_MS || _ledger?.[e.name] === new Date(e.whenMs).toISOString() ? null : e.whenMs;
+    if (e.daily) return _nextDailyMs(e, t);
+    return Math.max(t, (_registry?.list().find((b) => b.name === e.name)?.lastRun ?? 0) + e.everyMs);
+  }
+  // A beat as beats() lists it. ns: its conversation's (null: a node-level beat); being: an agent: beat's, its key.
+  function _beatView(e) {
+    const a = e.action;
+    return {
+      id: _beatId(e.name), name: e.shortName ?? e.name, ns: e.ns ?? null, being: a.kind === 'turn' ? a.being : null,
+      kind: a.kind !== 'turn' ? 'structural' : a.browser ? 'browser' : 'ai',
+      schedule: e.whenMs != null ? `once at ${e.rawWhen}` : e.daily ? `daily at ${e.rawDaily} ${e.timeZone}` : `every ${typeof e.rawFrequency === 'string' ? e.rawFrequency.trim() : `${e.everyMs / 1000}s`}`,
+      next_ts: _nextMs(e, now()), last: _last.get(e.name) ?? null, paused: _isPaused(e.name), silent: a.silent === true, running: _running.has(e.name),
+    };
+  }
+  const beats = () => (_activated ? (_entries ?? []).map(_beatView) : []);
+  // Pause (on) or resume a beat; null: no such beat. Throws { refused } for alive.
+  async function pause(id, on, by = null) {
+    const e = _byId(id);
+    if (!e) return null;
+    if (on && e.name === 'alive') throw Object.assign(new Error('alive is the node\'s deadman: paused, the supervisor would restart the node'), { refused: true });
+    if (on !== _isPaused(e.name)) {
+      if (on) _paused[e.name] = { at: new Date(now()).toISOString(), ...(by ? { by } : {}) };
+      else delete _paused[e.name];
+      onLog(`${e.name}: ${on ? 'paused' : 'resumed'}${by ? ` by ${by}` : ''}`);
+      await _writeJson(pausedPath, _paused, 'paused beats');
+      await _writeReadonly(_entries);
+    }
+    return _beatView(e);
+  }
+  // Fire a beat once, now, paused or not; null: no such beat. Throws { refused } while a run of it is still going.
+  function runNow(id, by = null) {
+    const e = _byId(id);
+    if (!e) return null;
+    if (_running.has(e.name)) throw Object.assign(new Error(`${e.shortName ?? e.name} is still running`), { refused: true });
+    onLog(`${e.name}: run now${by ? ` by ${by}` : ''}`);
+    _fire(e, _stats);
+    return _beatView(e);
+  }
+
+  return { collect, wrapRegistry, activate, reload, beats, pause, runNow };
 }

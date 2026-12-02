@@ -65,6 +65,12 @@ button { font: inherit; color: inherit; }
 .workfoot { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.8rem; }
 .worksum { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workitems { margin: 4px 0 0; padding: 0; list-style: none; }
+.tabs { display: flex; gap: 4px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.tab { padding: 6px 14px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
+.tab.on { background: var(--code); color: var(--text); font-weight: 600; }
+.surface { padding: 0 6px; border-radius: 6px; background: var(--code); font-size: 0.75rem; font-weight: 500; }
+.beat .tag { margin-left: 6px; font-size: 0.75rem; }
+.beat .acts { display: flex; gap: 6px; margin-top: 6px; }
 
 .live { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .live.on { background: var(--ok); }
@@ -175,6 +181,8 @@ button { font: inherit; color: inherit; }
 .filecard { display: flex; align-items: center; gap: 10px; margin: 2px 0 4px; padding: 8px 10px; border-radius: 10px; background: var(--code); color: var(--text); text-decoration: none; min-width: 180px; }
 .fileicon { font-size: 1.5rem; }
 .fname { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filecard.failed { width: 100%; border: 1px solid var(--bad); font: inherit; text-align: left; cursor: pointer; }
+.filecard.failed .sub { color: var(--bad); }
 
 .viewer { position: fixed; inset: 0; z-index: 8; display: flex; flex-direction: column; background: #000; color: #fff; }
 .viewer .bar { background: rgb(0 0 0 / 0.6); border-color: transparent; }

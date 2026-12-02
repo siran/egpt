@@ -4,25 +4,36 @@
 //     (spine ingestion point → noteVoice). A restart resumes each one, or closes it with a failure.
 //   · agents: the beings' background tasks, mirrored from the warm pool on the spine's tick. Never
 //     re-woken after a restart (cli-host keeps them alive); the list is reconciled with what it adopted.
+//   · finished: either kind once it ended, kept WORK_KEPT_MS for the operator's app (API v0.7, work()); onWork
+//     hears each task start and end.
 // The file is rewritten whole, temp + rename.
 import { readFile as fsReadFile, writeFile as fsWriteFile, rename as fsRename, mkdir as fsMkdir } from 'node:fs/promises';
 import { existsSync as fsExistsSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { transcribeVoiceNote, voiceTranscriptBody, voiceFailedBody } from '../incoming-media.mjs';
 import { elapsed } from './sender.mjs';
 import { mentionStatus } from '../auto-mode.mjs';
+import { STATE } from './liveness.mjs';
+
+export const WORK_KEPT_MS = 24 * 3_600_000;
+const FINISHED_MAX = 200;
 
 const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);   // rides the tick: never throws
 const sameNote = (a, b) => a.surface === b.surface && a.chatId === b.chatId && String(a.msgId) === String(b.msgId);
 const taskKey = (a) => `${a.being} ${a.chatId} ${a.taskId ?? a.description}`;
+// A task as work() lists it, before its end: key, kind, being, where, title, since.
+const agentWork = (a) => ({ key: taskKey(a), kind: a.ambient ? 'watcher' : a.taskType === 'local_bash' ? 'shell' : 'agent', being: a.being, surface: a.surface ?? null, chatId: a.chatId, chatName: null, title: a.description, since: a.since });
+const noteWork = (n) => ({ key: `voice ${n.surface} ${n.chatId} ${n.msgId}`, kind: 'transcription', being: null, surface: n.surface, chatId: n.chatId, chatName: n.chatName, title: `voice note #${n.msgId} from ${n.sender ?? '?'}`, since: n.arrivedAt });
 
-export function createBackgroundRegistry({ path, node = null, liveAgents = () => [], now = () => Date.now(), io = {}, onLog = () => {} }) {
+// outcomeOf: ({ being, chatId, taskId }) → { status } | null, how a finished agent ended (boot: the pool's).
+export function createBackgroundRegistry({ path, node = null, liveAgents = () => [], outcomeOf = () => null, onWork = () => {}, now = () => Date.now(), io = {}, onLog = () => {} }) {
   const readFile = io.readFile ?? fsReadFile;
   const writeFile = io.writeFile ?? fsWriteFile;
   const rename = io.rename ?? fsRename;
   const mkdir = io.mkdir ?? fsMkdir;
   const existsSync = io.existsSync ?? fsExistsSync;
-  const doc = { transcriptions: [], agents: [] };
+  const doc = { transcriptions: [], agents: [], finished: [] };
   let previous = [];          // the last spine's pending notes, for resume()
   let reconciled = false;
   let written = null;
@@ -42,6 +53,20 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     return chain;
   }
 
+  // work()'s item: { id, being, chat: { surface, id, title }, title, state, started_ts, minutes, kind, ended_ts? };
+  // chat.title null where the registry has no name for it.
+  function view(x, t = now()) {
+    const since = Date.parse(x.since), ended = x.ended ? Date.parse(x.ended) : null;
+    return { id: createHash('sha256').update(x.key).digest('base64url').slice(0, 16), being: x.being, chat: { surface: x.surface, id: x.chatId, title: x.chatName }, title: x.title, state: x.state ?? 'running', started_ts: since, minutes: Math.floor(((ended ?? t) - since) / 60_000), kind: x.kind, ...(ended ? { ended_ts: ended } : {}) };
+  }
+  const tell = (x) => { try { onWork(view(x)); } catch (e) { onLog(`onWork threw — ${e?.message ?? e}`); } };
+  // A task that ended, as it ended: kept (dropping what is past WORK_KEPT_MS, and the oldest past FINISHED_MAX), and told.
+  function finish(x, state) {
+    const t = now(), done = { ...x, state, ended: iso(t) };
+    doc.finished = [...doc.finished.filter((f) => f.key !== x.key && t - Date.parse(f.ended) < WORK_KEPT_MS), done].slice(-FINISHED_MAX);
+    tell(done);
+  }
+
   async function load() {
     let raw;
     try { raw = await readFile(path, 'utf8'); }
@@ -53,6 +78,7 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     previous = (Array.isArray(d.transcriptions) ? d.transcriptions : []).filter((t) => ok(t) && ok(t.from));
     doc.transcriptions = [...previous];
     doc.agents = (Array.isArray(d.agents) ? d.agents : []).filter(ok);
+    doc.finished = (Array.isArray(d.finished) ? d.finished : []).filter(ok);
     written = raw;
   }
 
@@ -62,12 +88,14 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
       const { voicePath, voiceMedia = null, voiceListening = false, ...from } = ev.raw;
       const note = { surface: ev.surface, chatId: ev.chatId, chatName: ev.chatName ?? null, msgId: ev.msgId, sender: ev.senderName ?? null, file: voicePath, arrivedAt: iso(ev.ts ?? now()), node, media: voiceMedia, listening: voiceListening === true, from };
       doc.transcriptions = [...doc.transcriptions.filter((t) => !sameNote(t, note)), note];
+      tell(noteWork(note));
       persist();
     } else if (ev?.voiceLine === 'outcome') settle(ev);
   }
   function settle(n) {
     const left = doc.transcriptions.filter((t) => !sameNote(t, n));
     if (left.length === doc.transcriptions.length) return;
+    for (const t of doc.transcriptions) if (!left.includes(t)) finish(noteWork(t), 'done');
     doc.transcriptions = left;
     persist();
   }
@@ -109,22 +137,37 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
   }
 
   function agentsNow() {
-    return liveAgents().map((t) => ({ being: t.being, surface: t.surface ?? null, chatId: t.chatId, taskId: t.taskId ?? null, ...(t.parentTaskId ? { parentTaskId: t.parentTaskId } : {}), description: t.description, since: iso(t.since) }));
+    return liveAgents().map((t) => ({ being: t.being, surface: t.surface ?? null, chatId: t.chatId, taskId: t.taskId ?? null, ...(t.parentTaskId ? { parentTaskId: t.parentTaskId } : {}), ...(t.taskType ? { taskType: t.taskType } : {}), ...(t.ambient ? { ambient: true } : {}), description: t.description, since: iso(t.since) }));
   }
   // Once cli-host has adopted what it held (or at start without it): the live list replaces the last spine's.
   function reconcile() {
     const live = agentsNow();
     const kept = new Set(live.map(taskKey));
-    for (const a of doc.agents) if (!kept.has(taskKey(a))) onLog(`${a.being}/${a.chatId}: background task ${a.taskId ?? '?'} (${a.description}) did not survive the restart`);
+    for (const a of doc.agents) {
+      if (kept.has(taskKey(a))) continue;
+      onLog(`${a.being}/${a.chatId}: background task ${a.taskId ?? '?'} (${a.description}) did not survive the restart`);
+      finish(agentWork(a), 'ended');
+    }
     reconciled = true;
     doc.agents = live;
     persist();
   }
-  // The spine's tick.
+  // The spine's tick: a task new to the list is told, one gone from it ends as its CLI said (STATE; none known: ended).
   function sync() {
     if (!reconciled) return;
-    doc.agents = agentsNow();
+    const live = agentsNow(), was = new Map(doc.agents.map((a) => [taskKey(a), a]));
+    for (const a of live) if (!was.delete(taskKey(a))) tell(agentWork(a));
+    for (const a of was.values()) finish(agentWork(a), STATE[outcomeOf({ being: a.being, chatId: a.chatId, taskId: a.taskId })?.status] ?? 'ended');
+    doc.agents = live;
     persist();
+  }
+
+  // Every task this node knows (API v0.7): running ones, newest first, then those finished in the last WORK_KEPT_MS, latest first.
+  function work() {
+    const t = now();
+    const running = [...doc.transcriptions.map(noteWork), ...doc.agents.map(agentWork)].sort((a, b) => Date.parse(b.since) - Date.parse(a.since));
+    const ended = doc.finished.filter((f) => t - Date.parse(f.ended) < WORK_KEPT_MS).sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended));
+    return [...running, ...ended].map((x) => view(x, t));
   }
 
   function status() {
@@ -141,5 +184,5 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     await chain;
   }
 
-  return { load, noteVoice, resume, reconcile, sync, status, flush };
+  return { load, noteVoice, resume, reconcile, sync, status, work, flush };
 }

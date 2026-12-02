@@ -43,8 +43,8 @@ export const ASK_ANSWER_MS = 30 * 60_000;      // an ask with no answer by then 
 const STILL_THINKING = `${LIVE_FRAME_MARK} still thinking…`;
 // A finished task's mark, by how its session's CLI said it ended; none known → ◦.
 const ENDED = { completed: '✓ done:', failed: '✗ failed:', stopped: '⏹ stopped:' };
-// …and as a work item's state (the app's work queue, API v0.6); none known → ended.
-const STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' };
+// …and as a work item's state (the app's work queue, API v0.6, and the node's, v0.7: background.mjs); none known → ended.
+export const STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' };
 // A status line's duration in plain whole minutes (operator 2026-11-20: "4s is confusing next to a check"). Not sender's
 // `elapsed`: that one is the ⏳ counter's, and stop-guard matches its shape.
 const wholeMin = (ms) => Math.round(Math.max(0, ms) / 60_000);

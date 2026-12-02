@@ -3,6 +3,8 @@
 // Work messages (v0.6) are not shown: the header's badge says the newest one and opens the chat's work queue (work.js);
 // a footer under the being's last message says it too, its items on a tap.
 // Images open in the viewer over the chat (viewer.js): the chat's, from a message; a staged one, from its chip.
+// An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
+// the picker to choose it again.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -38,6 +40,8 @@ export function chatView(chatId) {
   let footAt = null, footOpen = false;   // the being's last row; the items listed
   const staged = [];         // files picked, sent with the next Send
   const thumbs = new Map();  // a staged image → its object URL
+  const uploaded = new Map();   // file id of an upload this view made → what was sent ({ file, text }), for a failed save
+  const resent = new Set();     // file ids sent again
   let viewer = null;
   const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
   const keep = () => { if (stick) toBottom(); };
@@ -45,9 +49,22 @@ export function chatView(chatId) {
 
   // Tap a file: an image opens in the viewer; markdown, text and HTML in the reader; any other the app downloads with its
   // token and opens; a browser follows the link (the cookie). Not saved yet (ready: false): processing…, until its edit.
-  function fileView(f) {
+  // Its save failed: failed — tap to retry (redraw: its message again).
+  function fileView(f, redraw) {
     const href = fileUrl(f.id);
     const open = (e) => openInApp(e, f);
+    if (f.failed) {
+      const retry = () => {
+        const sent = uploaded.get(f.id);
+        if (!sent) return picker.click();
+        uploaded.delete(f.id);
+        resent.add(f.id);
+        deliver({ file: sent.file, text: sent.text, id: newId() });
+        redraw();
+      };
+      return h('button', { type: 'button', class: 'filecard failed', onclick: retry }, h('span', { class: 'fileicon' }, '⚠️'),
+        h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, resent.has(f.id) ? 'failed — sent again' : uploaded.has(f.id) ? 'failed — tap to retry' : 'failed — send again')));
+    }
     if (f.ready === false) {
       return h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, isImage(f.mime) ? '🖼️' : '📄'),
         h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, 'processing…')));
@@ -68,7 +85,7 @@ export function chatView(chatId) {
     const mine = m.from === 'operator';
     el.classList.toggle('streaming', m.done === false);
     const bubble = h('div', { class: 'bubble' },
-      m.file ? fileView(m.file) : null,
+      m.file ? fileView(m.file, () => fill(el, m)) : null,
       m.text ? h('div', { class: 'md', html: renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
       el === footAt ? foot : null);
@@ -232,7 +249,10 @@ export function chatView(chatId) {
           : await sendText(chatId, p.text, p.id);
         row.remove();
         box.settled(p.text);
+        if (p.file && message.file) uploaded.set(message.file.id, { file: p.file, text: p.text });
         upsert(message);
+        const had = shown.get(message.id);
+        if (had?.m.file?.failed) fill(had.el, had.m);   // its failure came before this answer: now it can be retried
       } catch (e) {
         row.classList.add('failed');
         status.textContent = e.message;

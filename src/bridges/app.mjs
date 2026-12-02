@@ -13,10 +13,16 @@
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
-//   GET  /app/events?since=<cursor>                  SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
+//   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
 //                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
 //   GET  /app/work?since=<seq>                       → [{chat: {id, title, being, emoji}, message}]: every chat's work messages, newest first
+//   GET  /app/node/work                              → the node's background work (v0.7), every chat and surface: nodeWork.list()
+//   GET  /app/node/heartbeats                        → every heartbeat the node runs: heartbeats.list()
+//   POST /app/node/heartbeats/<id>/pause|resume|run  → that beat after it: heartbeats.act(); 404 no such beat; 409 refused
+//                                                    /app/node/* is an operator device's alone (devices.roleOf), else 403;
+//                                                    /app/events?node_work=1 gives it {node_work: item} as each task starts or ends;
+//                                                    without the flag the stream is v0.5/v0.6's alone (installed apps read every event so)
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
@@ -28,8 +34,9 @@
 // The cookie authenticates every /app/* call as its device's bearer does; a write by cookie needs X-Egpt-App: 1 (CSRF).
 // from: the handle of the being that said it (emoji: its emoji), or "operator"; ts, last_ts: epoch ms. A being's text is
 // its core alone: the app shows who speaks.
-// A message's file {id, name, size, mime, ready}: a file of that chat's conversation folder, kept as its path there (never
-// shown); ready: false until an upload is saved there, then the message again as an edit.
+// A message's file {id, name, size, mime, ready, failed?}: a file of that chat's conversation folder, kept as its path there
+// (never shown); ready: false until an upload is saved there, then the message again as an edit; failed: true, again, if
+// its save failed (or a restart cut it).
 // kind: "work" (v0.6), a background-work status, with work: {state: running|done|ended, items: [{title, state, minutes}]};
 // its event says work_done: true once an item of it finished.
 import { readdir, readFile, stat, mkdir, unlink, open } from 'node:fs/promises';
@@ -56,6 +63,7 @@ export const BATCH_IDLE_MS = 15_000;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const BEAT_ACTIONS = ['pause', 'resume', 'run'];
 const MAX_CHARS = 20_000;
 const MESSAGES_DIR = 'app-messages';
 const OPERATOR = 'operator';
@@ -130,6 +138,8 @@ export async function startAppBridge({
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title } now, or null: its alias is gone
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
+  nodeWork = null,            // { list: async () → [item], onChange: (fn(item)) }: the node's background work (v0.7)
+  heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused } }
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   uiDir = UI_DIR,             // the web UI's files
@@ -155,7 +165,7 @@ export async function startAppBridge({
     return {
       seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
       ...(m.note ? { note: true } : {}),
-      ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null } } : {}),
+      ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null, ...(m.file.failed ? { failed: true } : {}) } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
     };
   };
@@ -170,6 +180,7 @@ export async function startAppBridge({
     const key = f.replace(/\.json$/, '');
     if (key === f || !(KEY_RE.test(key) || DOOR_RE.test(key))) continue;
     const said = await panels.readLog(key);
+    for (const m of said ?? []) if (m.file && m.file.path == null && m.from === OPERATOR) m.file.failed = true;   // its save was cut
     if (said) chats.set(key, openChat(key, said));
   }
   // A door's conversation now (and its name, kept for getChatName), or null: gone. A being's own chat: null.
@@ -179,6 +190,7 @@ export async function startAppBridge({
     if (door) chat.title = nameOf(chat, door);
     return door;
   };
+  const operatorOnly = (device) => devices.roleOf(device) === 'operator';
   const posted = createRetries();
   const streams = new Map();   // device → its open SSE responses: a revoke ends them
   devices.onRevoke((device) => { for (const res of streams.get(device) ?? []) res.end(); streams.delete(device); });
@@ -204,6 +216,11 @@ export async function startAppBridge({
     s.sent++;
     panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message, ...(workDone(message) ? { work_done: true } : {}) })}\n\n`);
   };
+  // A node work item (v0.7): to an operator's streams opened with ?node_work=1, in the one queue; no id, so a resume stays
+  // on the messages' cursor.
+  nodeWork?.onChange((item) => inFeed(() => {
+    for (const s of feeds) if (s.nodeWork) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ node_work: item })}\n\n`); }
+  }));
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
     inFeed(async () => {
@@ -408,6 +425,7 @@ export async function startAppBridge({
         if (!b) deliver(withMediaLines(caption, [saved]), fromOperator(chat, door, caption, m));
       } finally {
         await drop();
+        if (!saved) { m.file.failed = true; panels.changed(chat, m); }
         b?.settle(batch.index, { m, door, caption, saved });
       }
     });
@@ -500,7 +518,7 @@ export async function startAppBridge({
     let top = 0;
     for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
-    const after = resume ? sinceOf(req, url) : top, s = { res, last: after, sent: 0 }, opened = now();
+    const after = resume ? sinceOf(req, url) : top, s = { res, last: after, sent: 0, nodeWork: operatorOnly(device) && url.searchParams.get('node_work') === '1' }, opened = now();
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
@@ -520,6 +538,22 @@ export async function startAppBridge({
     });
   }
 
+  // /app/node/*: the node's own work and heartbeats (v0.7). serve() lets only an operator device in.
+  async function nodeCall(req, res, device, [what, id, action, ...more]) {
+    const one = id == null;
+    if (what === 'work' && one) return req.method === 'GET' ? json(res, 200, await nodeWork?.list() ?? []) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'heartbeats' && one) return req.method === 'GET' ? json(res, 200, await heartbeats?.list() ?? []) : json(res, 405, { error: 'method not allowed' });
+    if (what !== 'heartbeats' || !id || !BEAT_ACTIONS.includes(action) || more.length) return json(res, 404, { error: 'not found' });
+    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+    try {
+      const beat = await heartbeats?.act(id, action, device);
+      return beat ? json(res, 200, beat) : json(res, 404, { error: 'no such heartbeat' });
+    } catch (e) {
+      if (!e?.refused) throw e;
+      return json(res, 409, { error: e.message });
+    }
+  }
+
   async function serve(req, res) {
     const url = new URL(req.url, 'http://app');
     if (!url.pathname.startsWith('/app/')) return json(res, 404, { error: 'not found' });
@@ -532,6 +566,7 @@ export async function startAppBridge({
     if (!device) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
     if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
+    if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res) : json(res, 405, { error: 'method not allowed' });
     if (what === 'events' && id == null) return route === 'GET events' ? allEvents(device, req, res, url) : json(res, 405, { error: 'method not allowed' });
