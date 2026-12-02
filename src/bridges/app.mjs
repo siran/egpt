@@ -16,6 +16,7 @@
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
+//   GET  /app/files/<file id>?view=1                 → an HTML file inline, for the reader's sandboxed frame
 //   GET  /app/update                                 → {versionName, versionCode, size, file_id} from apk_dir/latest.json; 404: none
 //   POST /app/ui/session (bearer only)               → 204, Set-Cookie egpt_app: a session (app-devices.mjs) of that device
 //   GET  /app/ui/, /app/ui/<file>                    → the web UI, files of app-ui/ (v0.4: the app's Chats and Status tabs)
@@ -23,7 +24,7 @@
 // from: the handle of the being that said it (emoji: its emoji), or "operator"; ts, last_ts: epoch ms. A being's text is
 // its core alone: the app shows who speaks.
 // A message's file {id, name, size, mime}: a file of that chat's conversation folder, kept as its path there (never shown).
-import { readdir, readFile, stat, mkdir, unlink } from 'node:fs/promises';
+import { readdir, readFile, stat, mkdir, unlink, open } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, basename, extname, relative, isAbsolute } from 'node:path';
@@ -54,9 +55,12 @@ const UI_DIR = fileURLToPath(new URL('./app-ui/', import.meta.url));
 const UI_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const UI_TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png' };
 const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const FILE_CSP = "default-src 'none'; sandbox";
+// The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
+const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
 
 const mimeOf = (name) => MIME_BY_EXT[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream';
-const disposition = (name) => `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+const disposition = (name, how = 'attachment') => `${how}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 // A header's percent-encoded text ('+' a space, as URLEncoder writes it): '' when absent, null when it does not decode.
 const headerText = (req, k) => { try { return stripInvisible(decodeURIComponent(String(req.headers[k] ?? '').replace(/\+/g, ' '))); } catch { return null; } };
 const refusal = (status, error, more = {}) => Object.assign(new Error(error), { status, more });
@@ -67,6 +71,13 @@ async function inDir(dir, path) {
   if (!f.ok) return { why: f.reason };
   const st = await stat(f.path).catch(() => null);
   return st?.isFile() ? { abs: f.path, rel: relative(dir, f.path), size: st.size, mtimeMs: st.mtimeMs } : { why: `${basename(f.path)} is not a file` };
+}
+
+// The first `n` bytes of a file.
+async function head(path, n) {
+  const fh = await open(path);
+  try { const { buffer, bytesRead } = await fh.read(Buffer.alloc(n), 0, n, 0); return buffer.subarray(0, bytesRead); }
+  finally { await fh.close(); }
 }
 
 // The request body into `path`: its size, or null over `max` (declared or streamed), the rest read off and dropped.
@@ -312,10 +323,13 @@ export async function startAppBridge({
     return u?.file_id === id ? u : null;
   }
 
-  async function sendFile(id, res) {
+  // ?view=1 on an HTML file: inline, as UTF-8 unless its first 1024 bytes declare a charset. Any other: an attachment.
+  async function sendFile(id, res, view) {
     const f = FILE_ID_RE.test(id) ? await fileById(id) : null;
     if (!f) return json(res, 404, { error: 'no such file' });
-    res.writeHead(200, { 'Content-Type': f.mime, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+    const html = view && (/\.html?$/i.test(f.name) || /^text\/html\b/i.test(f.mime));
+    const type = html ? (/<meta[^>]+charset/i.test((await head(f.abs, 1024)).toString('latin1')) ? 'text/html' : 'text/html; charset=utf-8') : f.mime;
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name, html ? 'inline' : 'attachment'), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': html ? VIEW_CSP : FILE_CSP });
     await pipeline(createReadStream(f.abs), res).catch((e) => { if (e?.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(`file ${id}: ${e?.message ?? e}`); });
   }
 
@@ -392,7 +406,7 @@ export async function startAppBridge({
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1') : json(res, 405, { error: 'method not allowed' });
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });
       const b = beingOf(String(url.searchParams.get('being') ?? '').trim());

@@ -36,8 +36,8 @@ export async function failure(r) {
   return new ApiError(r.status, `HTTP ${r.status}${said ? ` — ${said.slice(0, 500)}` : ''}`);
 }
 
-// A 401 renews the session and retries once.
-export async function api(path, opts = {}, renewed = false) {
+// The node's answer, ok; a 401 renews the session and retries once.
+export async function request(path, opts = {}, renewed = false) {
   const { method = 'GET', body, headers = {} } = opts;
   const raw = body instanceof Blob;
   let r;
@@ -50,9 +50,14 @@ export async function api(path, opts = {}, renewed = false) {
       ...(body !== undefined ? { body: raw ? body : JSON.stringify(body) } : {}),
     });
   } catch (e) { throw new ApiError(0, `no answer from the node — ${e?.message ?? e}`); }
-  if (r.status === 401 && !renewed && await renewSession()) { disconnected(false); return api(path, opts, true); }
+  if (r.status === 401 && !renewed && await renewSession()) { disconnected(false); return request(path, opts, true); }
   if (r.status === 401) disconnected(true);
   if (!r.ok) throw await failure(r);
+  return r;
+}
+
+export async function api(path, opts) {
+  const r = await request(path, opts);
   return r.status === 204 ? null : r.json();
 }
 
@@ -64,6 +69,14 @@ export function newId() {
 
 export const chatPath = (chatId) => `chats/${encodeURIComponent(chatId)}`;
 export const fileUrl = (fileId) => `${BASE}files/${encodeURIComponent(fileId)}`;
+
+// A file to the app (egptNative.download: it fetches with its token and opens it); a browser follows the link.
+export function openInApp(e, f) {
+  const n = window.egptNative;
+  if (typeof n?.download !== 'function') return;
+  e.preventDefault();
+  n.download(f.id, f.name, f.mime);
+}
 
 // A file as the body; its name and caption percent-encoded (encodeURIComponent writes '+' as %2B, which the node needs).
 export const upload = (chatId, file, caption, id) => api(`${chatPath(chatId)}/files`, {

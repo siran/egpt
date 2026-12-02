@@ -53,6 +53,7 @@ button { font: inherit; color: inherit; }
 .icon.back { font-size: 1.9rem; line-height: 1; }
 .btn { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--text); text-decoration: none; font-size: 0.9rem; cursor: pointer; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn[hidden] { display: none; }
 .link { border: 0; background: none; color: var(--accent); padding: 0 0 0 10px; cursor: pointer; font-size: 0.85rem; }
 
 .live { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
@@ -122,6 +123,27 @@ button { font: inherit; color: inherit; }
 .md pre { background: var(--code); padding: 8px 10px; border-radius: 8px; overflow-x: auto; }
 .md pre code { padding: 0; background: none; white-space: pre; }
 .md .h { font-size: 1.05em; }
+.md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 6px; }
+.md th, .md td { padding: 4px 8px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.md th { background: var(--code); font-weight: 600; }
+.md .c { text-align: center; }
+.md .r { text-align: right; }
+
+.reader { background: var(--panel); }
+.reader.framed { display: flex; overflow: hidden; }
+.reader iframe { flex: 1; width: 100%; border: 0; color-scheme: light; background: #fff; }
+.doc { max-width: 46rem; margin: 0 auto; padding: 16px 18px 48px; line-height: 1.6; overflow-wrap: break-word; }
+.doc p, .doc ul, .doc ol, .doc blockquote, .doc pre, .doc table { margin: 0 0 1em; }
+.doc li > ul, .doc li > ol { margin: 0.2em 0; }
+.doc h1, .doc h2, .doc h3, .doc h4, .doc h5, .doc h6 { margin: 1.4em 0 0.5em; line-height: 1.25; }
+.doc h1 { font-size: 1.6rem; }
+.doc h2 { font-size: 1.35rem; padding-bottom: 0.2em; border-bottom: 1px solid var(--border); }
+.doc h3 { font-size: 1.15rem; }
+.doc h4, .doc h5, .doc h6 { font-size: 1rem; }
+.doc hr { margin: 1.5em 0; border: 0; border-top: 1px solid var(--border); }
+.doc pre { line-height: 1.45; }
+.plain { margin: 0; padding: 12px 14px 40px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.85rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.plain.nowrap { white-space: pre; overflow-wrap: normal; }
 
 .thumb { display: block; margin: 2px 0 4px; }
 .thumb img { display: block; max-width: 100%; max-height: 320px; border-radius: 10px; }
