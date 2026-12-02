@@ -153,6 +153,20 @@ describe('limbs.app on a node with no Beeper', () => {
     n.node.stop();
   });
 
+  it('limbs.app.operator_name names the operator\'s lines in the transcript and the turn; the API still says from: operator', async () => {
+    const n = await bootApp({ app: { operator_name: 'An' } });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'chats', { being: 'e' });
+    await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' });
+    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
+    const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.md')) ?? '';
+    expect(transcript).toMatch(/^An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola$/m);
+    expect(transcript).not.toContain('operator@');
+    expect(n.turns[0].m).toMatch(/An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola/);
+    expect((await n.messages('app:egpt'))[0]).toMatchObject({ from: 'operator', text: 'hola' });
+    n.node.stop();
+  });
+
   it('/<handle> pair typed in the app is the operator\'s command: the code and the URL come back in the chat, and pair a second device', async () => {
     const n = await bootApp();
     await n.pairWith(n.node.appDevices.issue('pixel').code);

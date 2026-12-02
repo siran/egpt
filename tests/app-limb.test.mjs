@@ -159,6 +159,23 @@ describe('chats', () => {
     expect(await (await call('GET', `chats/${encodeURIComponent(id)}/messages?since=${message.seq}`)).json()).toEqual({ seq: message.seq, messages: [] });
   });
 
+  it('operatorName (limbs.app.operator_name): the name the operator\'s lines and files enter under; from and userId stay "operator"', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-opname-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const saves = [];
+    const onMedia = async (meta) => { saves.push(meta); const dest = join(root, meta.fileName); await copyFile(meta.localPath, dest); return dest; };
+    const L = await limb({ operatorName: 'An', onMedia, folderOf: async () => root, mediaDir: join(root, 'uploads') });
+    const token = await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'wren' })).json();
+    const { message } = await (await L.call('POST', `chats/${id}/messages`, { text: 'hola' })).json();
+    expect(message.from).toBe('operator');
+    expect(L.got[0].from).toMatchObject({ userId: 'operator', senderName: 'An', firstName: 'An', authorized: true });
+    await fetch(`${L.base}chats/${id}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'text/plain', 'X-Filename': 'a.txt' }, body: 'x' });
+    await vi.waitFor(() => expect(L.got).toHaveLength(2));
+    expect(saves[0].senderName).toBe('An');
+    expect(L.got[1].from).toMatchObject({ userId: 'operator', senderName: 'An' });
+  });
+
   it('a note reaches the being marked as a note; the panel keeps the text as typed, note: true', async () => {
     const { call, pair, got } = await limb();
     await pair();

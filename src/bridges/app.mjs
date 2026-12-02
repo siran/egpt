@@ -102,6 +102,7 @@ export async function startAppBridge({
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title } now, or null: its alias is gone
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
+  operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   uiDir = UI_DIR,             // the web UI's files
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
@@ -117,6 +118,7 @@ export async function startAppBridge({
   const emojiOf = (key) => beingOf(key)?.emoji ?? '';
   // A chat's name: a door's `<being handle>.<its conversation's name>`, else the being's.
   const nameOf = (chat, door) => (door ? `${handleOf(chat.being)}.${door.title}` : titleOf(chat.being));
+  const operator = String(operatorName ?? '').trim() || OPERATOR;
   const view = (m, chat) => ({
     seq: m.seq, id: m.id, from: m.from === 'being' ? handleOf(chat.being) : m.from, text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
     ...(m.note ? { note: true } : {}),
@@ -159,7 +161,7 @@ export async function startAppBridge({
     const chatName = nameOf(chat, door);
     return {
       chatId: chat.chatId, chatName, chatType: 'private', network: door?.surface ?? 'app',
-      userId: OPERATOR, senderName: OPERATOR, firstName: OPERATOR,
+      userId: OPERATOR, senderName: operator, firstName: operator,
       isSender: false, authorized: true,   // earned: the bearer token of a paired device
       atEStart: st.atEStart, atEAnywhere: st.atEAnywhere,
       replyToBot: true, replyToBeing: chat.being, isReaction: false, isTranscriptFromVoice: false,
@@ -277,7 +279,7 @@ export async function startAppBridge({
     inOrder(chat, async () => {
       try {
         const r = await onMedia?.({
-          chatID: chat.chatId, chatName: nameOf(chat, door), chatType: 'private', network: door?.surface ?? 'app', msgId: m.id, senderName: OPERATOR,
+          chatID: chat.chatId, chatName: nameOf(chat, door), chatType: 'private', network: door?.surface ?? 'app', msgId: m.id, senderName: operator,
           isSender: false, ts: m.ts, kind, mime, fileName: name, caption: caption.trim() ? caption : null, isVoiceNote: false, backlog: false, localPath: tmp,
         });
         const saved = r ? savedEntry(r, { kind, localPath: tmp, fileName: name }) : null;

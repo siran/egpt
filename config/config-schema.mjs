@@ -1228,6 +1228,10 @@ export const CONFIG_SCHEMA = {
                     latest.json { versionName, versionCode, file } next to the APK it names (file: a
                     name inside apk_dir). GET /app/update offers it, GET /app/files/<file_id> serves
                     it. Unset, or no latest.json: 404 (no update).
+        operator_name optional, default "operator": the sender name the operator's lines enter under
+                    (transcripts, the being's prompt, accumulated context), as on WhatsApp ("An").
+                    Display only: the API's from stays "operator", and so does the identity
+                    (userId) the operator is authorized by.
   `,
 
   beeper: `
