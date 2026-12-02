@@ -3113,6 +3113,8 @@ ${more}`, 'utf8');
     onBeing: beingLink,
     onLog: (m) => log.line?.(`[shell] ${m}`),
   }));
+  // A chat the console or a limb (tg:, http:, app:) owns: never a Beeper connection's.
+  const limbOwns = (c) => shellPort.owns(c) || limbPorts.some((l) => l.owns(c));
 
   // THE SPEAKING HALF, built after the limb because it asks the limb which chat ids are the
   // console's (a shell/room id is not a Beeper chat and is never routed). Handed to createSender
@@ -3134,7 +3136,7 @@ ${more}`, 'utf8');
   // The read is one load per routed reply; the write only when a cold alias just got its first id
   // (setAliasMouthChat returns the same state otherwise, so writeState is skipped).
   const peerMouth = makePeerMouth({
-    peer: peerSpine, bridge, bridgeOf: rawBridgeOf, owns: (c) => shellPort.owns(c) || limbPorts.some((l) => l.owns(c)),
+    peer: peerSpine, bridge, bridgeOf: rawBridgeOf, owns: limbOwns,
     localMouth: localMouthAvailable ? localMouthFor : null,
     mouthRoomFor: async (chatId) => aliasMouthInfo(await _loadState(), chatId),
     rememberMouthRoom: async (chatId, mouthChatId) => {
@@ -4073,7 +4075,7 @@ ${more}`, 'utf8');
   // `what`: the log prefix — '[heartbeat] <beat>' or '[closed]' (a closed chat's message, said before anything arrives).
   const placeChat = async (chatId, what) => {
     if (connectionOfBridge.size < 2) return;
-    if (!chatId || shellPort.owns(chatId) || connectionHolding(chatId)) return;
+    if (!chatId || limbOwns(chatId) || connectionHolding(chatId)) return;
     for (const [b, connection] of connectionOfBridge) {
       let raw = null;
       try { raw = await b.chatRaw?.(chatId); } catch { /* unreadable on this connection — ask the next */ }

@@ -63,7 +63,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); } } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn } = {}) {
   const port = await freeSafeHttpPort();
   const io = memIo();
   const turns = [], lines = [];
@@ -83,6 +83,7 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
     loadState: async () => convState,
     writeState: async (s) => { convState = s; },
     io, ingest: false, tickMs: 0,
+    ...(spawn ? { spawn } : {}),
     log: { line: (s) => lines.push(s) },
   });
   const base = `http://127.0.0.1:${port}/app/`;
@@ -185,6 +186,25 @@ describe('limbs.app on a node with no Beeper', () => {
   });
 });
 
+// kg 2026-12-02: "[wake] wren: NO CONNECTION HOLDS app:egpt.…" — the Beeper connections were asked about the app's chat.
+describe('an app chat on a node with two Beeper connections is the app limb\'s', () => {
+  afterEach(async () => { await fs.rm(join(_HOME, 'config'), { recursive: true, force: true }); });
+
+  it('placing it (a beat that posts there, registered at boot) is no Beeper connection\'s question: not "NO CONNECTION HOLDS"', async () => {
+    const st = ensureContact(emptyState(), 'app', 'app:egpt', { pushedName: 'E' }).state;
+    const slug = getContact(st, 'app', 'app:egpt').slug;
+    await fs.mkdir(Room.forChat('app', slug).baseDir(), { recursive: true });
+    await fs.mkdir(join(_HOME, 'config'), { recursive: true });
+    await fs.writeFile(join(_HOME, 'config', 'rooms.yaml'), ['rooms:', `  "app/${slug}":`, '    heartbeats:', '      saludo:', '        frequency: 24h', '        command: echo hola', '        post: "{stdout}"', ''].join('\n'));
+    const startBridge = async () => ({ async send() { return { ok: true }; }, isAlive: () => true, stop() {} });
+    const exits = () => { const child = { stdout: { setEncoding() {}, on() {} }, on(ev, cb) { if (ev === 'exit' || ev === 'close') setTimeout(() => cb(0, null), 0); return child; } }; return child; };
+    const n = await bootApp({ state: st, startBridge, spawn: exits, cfg: { beeper: { primary: { account: 'a@example.com', token: 'T1' }, secondary: { account: 'b@example.com', token: 'T2' } } } });
+    expect(n.lines.some((l) => l.includes(`[heartbeat] app/E:saludo: fire`))).toBe(true);
+    expect(n.lines.filter((l) => l.includes('NO CONNECTION HOLDS') || l.includes('app:egpt is a chat on'))).toEqual([]);
+    n.node.stop();
+  });
+});
+
 describe('limbs.app files (v0.2) through a real boot', () => {
   // A being that writes a file in its conversation folder and sends it with /media.
   const mediaBrain = (turns) => (opts) => ({
@@ -280,9 +300,9 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     };
     return { spy, start };
   }
-  async function bootDoors() {
+  async function bootDoors({ agents = AGENTS } = {}) {
     const { spy, start } = beeper();
-    const n = await bootApp({ state: seeded(), session: threadBrain, startBridge: start, cfg: { beeper: { use: 'main', main: { account: 'you@example.com', token: 'TOK' } } } });
+    const n = await bootApp({ state: seeded(), session: threadBrain, startBridge: start, cfg: { agents, beeper: { use: 'main', main: { account: 'you@example.com', token: 'TOK' } } } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     return { ...n, spy };
   }
@@ -339,6 +359,32 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.turns.slice(1).map((t) => [t.cwd, t.sessionId]).sort()).toEqual([[folder, 'thread-familia'], [folder, 'thread-wren']]);
     expect((await n.messages(encodeURIComponent(door.id))).some((m) => /hola grupo/.test(m.text))).toBe(false);
     expect(n.io.files.get(join(folder, 'transcript.md'))).toContain('hola grupo');
+    n.node.stop();
+  });
+
+  // kg 2026-12-02: "w estás?" in E's door woke wren AND E. wren as on kg: unboxed, pinned to one thread for every chat.
+  it('a door line opening with another being\'s handle is that being\'s alone, its reply in the door; a plain line is still the door\'s being\'s', async () => {
+    const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'room/wren', conversation_defaults: { sandboxed: false } } } });
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const folder = folderOf('whatsapp', GROUP, n.state());
+    const answers = async () => (await n.messages(encodeURIComponent(door.id))).filter((m) => m.from === 'e' && m.done);   // a door shows any being's reply as its own being's (app.mjs view)
+
+    await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'wren estás?' });
+    await vi.waitFor(async () => expect(await answers()).toHaveLength(1), { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(n.turns).toHaveLength(1);
+    expect(n.turns[0].m).toContain('estás?');
+    expect(n.turns[0].cwd).not.toBe(folder);
+    expect(n.turns[0].sessionId).not.toBe('thread-familia');
+    expect(await answers()).toHaveLength(1);
+
+    await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'y tú?' });
+    await vi.waitFor(async () => expect(await answers()).toHaveLength(2), { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(n.turns).toHaveLength(2);
+    expect(n.turns[1]).toMatchObject({ cwd: folder, sessionId: 'thread-familia' });
+    expect(n.spy.streams).toEqual([]);
+    expect(n.spy.sent).toEqual([]);
     n.node.stop();
   });
 

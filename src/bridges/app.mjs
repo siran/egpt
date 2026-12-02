@@ -153,7 +153,7 @@ export async function startAppBridge({
   const inOrder = (chat, fn) => { chat.intake = (chat.intake ?? Promise.resolve()).then(fn).catch((e) => log(`${chat.chatId}: ${e?.message ?? e}`)); };
   // The operator's line as it enters the spine (m: its panel message). A door's enters as its conversation's surface
   // (the alias there is its folder and thread), arrived in the app (origin), and addresses the door's being alone: the
-  // conversation's other beings take it only when named (lineMode).
+  // conversation's other beings take it only when named (lineMode). A line a handle opens is addressed as in the group.
   const fromOperator = (chat, door, text, m) => {
     const st = mentionStatus(text, wakeWords, { addressWithoutAt });
     const chatName = nameOf(chat, door);
@@ -164,7 +164,7 @@ export async function startAppBridge({
       atEStart: st.atEStart, atEAnywhere: st.atEAnywhere,
       replyToBot: true, replyToBeing: chat.being, isReaction: false, isTranscriptFromVoice: false,
       msgKey: m.id, msgTs: m.ts,
-      ...(door ? { origin: { surface: 'app', chatId: chat.chatId, chatName }, lineMode: 'mention' } : {}),
+      ...(door ? { origin: { surface: 'app', chatId: chat.chatId, chatName }, lineMode: 'mention', ...(st.atEStart ? { replyToBot: false, replyToBeing: null } : {}) } : {}),
     };
   };
   const bodyOf = async (req, res, limit) => {
