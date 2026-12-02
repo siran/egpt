@@ -836,7 +836,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'dom.js', 'markdown.js', 'reader.js', 'status.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'markdown.js', 'reader.js', 'status.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {

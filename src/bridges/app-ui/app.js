@@ -16,6 +16,9 @@ const routes = [
 ];
 
 let current = null;
+// The chat on screen, for the app (egptNative.viewing: it holds back that chat's notifications); null on any other view
+// (the reader too) or a hidden page.
+const tellViewing = () => window.egptNative?.viewing?.((!document.hidden && current?.chatId) || null);
 function route() {
   current?.dispose?.();
   clearError();
@@ -23,6 +26,7 @@ function route() {
   try { current = hit ? hit[1](hit[0].exec(location.hash)) : chatsView(); }
   catch (e) { showError(e); current = chatsView(); }
   document.getElementById('view').replaceChildren(current.el);
+  tellViewing();
 }
 
 // The keyboard: the view is as tall as what is visible, so the composer stays above it.
@@ -40,5 +44,6 @@ document.getElementById('error').addEventListener('click', clearError);
 document.getElementById('disconnected').addEventListener('click', () => { current?.dispose?.(); location.reload(); });
 window.addEventListener('unhandledrejection', (e) => showError(e.reason));
 window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', tellViewing);
 route();
 if (vv) fit();
