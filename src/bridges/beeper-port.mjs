@@ -123,7 +123,8 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
       // wrapPersona brackets EVERY send with the bridge (+ agent) layers — the persona reply's
       // non-streamed §7 fallback, a plain/auto post, a system line. Only the persona STAMP needs
       // a bodyEmoji/label; the node signature does not (a mesh envelope is the one exception).
-      return real.send(wrapPersona(opts, text), { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null });
+      // `work`: a background status as data (sender.post), for a transport that keeps it apart (the app).
+      return real.send(wrapPersona(opts, text), { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null, ...(opts.work ? { work: opts.work } : {}) });
     },
 
     // THE WRAP ITSELF, HANDED OUT (operator 2026-09-05, "if an receives 'e hi' if Rodz is present

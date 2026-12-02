@@ -56,6 +56,13 @@ button { font: inherit; color: inherit; }
 .btn[hidden] { display: none; }
 .link { border: 0; background: none; color: var(--accent); padding: 0 0 0 10px; cursor: pointer; font-size: 0.85rem; }
 
+.badge { white-space: nowrap; padding: 4px 10px; }
+.work { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.work:last-child { border-bottom: 0; }
+.work .meta { justify-content: flex-start; margin: 0 0 2px; }
+.worktext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9rem; }
+.card h2 a { color: inherit; text-decoration: none; }
+
 .live { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .live.on { background: var(--ok); }
 

@@ -125,17 +125,18 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
 
   // The port's outbound (the real-bridge side of beeper-port.mjs, as telegram.mjs): chatOf(chatId) → its panel or null;
   // missing: why a send to no panel fails. fileOf (a limb that serves files): (panel, path) → { file } or { why }.
-  // A send's persona (the being key the port is handed) is kept on its message as `being`.
+  // A send's persona (the being key the port is handed) is kept on its message as `being`; a background status's
+  // `work` (sender.post) as kind: 'work' with it.
   function outbound(chatOf, missing, { fileOf = null } = {}) {
     const failures = new Map();
     const whose = (persona) => (persona ? { being: persona } : {});
     const ownMessage = (chat, msgId) => chat?.log.find((m) => m.id === String(msgId) && m.from === 'being') ?? null;
-    async function send(text, { chatId, persona = null } = {}) {
+    async function send(text, { chatId, persona = null, work = null } = {}) {
       const chat = chatOf(chatId);
       if (!chat) { failures.set(chatId, missing); log(`send refused — ${chatId}: ${missing}`); return null; }
       text = stripInvisible(text);
       if (!text.trim()) return null;
-      const m = append(chat, 'being', text, true, whose(persona));
+      const m = append(chat, 'being', text, true, { ...whose(persona), ...(work ? { kind: 'work', work } : {}) });
       failures.delete(chatId);
       return { messageId: m.id, confirmedId: m.id };
     }

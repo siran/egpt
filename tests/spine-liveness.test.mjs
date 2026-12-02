@@ -982,3 +982,69 @@ describe('liveness — long background work is ASKED about, never evicted', () =
     expect(b.group).toEqual([]);
   });
 });
+
+// App API v0.6 (operator 2026-12-02: background work out of the chat): each status hands the bridge its work as data,
+// { state, items: [{ title, state, minutes }] }, from what liveness knows — the text is unchanged.
+describe('liveness — each status carries its work as data', () => {
+  const works = (b) => b.bridge.sent.map((s) => s.opts.work);
+  async function started(b, tasks, endAt = 0) {
+    const done = b.bridge.emit(mention('@e run them in the background'));
+    await flush();
+    b.brain.tasks = tasks;
+    at(endAt);
+    b.brain.calls[0].release('started');
+    await done;
+    await flush();
+  }
+
+  it('running, a finished one among the running, then done: the items the text lists, in its order, labelled and timed', async () => {
+    const b = build({ livenessBackgroundChangeMs: NO_HOLD });
+    await started(b, [{ taskId: 'q7', description: 'Queue 07', since: T0 + 2 * min + 56 * sec }, { being: 'leo', taskId: 'l1', description: 'Lint the repo', since: T0 + 7 * min }], 7 * min);
+    b.brain.tasks = [b.brain.tasks[0]];
+    at(8 * min); b.spine.tick();
+    b.brain.tasks = [];
+    await ticks(b, 8 * min + 15 * sec, 8 * min + 30 * sec);
+    expect(posts(b)).toEqual([
+      '⚙️ background work (2):\n• running: E — Queue 07 · 4 min\n• running: leo — Lint the repo · <1 min',
+      '⚙️ background work (1):\n• running: E — Queue 07 · 5 min\n✓ done: leo — Lint the repo · 1 min',
+      '✓ background work done:\n✓ done: Queue 07 · 5 min',
+    ]);
+    expect(works(b)).toEqual([
+      { state: 'running', items: [{ title: 'E — Queue 07', state: 'running', minutes: 4 }, { title: 'leo — Lint the repo', state: 'running', minutes: 0 }] },
+      { state: 'running', items: [{ title: 'E — Queue 07', state: 'running', minutes: 5 }, { title: 'leo — Lint the repo', state: 'done', minutes: 1 }] },
+      { state: 'done', items: [{ title: 'Queue 07', state: 'done', minutes: 5 }] },
+    ]);
+  });
+
+  it('failed, stopped, not known → ended; a nested task follows its agent; rolled-up commands carry no minutes', async () => {
+    const ended = { b2: { status: 'failed', message: 'exit 1' }, b3: { status: 'stopped' } };
+    const b = build({ livenessBackgroundChangeMs: NO_HOLD, backgroundOutcome: (t) => ended[t.taskId] ?? (t.taskId === 'b4' ? null : { status: 'completed', message: null }) });
+    await started(b, [
+      { taskId: 'a1', description: 'Agent', since: T0 },
+      { taskId: 'b2', parentTaskId: 'a1', description: 'Child', since: T0 },
+      { taskId: 'b3', description: 'Stopped one', since: T0 },
+      { taskId: 'b4', description: 'Unknown one', since: T0 },
+      { taskId: 'c1', taskType: 'local_bash', description: 'x', since: T0 },
+      { taskId: 'c2', taskType: 'local_bash', description: 'y', since: T0 },
+    ]);
+    b.brain.tasks = [];
+    await ticks(b, 1 * min, 1 * min + 15 * sec);
+    expect(posts(b).at(-1)).toBe('⚠️ background work ended:\n✓ done: Agent · 1 min\n  └ ✗ failed: Child · 1 min — exit 1\n⏹ stopped: Stopped one · 1 min\n◦ ended: Unknown one · 1 min\n✓ done: 2 commands');
+    expect(works(b).at(-1)).toEqual({ state: 'ended', items: [
+      { title: 'Agent', state: 'done', minutes: 1 },
+      { title: 'Child', state: 'failed', minutes: 1 },
+      { title: 'Stopped one', state: 'stopped', minutes: 1 },
+      { title: 'Unknown one', state: 'ended', minutes: 1 },
+      { title: '2 commands', state: 'done', minutes: null },
+    ] });
+  });
+
+  it("/standdown's line: ended, each running task stopped", async () => {
+    const b = build();
+    await started(b, [{ taskId: 'a1', description: 'Run the audit', since: T0 }, { being: 'leo', taskId: 'a2', description: 'Crawl the site', since: T0 + 1 * min }], 3 * min);
+    await b.spine.noteStoppedBackground();
+    await flush();
+    expect(posts(b).at(-1)).toMatch(/^⏹ background work stopped: /);
+    expect(works(b).at(-1)).toEqual({ state: 'ended', items: [{ title: 'E — Run the audit', state: 'stopped', minutes: 3 }, { title: 'leo — Crawl the site', state: 'stopped', minutes: 2 }] });
+  });
+});

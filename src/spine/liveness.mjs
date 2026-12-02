@@ -43,10 +43,13 @@ export const ASK_ANSWER_MS = 30 * 60_000;      // an ask with no answer by then 
 const STILL_THINKING = `${LIVE_FRAME_MARK} still thinking…`;
 // A finished task's mark, by how its session's CLI said it ended; none known → ◦.
 const ENDED = { completed: '✓ done:', failed: '✗ failed:', stopped: '⏹ stopped:' };
+// …and as a work item's state (the app's work queue, API v0.6); none known → ended.
+const STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' };
 // A status line's duration in plain whole minutes (operator 2026-11-20: "4s is confusing next to a check"). Not sender's
 // `elapsed`: that one is the ⏳ counter's, and stop-guard matches its shape.
+const wholeMin = (ms) => Math.round(Math.max(0, ms) / 60_000);
 const mins = (ms) => {
-  const m = Math.round(Math.max(0, ms) / 60_000);
+  const m = wholeMin(ms);
   return m < 1 ? '<1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
 const SHELL = 'local_bash';
@@ -77,8 +80,9 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
   // The work a status lists: not the CLI's ambient tasks — its doc: "hosts should exclude them from activity indicators".
   const working = () => (allBackground?.() ?? []).filter((x) => !x.ambient);
   // Said once, whole, as the chat's status being, a reply to its turn's message.
-  const say = (s, text) => Promise.resolve()
-    .then(() => sender.post(s.chat, text, { being: s.being, auto: s.auto, ...s.reply }))
+  // `work`: { state, items: [{ title, state, minutes }] }, the same post as data, for a limb that shows it apart (the app).
+  const say = (s, text, work) => Promise.resolve()
+    .then(() => sender.post(s.chat, text, { being: s.being, auto: s.auto, ...s.reply, work }))
     .catch((err) => note(`liveness: could not post a status — ${err?.message ?? err}`));
   // …and after a finished one, what the CLI said of its failure, or that it was stopped.
   const why = (o) => (o?.status === 'failed' && o.message ? ` — ${o.message}` : '');
@@ -95,10 +99,12 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
     const listed = rollUp([...running, ...s.done.filter((x) => !held.includes(x))], live);
     const what = workOf(listed, s.being, labelOf);
     const parentOf = (x) => (x.parentTaskId ? listed.find((p) => p.being === x.being && p.taskId === x.parentTaskId) : undefined);
+    const items = [];
     const line = (x, depth) => {
       const i = listed.indexOf(x);
       const mark = live.has(x) ? (depth ? 'running: ' : '• running: ') : `${ENDED[x.outcome?.status] ?? '◦ ended:'} `;
       const time = live.has(x) ? ` · ${mins(t - x.since)}` : x.rolled ? '' : ` · ${mins(x.ended - x.since)}`;
+      items.push({ title: what[i], state: live.has(x) ? 'running' : STATE[x.outcome?.status] ?? 'ended', minutes: live.has(x) ? wholeMin(t - x.since) : x.rolled ? null : wholeMin(x.ended - x.since) });
       const under = listed.filter((c) => parentOf(c) === x).map((c) => line(c, depth + 1)).join('');
       return `\n${depth ? `${'  '.repeat(depth)}└ ` : ''}${mark}${what[i]}${time}${why(x.outcome)}${under}`;
     };
@@ -108,7 +114,7 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
     s.posted = t;
     s.changed = false;
     s.done = held;
-    return say(s, `${head}${lines.join('')}`);
+    return say(s, `${head}${lines.join('')}`, { state: running.length ? 'running' : ok ? 'done' : 'ended', items });
   }
 
   // A level's shell commands — same parent in the post, same being, all running or all ended the same way, not
@@ -232,7 +238,8 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
       const s = bg.get(chatId);
       if (!s) return false;
       bg.delete(chatId);
-      await say(s, text);
+      const tasks = [...s.seen.values()], what = workOf(tasks, s.being, labelOf);
+      await say(s, text, { state: 'ended', items: tasks.map((x, i) => ({ title: what[i], state: 'stopped', minutes: wholeMin(now() - x.since) })) });
       return true;
     },
   };

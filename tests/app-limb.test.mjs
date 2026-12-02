@@ -2,7 +2,7 @@
 // per being, the JSON and SSE reads, the operator's line (and a note) as it reaches the spine, revoke, status,
 // and the outbound through the port adapter (beeper-port.mjs), as the spine calls it. v0.2: files both ways, updates.
 // v0.4: the web UI's session cookie (auth, CSRF, revoke) and its files (confined, typed, ETag, CSP).
-// v0.5: the device-wide notification stream, GET /app/events.
+// v0.5: the device-wide notification stream, GET /app/events. v0.6: background-work statuses as kind: "work", GET /app/work.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES, EVENTS_MAX } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
+import { createSender } from '../src/spine/sender.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 
 const live = [];
@@ -838,7 +839,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'markdown.js', 'reader.js', 'status.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'markdown.js', 'reader.js', 'status.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -1090,5 +1091,84 @@ describe('device events (v0.5)', () => {
     expect((await fetch(`${L.base}events`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(401);
     await byBearer.close();
     await byCookie.close();
+  });
+});
+
+describe('background work (v0.6)', () => {
+  const RUNNING = { state: 'running', items: [{ title: 'Run the audit', state: 'running', minutes: 4 }] };
+  const PART = { state: 'running', items: [{ title: 'Run the audit', state: 'running', minutes: 6 }, { title: 'Lint', state: 'done', minutes: 2 }] };
+  const DONE = { state: 'done', items: [{ title: 'Run the audit', state: 'done', minutes: 9 }] };
+  const text = (w) => `⚙️ background work (${w.items.length}):\n• running: Run the audit · 4 min`;
+
+  it('the sender\'s status post is kind: "work" with its work in an app chat; the same post to Beeper sends the same bytes as without it', async () => {
+    const L = await limb({}, { viaPort: true });
+    await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const sent = [];
+    const beeper = await createBeeperBridgePort({ bridgeSignatureOpen: '🌉', bridgeSignatureClose: '💸', nodeName: 'kg' }, { start: async () => ({ async send(t, o) { sent.push({ t, o }); return { ok: true }; }, isAlive: () => true, stop() {} }) });
+    const sender = createSender({ bridge: beeper, bridgeOf: (being, chatId) => (isAppChatId(chatId) ? L.b : beeper), bodyEmojiOf: () => '🐶', labelOf: () => 'E' });
+    expect(await sender.post('app:egpt', text(RUNNING), { being: 'egpt', work: RUNNING })).toBe(true);
+    expect(await sender.post('!room', text(RUNNING), { being: 'egpt', work: RUNNING })).toBe(true);
+    expect(await sender.post('!room', text(RUNNING), { being: 'egpt' })).toBe(true);
+    await L.b.send('app:egpt', 'una respuesta', { persona: 'egpt' });
+    const said = (await (await L.call('GET', 'chats/app%3Aegpt/messages')).json()).messages;
+    expect(said[0]).toMatchObject({ from: 'e', text: text(RUNNING), kind: 'work', work: RUNNING });
+    expect(said[1]).not.toHaveProperty('kind');
+    expect(said[1]).not.toHaveProperty('work');
+    expect(sent[0].t).toBe(sent[1].t);
+    expect(sent[0].t.startsWith(`🌉 🐶 E: ${text(RUNNING)} 💸`)).toBe(true);
+    // beeper.mjs reads chatId and replyToMessageID alone, as it ignores persona
+    expect(sent.map((x) => x.o)).toEqual([{ chatId: '!room', persona: 'egpt', replyToMessageID: null, work: RUNNING }, { chatId: '!room', persona: 'egpt', replyToMessageID: null }]);
+  });
+
+  it('GET /app/work?since=: every chat\'s work messages, newest first, with their chat; not other messages, not a gone door\'s', async () => {
+    const doors = new Map();
+    const fam = { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' };
+    const L = await limb({
+      onDoor: async (d) => { doors.set(d.chatId, fam); return fam; },
+      doorOf: async (chatId) => doors.get(chatId) ?? null,
+    }, { viaPort: true });
+    await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    await L.call('POST', 'chats', { being: 'wren' });
+    const door = await (await L.call('POST', 'chats', { being: 'e', conversation: fam.conversation })).json();
+    await L.b.send('app:egpt', text(RUNNING), { persona: 'egpt', work: RUNNING });
+    await L.b.send('app:egpt', 'hola', { persona: 'egpt' });
+    await L.b.send('app:wren', text(PART), { persona: 'wren', work: PART });
+    await L.b.send(door.id, text(DONE), { persona: 'egpt', work: DONE });
+    const all = await (await L.call('GET', 'work')).json();
+    expect(all.map((x) => [x.chat.id, x.message.work.state])).toEqual([[door.id, 'done'], ['app:wren', 'running'], ['app:egpt', 'running']]);
+    expect(all[0].chat).toEqual({ id: door.id, title: 'e.Familia', being: 'e', emoji: '🐶' });
+    expect(all[1]).toEqual({ chat: { id: 'app:wren', title: 'Wren', being: 'wren', emoji: '🐦' }, message: expect.objectContaining({ from: 'wren', kind: 'work', work: PART }) });
+    const since = all[1].message.seq;
+    expect((await (await L.call('GET', `work?since=${since}`)).json()).map((x) => x.chat.id)).toEqual([door.id]);
+    doors.clear();
+    expect((await (await L.call('GET', 'work')).json()).map((x) => x.chat.id)).toEqual(['app:wren', 'app:egpt']);
+    expect((await L.call('POST', 'work', {})).status).toBe(405);
+    L.setToken(null);
+    expect((await L.call('GET', 'work')).status).toBe(401);
+  });
+
+  it('/app/events: a work message is an event, work_done: true once an item of it finished; an edit of it is none; other messages as before', async () => {
+    const L = await limb({}, { viaPort: true });
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((_, s) => s.status === 200);
+    const r = await L.b.send('app:egpt', text(RUNNING), { persona: 'egpt', work: RUNNING });
+    await L.b.editOwn('app:egpt', r.confirmedId, 'editado', { persona: 'egpt' });
+    await L.b.send('app:egpt', text(PART), { persona: 'egpt', work: PART });
+    await L.b.send('app:egpt', text(DONE), { persona: 'egpt', work: DONE });
+    await L.b.send('app:egpt', 'listo', { persona: 'egpt' });
+    await stream.until((ev) => ev.length === 4);
+    await new Promise((res) => setTimeout(res, 150));
+    expect(stream.events.map((e) => [e.message.kind ?? null, e.message.work?.state ?? null, e.work_done ?? null])).toEqual([['work', 'running', null], ['work', 'running', true], ['work', 'done', true], [null, null, null]]);
+    expect(stream.events[0].message.text).toBe(text(RUNNING));
+    expect(Object.keys(stream.events[3]).sort()).toEqual(['chat', 'cursor', 'message']);
+    await stream.close();
+    const again = sse(`${L.base}events?since=0`, { Authorization: `Bearer ${token}` });
+    await again.until((ev) => ev.length === 4);
+    expect(again.events.map((e) => e.work_done ?? null)).toEqual([null, true, true, null]);
+    await again.close();
   });
 });
