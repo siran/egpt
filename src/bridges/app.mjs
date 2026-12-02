@@ -11,7 +11,7 @@
 //   POST /app/chats {being}                          → {id, title, being, emoji}: get-or-create
 //   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation}: get-or-create that door
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
-//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, text, ts, edited, done, note?}]}
+//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
@@ -20,7 +20,8 @@
 //   POST /app/ui/session (bearer only)               → 204, Set-Cookie egpt_app: a session (app-devices.mjs) of that device
 //   GET  /app/ui/, /app/ui/<file>                    → the web UI, files of app-ui/ (v0.4: the app's Chats and Status tabs)
 // The cookie authenticates every /app/* call as its device's bearer does; a write by cookie needs X-Egpt-App: 1 (CSRF).
-// from: the being's handle, or "operator"; ts, last_ts: epoch ms. A being's text is its core alone: the app shows who speaks.
+// from: the handle of the being that said it (emoji: its emoji), or "operator"; ts, last_ts: epoch ms. A being's text is
+// its core alone: the app shows who speaks.
 // A message's file {id, name, size, mime}: a file of that chat's conversation folder, kept as its path there (never shown).
 import { readdir, readFile, stat, mkdir, unlink } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -119,11 +120,15 @@ export async function startAppBridge({
   // A chat's name: a door's `<being handle>.<its conversation's name>`, else the being's.
   const nameOf = (chat, door) => (door ? `${handleOf(chat.being)}.${door.title}` : titleOf(chat.being));
   const operator = String(operatorName ?? '').trim() || OPERATOR;
-  const view = (m, chat) => ({
-    seq: m.seq, id: m.id, from: m.from === 'being' ? handleOf(chat.being) : m.from, text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
-    ...(m.note ? { note: true } : {}),
-    ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime } } : {}),
-  });
+  // A being's message: the being that said it (the persona its send named), else the chat's.
+  const view = (m, chat) => {
+    const by = m.from === 'being' ? (m.being ?? chat.being) : null;
+    return {
+      seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
+      ...(m.note ? { note: true } : {}),
+      ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime } } : {}),
+    };
+  };
   const newFileId = () => randomBytes(16).toString('base64url');
   const inChat = async (chat, path) => inDir(await folderOf(chat.chatId), path);
   const messagesDir = stateDir ? join(stateDir, MESSAGES_DIR) : null;

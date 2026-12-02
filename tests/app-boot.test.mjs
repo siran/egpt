@@ -401,7 +401,7 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren', conversation_defaults: { sandboxed: false } } } });
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
     const folder = folderOf('whatsapp', GROUP, n.state());
-    const answers = async () => (await n.messages(encodeURIComponent(door.id))).filter((m) => m.from === 'e' && m.done);   // a door shows any being's reply as its own being's (app.mjs view)
+    const answers = async () => (await n.messages(encodeURIComponent(door.id))).filter((m) => m.from !== 'operator' && m.done).map((m) => [m.from, m.emoji]);   // each reply from the being that said it
 
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'wren estás?' });
     await vi.waitFor(async () => expect(await answers()).toHaveLength(1), { timeout: 5000 });
@@ -410,13 +410,14 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.turns[0].m).toContain('estás?');
     expect(n.turns[0].cwd).not.toBe(folder);
     expect(n.turns[0].sessionId).not.toBe('thread-familia');
-    expect(await answers()).toHaveLength(1);
+    expect(await answers()).toEqual([['wren', '🐦']]);
 
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'y tú?' });
     await vi.waitFor(async () => expect(await answers()).toHaveLength(2), { timeout: 5000 });
     await new Promise((r) => setTimeout(r, 100));
     expect(n.turns).toHaveLength(2);
     expect(n.turns[1]).toMatchObject({ cwd: folder, sessionId: 'thread-familia' });
+    expect(await answers()).toEqual([['wren', '🐦'], ['e', '🐶']]);
     expect(n.spy.streams).toEqual([]);
     expect(n.spy.sent).toEqual([]);
     n.node.stop();

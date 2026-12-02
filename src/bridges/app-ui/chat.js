@@ -50,7 +50,7 @@ export function chatView(chatId) {
       m.file ? fileView(m.file) : null,
       m.text ? h('div', { class: 'md', html: renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null));
-    el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, chat.emoji || '•')]), bubble);
+    el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
   }
 
   // A message new (appended, under its day) or known (redrawn in place: an edit, a stream's update, its settling).

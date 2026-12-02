@@ -176,6 +176,22 @@ describe('chats', () => {
     expect(L.got[1].from).toMatchObject({ userId: 'operator', senderName: 'An' });
   });
 
+  it('a being\'s message is from the being that said it (the persona the port is handed), with its emoji; else the chat\'s being', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-persona-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'nota.txt'), 'n');
+    const { call, pair, b } = await limb({ folderOf: async () => root }, { viaPort: true });
+    await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e' })).json();
+    const s = b.startStream(id, '⏳', { persona: 'wren', bodyEmoji: '🐦', label: 'Wren' });
+    await s.finish('soy wren');
+    await b.send(id, 'wren otra vez', { persona: 'wren' });
+    await b.sendMedia(id, join(root, 'nota.txt'), { caption: 'la nota', persona: 'wren' });
+    await b.send(id, 'sin persona');
+    const said = (await (await call('GET', `chats/${id}/messages`)).json()).messages.map((m) => [m.text, m.from, m.emoji]);
+    expect(said).toEqual([['soy wren', 'wren', '🐦'], ['wren otra vez', 'wren', '🐦'], ['la nota', 'wren', '🐦'], ['sin persona', 'e', '🐶']]);
+  });
+
   it('a note reaches the being marked as a note; the panel keeps the text as typed, note: true', async () => {
     const { call, pair, got } = await limb();
     await pair();
