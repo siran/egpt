@@ -535,4 +535,28 @@ describe('beeper-port adapter — layered signatures (bridge + agent wrap)', () 
     expect(spy.statusPosts[0].text).toBe(`🌉 st 💸${encodeNodeSignature('kg')}`);
     expect(port.renderFrame(e, 'x')).toBe(`🌉 🐶 E: x 💸${frame}`);
   });
+
+  // The app limb declares bare (2026-12-01): it shows the speaking being itself, so every outbound is the core alone.
+  it('a transport that declares bare (the app): every outbound is the core — no stamp, no layers, no frame', async () => {
+    const { start: fake, spy } = fakeStart();
+    const start = async (o) => ({ ...(await fake(o)), visibleOnly: true, bare: true });
+    const port = await createBeeperBridgePort({ bridgeSignatureOpen: '🌉', bridgeSignatureClose: '💸', nodeName: 'kg' }, { start });
+    const e = { persona: 'egpt', bodyEmoji: '🐶', label: 'E', agentSigOpen: '<', agentSigClose: '>' };
+    await port.send('!room', 'hola', e);
+    const s = port.startStream('!room', '⏳ Thinking…', e);
+    s.update('ho');
+    s.finish('hola');
+    await port.postStatus('!room', 'st');
+    port.editStatus('!room', 'id-1', 'st2');
+    port.editOwn('!room', 'm1', 'editado', e);
+    port.sendMedia('!room', 'a.png', { ...e, caption: 'pie' });
+    expect(spy.sent[0].text).toBe('hola');
+    expect(spy.streams[0].init).toBe('⏳ Thinking…');
+    expect(spy.streams[0].updates).toEqual(['ho']);
+    expect(spy.streams[0].finals).toEqual(['hola']);
+    expect(spy.statusPosts[0].text).toBe('st');
+    expect(spy.statusEdits.map((x) => x.text)).toEqual(['st2', 'editado']);
+    expect(spy.media[0].caption).toBe('pie');
+    expect(port.renderFrame(e, 'x')).toBe('x');
+  });
 });

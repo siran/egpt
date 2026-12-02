@@ -62,7 +62,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {} } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {} } = {}) {
   const port = await freeSafeHttpPort();
   const io = memIo();
   const turns = [], lines = [];
@@ -71,6 +71,7 @@ async function bootApp({ app: appCfg = {} } = {}) {
     conversation_defaults: { allowed_users: ['owner-1'] },
     limbs: { app: { port, public_url: 'https://kg.example/app', ...appCfg } },
     agents: AGENTS,
+    ...more,
   };
   let convState = emptyState();
   const node = await boot({
@@ -106,7 +107,7 @@ describe('limbs.app on a node with no Beeper', () => {
     expect((await n.pairWith(n.node.appDevices.issue('pixel').code)).status).toBe(200);
 
     const chat = await (await n.call('POST', 'chats', { being: 'e' })).json();
-    expect(chat).toEqual({ id: 'app:egpt', title: 'E', being: 'e' });
+    expect(chat).toEqual({ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶' });
     const entry = getContact(n.state(), 'app', 'app:egpt')?.entry;
     expect(Object.keys(entry.agents)).toEqual(['egpt']);
     expect(entry.agents.egpt).toMatchObject({ default: true, mode: 'on' });
@@ -121,6 +122,20 @@ describe('limbs.app on a node with no Beeper', () => {
     const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.md')) ?? '';
     expect(transcript).toContain('hola');
     expect(transcript).toMatch(/respuesta a/);
+    n.node.stop();
+  });
+
+  it('a being\'s reply reaches the app as its core alone: no stamp, no node or agent signature, no frame', async () => {
+    const n = await bootApp({ cfg: { bridge_signature_open: '🌉', bridge_signature_close: '🏰', agent_signature_close: '✒️' } });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'chats', { being: 'wren' });
+    await n.call('POST', 'chats/app:wren/messages', { text: 'hola' });
+    const said = async () => (await n.messages('app:wren')).filter((m) => m.from === 'wren');
+    await vi.waitFor(async () => expect((await said()).some((m) => m.done)).toBe(true), { timeout: 5000 });
+    const [reply, ...more] = await said();
+    expect(more).toEqual([]);
+    expect(reply.text).toMatch(/^pensando\n[\s\S]*\nrespuesta a [^\n]*: hola$/);
+    expect(reply.text).not.toMatch(/🐦|🌉|🏰|✒️|[​-‏\u{E0000}-\u{E007F}]/u);
     n.node.stop();
   });
 

@@ -98,7 +98,10 @@ const isMeshEnvelope = (t) => {
 // the text alone: no stamp, no visible layers, only the invisible structural frame.
 // visibleOnly (2026-10-24, a surface that reads hidden text as spam: Telegram): no structural frame
 // at all, and every invisible character is stripped from the frame (invisible.mjs).
-export function makeWrapPersona({ bridgeSignatureOpen = '', bridgeSignatureClose = '', nodeName = '', plainOf = () => false, visibleOnly = false } = {}) {
+// bare (2026-12-01, a surface that shows the speaking being itself: the app): the core alone, visible
+// characters only — no stamp, no visible layers, no frame.
+export function makeWrapPersona({ bridgeSignatureOpen = '', bridgeSignatureClose = '', nodeName = '', plainOf = () => false, visibleOnly = false, bare = false } = {}) {
+  if (bare) return (o, text) => stripInvisible(text);
   const frame = (being, canary) => (visibleOnly ? '' : encodeNodeSignature(nodeName, being) + (canary ? encodeChatCanary(canary) : ''));
   const wrap = (o, text) => {
     // Nothing to sign is not a message: an empty body (the mesh origin mirror opens its stream

@@ -177,6 +177,25 @@ describe('makeWrapPersona — visibleOnly: no structural frame, no invisible cha
   });
 });
 
+// bare (2026-12-01): the option a surface that shows the speaking being itself (the app) sets on THIS wrap.
+describe('makeWrapPersona — bare: the core alone', () => {
+  const layers = { bridgeSignatureOpen: '🌉', bridgeSignatureClose: '💸', nodeName: 'EDW' };
+  const ed = { persona: 'ed', bodyEmoji: '🦉', label: 'ED', agentSigOpen: '<', agentSigClose: '>' };
+
+  it('no stamp, no visible layers, no frame or canary, no invisible character — for a reply, a status line and a relayed body', () => {
+    const wrap = makeWrapPersona({ ...layers, visibleOnly: true, bare: true });
+    expect(wrap({ ...ed, canary: { group: 'g', origin: 'o' } }, 'hola​ ❤️‍🔥')).toBe('hola ❤️‍🔥');
+    expect(wrap({}, 'st')).toBe('st');
+    expect(wrap({}, `relayed${encodeNodeSignature('kg', 'e')}`)).toBe('relayed');
+    expect(wrap({ skipSignature: true }, 'as the operator')).toBe('as the operator');
+    expect(makeWrapPersona({ ...layers, bare: true, plainOf: () => true })({ persona: 'pub' }, 'hi')).toBe('hi');
+  });
+
+  it('REGRESSION LOCK (Telegram, http): visibleOnly alone keeps the stamp and the visible layers', () => {
+    expect(makeWrapPersona({ ...layers, visibleOnly: true })(ed, 'hola')).toBe('🌉 < 🦉 ED: hola > 💸');
+  });
+});
+
 // stampedBeing: who wrote a message, read off the visible stamp personaStamp writes.
 describe('stampedBeing — the being named by a visible stamp', () => {
   const beings = [{ being: 'lark', bodyEmoji: '🐦', label: 'Lark' }, { being: 'ed', bodyEmoji: '🦉', label: 'ED' }, { being: 'relay', bodyEmoji: '🐶', label: '' }];

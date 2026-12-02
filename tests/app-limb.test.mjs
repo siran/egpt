@@ -131,13 +131,13 @@ describe('chats', () => {
     const r = await call('POST', 'chats', { being: 'e' });
     expect(r.status).toBe(200);
     const c = await r.json();
-    expect(c).toEqual({ id: 'app:egpt', title: 'E', being: 'e' });
+    expect(c).toEqual({ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶' });
     expect(isAppChatId(c.id)).toBe(true);
     expect(await (await call('POST', 'chats', { being: 'egpt' })).json()).toEqual(c);
     expect(chats).toEqual([{ chatId: 'app:egpt', chatName: 'E', being: 'egpt' }, { chatId: 'app:egpt', chatName: 'E', being: 'egpt' }]);
     expect((await call('POST', 'chats', { being: 'nobody' })).status).toBe(404);
     const list = await (await call('GET', 'chats')).json();
-    expect(list).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', last_ts: expect.any(Number) }]);
+    expect(list).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: expect.any(Number) }]);
   });
 
   it('the operator\'s line: {message}, on the panel, and into the spine as the operator addressing the chat\'s being', async () => {
@@ -215,6 +215,27 @@ describe('chats', () => {
     await stream.close();
   });
 
+  it('a being\'s message is its core alone: no stamp, no signature layers, no frame — posted, streamed, settled, edited', async () => {
+    const { call, pair, base, b } = await limb({ bridgeSignatureOpen: '🌉', bridgeSignatureClose: '🏰', nodeName: 'kg' }, { viaPort: true });
+    const token = await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'wren' })).json();
+    const stream = sse(`${base}chats/${id}/events?since=0`, { Authorization: `Bearer ${token}` });
+    const tag = { persona: 'wren', bodyEmoji: '🐦', label: 'Wren', agentSigOpen: '<', agentSigClose: '>' };
+    const h = b.startStream(id, '⏳ Thinking…', tag);
+    await stream.until((ev) => ev.length === 1);
+    h.update('It works');
+    await stream.until((ev) => ev.length === 2);
+    await h.finish('It works…');
+    await b.send(id, 'otra', tag);
+    const st = await b.postStatus(id, 'estado');
+    await b.editStatus(id, st, 'estado nuevo');
+    await stream.until((ev) => ev.some((m) => m.id === st && m.edited));
+    const frames = stream.events.filter((m) => m.id === h.confirmedId).map((m) => m.text);
+    expect(frames).toEqual(['⏳ Thinking…', 'It works', 'It works…']);
+    expect(stream.events.filter((m) => m.id !== h.confirmedId).map((m) => m.text)).toEqual(['otra', 'estado', 'estado nuevo']);
+    await stream.close();
+  });
+
   it('the chat and its history survive a restart', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'egpt-app-limb-restart-'));
     const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
@@ -227,7 +248,7 @@ describe('chats', () => {
       const { message } = await (await fetch(`${one.url}chats/app:egpt/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text: 'antes' }) })).json();
       await one.b.stop();
       const two = await start();
-      expect(await (await fetch(`${two.url}chats`, { headers: auth })).json()).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', last_ts: message.ts }]);
+      expect(await (await fetch(`${two.url}chats`, { headers: auth })).json()).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: message.ts }]);
       expect((await (await fetch(`${two.url}chats/app:egpt/messages`, { headers: auth })).json()).messages).toEqual([message]);
       await two.b.stop();
     } finally { await devices.flush(); await rm(dir, { recursive: true, force: true }); }

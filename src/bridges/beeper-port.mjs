@@ -108,7 +108,8 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
   // this closure just binds this node's bridge-signature layer.
   // plainOf: a public being's sends are unstamped. visibleOnly: the limb says its surface takes no
   // invisible characters (Telegram), so this one wrap adds no structural frame (persona-wrap.mjs).
-  const wrapPersona = makeWrapPersona({ bridgeSignatureOpen, bridgeSignatureClose, nodeName, plainOf: opts.plainOf, visibleOnly: real.visibleOnly === true });
+  // bare: the limb shows the speaking being itself (the app), so every send is the core alone.
+  const wrapPersona = makeWrapPersona({ bridgeSignatureOpen, bridgeSignatureClose, nodeName, plainOf: opts.plainOf, visibleOnly: real.visibleOnly === true, bare: real.bare === true });
 
   return {
     onMessage(cb) { onMsg = cb; },

@@ -4,12 +4,12 @@
 // bridge behind the port adapter (beeper-port.mjs), as http.mjs is, so replies leave through the one sender path.
 //   POST /app/pair {code, device}                    → {token, node: {name, version}}; every other call: Authorization: Bearer <token>
 //   GET  /app/status                                 → status()
-//   GET  /app/chats                                  → [{id, title, being, last_ts}]
-//   POST /app/chats {being}                          → {id, title, being}: get-or-create
+//   GET  /app/chats                                  → [{id, title, being, emoji, last_ts}]
+//   POST /app/chats {being}                          → {id, title, being, emoji}: get-or-create
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, text, ts, edited, done, note?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
-// from: the being's handle, or "operator"; ts, last_ts: epoch ms.
+// from: the being's handle, or "operator"; ts, last_ts: epoch ms. A being's text is its core alone: the app shows who speaks.
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mentionStatus } from '../auto-mode.mjs';
@@ -42,6 +42,7 @@ export async function startAppBridge({
   const keyOf = (chatId) => (isAppChatId(chatId) ? String(chatId).slice(APP_PREFIX.length) : null);
   const handleOf = (key) => beingOf(key)?.handle ?? key;
   const titleOf = (key) => beingOf(key)?.name || handleOf(key);
+  const emojiOf = (key) => beingOf(key)?.emoji ?? '';
   const view = (m, chat) => ({
     seq: m.seq, id: m.id, from: m.from === 'being' ? handleOf(chat.key) : m.from, text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
     ...(m.note ? { note: true } : {}),
@@ -92,7 +93,7 @@ export async function startAppBridge({
       panels.saveLog(chat);
       log(`new chat ${chatId}`);
     }
-    return json(res, 200, { id: chatId, title: titleOf(b.key), being: b.handle });
+    return json(res, 200, { id: chatId, title: titleOf(b.key), being: b.handle, emoji: b.emoji ?? '' });
   }
 
   // The operator's line: on the panel, delivered to the chat's being. A note reaches the being marked as one.
@@ -140,7 +141,7 @@ export async function startAppBridge({
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
     if (what !== 'chats' || more.length) return json(res, 404, { error: 'not found' });
     if (id == null || id === '') {
-      if (route === 'GET chats') return json(res, 200, [...chats.values()].map((c) => ({ id: c.chatId, title: titleOf(c.key), being: handleOf(c.key), last_ts: c.log.at(-1)?.ts ?? 0 })));
+      if (route === 'GET chats') return json(res, 200, [...chats.values()].map((c) => ({ id: c.chatId, title: titleOf(c.key), being: handleOf(c.key), emoji: emojiOf(c.key), last_ts: c.log.at(-1)?.ts ?? 0 })));
       if (route === 'POST chats') return newChat(req, res);
       return json(res, 405, { error: 'method not allowed' });
     }
@@ -165,6 +166,7 @@ export async function startAppBridge({
   return {
     startupReady,
     visibleOnly: true,   // read by the port (beeper-port.mjs): the app gets no invisible frame
+    bare: true,          // …nor a stamp or signature layers: the app shows the being itself
     ...panels.outbound(chatOf, 'no such app chat'),
     getChatName: (chatId) => (chatOf(chatId) ? titleOf(keyOf(chatId)) : null),
     isAlive: () => alive() && !stopped,
