@@ -8,7 +8,7 @@
 // the claude session factory, conv-state IO), so boot() itself is testable
 // end-to-end against fakes — the real services + real warm pool, fakes only at
 // the transport + process boundary (tests/spine-boot.test.mjs).
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { readFile, writeFile, mkdir, unlink, readdir, rename, stat } from 'node:fs/promises';
 import { join, basename, extname, isAbsolute } from 'node:path';
 import { spawnSync, spawn, execFile } from 'node:child_process';
@@ -57,7 +57,7 @@ import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
   CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, residentsOf, answersIn, resolveTarget, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
-  aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry,
+  aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry, aliasContact, getBeing, recentContacts, sanitizeSlug,
 } from '../conversations-state.mjs';
 import { createStopGuard, STOP_FILE, stopFilePresent, writeStopFile, anyChannel, pauseNotice, normalizeLine } from '../stop-guard.mjs';
 import { createFloodBan } from '../flood-ban.mjs';
@@ -69,7 +69,7 @@ import { echoRank } from './echo-priority.mjs';
 import { shortChatId } from '../bridges/chat-id.mjs';
 import { createContacts } from './contacts.mjs';
 import { createAccumReader } from './accum.mjs';
-import { createGating } from './gating.mjs';
+import { createGating, resolveMode } from './gating.mjs';
 // createRouter + THE wake vocabulary. wakeTokens is the ONE rule for "which @tokens address this
 // agent" (declared `handles:`, else the map key) — imported, not re-implemented, so the persona
 // wake set boot hands the ports and the router's own @token scan can never disagree again.
@@ -2525,6 +2525,22 @@ ${more}`, 'utf8');
     const handle = wakeTokens(key, a)[0] ?? key;
     return { key, handle, name: labelOf(key) || handle, emoji: bodyEmojiOf(key) };
   };
+  // A DOOR (API v0.3): an app chat that is an alias of one of this node's conversations (a /join room's shape), held in
+  // that conversation's own bucket, so its lines (entering as that surface's) share its folder and being thread.
+  // A door's { surface, conversation, title } now, or null.
+  const appDoorOf = (state, chatId) => {
+    for (const [surface, bucket] of Object.entries(state?.contacts ?? {})) {
+      const to = bucket?.[chatId]?.aliasOf;
+      if (to && bucket[to]) return { surface, conversation: `${surface}/${to}`, title: bucket[to].pushedName || bucket[to].slug };
+    }
+    return null;
+  };
+  // What a door may open for a being: the conversations it is resident in and not off, newest transcript first. Not the
+  // app's own chats, the console's rooms, a pinned being's own conversation, or a /split (another thread in its parent's folder).
+  const appConversations = (state, being) => recentContacts(state, { limit: Infinity, recencyOf: (surface, slug) => statSync(Room.forChat(surface, slug).transcriptPath, { throwIfNoEntry: false })?.mtimeMs ?? 0 })
+    .filter((r) => !['app', 'room', 'agent'].includes(r.surface) && !isForkEntry(r.entry) && answersIn(r.entry, being)
+      && resolveMode(getBeing(state, r.surface, r.jid, being), being, getConfig()).mode !== 'off')
+    .map((r) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface }));
   let appHead = null;
   const appStatus = () => {
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean) };
@@ -2546,7 +2562,26 @@ ${more}`, 'utf8');
       onChat: async ({ chatId, chatName }) => {
         if (!await contacts.resolve('app', chatId, { chatName, seed: strangerSeedOf({ surface: 'app', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
       },
-      folderOf: async (chatId) => { const slug = await contacts.resolve('app', chatId); return slug ? slugDir('app', slug) : null; },
+      conversations: async (being) => appConversations(await _loadState(), being),
+      // The door's alias, written as a side room's is (createAliasedSideGroup): under the registry's lock, its own log beside the chat's.
+      onDoor: async ({ chatId, being, conversation }) => {
+        const at = appConversations(await _loadState(), being).find((c) => c.conversation === conversation);
+        if (!at) return null;
+        const to = conversation.slice(at.surface.length + 1);
+        await mutateState(_writeState, async () => {
+          const state = await _loadState();
+          if (state.contacts?.[at.surface]?.[chatId]?.aliasOf === to) return;
+          await _writeState(aliasContact(state, at.surface, chatId, to, { transcript: sanitizeSlug(`${appBeingOf(being).handle}.${at.title}`) }));
+          alog(`door ${chatId}: an alias of ${conversation}`);
+        });
+        return { surface: at.surface, conversation, title: at.title };
+      },
+      doorOf: async (chatId) => appDoorOf(await _loadState(), chatId),
+      folderOf: async (chatId) => {
+        const surface = appDoorOf(await _loadState(), chatId)?.surface ?? 'app';
+        const slug = await contacts.resolve(surface, chatId);
+        return slug ? slugDir(surface, slug) : null;
+      },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       onLog: alog,
     }, { start: startAppBridge });

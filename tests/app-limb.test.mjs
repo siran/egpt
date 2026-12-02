@@ -139,7 +139,7 @@ describe('chats', () => {
     expect(chats).toEqual([{ chatId: 'app:egpt', chatName: 'E', being: 'egpt' }, { chatId: 'app:egpt', chatName: 'E', being: 'egpt' }]);
     expect((await call('POST', 'chats', { being: 'nobody' })).status).toBe(404);
     const list = await (await call('GET', 'chats')).json();
-    expect(list).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: expect.any(Number) }]);
+    expect(list).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: expect.any(Number), conversation: null }]);
   });
 
   it('the operator\'s line: {message}, on the panel, and into the spine as the operator addressing the chat\'s being', async () => {
@@ -250,7 +250,7 @@ describe('chats', () => {
       const { message } = await (await fetch(`${one.url}chats/app:egpt/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text: 'antes' }) })).json();
       await one.b.stop();
       const two = await start();
-      expect(await (await fetch(`${two.url}chats`, { headers: auth })).json()).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: message.ts }]);
+      expect(await (await fetch(`${two.url}chats`, { headers: auth })).json()).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: message.ts, conversation: null }]);
       expect((await (await fetch(`${two.url}chats/app:egpt/messages`, { headers: auth })).json()).messages).toEqual([message]);
       await two.b.stop();
     } finally { await devices.flush(); await rm(dir, { recursive: true, force: true }); }
@@ -491,5 +491,132 @@ describe('files (v0.2)', () => {
     expect((await L.call('GET', 'update')).status).toBe(404);
     // no longer offered: its id is not served
     expect((await L.call('GET', `files/${u.file_id}`)).status).toBe(404);
+  });
+});
+
+describe('doors (v0.3)', () => {
+  // The host's side as boot keeps it: the conversations a being may open, and the doors made (doorOf reads them back).
+  function host() {
+    const convs = { egpt: [{ conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' }, { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram' }] };
+    const doors = new Map(), asked = [];
+    return {
+      doors, asked,
+      conversations: async (being) => convs[being] ?? [],
+      onDoor: async (d) => { asked.push(d); const at = (convs[d.being] ?? []).find((c) => c.conversation === d.conversation); if (at) doors.set(d.chatId, at); return at ?? null; },
+      doorOf: async (chatId) => doors.get(chatId) ?? null,
+    };
+  }
+  const DOOR = /^app:egpt\.[0-9a-f]{12}$/;
+
+  it('GET /app/conversations?being=<handle>: the host\'s list for that being; an unknown being or none is a 404', async () => {
+    const h = host();
+    const { call, pair } = await limb(h);
+    await pair();
+    expect(await (await call('GET', 'conversations?being=e')).json()).toEqual(await h.conversations('egpt'));
+    expect(await (await call('GET', 'conversations?being=wren')).json()).toEqual([]);
+    expect((await call('GET', 'conversations?being=nobody')).status).toBe(404);
+    expect((await call('GET', 'conversations')).status).toBe(404);
+    expect((await call('POST', 'conversations', {})).status).toBe(405);
+  });
+
+  it('POST /app/chats {being, conversation}: app:<being key>.<12 hex>, named <handle>.<conversation>, the same when asked again; GET /app/chats says its conversation', async () => {
+    const h = host();
+    const { call, pair, chats } = await limb(h);
+    await pair();
+    const door = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    expect(door).toEqual({ id: expect.stringMatching(DOOR), title: 'e.Familia', being: 'e', emoji: '🐶', conversation: 'whatsapp/grp@g.us' });
+    expect(await (await call('POST', 'chats', { being: 'egpt', conversation: 'whatsapp/grp@g.us' })).json()).toEqual(door);
+    expect(h.asked).toEqual([{ chatId: door.id, being: 'egpt', conversation: 'whatsapp/grp@g.us' }, { chatId: door.id, being: 'egpt', conversation: 'whatsapp/grp@g.us' }]);
+    const other = await (await call('POST', 'chats', { being: 'e', conversation: 'telegram/tg:7' })).json();
+    expect(other.id).toMatch(DOOR);
+    expect(other.id).not.toBe(door.id);
+    expect(chats).toEqual([]);   // a door is no conversation of its own
+    const nope = await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/other@g.us' });
+    expect(nope.status).toBe(404);
+    expect(await nope.json()).toEqual({ error: expect.any(String) });
+    await call('POST', 'chats', { being: 'e' });
+    expect(await (await call('GET', 'chats')).json()).toEqual([
+      { id: door.id, title: 'e.Familia', being: 'e', emoji: '🐶', last_ts: 0, conversation: 'whatsapp/grp@g.us' },
+      { id: other.id, title: 'e.Trabajo', being: 'e', emoji: '🐶', last_ts: 0, conversation: 'telegram/tg:7' },
+      { id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: 0, conversation: null },
+    ]);
+  });
+
+  it('a line in a door enters as its conversation\'s: that surface, the door\'s name, arrived in the app, addressing the door\'s being alone; replies are the door\'s', async () => {
+    const h = host();
+    const { call, pair, got, b } = await limb(h, { viaPort: true });
+    await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    await call('POST', 'chats', { being: 'e' });
+    const { message } = await (await call('POST', `chats/${encodeURIComponent(id)}/messages`, { text: 'hola familia' })).json();
+    await call('POST', 'chats/app%3Aegpt/messages', { text: 'hola' });
+    await vi.waitFor(() => expect(got).toHaveLength(2));
+    expect(got[0].text).toBe('hola familia');
+    expect(got[0].from).toMatchObject({
+      chatId: id, chatName: 'e.Familia', network: 'whatsapp', authorized: true, senderName: 'operator', replyToBot: true, replyToBeing: 'egpt', msgKey: message.id,
+      origin: { surface: 'app', chatId: id, chatName: 'e.Familia' }, lineMode: 'mention',
+    });
+    expect(got[1].from).toMatchObject({ chatId: 'app:egpt', network: 'app' });
+    expect(got[1].from).not.toHaveProperty('origin');
+    expect(got[1].from).not.toHaveProperty('lineMode');
+    const s = b.startStream(id, '⏳', { persona: 'egpt' });
+    await s.finish('hola desde la familia');
+    expect((await (await call('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages.at(-1)).toMatchObject({ from: 'e', text: 'hola desde la familia', done: true });
+    expect((await (await call('GET', 'chats/app%3Aegpt/messages')).json()).messages.some((m) => /familia/.test(m.text))).toBe(false);
+    expect(b.getChatName(id)).toBe('e.Familia');
+  });
+
+  it('a door whose alias is gone is no chat: not listed, refused; opened again, its history is back', async () => {
+    const h = host();
+    const { call, pair, got } = await limb(h);
+    await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const { message } = await (await call('POST', `chats/${encodeURIComponent(id)}/messages`, { text: 'antes' })).json();
+    h.doors.clear();
+    expect(await (await call('GET', 'chats')).json()).toEqual([]);
+    for (const [m, p, body] of [['POST', 'messages', { text: 'x' }], ['GET', 'messages'], ['GET', 'events']]) expect((await call(m, `chats/${encodeURIComponent(id)}/${p}`, body)).status).toBe(404);
+    await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' });
+    expect((await (await call('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages).toEqual([message]);
+    expect(got).toHaveLength(1);
+  });
+
+  it('a door and its history survive a restart, named by its conversation now', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'egpt-app-door-restart-'));
+    const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
+    const h = host();
+    try {
+      const token = devices.pair({ code: devices.issue('p').code }).token;
+      const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+      const start = async () => { const port = await freeSafeHttpPort(); return { b: await startAppBridge({ port, stateDir: dir, devices, beingOf, ...h }), url: `http://127.0.0.1:${port}/app/` }; };
+      const one = await start();
+      const { id } = await (await fetch(`${one.url}chats`, { method: 'POST', headers: auth, body: JSON.stringify({ being: 'e', conversation: 'whatsapp/grp@g.us' }) })).json();
+      const { message } = await (await fetch(`${one.url}chats/${encodeURIComponent(id)}/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text: 'antes' }) })).json();
+      await one.b.stop();
+      h.doors.set(id, { ...h.doors.get(id), title: 'Familia Pérez' });   // the group renamed meanwhile
+      const two = await start();
+      expect(await (await fetch(`${two.url}chats`, { headers: auth })).json()).toEqual([{ id, title: 'e.Familia Pérez', being: 'e', emoji: '🐶', last_ts: message.ts, conversation: 'whatsapp/grp@g.us' }]);
+      expect((await (await fetch(`${two.url}chats/${encodeURIComponent(id)}/messages`, { headers: auth })).json()).messages).toEqual([message]);
+      await two.b.stop();
+    } finally { await devices.flush(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('an upload in a door is saved through onMedia as its conversation\'s (that surface, the door\'s name), into the folder the host names', async () => {
+    const h = host();
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-files-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const shared = join(root, 'whatsapp', 'familia');
+    await mkdir(join(shared, 'media'), { recursive: true });
+    const saves = [];
+    const onMedia = async (meta) => { saves.push(meta); const dest = join(shared, 'media', meta.fileName); await copyFile(meta.localPath, dest); return dest; };
+    const L = await limb({ ...h, folderOf: async (chatId) => (h.doors.has(chatId) ? shared : null), onMedia, mediaDir: join(root, 'uploads') });
+    const token = await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const r = await fetch(`${L.base}chats/${encodeURIComponent(id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'text/plain', 'X-Filename': 'lista.txt', 'X-Caption': 'la%20lista' }, body: 'pan' });
+    const { message } = await r.json();
+    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    expect(saves).toEqual([expect.objectContaining({ chatID: id, chatName: 'e.Familia', network: 'whatsapp', fileName: 'lista.txt' })]);
+    expect(L.got[0].text).toBe('la lista\n(document lista.txt) [saved: media/lista.txt]');
+    expect(L.got[0].from).toMatchObject({ chatId: id, network: 'whatsapp', lineMode: 'mention' });
+    expect(await (await L.call('GET', `files/${message.file.id}`)).text()).toBe('pan');
   });
 });

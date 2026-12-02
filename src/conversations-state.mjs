@@ -1540,8 +1540,7 @@ export function answersIn(entry, being) {
 
 // Top-N primary contacts across surfaces, newest first — was the `/e` / `/egpt` re-point
 // wizard's browser (both retired: the wizard in phase 1, 2026-08-14; the whole /e/egpt
-// command family in phase 2, 2026-08-15). No current caller — kept as pre-existing,
-// unrelated dead code (not orphaned by this change, so not removed here).
+// command family in phase 2, 2026-08-15). Now the app limb's conversation list (boot.mjs, a door's targets).
 // `recencyOf(surface, slug, entry) → ms` is supplied by the caller (the spine uses the
 // transcript.md mtime, falling back to firstSeenAt) so this stays pure + testable. Skips
 // aliases and slug-less entries.

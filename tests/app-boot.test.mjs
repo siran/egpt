@@ -16,10 +16,11 @@ import { dirname, join } from 'node:path';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 import { APP_NOTE } from '../src/bridges/app.mjs';
 
-let boot, emptyState, getContact;
+let boot, emptyState, getContact, ensureContact, forkContact, getBeing, Room;
 beforeAll(async () => {
   ({ boot } = await import('../src/spine/boot.mjs'));
-  ({ emptyState, getContact } = await import('../src/conversations-state.mjs'));
+  ({ emptyState, getContact, ensureContact, forkContact, getBeing } = await import('../src/conversations-state.mjs'));
+  ({ Room } = await import('../src/room-core.mjs'));
 });
 afterAll(async () => {
   delete process.env.EGPT_HOME;
@@ -62,7 +63,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); } } = {}) {
   const port = await freeSafeHttpPort();
   const io = memIo();
   const turns = [], lines = [];
@@ -73,10 +74,10 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain } = {
     agents: AGENTS,
     ...more,
   };
-  let convState = emptyState();
+  let convState = state ?? emptyState();
   const node = await boot({
     readConfig: () => cfg,
-    startBridge: async () => { throw new Error('no Beeper on this node'); },
+    startBridge,
     makeSession: session(turns),
     probeEndpoint: async () => ({ ok: false, status: 0 }),
     loadState: async () => convState,
@@ -234,6 +235,142 @@ describe('limbs.app files (v0.2) through a real boot', () => {
     expect(saved).toBeTruthy();
     expect(await fs.readFile(join(conv, saved))).toEqual(bytes);
     expect(Buffer.from(await (await n.call('GET', `files/${message.file.id}`)).arrayBuffer())).toEqual(bytes);
+    n.node.stop();
+  });
+});
+
+describe('doors (v0.3) through a real boot: an app chat that is an alias of a conversation on another surface', () => {
+  const GROUP = '!familia:beeper.com', TG = 'tg:-100', OFF = '!apagado:beeper.com', NOT_E = '!sin-e:beeper.com', SPLIT = '!viaje:beeper.com';
+  // A WhatsApp group with e and wren on (each its own thread), a Telegram chat e is in, one where e is off, one without
+  // e, and a /split of the group.
+  function seeded() {
+    let st = emptyState();
+    for (const [surface, id, name] of [['whatsapp', GROUP, 'Familia'], ['telegram', TG, 'Trabajo'], ['whatsapp', OFF, 'Apagado'], ['whatsapp', NOT_E, 'Sin E']]) st = ensureContact(st, surface, id, { pushedName: name }).state;
+    st.contacts.whatsapp[GROUP].agents = { egpt: { mode: 'on', threadId: 'thread-familia' }, wren: { mode: 'on', threadId: 'thread-wren' } };
+    st.contacts.telegram[TG].agents = { egpt: { mode: 'mention' } };
+    st.contacts.whatsapp[OFF].agents = { egpt: { mode: 'off' } };
+    st.contacts.whatsapp[NOT_E].agents = { wren: { mode: 'on' } };
+    st = forkContact(st, 'whatsapp', SPLIT, GROUP, { pushedName: 'Familia viaje', transcript: 'familia-viaje' });
+    st.contacts.whatsapp[SPLIT].agents = { egpt: { mode: 'on', threadId: 'thread-viaje' } };
+    return st;
+  }
+  // Each turn: its folder and the thread it resumed. A being keeps its thread; "mándame" makes it send a file it wrote.
+  const threadBrain = (turns) => (opts) => ({
+    sessionId: opts.sessionId ?? 'sess-new',
+    async turn(m) {
+      turns.push({ cwd: opts.cwd, sessionId: opts.sessionId ?? null, m });
+      if (/mándame/.test(m)) {
+        await fs.mkdir(opts.cwd, { recursive: true });
+        await fs.writeFile(join(opts.cwd, 'nota.txt'), 'de la familia');
+        return { text: '/media nota.txt la nota', sessionId: this.sessionId };
+      }
+      return { text: `respuesta a ${m.split('\n').at(-1)}`, sessionId: this.sessionId };
+    },
+    close() {},
+  });
+  function beeper() {
+    const spy = { onIncoming: null, streams: [], sent: [] };
+    const start = async (opts) => {
+      spy.onIncoming = opts.onIncoming;
+      return {
+        async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return { ok: true }; },
+        startStreamMessage(init, o) { const h = { chatId: o?.chatId, finals: [], update() {}, async finish(t) { this.finals.push(t); this.delivered = true; } }; spy.streams.push(h); return h; },
+        isAlive: () => true, stop() {},
+      };
+    };
+    return { spy, start };
+  }
+  async function bootDoors() {
+    const { spy, start } = beeper();
+    const n = await bootApp({ state: seeded(), session: threadBrain, startBridge: start, cfg: { beeper: { use: 'main', main: { account: 'you@example.com', token: 'TOK' } } } });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    return { ...n, spy };
+  }
+  const folderOf = (surface, id, state) => Room.forChat(surface, getContact(state, surface, id).slug).baseDir();
+  const transcriptAt = async (path, mtime) => { await fs.mkdir(dirname(path), { recursive: true }); await fs.writeFile(path, 'x'); await fs.utimes(path, mtime, mtime); };
+
+  it('GET /app/conversations: where the being is resident and not off, newest transcript first; not its own app chat, a /split, an off or foreign one', async () => {
+    const n = await bootDoors();
+    await n.call('POST', 'chats', { being: 'e' });
+    const st = n.state();
+    await transcriptAt(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPath, new Date('2026-11-01'));
+    await transcriptAt(Room.forChat('telegram', getContact(st, 'telegram', TG).slug).transcriptPath, new Date('2026-11-02'));
+    const list = async (being) => (await n.call('GET', `conversations?being=${being}`)).json();
+    expect(await list('e')).toEqual([
+      { conversation: `telegram/${TG}`, title: 'Trabajo', surface: 'telegram' },
+      { conversation: `whatsapp/${GROUP}`, title: 'Familia', surface: 'whatsapp' },
+    ]);
+    await transcriptAt(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPath, new Date('2026-11-03'));
+    expect((await list('e')).map((c) => c.title)).toEqual(['Familia', 'Trabajo']);
+    expect((await list('wren')).map((c) => c.title)).toEqual(['Familia', 'Sin E']);
+    expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${OFF}` })).status).toBe(404);
+    expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${SPLIT}` })).status).toBe(404);
+    expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${NOT_E}` })).status).toBe(404);
+    n.node.stop();
+  });
+
+  it('a door is an alias in the conversation\'s own bucket: its folder, the being\'s thread; a line typed in it reaches that thread and the reply comes back to the app only; the group\'s own replies stay in the group', async () => {
+    const n = await bootDoors();
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    expect(door).toEqual({ id: expect.stringMatching(/^app:egpt\.[0-9a-f]{12}$/), title: 'e.Familia', being: 'e', emoji: '🐶', conversation: `whatsapp/${GROUP}` });
+    expect(n.state().contacts.whatsapp[door.id]).toEqual({ aliasOf: GROUP, transcript: 'e.Familia' });
+    expect(n.state().contacts.app?.[door.id]).toBeUndefined();
+    expect(getContact(n.state(), 'whatsapp', door.id).slug).toBe(getContact(n.state(), 'whatsapp', GROUP).slug);
+    expect(getBeing(n.state(), 'whatsapp', door.id, 'egpt').threadId).toBe('thread-familia');
+    expect((await (await n.call('GET', 'chats')).json()).map((c) => c.conversation)).toEqual([`whatsapp/${GROUP}`]);
+
+    const folder = folderOf('whatsapp', GROUP, n.state());
+    await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola desde la app' });
+    await vi.waitFor(async () => expect((await n.messages(encodeURIComponent(door.id))).some((m) => m.from === 'e' && m.done && /respuesta a/.test(m.text))).toBe(true), { timeout: 5000 });
+    expect(n.turns).toHaveLength(1);   // e alone: wren, on in the group, takes a door's line only when named
+    expect(n.turns[0]).toMatchObject({ cwd: folder, sessionId: 'thread-familia' });
+    expect(n.turns[0].m).toContain('hola desde la app');
+    expect(n.spy.streams).toEqual([]);
+    expect(n.spy.sent).toEqual([]);
+    const doorLog = n.io.files.get(join(folder, 'transcript-e.Familia.md')) ?? '';
+    expect(doorLog).toContain('hola desde la app');
+    expect(doorLog).toMatch(/respuesta a/);
+    expect(n.io.files.get(join(folder, 'transcript.md')) ?? '').not.toContain('hola desde la app');
+    expect(getBeing(n.state(), 'whatsapp', GROUP, 'egpt').threadId).toBe('thread-familia');
+
+    await n.spy.onIncoming('hola grupo', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'w1' });
+    await vi.waitFor(() => expect(n.spy.streams.filter((s) => s.finals.length)).toHaveLength(2), { timeout: 5000 });
+    expect(n.spy.streams.map((s) => s.chatId)).toEqual([GROUP, GROUP]);
+    expect(n.turns.slice(1).map((t) => [t.cwd, t.sessionId]).sort()).toEqual([[folder, 'thread-familia'], [folder, 'thread-wren']]);
+    expect((await n.messages(encodeURIComponent(door.id))).some((m) => /hola grupo/.test(m.text))).toBe(false);
+    expect(n.io.files.get(join(folder, 'transcript.md'))).toContain('hola grupo');
+    n.node.stop();
+  });
+
+  it('files in a door: an upload lands in the shared folder\'s media/, the being\'s /media there reaches the app', async () => {
+    const n = await bootDoors();
+    const { id } = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const folder = folderOf('whatsapp', GROUP, n.state());
+    await fs.mkdir(join(folder, 'media'), { recursive: true });   // memIo's mkdir makes no real folder
+    const bytes = Buffer.from('\x89PNG familia');
+    const r = await fetch(`${n.base}chats/${encodeURIComponent(id)}/files`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${n.token()}`, 'Content-Type': 'image/png', 'X-Filename': 'foto.png', 'X-Caption': 'mira' },
+      body: bytes,
+    });
+    expect(r.status).toBe(200);
+    const { message } = await r.json();
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    const saved = /mira\n\(image foto\.png\) \[saved: (media\/[^\]]+\.png)\]/.exec(n.turns[0].m)?.[1];
+    expect(saved).toBeTruthy();
+    expect(await fs.readFile(join(folder, saved))).toEqual(bytes);
+    expect(n.turns[0]).toMatchObject({ cwd: folder, sessionId: 'thread-familia' });
+    expect(Buffer.from(await (await n.call('GET', `files/${message.file.id}`)).arrayBuffer())).toEqual(bytes);
+
+    await n.call('POST', `chats/${encodeURIComponent(id)}/messages`, { text: 'mándame la nota' });
+    let sent;
+    await vi.waitFor(async () => {
+      sent = (await n.messages(encodeURIComponent(id))).find((m) => m.from === 'e' && m.file);
+      expect(sent).toBeTruthy();
+    }, { timeout: 5000 });
+    expect(sent).toMatchObject({ text: 'la nota', file: { name: 'nota.txt' } });
+    expect(await (await n.call('GET', `files/${sent.file.id}`)).text()).toBe('de la familia');
+    expect(n.spy.streams).toEqual([]);
     n.node.stop();
   });
 });

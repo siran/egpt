@@ -1,11 +1,16 @@
 // app.mjs — the app limb (limbs.app): egpt-android's door to this node, API v0.1. Plain HTTP on bind:port under
 // /app/ (HTTPS in front at deploy). A paired device (app-devices.mjs, /pair) is the operator: its lines enter
-// authorized. One conversation per being, chat id app:<being key>, its folder under conversations/app/. The real
-// bridge behind the port adapter (beeper-port.mjs), as http.mjs is, so replies leave through the one sender path.
+// authorized. One conversation per being, chat id app:<being key>, its folder under conversations/app/. A door (v0.3),
+// app:<being key>.<12 hex>, is an alias of one of this node's conversations, held in that conversation's own surface
+// bucket by the host (onDoor, doorOf): its lines enter as that surface's, so the alias gives them its folder and the
+// being's thread; replies come back here by chat id. The real bridge behind the port adapter (beeper-port.mjs), as
+// http.mjs is, so replies leave through the one sender path.
 //   POST /app/pair {code, device}                    → {token, node: {name, version}}; every other call: Authorization: Bearer <token>
 //   GET  /app/status                                 → status()
-//   GET  /app/chats                                  → [{id, title, being, emoji, last_ts}]
+//   GET  /app/chats                                  → [{id, title, being, emoji, last_ts, conversation}]; conversation: null but in a door
 //   POST /app/chats {being}                          → {id, title, being, emoji}: get-or-create
+//   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation}: get-or-create that door
+//   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, text, ts, edited, done, note?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
@@ -32,6 +37,7 @@ export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
 export const APP_NOTE = '(a note, sent from the app\'s notes screen)';
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
+const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_CHARS = 20_000;
 const MESSAGES_DIR = 'app-messages';
@@ -80,6 +86,9 @@ export async function startAppBridge({
   status = async () => ({}),  // () → GET /app/status's body
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
   onChat = async () => {},    // ({ chatId, chatName, being }), awaited by POST /app/chats: the conversation, that being resident
+  conversations = async () => [],   // (being key) → [{ conversation, title, surface }] a door may open, newest first
+  onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
+  doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title } now, or null: its alias is gone
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
@@ -94,8 +103,10 @@ export async function startAppBridge({
   const handleOf = (key) => beingOf(key)?.handle ?? key;
   const titleOf = (key) => beingOf(key)?.name || handleOf(key);
   const emojiOf = (key) => beingOf(key)?.emoji ?? '';
+  // A chat's name: a door's `<being handle>.<its conversation's name>`, else the being's.
+  const nameOf = (chat, door) => (door ? `${handleOf(chat.being)}.${door.title}` : titleOf(chat.being));
   const view = (m, chat) => ({
-    seq: m.seq, id: m.id, from: m.from === 'being' ? handleOf(chat.key) : m.from, text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
+    seq: m.seq, id: m.id, from: m.from === 'being' ? handleOf(chat.being) : m.from, text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
     ...(m.note ? { note: true } : {}),
     ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime } } : {}),
   });
@@ -103,14 +114,22 @@ export async function startAppBridge({
   const inChat = async (chat, path) => inDir(await folderOf(chat.chatId), path);
   const messagesDir = stateDir ? join(stateDir, MESSAGES_DIR) : null;
   const panels = createPanels({ dir: messagesDir, now, log, view });
-  const chats = new Map();   // being key → its panel
+  const chats = new Map();   // being key, or a door's key → its panel
   const chatOf = (chatId) => chats.get(keyOf(chatId)) ?? null;
+  const openChat = (key, said) => panels.open(key, said, { chatId: `${APP_PREFIX}${key}`, being: key.split('.')[0], door: DOOR_RE.test(key) });
   for (const f of messagesDir ? await readdir(messagesDir).catch(() => []) : []) {
     const key = f.replace(/\.json$/, '');
-    if (key === f || !KEY_RE.test(key)) continue;
+    if (key === f || !(KEY_RE.test(key) || DOOR_RE.test(key))) continue;
     const said = await panels.readLog(key);
-    if (said) chats.set(key, panels.open(key, said, { chatId: `${APP_PREFIX}${key}` }));
+    if (said) chats.set(key, openChat(key, said));
   }
+  // A door's conversation now (and its name, kept for getChatName), or null: gone. A being's own chat: null.
+  const doorNow = async (chat) => {
+    if (!chat.door) return null;
+    const door = await doorOf(chat.chatId);
+    if (door) chat.title = nameOf(chat, door);
+    return door;
+  };
   const posted = createRetries();
   const streams = new Map();   // device → its open SSE responses: a revoke ends them
   devices.onRevoke((device) => { for (const res of streams.get(device) ?? []) res.end(); streams.delete(device); });
@@ -120,16 +139,20 @@ export async function startAppBridge({
   };
   // A chat's lines reach the spine in the order they came: a file's once it is saved.
   const inOrder = (chat, fn) => { chat.intake = (chat.intake ?? Promise.resolve()).then(fn).catch((e) => log(`${chat.chatId}: ${e?.message ?? e}`)); };
-  // The operator's line as it enters the spine (m: its panel message).
-  const fromOperator = (chat, text, m) => {
+  // The operator's line as it enters the spine (m: its panel message). A door's enters as its conversation's surface
+  // (the alias there is its folder and thread), arrived in the app (origin), and addresses the door's being alone: the
+  // conversation's other beings take it only when named (lineMode).
+  const fromOperator = (chat, door, text, m) => {
     const st = mentionStatus(text, wakeWords, { addressWithoutAt });
+    const chatName = nameOf(chat, door);
     return {
-      chatId: chat.chatId, chatName: titleOf(chat.key), chatType: 'private', network: 'app',
+      chatId: chat.chatId, chatName, chatType: 'private', network: door?.surface ?? 'app',
       userId: OPERATOR, senderName: OPERATOR, firstName: OPERATOR,
       isSender: false, authorized: true,   // earned: the bearer token of a paired device
       atEStart: st.atEStart, atEAnywhere: st.atEAnywhere,
-      replyToBot: true, replyToBeing: chat.key, isReaction: false, isTranscriptFromVoice: false,
+      replyToBot: true, replyToBeing: chat.being, isReaction: false, isTranscriptFromVoice: false,
       msgKey: m.id, msgTs: m.ts,
+      ...(door ? { origin: { surface: 'app', chatId: chat.chatId, chatName }, lineMode: 'mention' } : {}),
     };
   };
   const bodyOf = async (req, res, limit) => {
@@ -153,10 +176,11 @@ export async function startAppBridge({
     const b = beingOf(String(body.being ?? '').trim());
     if (!b) return json(res, 404, { error: 'no such being on this node' });
     if (!KEY_RE.test(b.key)) return json(res, 400, { error: `being '${b.key}' cannot have an app chat` });
+    if (body.conversation != null) return newDoor(res, b, String(body.conversation));
     const chatId = `${APP_PREFIX}${b.key}`;
     await onChat({ chatId, chatName: titleOf(b.key), being: b.key });
     if (!chats.has(b.key)) {
-      const chat = panels.open(b.key, [], { chatId });
+      const chat = openChat(b.key, []);
       chats.set(b.key, chat);
       panels.saveLog(chat);
       log(`new chat ${chatId}`);
@@ -164,8 +188,35 @@ export async function startAppBridge({
     return json(res, 200, { id: chatId, title: titleOf(b.key), being: b.handle, emoji: b.emoji ?? '' });
   }
 
+  // A door: its id fixed by the being and the conversation, so asking again gets the same one.
+  async function newDoor(res, b, conversation) {
+    const key = `${b.key}.${createHash('sha256').update(conversation).digest('hex').slice(0, 12)}`;
+    const chatId = `${APP_PREFIX}${key}`;
+    const door = await onDoor({ chatId, being: b.key, conversation });
+    if (!door) return json(res, 404, { error: `no such conversation for ${b.handle} on this node` });
+    let chat = chats.get(key);
+    if (!chat) {
+      chat = openChat(key, []);
+      chats.set(key, chat);
+      panels.saveLog(chat);
+      log(`new door ${chatId} → ${door.conversation}`);
+    }
+    chat.title = nameOf(chat, door);
+    return json(res, 200, { id: chatId, title: chat.title, being: b.handle, emoji: b.emoji ?? '', conversation: door.conversation });
+  }
+
+  async function listChats(res) {
+    const out = [];
+    for (const c of chats.values()) {
+      const door = await doorNow(c);
+      if (c.door && !door) continue;
+      out.push({ id: c.chatId, title: nameOf(c, door), being: handleOf(c.being), emoji: emojiOf(c.being), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null });
+    }
+    return json(res, 200, out);
+  }
+
   // The operator's line: on the panel, delivered to the chat's being. A note reaches the being marked as one.
-  async function post(chat, device, req, res) {
+  async function post(chat, door, device, req, res) {
     const body = await bodyOf(req, res, MAX_CHARS * 4 + 1024);
     if (!body) return;
     const text = stripInvisible(String(body.text ?? ''));
@@ -177,7 +228,7 @@ export async function startAppBridge({
     const n = now(), note = body.note === true;
     const m = panels.append(chat, OPERATOR, text, true, note ? { note: true } : {});
     log(`incoming [${chat.chatId}] ${device}${note ? ' (note)' : ''}: ${JSON.stringify(text.slice(0, 60))}`);
-    inOrder(chat, () => { deliver(note ? `${APP_NOTE} ${text}` : text, fromOperator(chat, text, m)); });
+    inOrder(chat, () => { deliver(note ? `${APP_NOTE} ${text}` : text, fromOperator(chat, door, text, m)); });
     const reply = Promise.resolve({ message: view(m, chat) });
     if (key) posted.keep(key, reply, n);
     return json(res, 200, await reply);
@@ -185,7 +236,7 @@ export async function startAppBridge({
 
   // The operator's file: on disk, on the panel, answered. Then saved under media/ by the host's onMedia, as every limb's,
   // and delivered as its media line after the caption.
-  async function upload(chat, device, req, res) {
+  async function upload(chat, door, device, req, res) {
     const name = headerText(req, 'x-filename')?.split(/[\\/]/).pop().trim();
     if (!name || name === '.' || name === '..') return json(res, 400, { error: 'X-Filename: the percent-encoded file name' });
     const caption = headerText(req, 'x-caption');
@@ -195,13 +246,13 @@ export async function startAppBridge({
     const key = typeof xid === 'string' && ID_RE.test(xid) ? `${chat.key} ${xid}` : null;
     const again = key && posted.get(key);
     if (again) { req.resume(); return json(res, 200, await again); }
-    const reply = receive(chat, device, req, name, caption);
+    const reply = receive(chat, door, device, req, name, caption);
     if (key) posted.keep(key, reply, now());
     try { return json(res, 200, await reply); }
     catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message, ...e.more }); }
   }
 
-  async function receive(chat, device, req, name, caption) {
+  async function receive(chat, door, device, req, name, caption) {
     await mkdir(mediaDir, { recursive: true });
     const tmp = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
     const drop = () => unlink(tmp).catch(() => {});
@@ -214,7 +265,7 @@ export async function startAppBridge({
     inOrder(chat, async () => {
       try {
         const r = await onMedia?.({
-          chatID: chat.chatId, chatName: titleOf(chat.key), chatType: 'private', network: 'app', msgId: m.id, senderName: OPERATOR,
+          chatID: chat.chatId, chatName: nameOf(chat, door), chatType: 'private', network: door?.surface ?? 'app', msgId: m.id, senderName: OPERATOR,
           isSender: false, ts: m.ts, kind, mime, fileName: name, caption: caption.trim() ? caption : null, isVoiceNote: false, backlog: false, localPath: tmp,
         });
         const saved = r ? savedEntry(r, { kind, localPath: tmp, fileName: name }) : null;
@@ -222,7 +273,7 @@ export async function startAppBridge({
         if (f.why) { log(`${chat.chatId}: ${name} not saved (${f.why}) — the being is not told`); return; }
         m.file.path = f.rel;
         panels.saveLog(chat);
-        deliver(withMediaLines(caption, [saved]), fromOperator(chat, caption, m));
+        deliver(withMediaLines(caption, [saved]), fromOperator(chat, door, caption, m));
       } finally { await drop(); }
     });
     return { message: view(m, chat) };
@@ -294,21 +345,27 @@ export async function startAppBridge({
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res) : json(res, 405, { error: 'method not allowed' });
     if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'conversations' && id == null) {
+      if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });
+      const b = beingOf(String(url.searchParams.get('being') ?? '').trim());
+      return b ? json(res, 200, await conversations(b.key)) : json(res, 404, { error: 'no such being on this node' });
+    }
     if (what !== 'chats' || more.length) return json(res, 404, { error: 'not found' });
     if (id == null || id === '') {
-      if (route === 'GET chats') return json(res, 200, [...chats.values()].map((c) => ({ id: c.chatId, title: titleOf(c.key), being: handleOf(c.key), emoji: emojiOf(c.key), last_ts: c.log.at(-1)?.ts ?? 0 })));
+      if (route === 'GET chats') return listChats(res);
       if (route === 'POST chats') return newChat(req, res);
       return json(res, 405, { error: 'method not allowed' });
     }
     let chatId;
     try { chatId = decodeURIComponent(id); } catch { return json(res, 404, { error: 'unknown chat' }); }
     const chat = chatOf(chatId);
-    if (!chat) return json(res, 404, { error: 'unknown chat' });
+    const door = chat && await doorNow(chat);
+    if (!chat || (chat.door && !door)) return json(res, 404, { error: 'unknown chat' });
     const call = `${req.method} ${action}`;
-    if (call === 'POST messages') return post(chat, device, req, res);
+    if (call === 'POST messages') return post(chat, door, device, req, res);
     if (call === 'GET messages') return json(res, 200, panels.since(chat, sinceOf(req, url)));
     if (call === 'GET events') return events(chat, device, req, res, url);
-    if (call === 'POST files') return upload(chat, device, req, res);
+    if (call === 'POST files') return upload(chat, door, device, req, res);
     const known = ['messages', 'events', 'files'].includes(action);
     return json(res, known ? 405 : 404, { error: known ? 'method not allowed' : 'not found' });
   }
@@ -324,7 +381,7 @@ export async function startAppBridge({
     visibleOnly: true,   // read by the port (beeper-port.mjs): the app gets no invisible frame
     bare: true,          // …nor a stamp or signature layers: the app shows the being itself
     ...panels.outbound(chatOf, 'no such app chat', { fileOf }),
-    getChatName: (chatId) => (chatOf(chatId) ? titleOf(keyOf(chatId)) : null),
+    getChatName: (chatId) => { const c = chatOf(chatId); return !c ? null : c.door ? (c.title ?? null) : titleOf(c.being); },
     isAlive: () => alive() && !stopped,
     // Settles once the message logs are written.
     stop: () => {
