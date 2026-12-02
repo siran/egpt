@@ -63,6 +63,7 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', (f) => f());
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) });
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
 });
 afterEach(() => {
   expect(loc.reload).not.toHaveBeenCalled();

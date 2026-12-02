@@ -69,6 +69,7 @@ export function newId() {
 
 export const chatPath = (chatId) => `chats/${encodeURIComponent(chatId)}`;
 export const fileUrl = (fileId) => `${BASE}files/${encodeURIComponent(fileId)}`;
+export const sendText = (chatId, text, id) => api(`${chatPath(chatId)}/messages`, { method: 'POST', body: { text, id } });
 
 // A file to the app (egptNative.download: it fetches with its token and opens it); a browser follows the link.
 export function openInApp(e, f) {

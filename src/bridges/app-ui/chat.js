@@ -1,9 +1,10 @@
 // chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
 // by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
-import { api, upload, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
+import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
+import { composer } from './composer.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 
@@ -15,16 +16,11 @@ export function chatView(chatId) {
   const list = h('div', { class: 'messages' });
   const pendingBox = h('div', {});
   const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
-  const input = h('textarea', { rows: 1, placeholder: 'Message', 'aria-label': 'Message' });
   const picker = h('input', { type: 'file', multiple: true, class: 'hidden' });
   const chips = h('div', { class: 'chips staged', hidden: true });
-  const el = h('section', { class: 'view chat' },
-    header([avatarEl, titleEl, live], { back: '#/' }),
-    scroller,
-    h('div', { class: 'composer' }, chips, h('div', { class: 'compose-row' },
-      h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker),
-      input,
-      h('button', { type: 'button', class: 'send', 'aria-label': 'Send', onpointerdown: (e) => e.preventDefault(), onclick: send }, '➤'))));
+  const box = composer({ key: `egpt-draft:${chatId}`, label: 'Message', onSend: send, above: chips,
+    lead: h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker) });
+  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/' }), scroller, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
@@ -107,38 +103,13 @@ export function chatView(chatId) {
       h('button', { type: 'button', class: 'x', 'aria-label': `Remove ${f.name}`, onclick: () => { staged.splice(i, 1); drawChips(); } }, '×'))));
     chips.hidden = !staged.length;
   }
-  picker.addEventListener('change', () => { staged.push(...picker.files); picker.value = ''; drawChips(); input.focus(); });
-
-  const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
-  // The draft, per chat in localStorage: any sent text the node has not taken yet, then the composer's.
-  const draftKey = `egpt-draft:${chatId}`;
-  const unsent = [];
-  let drafting = null;
-  function saveDraft() {
-    clearTimeout(drafting);
-    const v = [...unsent, input.value].filter((s) => s.trim()).join('\n\n');
-    try { if (v) localStorage.setItem(draftKey, v); else localStorage.removeItem(draftKey); } catch (e) { showError(e); }
-  }
-  const settled = (text) => { const i = unsent.indexOf(text); if (i >= 0) { unsent.splice(i, 1); saveDraft(); } };
-  try { input.value = localStorage.getItem(draftKey) ?? ''; } catch (e) { showError(e); }
-  requestAnimationFrame(grow);
-  const onHide = () => { if (document.hidden) saveDraft(); };
-  document.addEventListener('visibilitychange', onHide);
-  window.addEventListener('pagehide', saveDraft);
-  input.addEventListener('input', () => { grow(); clearTimeout(drafting); drafting = setTimeout(saveDraft, 300); });
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); }
-  });
+  picker.addEventListener('change', () => { staged.push(...picker.files); picker.value = ''; drawChips(); box.input.focus(); });
 
   // Text alone is a message; with files, each file is one, the text the first one's caption.
   function send() {
-    const text = input.value;
-    if (!text.trim() && !staged.length) return;
+    if (!box.input.value.trim() && !staged.length) return;
     const files = staged.splice(0);
-    if (text.trim()) unsent.push(text);
-    input.value = '';
-    saveDraft();
-    grow();
+    const text = box.take();
     drawChips();
     if (!files.length) deliver({ text, id: newId() });
     files.forEach((file, i) => deliver({ file, text: i === 0 && text.trim() ? text : '', id: newId() }));
@@ -163,20 +134,29 @@ export function chatView(chatId) {
         if (p.file && p.file.size > MAX_FILE_BYTES) throw new ApiError(413, `${p.file.name} is ${size(p.file.size)}; the node takes up to ${size(MAX_FILE_BYTES)}`);
         const { message } = p.file
           ? await upload(chatId, p.file, p.text, p.id)
-          : await api(`${chatPath(chatId)}/messages`, { method: 'POST', body: { text: p.text, id: p.id } });
+          : await sendText(chatId, p.text, p.id);
         row.remove();
-        settled(p.text);
+        box.settled(p.text);
         upsert(message);
       } catch (e) {
         row.classList.add('failed');
         status.textContent = e.message;
         acts.replaceChildren(
           ...(e.status === 413 ? [] : [h('button', { type: 'button', class: 'link', onclick: () => { queue = queue.then(attempt); } }, 'Retry')]),
-          h('button', { type: 'button', class: 'link', onclick: () => { row.remove(); settled(p.text); } }, 'Discard'));
+          h('button', { type: 'button', class: 'link', onclick: () => { row.remove(); box.settled(p.text); } }, 'Discard'));
       }
       keep();
     };
     queue = queue.then(attempt);
+  }
+
+  // Off to the reader scrolled up: back here, the same place (sessionStorage, read once).
+  const scrollKey = `egpt-scroll:${chatId}`;
+  function scrolled() {
+    try { const v = sessionStorage.getItem(scrollKey); sessionStorage.removeItem(scrollKey); return v == null ? null : Number(v); } catch (e) { showError(e); return null; }
+  }
+  function keepScroll() {
+    try { if (!stick && /^#\/view\//.test(location.hash)) sessionStorage.setItem(scrollKey, String(scroller.scrollTop)); } catch (e) { showError(e); }
   }
 
   (async () => {
@@ -188,17 +168,21 @@ export function chatView(chatId) {
       avatarEl.textContent = chat.emoji || '•';
       for (const m of first.messages) upsert(m);
       seq = first.seq;
-      toBottom();
+      const back = scrolled();
+      if (back == null) toBottom();
+      else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
       connect();
     } catch (e) { showError(e); titleEl.textContent = chatId; }
   })();
 
   return {
     el,
+    chatId,
     onResize: keep,
     dispose() {
+      keepScroll();
       gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
-      saveDraft(); document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', saveDraft);
+      box.dispose();
     },
   };
 }
