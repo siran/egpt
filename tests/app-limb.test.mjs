@@ -2,13 +2,14 @@
 // per being, the JSON and SSE reads, the operator's line (and a note) as it reaches the spine, revoke, status,
 // and the outbound through the port adapter (beeper-port.mjs), as the spine calls it. v0.2: files both ways, updates.
 // v0.4: the web UI's session cookie (auth, CSRF, revoke) and its files (confined, typed, ETag, CSP).
+// v0.5: the device-wide notification stream, GET /app/events.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES } from '../src/bridges/app.mjs';
+import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES, EVENTS_MAX } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
@@ -51,10 +52,10 @@ async function limb(extra = {}, { viaPort = false } = {}) {
   return { b, port, base, dir, devices, got, chats, lines, call, pair, setToken: (t) => { token = t; } };
 }
 
-// Every `data:` event of an SSE response, as it arrives.
+// Every `data:` event of an SSE response, as it arrives; ids: each one's `id:`.
 function sse(href, headers) {
   const ac = new AbortController();
-  const events = [];
+  const events = [], ids = [];
   const state = { status: null, ended: false };
   const done = (async () => {
     const res = await fetch(href, { signal: ac.signal, headers });
@@ -69,7 +70,7 @@ function sse(href, headers) {
         const block = buf.slice(0, i); buf = buf.slice(i + 2);
         expect(block).not.toMatch(/^event:/m);
         const data = block.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6));
-        if (data.length) { expect(data).toHaveLength(1); events.push(JSON.parse(data[0])); }
+        if (data.length) { expect(data).toHaveLength(1); events.push(JSON.parse(data[0])); ids.push(block.split('\n').find((l) => l.startsWith('id: '))?.slice(4) ?? null); }
       }
     }
     state.ended = true;
@@ -82,7 +83,7 @@ function sse(href, headers) {
     }
     return events;
   };
-  return { events, state, until, close: () => { ac.abort(); return done; } };
+  return { events, ids, state, until, close: () => { ac.abort(); return done; } };
 }
 
 describe('pairing and auth', () => {
@@ -889,5 +890,170 @@ describe('web UI (v0.4)', () => {
     expect(next.status).toBe(200);
     expect(await next.text()).toBe('<p>2</p>');
     expect(next.headers.get('etag')).not.toBe(etag);
+  });
+});
+
+describe('device events (v0.5)', () => {
+  const E = { id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶' };
+  const quiet = () => new Promise((r) => setTimeout(r, 150));
+  const beingSaid = async (L, chatId) => (await (await L.call('GET', `chats/${encodeURIComponent(chatId)}/messages`)).json()).messages.filter((m) => m.from !== 'operator');
+
+  it('a being\'s message that settles is one event, {cursor, chat, message}, its id: the cursor; the operator\'s line and file are none', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-events-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const L = await limb({ mediaDir: root }, { viaPort: true });
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((_, s) => s.status === 200);
+    await L.call('POST', 'chats/app%3Aegpt/messages', { text: 'hola' });
+    await fetch(`${L.base}chats/app%3Aegpt/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Filename': 'mio.txt' }, body: 'x' });
+    await L.b.send('app:egpt', 'hola, An', { persona: 'egpt' });
+    await stream.until((ev) => ev.length === 1);
+    await quiet();
+    const [m] = await beingSaid(L, 'app:egpt');
+    expect(m).toMatchObject({ from: 'e', emoji: '🐶', text: 'hola, An', done: true });
+    expect(stream.events).toEqual([{ cursor: m.seq, chat: E, message: m }]);
+    expect(stream.ids).toEqual([String(m.seq)]);
+    await stream.close();
+  });
+
+  it('a streamed reply: none while it streams, one when it settles; an edit, a status edit, a re-stream of a notified message: none', async () => {
+    const L = await limb({}, { viaPort: true });
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    const h = L.b.startStream('app:egpt', '⏳ pensando', { persona: 'egpt' });
+    h.update('respuesta parcial');
+    await quiet();
+    expect(stream.events).toEqual([]);
+    await h.finish('respuesta final');
+    await stream.until((ev) => ev.length === 1);
+    expect(stream.events[0].message).toMatchObject({ id: h.confirmedId, text: 'respuesta final', done: true, edited: false });
+    await L.b.editOwn('app:egpt', h.confirmedId, 'respuesta corregida');
+    const st = await L.b.postStatus('app:egpt', 'estado');
+    await L.b.editStatus('app:egpt', st, 'estado nuevo');
+    const again = L.b.startStream('app:egpt', '⏳', { persona: 'egpt', existingMsgId: h.confirmedId });
+    await again.finish('otra vez');
+    await L.b.send('app:egpt', 'fin');
+    await stream.until((ev) => ev.length === 3);
+    await quiet();
+    expect(stream.events.map((e) => e.message.text)).toEqual(['respuesta final', 'estado', 'fin']);
+    expect(stream.events.map((e) => e.cursor)).toEqual([...stream.events.map((e) => e.cursor)].sort((a, b) => a - b));
+    await stream.close();
+  });
+
+  it('one stream covers every chat: a being\'s file, another being\'s chat, a door named as the door; a door whose alias is gone is none', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-events-files-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'nota.txt'), 'n');
+    const doors = new Map();
+    const fam = { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' };
+    const L = await limb({
+      folderOf: async () => root,
+      onDoor: async (d) => { if (d.conversation !== fam.conversation) return null; doors.set(d.chatId, fam); return fam; },
+      doorOf: async (chatId) => doors.get(chatId) ?? null,
+    }, { viaPort: true });
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    await L.call('POST', 'chats', { being: 'wren' });
+    const door = await (await L.call('POST', 'chats', { being: 'e', conversation: fam.conversation })).json();
+    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await L.b.sendMedia('app:egpt', join(root, 'nota.txt'), { caption: 'la nota', persona: 'egpt' });
+    await L.b.send('app:wren', 'soy wren', { persona: 'wren' });
+    await L.b.send(door.id, 'hola familia', { persona: 'egpt' });
+    await stream.until((ev) => ev.length === 3);
+    const [file] = await beingSaid(L, 'app:egpt');
+    expect(stream.events[0]).toEqual({ cursor: file.seq, chat: E, message: file });
+    expect(file.file).toEqual({ id: expect.any(String), name: 'nota.txt', size: 1, mime: 'text/plain' });
+    expect(stream.events[1].chat).toEqual({ id: 'app:wren', title: 'Wren', being: 'wren', emoji: '🐦' });
+    expect(stream.events[2].chat).toEqual({ id: door.id, title: 'e.Familia', being: 'e', emoji: '🐶' });
+    doors.clear();
+    await L.b.send(door.id, 'nadie lo ve', { persona: 'egpt' });
+    await L.b.send('app:egpt', 'fin', { persona: 'egpt' });
+    await stream.until((ev) => ev.length === 4);
+    await quiet();
+    expect(stream.events.map((e) => e.message.text)).toEqual(['la nota', 'soy wren', 'hola familia', 'fin']);
+    await stream.close();
+  });
+
+  it('resumes after its cursor (Last-Event-ID or ?since=) across a restart: the missed ones in order, then new ones past them', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'egpt-app-events-restart-'));
+    const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
+    const open = [];
+    try {
+      const token = devices.pair({ code: devices.issue('p').code }).token;
+      const A = { Authorization: `Bearer ${token}` };
+      const start = async () => { const port = await freeSafeHttpPort(); return { b: await startAppBridge({ port, stateDir: dir, devices, beingOf }), url: `http://127.0.0.1:${port}/app/` }; };
+      const one = await start();
+      for (const being of ['e', 'wren']) await fetch(`${one.url}chats`, { method: 'POST', headers: { ...A, 'Content-Type': 'application/json' }, body: JSON.stringify({ being }) });
+      await one.b.send('uno', { chatId: 'app:egpt' });
+      await one.b.send('dos', { chatId: 'app:wren' });
+      await one.b.send('tres', { chatId: 'app:egpt' });
+      const first = sse(`${one.url}events`, A);
+      open.push(first);
+      await first.until((ev) => ev.length === 3);
+      const [c1, c2, c3] = first.events.map((e) => e.cursor);
+      expect(c1 < c2 && c2 < c3).toBe(true);
+      await first.close();
+      await one.b.stop();
+      const two = await start();
+      const byHeader = sse(`${two.url}events?since=${c2}`, { ...A, 'Last-Event-ID': String(c1) });
+      const byQuery = sse(`${two.url}events?since=${c2}`, A);
+      open.push(byHeader, byQuery);
+      await byHeader.until((ev) => ev.length === 2);
+      await byQuery.until((ev) => ev.length === 1);
+      expect(byHeader.events.map((e) => [e.cursor, e.chat.id, e.message.text])).toEqual([[c2, 'app:wren', 'dos'], [c3, 'app:egpt', 'tres']]);
+      expect(byQuery.events.map((e) => e.message.text)).toEqual(['tres']);
+      await two.b.send('cuatro', { chatId: 'app:egpt' });
+      await byHeader.until((ev) => ev.length === 3);
+      await byQuery.until((ev) => ev.length === 2);
+      expect(byHeader.events[2]).toMatchObject({ chat: E, message: { text: 'cuatro' } });
+      expect(byHeader.events[2].cursor).toBeGreaterThan(c3);
+      expect(byQuery.events[1]).toEqual(byHeader.events[2]);
+      await two.b.stop();
+    } finally {
+      for (const s of open) await s.close();
+      await devices.flush();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a resume gets at most the last EVENTS_MAX missed events, oldest first', async () => {
+    const L = await limb();
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    await L.call('POST', 'chats', { being: 'wren' });
+    for (let i = 0; i < 150; i++) { await L.b.send(`e ${i}`, { chatId: 'app:egpt' }); await L.b.send(`wren ${i}`, { chatId: 'app:wren' }); }
+    const all = [...await beingSaid(L, 'app:egpt'), ...await beingSaid(L, 'app:wren')].map((m) => m.seq).sort((a, b) => a - b);
+    expect(all).toHaveLength(300);
+    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((ev) => ev.length === EVENTS_MAX);
+    await quiet();
+    expect(stream.events.map((e) => e.cursor)).toEqual(all.slice(-EVENTS_MAX));
+    await stream.close();
+  });
+
+  it('needs the bearer or the cookie (401 otherwise, GET only); a revoke ends both streams', async () => {
+    const L = await limb();
+    const token = await L.pair('pixel');
+    const r = await fetch(`${L.base}ui/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    const cookie = /egpt_app=([^;]+)/.exec(r.headers.get('set-cookie'))[1];
+    for (const headers of [{}, { Authorization: 'Bearer not-a-token' }, { Cookie: 'egpt_app=nope' }]) {
+      const res = await fetch(`${L.base}events`, { headers });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: 'unauthorized' });
+    }
+    expect((await L.call('POST', 'events', {})).status).toBe(405);
+    const byBearer = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    const byCookie = sse(`${L.base}events`, { Cookie: `egpt_app=${cookie}` });
+    await byBearer.until((_, s) => s.status === 200);
+    await byCookie.until((_, s) => s.status === 200);
+    expect(L.devices.revoke('pixel')).toBe(true);
+    await byBearer.until((_, s) => s.ended);
+    await byCookie.until((_, s) => s.ended);
+    expect((await fetch(`${L.base}events`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(401);
+    await byBearer.close();
+    await byCookie.close();
   });
 });
