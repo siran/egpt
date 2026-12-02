@@ -128,8 +128,8 @@ describe('devices', () => {
 });
 
 describe('web UI sessions', () => {
-  it('a session cookie is its device\'s for SESSION_MS, in memory only; each is new; a token is no cookie, nor the reverse', async () => {
-    const { d, path, tick, reopen } = await store();
+  it('a session cookie is its device\'s for SESSION_MS; each is new; a token is no cookie, nor the reverse', async () => {
+    const { d, tick } = await store();
     const a = d.pair({ code: d.issue('pixel').code });
     const one = d.openSession('pixel'), two = d.openSession('pixel');
     expect(Buffer.from(one, 'base64url')).toHaveLength(32);
@@ -138,24 +138,57 @@ describe('web UI sessions', () => {
     expect(d.session(a.token)).toBeNull();
     expect(d.auth(one)).toBeNull();
     for (const v of ['', 'nope', undefined]) expect(d.session(v)).toBeNull();
-    await d.flush();
-    expect(await readFile(path, 'utf8')).not.toContain(createHash('sha256').update(one).digest('hex'));
-    expect((await reopen()).session(one)).toBeNull();
     tick(SESSION_MS - 1);
     expect(d.session(one)).toBe('pixel');
     tick(1);
     expect(d.session(one)).toBeNull();
   });
 
-  it('a revoke ends the device\'s sessions, not another\'s; so does pairing that name again', async () => {
-    const { d } = await store();
+  it('a session survives a reload until it expires: only its sha256, device and expiry on disk; an expired one is dropped', async () => {
+    const { d, path, tick, reopen } = await store();
+    d.pair({ code: d.issue('pixel').code });
+    const one = d.openSession('pixel');
+    tick(SESSION_MS / 2);
+    const two = d.openSession('pixel');
+    await d.flush();
+    const raw = await readFile(path, 'utf8');
+    expect(raw).not.toContain(one);
+    expect(JSON.parse(raw).sessions).toEqual([
+      { sha256: createHash('sha256').update(one).digest('hex'), device: 'pixel', until: new Date(1_000_000 + SESSION_MS).toISOString() },
+      { sha256: createHash('sha256').update(two).digest('hex'), device: 'pixel', until: new Date(1_000_000 + SESSION_MS * 1.5).toISOString() },
+    ]);
+    tick(SESSION_MS / 2 - 1);
+    const again = await reopen();
+    expect(again.session(one)).toBe('pixel');
+    expect(again.session(two)).toBe('pixel');
+    await again.flush();
+    tick(1);
+    const later = await reopen();
+    expect(later.session(one)).toBeNull();
+    expect(later.session(two)).toBe('pixel');
+    later.openSession('pixel');
+    await later.flush();
+    expect(JSON.parse(await readFile(path, 'utf8')).sessions.map((s) => s.sha256)).not.toContain(createHash('sha256').update(one).digest('hex'));
+  });
+
+  it('a revoke ends the device\'s sessions, not another\'s, on disk too; so does pairing that name again', async () => {
+    const { d, path, reopen } = await store();
     d.pair({ code: d.issue('pixel').code });
     d.pair({ code: d.issue('tablet').code });
     const p = d.openSession('pixel'), t = d.openSession('tablet');
     expect(d.revoke('pixel')).toBe(true);
     expect(d.session(p)).toBeNull();
     expect(d.session(t)).toBe('tablet');
+    await d.flush();
+    expect(JSON.parse(await readFile(path, 'utf8')).sessions.map((s) => s.device)).toEqual(['tablet']);
+    const again = await reopen();
+    expect(again.session(p)).toBeNull();
+    expect(again.session(t)).toBe('tablet');
+    await again.flush();
     d.pair({ code: d.issue('tablet').code });
     expect(d.session(t)).toBeNull();
+    await d.flush();
+    expect(JSON.parse(await readFile(path, 'utf8')).sessions).toEqual([]);
+    expect((await reopen()).session(t)).toBeNull();
   });
 });

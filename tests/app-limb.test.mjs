@@ -755,6 +755,34 @@ describe('web UI (v0.4)', () => {
     expect((await M.byCookie('GET', 'chats')).status).toBe(401);
   });
 
+  it('a UI session survives a restart (a new store and limb on the same state dir); a revoke ends it there too', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'egpt-app-limb-session-'));
+    const stores = [];
+    const start = async () => {
+      const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
+      stores.push(devices);
+      await devices.load();
+      const port = await freeSafeHttpPort();
+      return { devices, b: await startAppBridge({ port, stateDir: dir, devices, beingOf }), url: `http://127.0.0.1:${port}/app/` };
+    };
+    const restart = async (one) => { await one.b.stop(); await one.devices.flush(); return start(); };
+    try {
+      const one = await start();
+      const token = one.devices.pair({ code: one.devices.issue('p').code }).token;
+      const cookie = COOKIE_RE.exec((await fetch(`${one.url}ui/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).headers.get('set-cookie'))[1];
+      const C = { Cookie: `egpt_app=${cookie}` };
+      const two = await restart(one);
+      expect((await fetch(`${two.url}chats`, { headers: C })).status).toBe(200);
+      expect(two.devices.revoke('p')).toBe(true);
+      const three = await restart(two);
+      expect((await fetch(`${three.url}chats`, { headers: C })).status).toBe(401);
+      await three.b.stop();
+    } finally {
+      for (const s of stores) await s.flush();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('GET /app/ui/ needs the cookie or the bearer; it serves the page, what it loads and what each module imports; /app/ui redirects', async () => {
     const L = await uiLimb();
     const none = await fetch(`${L.base}ui/`);

@@ -1,8 +1,8 @@
 // app-devices.mjs — the app limb's paired devices (app.mjs). /pair issues a one-time 8-digit code, valid
 // CODE_MS; POST /app/pair trades it for a token. Only sha256(token) is kept, with the device's name and
 // when it paired and was last seen, in <EGPT_HOME>/state/app-devices.json. WRONG_MAX wrong codes void every pending one.
-// A web UI session (POST /app/ui/session): a cookie for a paired device, valid SESSION_MS, its sha256 kept in memory
-// only; a revoke or a re-pair of that name ends it, a restart ends them all.
+// A web UI session (POST /app/ui/session): a cookie for a paired device, valid SESSION_MS; its sha256, device and expiry
+// kept in the same file, so a restart keeps it. A revoke or a re-pair of that name ends it.
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -30,7 +30,8 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
   let saving = Promise.resolve();
   const save = () => (saving = saving.then(async () => {
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(`${path}.tmp`, `${JSON.stringify({ devices }, null, 2)}\n`, 'utf8');
+    const n = now(), kept = sessions.filter((s) => s.until > n).map((s) => ({ sha256: s.hash.toString('hex'), device: s.device, until: iso(s.until) }));
+    await writeFile(`${path}.tmp`, `${JSON.stringify({ devices, sessions: kept }, null, 2)}\n`, 'utf8');
     await rename(`${path}.tmp`, path);
   }).catch((e) => log(`could not save ${path} — ${e?.message ?? e}`)));
   const named = (name) => devices.find((d) => d.device.toLowerCase() === name.toLowerCase());
@@ -39,6 +40,10 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     try {
       const doc = JSON.parse(await readFile(path, 'utf8'));
       devices = (Array.isArray(doc?.devices) ? doc.devices : []).filter((d) => typeof d?.device === 'string' && /^[0-9a-f]{64}$/.test(d?.sha256 ?? ''));
+      const n = now();
+      sessions = (Array.isArray(doc?.sessions) ? doc.sessions : [])
+        .filter((s) => typeof s?.device === 'string' && /^[0-9a-f]{64}$/.test(s?.sha256 ?? '') && Date.parse(s?.until) > n)
+        .map((s) => ({ hash: Buffer.from(s.sha256, 'hex'), device: s.device, until: Date.parse(s.until) }));
     } catch (e) { if (e?.code !== 'ENOENT') log(`${path} unreadable (${e?.message ?? e}) — no paired devices`); }
   }
 
@@ -95,6 +100,7 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
   function openSession(device) {
     const n = now(), cookie = randomBytes(32).toString('base64url');
     sessions = [...sessions.filter((s) => s.until > n), { hash: sha(cookie), device, until: n + SESSION_MS }];
+    save();
     return cookie;
   }
 

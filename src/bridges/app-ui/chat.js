@@ -83,7 +83,7 @@ export function chatView(chatId) {
     };
   }
   const later = () => { if (!gone) retry = setTimeout(catchUp, Math.min(30_000, 1000 * 2 ** fails++)); };
-  // A stream the browser gave up on: the read says why (a 401 reloads for a new session); what was missed, then a new stream.
+  // A stream the browser gave up on: the read says why (a 401 renews the session, api.js); what was missed, then a new stream.
   async function catchUp() {
     if (gone) return;
     try {
@@ -108,7 +108,22 @@ export function chatView(chatId) {
   picker.addEventListener('change', () => { staged.push(...picker.files); picker.value = ''; drawChips(); input.focus(); });
 
   const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
-  input.addEventListener('input', grow);
+  // The draft, per chat in localStorage: any sent text the node has not taken yet, then the composer's.
+  const draftKey = `egpt-draft:${chatId}`;
+  const unsent = [];
+  let drafting = null;
+  function saveDraft() {
+    clearTimeout(drafting);
+    const v = [...unsent, input.value].filter((s) => s.trim()).join('\n\n');
+    try { if (v) localStorage.setItem(draftKey, v); else localStorage.removeItem(draftKey); } catch (e) { showError(e); }
+  }
+  const settled = (text) => { const i = unsent.indexOf(text); if (i >= 0) { unsent.splice(i, 1); saveDraft(); } };
+  try { input.value = localStorage.getItem(draftKey) ?? ''; } catch (e) { showError(e); }
+  requestAnimationFrame(grow);
+  const onHide = () => { if (document.hidden) saveDraft(); };
+  document.addEventListener('visibilitychange', onHide);
+  window.addEventListener('pagehide', saveDraft);
+  input.addEventListener('input', () => { grow(); clearTimeout(drafting); drafting = setTimeout(saveDraft, 300); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); }
   });
@@ -118,7 +133,9 @@ export function chatView(chatId) {
     const text = input.value;
     if (!text.trim() && !staged.length) return;
     const files = staged.splice(0);
+    if (text.trim()) unsent.push(text);
     input.value = '';
+    saveDraft();
     grow();
     drawChips();
     if (!files.length) deliver({ text, id: newId() });
@@ -146,13 +163,14 @@ export function chatView(chatId) {
           ? await upload(chatId, p.file, p.text, p.id)
           : await api(`${chatPath(chatId)}/messages`, { method: 'POST', body: { text: p.text, id: p.id } });
         row.remove();
+        settled(p.text);
         upsert(message);
       } catch (e) {
         row.classList.add('failed');
         status.textContent = e.message;
         acts.replaceChildren(
           ...(e.status === 413 ? [] : [h('button', { type: 'button', class: 'link', onclick: () => { queue = queue.then(attempt); } }, 'Retry')]),
-          h('button', { type: 'button', class: 'link', onclick: () => row.remove() }, 'Discard'));
+          h('button', { type: 'button', class: 'link', onclick: () => { row.remove(); settled(p.text); } }, 'Discard'));
       }
       keep();
     };
@@ -176,6 +194,9 @@ export function chatView(chatId) {
   return {
     el,
     onResize: keep,
-    dispose() { gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); },
+    dispose() {
+      gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      saveDraft(); document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', saveDraft);
+    },
   };
 }

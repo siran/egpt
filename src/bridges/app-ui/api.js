@@ -2,19 +2,29 @@
 // An error is an ApiError: its HTTP status (0: no answer) and the body the node sent.
 export const BASE = '/app/';
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const RENEW_MS = 10_000;
 
 export class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-// A 401 means the cookie is gone: reload, so the app shell sees the page's 401 and opens a new session.
-// ?r= keeps a shell-less browser from reloading in a loop.
-export function sessionLost() {
-  const last = Number(new URLSearchParams(location.search).get('r')) || 0;
-  if (Date.now() - last < 30_000) return false;
-  location.replace(`${location.pathname}?r=${Date.now()}${location.hash}`);
-  return true;
+// A 401: the cookie is gone. The app renews it (egptNative.renewSession, then the egpt-session event), one renewal at
+// a time: true once renewed; false with no app, or no answer in RENEW_MS. The page never reloads by itself.
+let renewing = null;
+function renewSession() {
+  const n = window.egptNative;
+  if (typeof n?.renewSession !== 'function') return Promise.resolve(false);
+  renewing ??= new Promise((resolve) => {
+    const done = (ok) => { clearTimeout(timer); window.removeEventListener('egpt-session', on); resolve(ok); };
+    const on = () => done(true);
+    const timer = setTimeout(() => done(false), RENEW_MS);
+    window.addEventListener('egpt-session', on);
+    try { n.renewSession(); } catch { done(false); }
+  }).finally(() => { renewing = null; });
+  return renewing;
 }
+// Not renewed: the "Disconnected" banner (app.js), a reload on its tap.
+const disconnected = (lost) => { document.getElementById('disconnected').hidden = !lost; };
 
 export async function failure(r) {
   const text = await r.text().catch(() => '');
@@ -23,11 +33,12 @@ export async function failure(r) {
     const { error, ...more } = JSON.parse(text);
     if (error) said = Object.keys(more).length ? `${error} ${JSON.stringify(more)}` : error;
   } catch { /* not JSON: the body as it came */ }
-  if (r.status === 401) sessionLost();
   return new ApiError(r.status, `HTTP ${r.status}${said ? ` — ${said.slice(0, 500)}` : ''}`);
 }
 
-export async function api(path, { method = 'GET', body, headers = {} } = {}) {
+// A 401 renews the session and retries once.
+export async function api(path, opts = {}, renewed = false) {
+  const { method = 'GET', body, headers = {} } = opts;
   const raw = body instanceof Blob;
   let r;
   try {
@@ -39,6 +50,8 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
       ...(body !== undefined ? { body: raw ? body : JSON.stringify(body) } : {}),
     });
   } catch (e) { throw new ApiError(0, `no answer from the node — ${e?.message ?? e}`); }
+  if (r.status === 401 && !renewed && await renewSession()) { disconnected(false); return api(path, opts, true); }
+  if (r.status === 401) disconnected(true);
   if (!r.ok) throw await failure(r);
   return r.status === 204 ? null : r.json();
 }
