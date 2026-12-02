@@ -12,11 +12,12 @@ export function h(tag, props = {}, ...kids) {
   return el;
 }
 
-// A view's top bar: back link (a hash), title, actions on the right.
+// A view's top bar: back link (a hash), title, actions on the right, then a reload (the shell has no pull-to-refresh).
 export const header = (title, { back = null, actions = [] } = {}) => h('header', { class: 'bar' },
   back ? h('a', { class: 'icon back', href: back, 'aria-label': 'Back' }, '‹') : null,
   h('h1', {}, title),
-  h('div', { class: 'actions' }, actions));
+  h('div', { class: 'actions' }, actions,
+    h('button', { type: 'button', class: 'icon reload', 'aria-label': 'Reload', onclick: () => location.reload() }, '↻')));
 
 const pad = (n) => String(n).padStart(2, '0');
 export const hhmm = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
