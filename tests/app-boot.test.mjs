@@ -62,7 +62,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {} } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain } = {}) {
   const port = await freeSafeHttpPort();
   const io = memIo();
   const turns = [], lines = [];
@@ -77,7 +77,7 @@ async function bootApp({ app: appCfg = {}, cfg: more = {} } = {}) {
   const node = await boot({
     readConfig: () => cfg,
     startBridge: async () => { throw new Error('no Beeper on this node'); },
-    makeSession: brain(turns),
+    makeSession: session(turns),
     probeEndpoint: async () => ({ ok: false, status: 0 }),
     loadState: async () => convState,
     writeState: async (s) => { convState = s; },
@@ -180,6 +180,60 @@ describe('limbs.app on a node with no Beeper', () => {
       background: [],
       health: { spine: 'ok' },
     });
+    n.node.stop();
+  });
+});
+
+describe('limbs.app files (v0.2) through a real boot', () => {
+  // A being that writes a file in its conversation folder and sends it with /media.
+  const mediaBrain = (turns) => (opts) => ({
+    sessionId: 'sess-1',
+    async turn(m) {
+      turns.push({ cwd: opts.cwd, m });
+      await fs.mkdir(opts.cwd, { recursive: true });
+      await fs.writeFile(join(opts.cwd, 'nota ñ.txt'), 'hola desde el archivo');
+      return { text: 'aquí está\n/media "nota ñ.txt" la nota', sessionId: 'sess-1' };
+    },
+    close() {},
+  });
+
+  it('a being\'s /media in an app chat reaches the app as a message with its file; GET /app/files/<id> serves its bytes', async () => {
+    const n = await bootApp({ session: mediaBrain });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'chats', { being: 'e' });
+    await n.call('POST', 'chats/app:egpt/messages', { text: 'mándame la nota' });
+    let sent;
+    await vi.waitFor(async () => {
+      sent = (await n.messages('app:egpt')).find((m) => m.from === 'e' && m.file);
+      expect(sent).toBeTruthy();
+    }, { timeout: 5000 });
+    expect(sent).toMatchObject({ text: 'la nota', file: { name: 'nota ñ.txt', mime: 'text/plain', size: Buffer.byteLength('hola desde el archivo') } });
+    const r = await n.call('GET', `files/${sent.file.id}`);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe('hola desde el archivo');
+    n.node.stop();
+  });
+
+  it('an upload is saved under the conversation\'s media/ (media.save), the being\'s turn carries the caption and the media line', async () => {
+    const n = await bootApp();
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'chats', { being: 'wren' });
+    const conv = join(_HOME, 'conversations', 'app', getContact(n.state(), 'app', 'app:wren').slug);
+    await fs.mkdir(join(conv, 'media'), { recursive: true });   // memIo's mkdir makes no real folder
+    const bytes = Buffer.from('\x89PNG fake');
+    const r = await fetch(`${n.base}chats/app%3Awren/files`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${n.token()}`, 'Content-Type': 'image/png', 'X-Filename': encodeURIComponent('foto.png'), 'X-Caption': encodeURIComponent('mira') },
+      body: bytes,
+    });
+    expect(r.status).toBe(200);
+    const { message } = await r.json();
+    expect(message).toMatchObject({ from: 'operator', text: 'mira', file: { name: 'foto.png', mime: 'image/png', size: bytes.length } });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    const saved = /mira\n\(image foto\.png\) \[saved: (media\/[^\]]+\.png)\]/.exec(n.turns[0].m)?.[1];
+    expect(saved).toBeTruthy();
+    expect(await fs.readFile(join(conv, saved))).toEqual(bytes);
+    expect(Buffer.from(await (await n.call('GET', `files/${message.file.id}`)).arrayBuffer())).toEqual(bytes);
     n.node.stop();
   });
 });

@@ -1,11 +1,13 @@
 // app-limb.test.mjs — the app limb (src/bridges/app.mjs) on a real loopback server: pairing, bearer auth, a chat
 // per being, the JSON and SSE reads, the operator's line (and a note) as it reaches the spine, revoke, status,
-// and the outbound through the port adapter (beeper-port.mjs), as the spine calls it.
-import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+// and the outbound through the port adapter (beeper-port.mjs), as the spine calls it. v0.2: files both ways, updates.
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startAppBridge, isAppChatId, APP_NOTE } from '../src/bridges/app.mjs';
+import { request } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
@@ -266,5 +268,228 @@ describe('revoke', () => {
     await stream.until((_, s) => s.ended);
     expect((await call('GET', 'chats')).status).toBe(401);
     await stream.close();
+  });
+});
+
+describe('files (v0.2)', () => {
+  // Chats with conversation folders under root/conv/<key>, and an onMedia that saves as media.mjs does: the upload
+  // copied under that folder's media/, the saved path back. hold: a promise each save waits for.
+  async function filesLimb({ hold = null, ...extra } = {}, how = {}) {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-files-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const folder = (key) => join(root, 'conv', key);
+    for (const k of Object.keys(BEINGS)) await mkdir(join(folder(k), 'media'), { recursive: true });
+    const saves = [];
+    const onMedia = async (meta) => {
+      await hold;
+      saves.push(meta);
+      const dest = join(folder(meta.chatID.slice(4)), 'media', `saved-${meta.msgId}-${meta.fileName}`);
+      await copyFile(meta.localPath, dest);
+      return dest;
+    };
+    const L = await limb({ folderOf: async (chatId) => folder(chatId.slice(4)), onMedia, mediaDir: join(root, 'uploads'), ...extra }, how);
+    const token = await L.pair();
+    const upload = (chatId, body, headers = {}) => fetch(`${L.base}chats/${encodeURIComponent(chatId)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, ...headers }, body });
+    return { ...L, root, folder, saves, token, upload };
+  }
+  const messagesOf = async (L, id) => (await (await L.call('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages;
+
+  it('a being\'s /media through the port: a message with its file (caption as text, core alone); GET /app/files/<id> serves the bytes, named', async () => {
+    const L = await filesLimb({ bridgeSignatureOpen: '🌉', nodeName: 'kg' }, { viaPort: true });
+    const { id } = await (await L.call('POST', 'chats', { being: 'e' })).json();
+    const bytes = Buffer.from('%PDF-1.4 el informe');
+    await mkdir(join(L.folder('egpt'), 'out'));
+    await writeFile(join(L.folder('egpt'), 'out', 'informe ñ.pdf'), bytes);
+    const sent = await L.b.sendMedia(id, join(L.folder('egpt'), 'out', 'informe ñ.pdf'), { caption: 'el informe', bodyEmoji: '🐶', label: 'E', persona: 'egpt' });
+    expect(sent.confirmedId).toEqual(expect.any(String));
+    const [m] = await messagesOf(L, id);
+    expect(m).toMatchObject({ id: sent.confirmedId, from: 'e', text: 'el informe', done: true, file: { id: expect.any(String), name: 'informe ñ.pdf', size: bytes.length, mime: 'application/pdf' } });
+    expect(Object.keys(m.file).sort()).toEqual(['id', 'mime', 'name', 'size']);
+    const r = await L.call('GET', `files/${m.file.id}`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toBe('application/pdf');
+    expect(r.headers.get('content-length')).toBe(String(bytes.length));
+    expect(r.headers.get('content-disposition')).toBe('attachment; filename="informe _.pdf"; filename*=UTF-8\'\'informe%20%C3%B1.pdf');
+    expect(Buffer.from(await r.arrayBuffer())).toEqual(bytes);
+    // no caption: an empty text
+    await writeFile(join(L.folder('egpt'), 'foto.png'), 'png');
+    await L.b.sendMedia(id, join(L.folder('egpt'), 'foto.png'));
+    expect((await messagesOf(L, id)).at(-1)).toMatchObject({ text: '', file: { name: 'foto.png', mime: 'image/png', size: 3 } });
+  });
+
+  it('only a file of that chat\'s folder: ../, an absolute path elsewhere, another chat\'s folder, a link out, a folder are refused', async () => {
+    const L = await filesLimb({}, { viaPort: true });
+    await L.call('POST', 'chats', { being: 'e' });
+    await L.call('POST', 'chats', { being: 'wren' });
+    await writeFile(join(L.root, 'secret.txt'), 'no');
+    await writeFile(join(L.folder('wren'), 'wren.txt'), 'no');
+    await mkdir(join(L.root, 'outside'));
+    await writeFile(join(L.root, 'outside', 'x.txt'), 'no');
+    await symlink(join(L.root, 'outside'), join(L.folder('egpt'), 'link'), 'junction');
+    for (const p of ['../../secret.txt', join(L.root, 'secret.txt'), join(L.folder('wren'), 'wren.txt'), join(L.folder('egpt'), 'link', 'x.txt'), join(L.folder('egpt'), 'media'), join(L.folder('egpt'), 'missing.txt')]) {
+      expect(await L.b.sendMedia('app:egpt', p, { caption: 'x' })).toBeFalsy();
+      expect(L.b.sendFailure('app:egpt')).toMatch(/not a file of this conversation's folder/);
+      expect(L.b.sendFailure('app:egpt')).not.toContain(L.root);
+    }
+    expect(await L.b.sendMedia('app:nobody', join(L.folder('egpt'), 'media'))).toBeFalsy();
+    expect(L.b.sendFailure('app:nobody')).toMatch(/no such app chat/);
+    expect(await messagesOf(L, 'app:egpt')).toEqual([]);
+    for (const p of ['files/nope', 'files/..%2F..%2Fsecret.txt', 'files/', 'files/a/b']) expect((await L.call('GET', p)).status).toBe(404);
+    // a file gone since it was sent: 404
+    await writeFile(join(L.folder('egpt'), 'tmp.txt'), 'x');
+    await L.b.sendMedia('app:egpt', join(L.folder('egpt'), 'tmp.txt'));
+    const { file } = (await messagesOf(L, 'app:egpt')).at(-1);
+    await unlink(join(L.folder('egpt'), 'tmp.txt'));
+    expect((await L.call('GET', `files/${file.id}`)).status).toBe(404);
+  });
+
+  it('a file\'s id survives a restart: kept in the message log', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'egpt-app-files-restart-'));
+    const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
+    try {
+      const token = devices.pair({ code: devices.issue('p').code }).token;
+      const auth = { Authorization: `Bearer ${token}` };
+      const folderOf = async () => join(dir, 'conv');
+      await mkdir(join(dir, 'conv'));
+      await writeFile(join(dir, 'conv', 'a.txt'), 'antes y después');
+      const start = async () => { const port = await freeSafeHttpPort(); return { b: await startAppBridge({ port, stateDir: dir, devices, beingOf, folderOf }), url: `http://127.0.0.1:${port}/app/` }; };
+      const one = await start();
+      await fetch(`${one.url}chats`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ being: 'e' }) });
+      await one.b.sendMedia('app:egpt', join(dir, 'conv', 'a.txt'));
+      await one.b.stop();
+      const two = await start();
+      const [m] = (await (await fetch(`${two.url}chats/app:egpt/messages`, { headers: auth })).json()).messages;
+      expect(await (await fetch(`${two.url}files/${m.file.id}`, { headers: auth })).text()).toBe('antes y después');
+      await two.b.stop();
+    } finally { await devices.flush(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('an upload: {message} with its file; saved under media/ through onMedia, the being gets the caption and the media line', async () => {
+    const L = await filesLimb();
+    await L.call('POST', 'chats', { being: 'wren' });
+    const bytes = randomBytes(200_000);
+    const r = await L.upload('app:wren', bytes, { 'Content-Type': 'image/jpeg', 'X-Filename': encodeURIComponent('foto ñ.jpg'), 'X-Caption': encodeURIComponent('mira esto ✨') });
+    expect(r.status).toBe(200);
+    const { message } = await r.json();
+    expect(message).toMatchObject({ from: 'operator', text: 'mira esto ✨', done: true, file: { id: expect.any(String), name: 'foto ñ.jpg', size: bytes.length, mime: 'image/jpeg' } });
+    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    expect(L.saves).toEqual([expect.objectContaining({ chatID: 'app:wren', chatName: 'Wren', network: 'app', msgId: message.id, senderName: 'operator', kind: 'image', mime: 'image/jpeg', fileName: 'foto ñ.jpg', caption: 'mira esto ✨' })]);
+    const name = `saved-${message.id}-foto ñ.jpg`;
+    expect(await readFile(join(L.folder('wren'), 'media', name))).toEqual(bytes);
+    expect(L.got[0].text).toBe(`mira esto ✨\n(image foto ñ.jpg) [saved: media/${name}]`);
+    expect(L.got[0].from).toMatchObject({ chatId: 'app:wren', network: 'app', authorized: true, senderName: 'operator', replyToBeing: 'wren', msgKey: message.id });
+    expect(Buffer.from(await (await L.call('GET', `files/${message.file.id}`)).arrayBuffer())).toEqual(bytes);
+    expect(await readdir(join(L.root, 'uploads'))).toEqual([]);
+    // no caption, no Content-Type: the media line alone, the type by its name
+    const { message: two } = await (await L.upload('app:wren', Buffer.from('a,b'), { 'X-Filename': encodeURIComponent('datos.csv') })).json();
+    expect(two).toMatchObject({ text: '', file: { name: 'datos.csv', mime: 'text/csv', size: 3 } });
+    await vi.waitFor(() => expect(L.got).toHaveLength(2));
+    expect(L.got[1].text).toBe(`(document datos.csv) [saved: media/saved-${two.id}-datos.csv]`);
+  });
+
+  it('a line sent right after a file reaches the being after the file, once it is saved', async () => {
+    let release;
+    const hold = new Promise((r) => { release = r; });
+    const L = await filesLimb({ hold });
+    await L.call('POST', 'chats', { being: 'e' });
+    const { message } = await (await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': 'a.txt' })).json();
+    await L.call('POST', 'chats/app%3Aegpt/messages', { text: '¿qué dice?' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(L.got).toEqual([]);
+    expect((await L.call('GET', `files/${message.file.id}`)).status).toBe(404);   // not saved yet
+    release();
+    await vi.waitFor(() => expect(L.got).toHaveLength(2));
+    expect(L.got.map((g) => g.text)).toEqual([`(document a.txt) [saved: media/saved-${message.id}-a.txt]`, '¿qué dice?']);
+  });
+
+  it('a retried X-Id gets the first answer: saved and delivered once', async () => {
+    const L = await filesLimb();
+    await L.call('POST', 'chats', { being: 'e' });
+    const h = { 'X-Filename': 'a.txt', 'X-Id': 'client-id-0000000002' };
+    const a = await (await L.upload('app:egpt', Buffer.from('uno'), h)).json();
+    const b = await (await L.upload('app:egpt', Buffer.from('uno'), h)).json();
+    expect(b).toEqual(a);
+    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    expect(L.saves).toHaveLength(1);
+    expect(await messagesOf(L, 'app:egpt')).toHaveLength(1);
+  });
+
+  it('over 50 MB is a 413, declared or streamed: nothing kept, saved, delivered or shown', async () => {
+    const L = await filesLimb();
+    await L.call('POST', 'chats', { being: 'e' });
+    const declared = await L.upload('app:egpt', Buffer.alloc(MAX_FILE_BYTES + 1), { 'X-Filename': 'big.bin' });
+    expect(declared.status).toBe(413);
+    expect(await declared.json()).toEqual({ error: 'file too large', max_bytes: MAX_FILE_BYTES });
+    // chunked, no Content-Length: refused once it passes the cap
+    const streamed = await new Promise((resolve, reject) => {
+      const req = request(`${L.base}chats/app%3Aegpt/files`, { method: 'POST', headers: { Authorization: `Bearer ${L.token}`, 'X-Filename': 'big.bin', 'Transfer-Encoding': 'chunked' } }, (res) => {
+        let body = '';
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(body) }));
+      });
+      req.on('error', reject);
+      const chunk = Buffer.alloc(1024 * 1024);
+      for (let i = 0; i <= MAX_FILE_BYTES / chunk.length; i++) req.write(chunk);
+      req.end();
+    });
+    expect(streamed).toEqual({ status: 413, body: { error: 'file too large', max_bytes: MAX_FILE_BYTES } });
+    // exactly the cap is taken
+    expect((await L.upload('app:egpt', Buffer.alloc(MAX_FILE_BYTES), { 'X-Filename': 'max.bin' })).status).toBe(200);
+    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    expect(L.saves.map((s) => s.fileName)).toEqual(['max.bin']);
+    expect((await messagesOf(L, 'app:egpt')).map((m) => m.file.name)).toEqual(['max.bin']);
+    expect(await readdir(join(L.root, 'uploads'))).toEqual([]);
+  });
+
+  it('refusals: no or undecodable X-Filename, undecodable X-Caption 400; an unknown chat 404; no token 401 on files, uploads and the update', async () => {
+    const L = await filesLimb();
+    await L.call('POST', 'chats', { being: 'e' });
+    expect((await L.upload('app:egpt', Buffer.from('x'))).status).toBe(400);
+    expect((await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': '%E0%A4%A' })).status).toBe(400);
+    expect((await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': '..' })).status).toBe(400);
+    expect((await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': 'a.txt', 'X-Caption': '%E0%A4%A' })).status).toBe(400);
+    expect((await L.upload('app:wren', Buffer.from('x'), { 'X-Filename': 'a.txt' })).status).toBe(404);
+    // a name is its last segment
+    const { message } = await (await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': encodeURIComponent('..\\..\\evil.txt') })).json();
+    expect(message.file.name).toBe('evil.txt');
+    // form-style '+' (Java's URLEncoder) is a space; a literal '+' comes as %2B
+    const { message: plus } = await (await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': 'mi+foto%2B1.jpg', 'X-Caption': 'a+b%2Bc' })).json();
+    expect(plus).toMatchObject({ text: 'a b+c', file: { name: 'mi foto+1.jpg' } });
+    L.setToken(null);
+    for (const [m, p] of [['GET', `files/${message.file.id}`], ['GET', 'update'], ['POST', 'chats/app%3Aegpt/files']]) expect((await L.call(m, p)).status).toBe(401);
+    L.setToken('not-a-token');
+    expect((await L.call('GET', `files/${message.file.id}`)).status).toBe(401);
+  });
+
+  it('GET /app/update: 404 without apk_dir or latest.json; the APK it names, served by its file_id; a file outside apk_dir is no update', async () => {
+    expect((await (await filesLimb()).call('GET', 'update')).status).toBe(404);
+    const apk = await mkdtemp(join(tmpdir(), 'egpt-app-apk-'));
+    live.push(() => rm(apk, { recursive: true, force: true }));
+    const L = await filesLimb({ apkDir: join(apk, 'dir') });
+    await mkdir(join(apk, 'dir'));
+    expect((await L.call('GET', 'update')).status).toBe(404);
+    const bytes = randomBytes(3000);
+    await writeFile(join(apk, 'dir', 'egpt-android-0.2.0.apk'), bytes);
+    await writeFile(join(apk, 'dir', 'latest.json'), JSON.stringify({ versionName: '0.2.0', versionCode: 20, file: 'egpt-android-0.2.0.apk' }));
+    const r = await L.call('GET', 'update');
+    expect(r.status).toBe(200);
+    const u = await r.json();
+    expect(u).toEqual({ versionName: '0.2.0', versionCode: 20, size: 3000, file_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/) });
+    const f = await L.call('GET', `files/${u.file_id}`);
+    expect(f.headers.get('content-type')).toBe('application/vnd.android.package-archive');
+    expect(f.headers.get('content-length')).toBe('3000');
+    expect(f.headers.get('content-disposition')).toBe('attachment; filename="egpt-android-0.2.0.apk"; filename*=UTF-8\'\'egpt-android-0.2.0.apk');
+    expect(Buffer.from(await f.arrayBuffer())).toEqual(bytes);
+    await writeFile(join(apk, 'secret.apk'), 'no');
+    for (const file of ['../secret.apk', join(apk, 'secret.apk'), join(apk, 'dir', 'egpt-android-0.2.0.apk'), 'missing.apk', '']) {
+      await writeFile(join(apk, 'dir', 'latest.json'), JSON.stringify({ versionName: '0.2.1', versionCode: 21, file }));
+      expect((await L.call('GET', 'update')).status).toBe(404);
+    }
+    await writeFile(join(apk, 'dir', 'latest.json'), JSON.stringify({ versionName: '0.2.1', file: 'egpt-android-0.2.0.apk' }));
+    expect((await L.call('GET', 'update')).status).toBe(404);
+    await writeFile(join(apk, 'dir', 'latest.json'), '{ not json');
+    expect((await L.call('GET', 'update')).status).toBe(404);
+    // no longer offered: its id is not served
+    expect((await L.call('GET', `files/${u.file_id}`)).status).toBe(404);
   });
 });

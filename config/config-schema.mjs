@@ -1221,7 +1221,13 @@ export const CONFIG_SCHEMA = {
         /app/pair for a token, kept only as its sha256 in <EGPT_HOME>/state/app-devices.json.
         /<handle> devices lists them, /<handle> devices revoke <device> ends one. A paired device is
         the operator. One conversation per being: chat id app:<being>, folder conversations/app/,
-        seeded with that being on.
+        seeded with that being on. Files both ways (API v0.2): a being's /media arrives as a message
+        with a file, served from that conversation's folder only; the app's uploads (≤ 50 MB) are
+        saved under its media/ like any limb's.
+        apk_dir     optional, no default: a folder (absolute, or relative to EGPT_HOME) holding
+                    latest.json { versionName, versionCode, file } next to the APK it names (file: a
+                    name inside apk_dir). GET /app/update offers it, GET /app/files/<file_id> serves
+                    it. Unset, or no latest.json: 404 (no update).
   `,
 
   beeper: `

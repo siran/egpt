@@ -2508,7 +2508,7 @@ ${more}`, 'utf8');
     }, { start: startHttpBridge });
     return sendGuard.wrap({ ...port, owns: isHttpChatId });
   })();
-  // THE APP LIMB (limbs.app: bind, port, public_url): egpt-android (src/bridges/app.mjs). A device paired by /pair
+  // THE APP LIMB (limbs.app: bind, port, public_url, apk_dir): egpt-android (src/bridges/app.mjs). A device paired by /pair
   // (app-devices.mjs) is the operator; one conversation per being, app:<being>, seeded with it (strangerSeedOf).
   // Same port adapter and send guard. Absent ⇒ null.
   const appBlock = cfg.limbs?.app && typeof cfg.limbs.app === 'object' && !Array.isArray(cfg.limbs.app) ? cfg.limbs.app : null;
@@ -2546,6 +2546,8 @@ ${more}`, 'utf8');
       onChat: async ({ chatId, chatName }) => {
         if (!await contacts.resolve('app', chatId, { chatName, seed: strangerSeedOf({ surface: 'app', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
       },
+      folderOf: async (chatId) => { const slug = await contacts.resolve('app', chatId); return slug ? slugDir('app', slug) : null; },
+      apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       onLog: alog,
     }, { start: startAppBridge });
     return sendGuard.wrap({ ...port, owns: isAppChatId });

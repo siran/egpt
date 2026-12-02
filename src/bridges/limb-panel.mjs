@@ -119,8 +119,8 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
   const ping = (chats) => { for (const chat of chats) for (const res of chat.subs) put(res, ': ping\n\n'); };
 
   // The port's outbound (the real-bridge side of beeper-port.mjs, as telegram.mjs): chatOf(chatId) → its panel or null;
-  // missing: why a send to no panel fails.
-  function outbound(chatOf, missing) {
+  // missing: why a send to no panel fails. fileOf (a limb that serves files): (panel, path) → { file } or { why }.
+  function outbound(chatOf, missing, { fileOf = null } = {}) {
     const failures = new Map();
     const ownMessage = (chat, msgId) => chat?.log.find((m) => m.id === String(msgId) && m.from === 'being') ?? null;
     async function send(text, { chatId } = {}) {
@@ -163,6 +163,15 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
       h.fail = (e) => { finished = true; h.lastError = e?.message ?? String(e); log(`stream fail — ${h.lastError}`); };
       return h;
     }
+    // A file on a message of its own, the caption as its text.
+    async function sendMedia(chatId, filePath, { caption = null } = {}) {
+      const chat = chatOf(chatId);
+      const f = chat ? await fileOf(chat, filePath) : { why: missing };
+      if (!f.file) { failures.set(chatId, f.why); log(`media refused — ${chatId}: ${f.why}`); return null; }
+      const m = append(chat, 'being', stripInvisible(caption ?? ''), true, { file: f.file });
+      failures.delete(chatId);
+      return { messageId: m.id, confirmedId: m.id };
+    }
     return {
       send,
       async sendAndGetId(text, { chatId } = {}) { return (await send(text, { chatId }))?.messageId ?? null; },
@@ -170,6 +179,7 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
       startStreamMessage,
       wasSentByUs: (chatId, msgId) => !!ownMessage(chatOf(chatId), msgId),
       sendFailure: (chatId) => failures.get(chatId) ?? null,
+      ...(fileOf ? { sendMedia } : {}),
     };
   }
 
