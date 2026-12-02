@@ -191,7 +191,7 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         // inert. Carried exactly as fromNode/origin are: a fact about the arrival that cannot be
         // re-read from the payload once the callback has it.
         connection: f.connection ?? null,
-        // the ingest box's `/to` (src/spine/ingest.mjs): 'ingest'; null on every limb's own inbound
+        // the ingest box's `/to` (src/spine/ingest.mjs): 'ingest'; a line typed in an app door (app.mjs): 'app'; else null
         via: f.via ?? null,
         raw: from,
       };

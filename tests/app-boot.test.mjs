@@ -381,7 +381,8 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.spy.streams).toEqual([]);
     expect(n.spy.sent).toEqual([]);
     const doorLog = n.io.files.get(join(folder, 'transcript-e.Familia.md')) ?? '';
-    expect(doorLog).toContain('hola desde la app');
+    expect(doorLog).toMatch(/^operator@\[e\.Familia\]\.app \(\d\d:\d\d\) #\S+: hola desde la app$/m);   // typed in the app, filed in the group's folder
+    expect(n.turns[0].m).toMatch(/operator@\[e\.Familia\]\.app \(/);
     expect(doorLog).toMatch(/respuesta a/);
     expect(n.io.files.get(join(folder, 'transcript.md')) ?? '').not.toContain('hola desde la app');
     expect(getBeing(n.state(), 'whatsapp', GROUP, 'egpt').threadId).toBe('thread-familia');
@@ -391,7 +392,7 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.spy.streams.map((s) => s.chatId)).toEqual([GROUP, GROUP]);
     expect(n.turns.slice(1).map((t) => [t.cwd, t.sessionId]).sort()).toEqual([[folder, 'thread-familia'], [folder, 'thread-wren']]);
     expect((await n.messages(encodeURIComponent(door.id))).some((m) => /hola grupo/.test(m.text))).toBe(false);
-    expect(n.io.files.get(join(folder, 'transcript.md'))).toContain('hola grupo');
+    expect(n.io.files.get(join(folder, 'transcript.md'))).toMatch(/^An@\[Familia\]\.wa \(\d\d:\d\d\) #w1: hola grupo$/m);
     n.node.stop();
   });
 

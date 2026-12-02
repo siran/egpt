@@ -572,11 +572,12 @@ describe('doors (v0.3)', () => {
     expect(got[0].text).toBe('hola familia');
     expect(got[0].from).toMatchObject({
       chatId: id, chatName: 'e.Familia', network: 'whatsapp', authorized: true, senderName: 'operator', replyToBot: true, replyToBeing: 'egpt', msgKey: message.id,
-      origin: { surface: 'app', chatId: id, chatName: 'e.Familia' }, lineMode: 'mention',
+      origin: { surface: 'app', chatId: id, chatName: 'e.Familia' }, lineMode: 'mention', via: 'app',
     });
     expect(got[1].from).toMatchObject({ chatId: 'app:egpt', network: 'app' });
     expect(got[1].from).not.toHaveProperty('origin');
     expect(got[1].from).not.toHaveProperty('lineMode');
+    expect(got[1].from).not.toHaveProperty('via');
     const s = b.startStream(id, '⏳', { persona: 'egpt' });
     await s.finish('hola desde la familia');
     expect((await (await call('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages.at(-1)).toMatchObject({ from: 'e', text: 'hola desde la familia', done: true });
@@ -634,7 +635,7 @@ describe('doors (v0.3)', () => {
     await vi.waitFor(() => expect(L.got).toHaveLength(1));
     expect(saves).toEqual([expect.objectContaining({ chatID: id, chatName: 'e.Familia', network: 'whatsapp', fileName: 'lista.txt' })]);
     expect(L.got[0].text).toBe('la lista\n(document lista.txt) [saved: media/lista.txt]');
-    expect(L.got[0].from).toMatchObject({ chatId: id, network: 'whatsapp', lineMode: 'mention' });
+    expect(L.got[0].from).toMatchObject({ chatId: id, network: 'whatsapp', lineMode: 'mention', via: 'app' });
     expect(await (await L.call('GET', `files/${message.file.id}`)).text()).toBe('pan');
   });
 });
