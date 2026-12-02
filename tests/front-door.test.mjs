@@ -9,7 +9,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  CADDY_VERSION, CADDY_ASSETS, RESTART_MAX_MS, createFrontDoor, frontDoorOf, appPublicUrl, upstreamOf, caddyfileOf, fileFromArchive,
+  CADDY_VERSION, CADDY_ASSETS, SYSTEM_CADDY, RESTART_MAX_MS, createFrontDoor, frontDoorOf, appPublicUrl, upstreamOf, caddyfileOf, fileFromArchive,
+  caddyVersionOf,
 } from '../src/tools/front-door.mjs';
 
 const homes = [];
@@ -48,15 +49,17 @@ const zip = (files, deflate = true) => {
 const sha512 = (b) => createHash('sha512').update(b).digest('hex');
 const CADDY = Buffer.from('not really caddy');
 
-function world({ platform = 'linux', arch = 'x64', archive = null, installed = true, port = 443, email = null } = {}) {
+// system: what `/usr/local/bin/caddy version` says (null: there is none).
+function world({ platform = 'linux', arch = 'x64', archive = null, installed = true, port = 443, email = null, bin = null, system = null } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'egpt-front-door-'));
   homes.push(home);
-  const urls = [], spawns = [], kills = [], logs = [], timers = [], exits = [];
+  const urls = [], spawns = [], kills = [], logs = [], timers = [], exits = [], asked = [];
   const procs = new Map();
   let pid = 700;
   const door = createFrontDoor({
-    egptHome: home, domain: 'nu.example.org', port, email, upstream: '127.0.0.1:8710', platform, arch,
+    egptHome: home, domain: 'nu.example.org', port, email, bin, upstream: '127.0.0.1:8710', platform, arch,
     log: (m) => logs.push(m),
+    versionOf: async (exe) => { asked.push(exe); return exe === SYSTEM_CADDY ? system : null; },
     fetch: async (u) => { urls.push(u); return { ok: true, status: 200, arrayBuffer: async () => archive.buffer.slice(archive.byteOffset, archive.byteOffset + archive.byteLength) }; },
     spawn: (bin, args) => {
       const c = Object.assign(new EventEmitter(), { pid: ++pid, stdout: new EventEmitter(), stderr: new EventEmitter() });
@@ -72,14 +75,17 @@ function world({ platform = 'linux', arch = 'x64', archive = null, installed = t
   });
   if (installed) { mkdirSync(join(home, 'bin'), { recursive: true }); writeFileSync(door.bin, CADDY); }
   const fire = (ms) => { const t = timers.find((x) => x.ms === ms); timers.splice(timers.indexOf(t), 1); return t.fn(); };
-  return { home, door, urls, spawns, kills, logs, timers, exits, procs, fire };
+  return { home, door, urls, spawns, kills, logs, timers, exits, procs, fire, asked };
 }
 
 describe('limbs.app.front_door: the config', () => {
-  it('frontDoorOf: absent is null; defaults port 443 and no email; a wrong value is an error', () => {
+  it('frontDoorOf: absent is null; defaults port 443, no email, no bin; a wrong value is an error', () => {
     expect(frontDoorOf({ port: 8710 })).toBeNull();
-    expect(frontDoorOf({ front_door: { caddy: { domain: ' NU.Example.org ' } } })).toEqual({ domain: 'nu.example.org', port: 443, email: null });
-    expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org', port: 8443, email: 'ops@example.org' } } })).toEqual({ domain: 'nu.example.org', port: 8443, email: 'ops@example.org' });
+    expect(frontDoorOf({ front_door: { caddy: { domain: ' NU.Example.org ' } } })).toEqual({ domain: 'nu.example.org', port: 443, email: null, bin: null });
+    expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org', port: 8443, email: 'ops@example.org', bin: '/opt/caddy/caddy' } } }))
+      .toEqual({ domain: 'nu.example.org', port: 8443, email: 'ops@example.org', bin: '/opt/caddy/caddy' });
+    expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org', bin: 'caddy' } } }).error).toMatch(/bin "caddy" is not an absolute path/);
+    expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org', bin: true } } }).error).toMatch(/bin true is not an absolute path/);
     expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org {' } } }).error).toMatch(/is not a host name/);
     expect(frontDoorOf({ front_door: { caddy: {} } }).error).toMatch(/domain null is not a host name/);
     expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org', port: '443' } } }).error).toMatch(/port "443" is not a port/);
@@ -163,6 +169,53 @@ describe('limbs.app.front_door: the pinned Caddy', () => {
     await w.door.start();
     expect(w.urls).toEqual([]);
     expect(w.logs.at(-1)).toMatch(/^not installed: no Caddy release for darwin-arm64 \(linux-x64, linux-arm64, win32-x64\): put one at .*caddy-2\.11\.9; again in 1s$/);
+  });
+});
+
+describe('limbs.app.front_door: which Caddy runs', () => {
+  it('the image\'s /usr/local/bin/caddy at the pinned version wins over a fetched one, and fetches nothing', async () => {
+    const w = world({ system: 'v2.11.9', installed: true });
+    await w.door.start();
+    expect(w.asked).toEqual([SYSTEM_CADDY]);
+    expect(w.urls).toEqual([]);
+    expect(w.spawns.map((s) => s.bin)).toEqual([SYSTEM_CADDY]);
+    expect(w.logs.at(-1)).toBe(`running ${SYSTEM_CADDY}: https://nu.example.org → 127.0.0.1:8710 (pid ${w.spawns[0].c.pid})`);
+  });
+
+  it('another version there is said and not used: the pinned one runs (fetched when missing)', async () => {
+    const w = world({ system: 'v2.10.0' });
+    await w.door.start();
+    expect(w.logs[0]).toBe(`${SYSTEM_CADDY} is v2.10.0, not v2.11.9: not used`);
+    expect(w.spawns.map((s) => s.bin)).toEqual([w.door.bin]);
+  });
+
+  it('none there (or not runnable): the pinned one, silently, as before', async () => {
+    const w = world();
+    await w.door.start();
+    expect(w.asked).toEqual([SYSTEM_CADDY]);
+    expect(w.spawns.map((s) => s.bin)).toEqual([w.door.bin]);
+    expect(w.logs).toHaveLength(1);
+  });
+
+  it('front_door.caddy.bin is run as given: no version asked, nothing fetched', async () => {
+    const w = world({ bin: '/opt/caddy/caddy', system: 'v2.11.9', installed: false });
+    await w.door.start();
+    expect(w.asked).toEqual([]);
+    expect(w.urls).toEqual([]);
+    expect(w.spawns.map((s) => s.bin)).toEqual(['/opt/caddy/caddy']);
+  });
+
+  it('caddyVersionOf: a binary that does not run is null', async () => {
+    expect(await caddyVersionOf(join(tmpdir(), 'egpt-no-such-caddy'))).toBeNull();
+  });
+
+  it('docker/Dockerfile installs the same version and linux-x64 SHA-512 at /usr/local/bin/caddy, allowed to bind below 1024', () => {
+    const f = readFileSync(new URL('../docker/Dockerfile', import.meta.url), 'utf8');
+    expect(f).toContain(`ARG CADDY_VERSION=${CADDY_VERSION}\n`);
+    expect(f).toContain(`ARG CADDY_SHA512=${CADDY_ASSETS['linux-x64'].sha512}\n`);
+    expect(f).toContain('caddy_${CADDY_VERSION}_linux_amd64.tar.gz');
+    expect(f).toContain(`install -o root -g root -m 755 caddy ${SYSTEM_CADDY}`);
+    expect(f).toContain(`setcap cap_net_bind_service=+ep ${SYSTEM_CADDY}`);
   });
 });
 

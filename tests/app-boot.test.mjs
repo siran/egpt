@@ -276,7 +276,7 @@ describe('limbs.app.front_door through a real boot', () => {
     const f = doors();
     const n = await bootApp({ app: { front_door: { caddy: { domain: 'NU.example.org' } } }, createFrontDoor: f.create });
     expect(f.made).toHaveLength(1);
-    expect(f.made[0].o).toMatchObject({ egptHome: process.env.EGPT_HOME, domain: 'nu.example.org', port: 443, email: null, upstream: `127.0.0.1:${new URL(n.base).port}` });
+    expect(f.made[0].o).toMatchObject({ egptHome: process.env.EGPT_HOME, domain: 'nu.example.org', port: 443, email: null, bin: null, upstream: `127.0.0.1:${new URL(n.base).port}` });
     expect(f.made[0].started).toBe(1);
     n.node.stop();
     expect(f.made[0].stopped).toBe(1);
