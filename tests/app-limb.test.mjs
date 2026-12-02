@@ -56,9 +56,10 @@ async function limb(extra = {}, { viaPort = false } = {}) {
 function sse(href, headers) {
   const ac = new AbortController();
   const events = [], ids = [];
-  const state = { status: null, ended: false };
+  const state = { status: null, headers: null, ended: false };
   const done = (async () => {
     const res = await fetch(href, { signal: ac.signal, headers });
+    state.headers = res.headers;
     state.status = res.status;
     if (!res.ok) return;
     const dec = new TextDecoder();
@@ -906,6 +907,7 @@ describe('device events (v0.5)', () => {
     await L.call('POST', 'chats', { being: 'e' });
     const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
     await stream.until((_, s) => s.status === 200);
+    expect(stream.state.headers.get('x-egpt-cursor')).toBe('0');
     await L.call('POST', 'chats/app%3Aegpt/messages', { text: 'hola' });
     await fetch(`${L.base}chats/app%3Aegpt/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Filename': 'mio.txt' }, body: 'x' });
     await L.b.send('app:egpt', 'hola, An', { persona: 'egpt' });
@@ -923,6 +925,7 @@ describe('device events (v0.5)', () => {
     const token = await L.pair();
     await L.call('POST', 'chats', { being: 'e' });
     const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((_, s) => s.status === 200);
     const h = L.b.startStream('app:egpt', '⏳ pensando', { persona: 'egpt' });
     h.update('respuesta parcial');
     await quiet();
@@ -959,6 +962,7 @@ describe('device events (v0.5)', () => {
     await L.call('POST', 'chats', { being: 'wren' });
     const door = await (await L.call('POST', 'chats', { being: 'e', conversation: fam.conversation })).json();
     const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((_, s) => s.status === 200);
     await L.b.sendMedia('app:egpt', join(root, 'nota.txt'), { caption: 'la nota', persona: 'egpt' });
     await L.b.send('app:wren', 'soy wren', { persona: 'wren' });
     await L.b.send(door.id, 'hola familia', { persona: 'egpt' });
@@ -990,27 +994,33 @@ describe('device events (v0.5)', () => {
       await one.b.send('uno', { chatId: 'app:egpt' });
       await one.b.send('dos', { chatId: 'app:wren' });
       await one.b.send('tres', { chatId: 'app:egpt' });
-      const first = sse(`${one.url}events`, A);
+      const first = sse(`${one.url}events?since=0`, A);
       open.push(first);
       await first.until((ev) => ev.length === 3);
       const [c1, c2, c3] = first.events.map((e) => e.cursor);
       expect(c1 < c2 && c2 < c3).toBe(true);
+      expect(first.state.headers.get('x-egpt-cursor')).toBe(String(c3));
       await first.close();
       await one.b.stop();
       const two = await start();
       const byHeader = sse(`${two.url}events?since=${c2}`, { ...A, 'Last-Event-ID': String(c1) });
       const byQuery = sse(`${two.url}events?since=${c2}`, A);
-      open.push(byHeader, byQuery);
+      const fresh = sse(`${two.url}events`, A);
+      open.push(byHeader, byQuery, fresh);
       await byHeader.until((ev) => ev.length === 2);
       await byQuery.until((ev) => ev.length === 1);
+      await fresh.until((_, s) => s.status === 200);
+      expect(fresh.state.headers.get('x-egpt-cursor')).toBe(String(c3));
       expect(byHeader.events.map((e) => [e.cursor, e.chat.id, e.message.text])).toEqual([[c2, 'app:wren', 'dos'], [c3, 'app:egpt', 'tres']]);
       expect(byQuery.events.map((e) => e.message.text)).toEqual(['tres']);
       await two.b.send('cuatro', { chatId: 'app:egpt' });
       await byHeader.until((ev) => ev.length === 3);
       await byQuery.until((ev) => ev.length === 2);
+      await fresh.until((ev) => ev.length === 1);
       expect(byHeader.events[2]).toMatchObject({ chat: E, message: { text: 'cuatro' } });
       expect(byHeader.events[2].cursor).toBeGreaterThan(c3);
       expect(byQuery.events[1]).toEqual(byHeader.events[2]);
+      expect(fresh.events).toEqual([byHeader.events[2]]);
       await two.b.stop();
     } finally {
       for (const s of open) await s.close();
@@ -1027,11 +1037,36 @@ describe('device events (v0.5)', () => {
     for (let i = 0; i < 150; i++) { await L.b.send(`e ${i}`, { chatId: 'app:egpt' }); await L.b.send(`wren ${i}`, { chatId: 'app:wren' }); }
     const all = [...await beingSaid(L, 'app:egpt'), ...await beingSaid(L, 'app:wren')].map((m) => m.seq).sort((a, b) => a - b);
     expect(all).toHaveLength(300);
-    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    const stream = sse(`${L.base}events?since=0`, { Authorization: `Bearer ${token}` });
     await stream.until((ev) => ev.length === EVENTS_MAX);
     await quiet();
     expect(stream.events.map((e) => e.cursor)).toEqual(all.slice(-EVENTS_MAX));
+    expect(stream.state.headers.get('x-egpt-cursor')).toBe(String(all.at(-1)));
     await stream.close();
+  });
+
+  it('no cursor: live only, X-Egpt-Cursor the highest cursor at open; kept as the cursor, a reconnect misses nothing, even before a first event', async () => {
+    const L = await limb();
+    const token = await L.pair();
+    const A = { Authorization: `Bearer ${token}` };
+    await L.call('POST', 'chats', { being: 'e' });
+    await L.b.send('antes', { chatId: 'app:egpt' });
+    await L.b.send('antes también', { chatId: 'app:egpt' });
+    const top = (await beingSaid(L, 'app:egpt')).at(-1).seq;
+    const first = sse(`${L.base}events`, A);
+    await first.until((_, s) => s.status === 200);
+    const cursor = first.state.headers.get('x-egpt-cursor');
+    expect(cursor).toBe(String(top));
+    await quiet();
+    expect(first.events).toEqual([]);
+    await first.close();
+    await L.b.send('mientras', { chatId: 'app:egpt' });
+    const again = sse(`${L.base}events?since=${cursor}`, A);
+    await again.until((ev) => ev.length === 1);
+    await quiet();
+    expect(again.events.map((e) => e.message.text)).toEqual(['mientras']);
+    expect(again.state.headers.get('x-egpt-cursor')).toBe(String(again.events[0].cursor));
+    await again.close();
   });
 
   it('needs the bearer or the cookie (401 otherwise, GET only); a revoke ends both streams', async () => {

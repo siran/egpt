@@ -14,7 +14,8 @@
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
 //   GET  /app/events?since=<cursor>                  SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message}
-//                                                    once per being message, as it settles; the last EVENTS_MAX missed first
+//                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
+//                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
@@ -422,10 +423,14 @@ export async function startAppBridge({
   }
 
   // Every chat's settled being messages past the cursor (the last EVENTS_MAX), then each as it settles.
+  // No cursor: live only. X-Egpt-Cursor: the highest cursor at open, for an app that has none yet.
   function allEvents(device, req, res, url) {
-    const after = sinceOf(req, url), s = { res, last: after };
+    let top = 0;
+    for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
+    const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
+    const after = resume ? sinceOf(req, url) : top, s = { res, last: after };
     let open = true;
-    openStream(res);
+    openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
     res.on('close', () => { open = false; feeds.delete(s); });
     inFeed(async () => {
