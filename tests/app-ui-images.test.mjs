@@ -314,3 +314,57 @@ describe('a file not saved yet, a thumbnail that fails', () => {
     expect(img.src).toBe('/app/files/Fa?try=3');
   });
 });
+
+describe('an upload whose save failed (v0.7)', () => {
+  it('file.failed: "failed — tap to retry"; a tap uploads the same File again with its caption, once; a file this view did not send: "send again" opens the picker', async () => {
+    const { v } = await open();
+    const failedCard = (name) => v.el.find((e) => e.className === 'filecard failed' && e.text().includes(name));
+    const es = streams[0];
+    const file = png('d.png');
+    pick(v, file);
+    v.el.find((e) => e.tagName === 'textarea').value = 'mira';
+    click(v.el.find((e) => e.className === 'send'));
+    await flush();
+    expect(uploads).toHaveLength(1);
+    es.onmessage({ data: JSON.stringify(msg(30, { id: 'U1', name: 'd.png', mime: 'image/png', ready: false, failed: true }, { id: 'm11', from: 'operator', text: 'mira' })) });
+    expect(failedCard('d.png').tagName).toBe('button');
+    expect(failedCard('d.png').text()).toBe('⚠️d.pngfailed — tap to retry');
+    click(failedCard('d.png'));
+    await flush();
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1].body).toBe(file);
+    expect(uploads[1].headers).toMatchObject({ 'X-Filename': 'd.png', 'X-Caption': 'mira' });
+    expect(uploads[1].headers['X-Id']).not.toBe(uploads[0].headers['X-Id']);
+    expect(failedCard('d.png').text()).toBe('⚠️d.pngfailed — sent again');
+
+    const picker = v.el.find((e) => e.tagName === 'input');
+    picker.click = vi.fn();
+    click(failedCard('d.png'));
+    es.onmessage({ data: JSON.stringify(msg(31, { id: 'Fz', name: 'z.png', mime: 'image/png', ready: false, failed: true }, { from: 'operator' })) });
+    expect(failedCard('z.png').text()).toBe('⚠️z.pngfailed — send again');
+    click(failedCard('z.png'));
+    expect(picker.click).toHaveBeenCalledTimes(2);
+    expect(uploads).toHaveLength(2);
+  });
+});
+
+describe('an upload whose save failed before its POST was answered', () => {
+  it('the failure over SSE first, then the answer: still "tap to retry", and the tap sends the File again', async () => {
+    const { v } = await open();
+    const es = streams[0];
+    const file = png('e.png');
+    uploadReply = () => {
+      es.onmessage({ data: JSON.stringify(msg(41, { id: 'U1', name: 'e.png', mime: 'image/png', ready: false, failed: true }, { id: 'm40', from: 'operator' })) });
+      return json({ message: msg(40, { id: 'U1', name: 'e.png', mime: 'image/png', ready: false }, { from: 'operator' }) });
+    };
+    pick(v, file);
+    click(v.el.find((e) => e.className === 'send'));
+    await flush();
+    const card = v.el.find((e) => e.className === 'filecard failed');
+    expect(card.text()).toBe('⚠️e.pngfailed — tap to retry');
+    uploadReply = (init) => json({ message: msg(50, { id: 'U2', name: init.body.name, mime: init.body.type, ready: false }, { from: 'operator' }) });
+    click(card);
+    await flush();
+    expect(uploads.map((u) => u.body)).toEqual([file, file]);
+  });
+});
