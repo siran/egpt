@@ -1052,6 +1052,11 @@ room's own `config.yaml`.
 - **`/media <path> [caption]`** as an own line of a beat's output sends the file as
   media (to the beat's chat, or its `to:`); the file must be in the beat's own
   folder, else the run is FAILED. `/reply`, `/react`, `/edit` lines are stripped, not run.
+- **Pause / Run now** (the operator's app: Work → Heartbeats) — a paused beat stays
+  in its file and is skipped by its schedule; the pause is kept in
+  `state/heartbeats-paused.json` (Resume, or delete its entry, to undo) and shown as
+  `paused:` in `heartbeats.readonly.yaml`. Run now fires a beat once, paused or not.
+  `alive` cannot be paused.
 
 The spine materializes the resolved set to `~/.egpt/heartbeats.readonly.yaml` —
 at the profile root, beside `config.readonly.yaml` and

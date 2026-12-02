@@ -1,7 +1,7 @@
 // app-devices.test.mjs — the app limb's pairing store (src/bridges/app-devices.mjs): a one-time code, valid
 // 10 minutes, traded once for a token; only sha256(token) on disk; wrong codes void the pending ones. Web UI sessions.
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -89,6 +89,20 @@ describe('pairing', () => {
 });
 
 describe('devices', () => {
+  it('roleOf: a paired device is an operator (a record without a role); a role on its record is kept; no such device: null', async () => {
+    const { d, path, reopen } = await store();
+    d.pair({ code: d.issue('pixel').code });
+    d.pair({ code: d.issue('tablet').code });
+    expect([d.roleOf('pixel'), d.roleOf('Tablet'), d.roleOf('nope'), d.roleOf(null)]).toEqual(['operator', 'operator', null, null]);
+    await d.flush();
+    const doc = JSON.parse(await readFile(path, 'utf8'));
+    expect(doc.devices.every((x) => !('role' in x))).toBe(true);
+    doc.devices[1].role = 'guest';
+    await writeFile(path, JSON.stringify(doc));
+    const again = await reopen();
+    expect([again.roleOf('pixel'), again.roleOf('tablet')]).toEqual(['operator', 'guest']);
+  });
+
   it('an unknown or empty token is no device', async () => {
     const { d } = await store();
     d.pair({ code: d.issue('a').code });

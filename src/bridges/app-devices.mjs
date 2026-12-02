@@ -3,6 +3,7 @@
 // when it paired and was last seen, in <EGPT_HOME>/state/app-devices.json. WRONG_MAX wrong codes void every pending one.
 // A web UI session (POST /app/ui/session): a cookie for a paired device, valid SESSION_MS; its sha256, device and expiry
 // kept in the same file, so a restart keeps it. A revoke or a re-pair of that name ends it.
+// A device's role: "operator", every paired device today (a record without one); a later guest role is written on its record.
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -114,6 +115,7 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
   }
 
   const list = () => devices.map(({ device, created, last_seen }) => ({ device, created, last_seen }));
+  const roleOf = (name) => { const d = name ? named(name) : null; return d ? d.role ?? 'operator' : null; };
 
   function revoke(name) {
     const d = named(deviceName(name));
@@ -125,5 +127,5 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return true;
   }
 
-  return { load, issue, pair, auth, openSession, session, list, revoke, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
+  return { load, issue, pair, auth, openSession, session, list, roleOf, revoke, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
 }

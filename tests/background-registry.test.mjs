@@ -336,7 +336,7 @@ describe('the file', () => {
     expect([w, r]).toEqual(['write', 'rename']);
     expect(tmp).not.toBe('C:/h/state/background.json');
     expect([from, to]).toEqual([tmp, 'C:/h/state/background.json']);
-    expect(JSON.parse(body)).toEqual({ transcriptions: [], agents: [] });
+    expect(JSON.parse(body)).toEqual({ transcriptions: [], agents: [], finished: [] });
   });
 
   it('a corrupt file is ignored with a log line, and the next write replaces it', async () => {
@@ -353,7 +353,7 @@ describe('the file', () => {
     expect(delivered).toEqual([]);
     reg.reconcile();
     await reg.flush();
-    expect(readReg(dir)).toEqual({ transcriptions: [], agents: [] });
+    expect(readReg(dir)).toEqual({ transcriptions: [], agents: [], finished: [] });
     expect(readdirSync(join(dir, 'state'))).toEqual(['background.json']);   // no temp file left behind
   });
 
@@ -399,5 +399,68 @@ describe('bare /agents shows what this node is handling', () => {
     const { cmds, sent } = harness(reg);
     await cmds.run(op);
     expect(sent).toEqual([AGENTS_USAGE]);
+  });
+});
+
+// API v0.7: the operator's app lists every task the node knows, across chats and surfaces, running first, then what
+// finished in the last 24 h; onWork hears each start and end.
+describe('work(): the node-wide queue', () => {
+  const task = (over = {}) => ({ being: 'wren', surface: 'whatsapp', chatId: '!rodz', taskId: 'b1', description: 'Crawl the docs', since: T(15, 0), ...over });
+  const voice = { voiceLine: 'arrival', surface: 'telegram', chatId: 'tg:42', chatName: 'Diego', msgId: '7', senderName: 'Diego', ts: T(15, 20), raw: { ...FROM, voicePath: 'C:/a.ogg' } };
+
+  it('running tasks across surfaces, newest first, with their kind; then the finished ones, as the CLI said each ended, latest first', async () => {
+    const dir = home();
+    let at = T(15, 30), live = [task(), task({ being: 'egpt', surface: 'app', chatId: 'app:egpt', taskId: 'b2', taskType: 'local_bash', description: '2 commands', since: T(15, 10) }), task({ surface: 'telegram', chatId: 'tg:9', taskId: 'b3', ambient: true, description: 'Watch the build', since: T(15, 25) })];
+    const told = [], outcomes = { b2: { status: 'failed', message: 'exit 1' } };
+    const { reg } = registry(dir, { liveAgents: () => live, now: () => at, outcomeOf: ({ taskId }) => outcomes[taskId] ?? null, onWork: (x) => told.push(x) });
+    await reg.load();
+    reg.reconcile();
+    reg.noteVoice(voice);
+    expect(reg.work().map((x) => [x.kind, x.chat.surface, x.chat.id, x.chat.title, x.being, x.title, x.state, x.minutes])).toEqual([
+      ['watcher', 'telegram', 'tg:9', null, 'wren', 'Watch the build', 'running', 5],
+      ['transcription', 'telegram', 'tg:42', 'Diego', null, 'voice note #7 from Diego', 'running', 10],
+      ['shell', 'app', 'app:egpt', null, 'egpt', '2 commands', 'running', 20],
+      ['agent', 'whatsapp', '!rodz', null, 'wren', 'Crawl the docs', 'running', 30],
+    ]);
+    expect(reg.work()[3]).toEqual({ id: expect.stringMatching(/^[A-Za-z0-9_-]{16}$/), being: 'wren', chat: { surface: 'whatsapp', id: '!rodz', title: null }, title: 'Crawl the docs', state: 'running', started_ts: T(15, 0), minutes: 30, kind: 'agent' });
+    expect(told.map((x) => x.title)).toEqual(['voice note #7 from Diego']);
+
+    at = T(15, 40);
+    live = [task(), task({ taskId: 'b4', description: 'Audit', since: T(15, 35) })];
+    reg.sync();
+    reg.noteVoice({ ...voice, voiceLine: 'outcome' });
+    const ids = Object.fromEntries(reg.work().map((x) => [x.title, x.id]));
+    expect(reg.work().map((x) => [x.title, x.state, x.minutes, x.ended_ts ?? null])).toEqual([
+      ['Audit', 'running', 5, null],
+      ['Crawl the docs', 'running', 40, null],
+      ['2 commands', 'failed', 30, T(15, 40)],
+      ['Watch the build', 'ended', 15, T(15, 40)],
+      ['voice note #7 from Diego', 'done', 20, T(15, 40)],
+    ]);
+    expect(told.slice(1).map((x) => [x.title, x.state])).toEqual([['Audit', 'running'], ['2 commands', 'failed'], ['Watch the build', 'ended'], ['voice note #7 from Diego', 'done']]);
+    expect(told.at(-1).id).toBe(ids['voice note #7 from Diego']);
+    await reg.flush();
+    expect(readReg(dir).finished.map((x) => [x.title, x.state])).toEqual([['2 commands', 'failed'], ['Watch the build', 'ended'], ['voice note #7 from Diego', 'done']]);
+
+    at = T(15, 40) + 24 * 3_600_000;
+    expect(reg.work().map((x) => x.title)).toEqual(['Audit', 'Crawl the docs']);
+  });
+
+  it('a restart keeps what finished; a task that did not survive it ends as "ended"', async () => {
+    const dir = home();
+    const first = registry(dir, { liveAgents: () => [task(), task({ taskId: 'b2', description: 'Audit' })], now: () => T(15, 30) });
+    await first.reg.load();
+    first.reg.reconcile();
+    await first.reg.flush();
+    const told = [];
+    const second = registry(dir, { liveAgents: () => [task()], now: () => T(16, 0), onWork: (x) => told.push(x) });
+    await second.reg.load();
+    second.reg.reconcile();
+    await second.reg.flush();
+    expect(second.reg.work().map((x) => [x.title, x.state])).toEqual([['Crawl the docs', 'running'], ['Audit', 'ended']]);
+    expect(told.map((x) => [x.title, x.state])).toEqual([['Audit', 'ended']]);
+    const third = registry(dir, { liveAgents: () => [], now: () => T(16, 5) });
+    await third.reg.load();
+    expect(third.reg.work().map((x) => [x.title, x.state])).toEqual([['Crawl the docs', 'running'], ['Audit', 'ended']]);
   });
 });

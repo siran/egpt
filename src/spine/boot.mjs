@@ -2553,6 +2553,16 @@ ${more}`, 'utf8');
       health,
     };
   };
+  // The node's background work and heartbeats for an operator's app (API v0.7): the registry's (background.mjs) and the
+  // heartbeat loader's, each chat named from the contacts registry, each being by its handle.
+  const appHandle = (key) => (key ? appBeingOf(key)?.handle ?? key : null);
+  const appWorkItem = (state, x) => ({ ...x, being: appHandle(x.being), chat: { ...x.chat, title: x.chat.title ?? getContact(state, x.chat.surface, x.chat.id)?.entry?.pushedName ?? null } });
+  const appBeat = (state, { ns, being, ...b }) => {
+    const at = ns ? chatIdForEntity(state, ns) : null, slug = ns?.slice(ns.indexOf('/') + 1);
+    const chat = !ns ? null : at ? { surface: at.surface, id: at.chatId, title: getContact(state, at.surface, at.chatId)?.entry?.pushedName ?? slug } : { surface: ns.slice(0, ns.indexOf('/')), id: null, title: slug };
+    return { ...b, chat, being: appHandle(being) };
+  };
+  let appWorkChanged = () => {};
   const appPort = appDevices && await (async () => {
     const port = await createBeeperBridgePort({
       ...sharedBridgeOpts,
@@ -2582,6 +2592,17 @@ ${more}`, 'utf8');
         const surface = appDoorOf(await _loadState(), chatId)?.surface ?? 'app';
         const slug = await contacts.resolve(surface, chatId);
         return slug ? slugDir(surface, slug) : null;
+      },
+      nodeWork: {
+        list: async () => { const state = await _loadState(); return (background?.work() ?? []).map((x) => appWorkItem(state, x)); },
+        onChange: (fn) => { appWorkChanged = fn; },
+      },
+      heartbeats: {
+        list: async () => { const state = await _loadState(); return heartbeatLoader.beats().map((b) => appBeat(state, b)); },
+        act: async (id, action, device) => {
+          const b = action === 'run' ? heartbeatLoader.runNow(id, device) : await heartbeatLoader.pause(id, action === 'pause', device);
+          return b && appBeat(await _loadState(), b);
+        },
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       operatorName: appBlock.operator_name,
@@ -3669,7 +3690,9 @@ ${more}`, 'utf8');
   // …and how a finished one ended, as its session's CLI said it (operator 2026-10-31) — read from that conversation's keys.
   const backgroundOutcome = ({ being, chatId, taskId }) => pool.stats().keys.filter((k) => convOfWarm(k).being === being && convOfWarm(k).chatId === chatId).map((k) => pool.outcome(k, taskId)).find(Boolean) ?? null;
   // What this node is handling, in state/background.json (src/spine/background.mjs). Real-node only (tests: backgroundFile).
-  const background = (ingest || backgroundFile) ? createBackgroundRegistry({ path: backgroundFile ?? join(EGPT_HOME, 'state', 'background.json'), node: node_name, liveAgents: liveBackground, now, onLog: (m) => log.line?.(`[background] ${m}`) }) : null;
+  // A task starting or ending reaches the operator's app (limbs.app, /app/events) as it does.
+  const appWork = appPort ? (x) => { _loadState().then((state) => appWorkChanged(appWorkItem(state, x))).catch((e) => log.line?.(`[app] node work: ${e?.message ?? e}`)); } : undefined;
+  const background = (ingest || backgroundFile) ? createBackgroundRegistry({ path: backgroundFile ?? join(EGPT_HOME, 'state', 'background.json'), node: node_name, liveAgents: liveBackground, outcomeOf: backgroundOutcome, onWork: appWork, now, onLog: (m) => log.line?.(`[background] ${m}`) }) : null;
   await background?.load();
   // EGPT_SELF_UPDATE=off: neither update service exists — the test suite sets it (tests/setup-egpt-home.mjs),
   // or every ingest boot would probe the real Beeper, fetch the real checkout, and could restart them.

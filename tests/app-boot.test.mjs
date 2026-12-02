@@ -1,7 +1,8 @@
 // app-boot.test.mjs — limbs.app through a real boot and a real loopback server: a paired device is the operator
 // (it wakes a being an owner-only node keeps from strangers, and its /<handle> pair is a command), an app chat is
 // a conversation under conversations/app/ seeded with its being, the reply leaves through the one sender over
-// SSE, and /app/status is assembled from what the spine knows.
+// SSE, and /app/status is assembled from what the spine knows. v0.7: /app/node/work from the background registry and
+// /app/node/heartbeats from the heartbeat loader, their chats named from the registry of contacts.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 
 const _HOME = vi.hoisted(() => {
@@ -63,7 +64,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile } = {}) {
   const port = await freeSafeHttpPort();
   const io = memIo();
   const turns = [], lines = [];
@@ -84,6 +85,7 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
     writeState: async (s) => { convState = s; },
     io, ingest: false, tickMs: 0,
     ...(spawn ? { spawn } : {}),
+    ...(backgroundFile ? { backgroundFile } : {}),
     log: { line: (s) => lines.push(s) },
   });
   const base = `http://127.0.0.1:${port}/app/`;
@@ -201,6 +203,66 @@ describe('limbs.app on a node with no Beeper', () => {
 });
 
 // kg 2026-12-02: "[wake] wren: NO CONNECTION HOLDS app:egpt.…" — the Beeper connections were asked about the app's chat.
+describe('the node (v0.7) through a real boot', () => {
+  afterEach(async () => { await fs.rm(join(_HOME, 'config'), { recursive: true, force: true }); });
+
+  it('GET /app/node/work: the background registry\'s tasks across surfaces, each chat by its name, each being by its handle', async () => {
+    let st = ensureContact(emptyState(), 'app', 'app:egpt', { pushedName: 'E' }).state;
+    st = ensureContact(st, 'whatsapp', '!fam:beeper.local', { pushedName: 'Familia' }).state;
+    const backgroundFile = join(_HOME, 'state', 'background.json');
+    await fs.mkdir(dirname(backgroundFile), { recursive: true });
+    const since = new Date(Date.now() - 5 * 60_000).toISOString();
+    await fs.writeFile(backgroundFile, JSON.stringify({ transcriptions: [], agents: [
+      { being: 'wren', surface: 'whatsapp', chatId: '!fam:beeper.local', taskId: 'b1', description: 'Crawl the docs', since },
+      { being: 'egpt', surface: 'app', chatId: 'app:egpt', taskId: 'b2', taskType: 'local_bash', description: '1 command', since },
+    ] }));
+    const n = await bootApp({ state: st, backgroundFile });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    const work = await (await n.call('GET', 'node/work')).json();
+    expect(work.map((x) => [x.being, x.chat, x.title, x.kind, x.state])).toEqual(expect.arrayContaining([
+      ['wren', { surface: 'whatsapp', id: '!fam:beeper.local', title: 'Familia' }, 'Crawl the docs', 'agent', 'ended'],
+      ['e', { surface: 'app', id: 'app:egpt', title: 'E' }, '1 command', 'shell', 'ended'],
+    ]));
+    expect(work).toHaveLength(2);
+
+    // live: a voice note being transcribed in WhatsApp reaches an operator's /app/events as {node_work}
+    const ac = new AbortController();
+    const res = await fetch(`${n.base}events`, { headers: { Authorization: `Bearer ${n.token()}` }, signal: ac.signal });
+    const reader = res.body.getReader();
+    await new Promise((r) => setTimeout(r, 50));
+    await n.node.spine.handleInbound({ body: '(voice note, 3s — being transcribed…)', from: {
+      chatId: '!fam:beeper.local', chatName: 'Familia', network: 'whatsapp', userId: 'u-bea', senderName: 'Bea', isSender: false, authorized: false,
+      atEStart: false, atEAnywhere: false, replyToBot: false, isReaction: false, msgKey: '77', voiceLine: 'arrival', voicePath: join(_HOME, 'a.ogg'),
+    } });
+    let got = '';
+    for (const end = Date.now() + 3000; !got.includes('node_work') && Date.now() < end;) got += new TextDecoder().decode((await reader.read()).value);
+    ac.abort();
+    const ev = JSON.parse(got.split('\n').find((l) => l.startsWith('data: ') && l.includes('node_work')).slice(6));
+    expect(ev.node_work).toMatchObject({ kind: 'transcription', state: 'running', being: null, chat: { surface: 'whatsapp', id: '!fam:beeper.local', title: 'Familia' }, title: 'voice note #77 from Bea' });
+    n.node.stop();
+  });
+
+  it('GET /app/node/heartbeats: a room\'s beat with its chat; pause is kept in state/heartbeats-paused.json, rooms.yaml untouched', async () => {
+    const st = ensureContact(emptyState(), 'app', 'app:egpt', { pushedName: 'E' }).state;
+    const slug = getContact(st, 'app', 'app:egpt').slug;
+    await fs.mkdir(Room.forChat('app', slug).baseDir(), { recursive: true });
+    await fs.mkdir(join(_HOME, 'config'), { recursive: true });
+    const rooms = ['rooms:', `  "app/${slug}":`, '    heartbeats:', '      saludo:', '        frequency: 24h', '        command: echo hola', ''].join('\n');
+    await fs.writeFile(join(_HOME, 'config', 'rooms.yaml'), rooms);
+    const exits = () => { const child = { stdout: { setEncoding() {}, on() {} }, on(ev, cb) { if (ev === 'exit' || ev === 'close') setTimeout(() => cb(0, null), 0); return child; } }; return child; };
+    const n = await bootApp({ state: st, spawn: exits });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    const beats = await (await n.call('GET', 'node/heartbeats')).json();
+    const saludo = beats.find((b) => b.name === 'saludo');
+    expect(saludo).toMatchObject({ chat: { surface: 'app', id: 'app:egpt', title: 'E' }, being: null, kind: 'structural', schedule: 'every 24h', paused: false, silent: false });
+    expect(await (await n.call('POST', `node/heartbeats/${saludo.id}/pause`)).json()).toMatchObject({ id: saludo.id, paused: true, next_ts: null, chat: { title: 'E' } });
+    expect(Object.keys(JSON.parse(await fs.readFile(join(_HOME, 'state', 'heartbeats-paused.json'), 'utf8')))).toEqual([`app/${slug}:saludo`]);
+    expect(await fs.readFile(join(_HOME, 'config', 'rooms.yaml'), 'utf8')).toBe(rooms);
+    expect(n.lines).toContain(`[heartbeat] app/${slug}:saludo: paused by pixel`);
+    n.node.stop();
+  });
+});
+
 describe('an app chat on a node with two Beeper connections is the app limb\'s', () => {
   afterEach(async () => { await fs.rm(join(_HOME, 'config'), { recursive: true, force: true }); });
 

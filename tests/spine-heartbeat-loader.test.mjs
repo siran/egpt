@@ -884,7 +884,7 @@ describe('createHeartbeatLoader — agent: (a heartbeat that runs as a being)', 
       listEntityDirs: async () => [{ dir: '/home/conversations/room/dj-son', ns: 'room/dj-son' }],
       readEntityConfig: async () => ({ heartbeats: { dj: raw } }),
       dispatchTurn: dispatchTurn ?? (async (t) => { turns.push(t); }),
-      io: { writeFile: async () => {}, mkdir: async () => {}, readFile: async (p) => { reads.push(p); return script; } },
+      io: { writeFile: async () => {}, mkdir: async () => {}, readFile: async (p) => { if (p.endsWith('.json')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); reads.push(p); return script; } },
       onLog: (m) => logs.push(m),
     });
     return { loader, registry, logs, turns, calls, reads };
@@ -1577,7 +1577,7 @@ describe('createHeartbeatLoader — heartbeats/ files: a being\'s own beats run 
       dispatchPost: async (p) => { posts.push(p); },
       ...(noBox ? {} : { spawnBoxed: spawnBoxed ?? (async (p) => { const child = makeFakeChild(); boxed.push({ ...p, child }); return child; }) }),
       ...(startBrowser ? { startBrowser } : {}),
-      io: { writeFile: async (p, c) => { mem.set(p, c); }, mkdir: async () => {}, readFile: async (p) => (String(p).endsWith('.x.md') ? 'Pon tres temas.\n' : mem.get(p)) },
+      io: { writeFile: async (p, c) => { mem.set(p, c); }, mkdir: async () => {}, readFile: async (p) => { if (String(p).endsWith('.x.md')) return 'Pon tres temas.\n'; if (!mem.has(p)) throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' }); return mem.get(p); } },
       onLog, now: () => clock,
     });
     return {
