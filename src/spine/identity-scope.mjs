@@ -41,6 +41,14 @@
 // `resolveScope(being, surface, chatId)`, same `{surface, chatId}` or null.
 import { surfaceOf } from './identity.mjs';
 
+// THE PIN alone, synchronously: `agents.<being>.scope` as its address, or null (unset, or not <surface>/<chatId>).
+// resolveScope's first rule, and the app's door picker's (boot.mjs appConversations).
+export function scopePinOf(being, config) {
+  const pin = config?.agents?.[being]?.scope;
+  const cut = typeof pin === 'string' ? pin.indexOf('/') : -1;
+  return cut > 0 && cut < pin.length - 1 ? { surface: surfaceOf(pin.slice(0, cut)), chatId: pin.slice(cut + 1), pinned: true } : null;
+}
+
 /**
  * @param {object} deps
  * @param {(surface: string, chatId: string) => Promise<any>} deps.resolveMembers
@@ -67,7 +75,6 @@ export function createIdentityScope({ resolveMembers, getConfig = () => ({}), on
     // fires no membership lookup happens at all.
     const pin = getConfig()?.agents?.[being]?.scope;
     if (pin !== undefined && pin !== null && pin !== '') {
-      const cut = typeof pin === 'string' ? pin.indexOf('/') : -1;
       // The surface goes through surfaceOf — THE one place network→surface is decided — so a pin
       // written `shell/wren` and one written `room/wren` name the SAME address. The console’s
       // NETWORK is `shell` while its SURFACE is `room` (identity.mjs TRANSPORT_SURFACE), so an
@@ -80,7 +87,8 @@ export function createIdentityScope({ resolveMembers, getConfig = () => ({}), on
       // legitimately sharing one conversation, which keeps accumulating exactly as it does today.
       // Additive: the contract is still {surface, chatId}, and every caller that reads only those
       // two fields (the thread, the warm key, the conversation dir, the run config) is unaffected.
-      if (cut > 0 && cut < pin.length - 1) return { surface: surfaceOf(pin.slice(0, cut)), chatId: pin.slice(cut + 1), pinned: true };
+      const at = scopePinOf(being, getConfig());
+      if (at) return at;
       // Half an address is never guessed at: a scope that will not parse falls back to the
       // conversation itself, the same safe direction every other failure here takes.
       onLog(`agents.${being}.scope is not <surface>/<chatId> (${JSON.stringify(pin)}) — ignored, ${being} keeps its own instance in ${surface}/${chatId}`);

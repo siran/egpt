@@ -329,6 +329,25 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     n.node.stop();
   });
 
+  // kg 2026-12-02: wren's picker lacked eGPT Admin. Pinned to one instance (scope: agent/wren), wren wakes by its handle
+  // where it is no resident, so its list is every conversation it is not off in. E's stays its residents'.
+  it('GET /app/conversations for a being pinned to one instance (scope:): every conversation it is not off in, resident or not; a door into one reaches it', async () => {
+    const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren' } } });
+    n.state().contacts.whatsapp[NOT_E].agents.wren.mode = 'off';
+    const titles = async (being) => (await (await n.call('GET', `conversations?being=${being}`)).json()).map((c) => c.title).sort();
+    expect(await titles('wren')).toEqual(['Apagado', 'Familia', 'Trabajo']);
+    expect(await titles('e')).toEqual(['Familia', 'Trabajo']);
+
+    const door = await (await n.call('POST', 'chats', { being: 'wren', conversation: `telegram/${TG}` })).json();
+    expect(door).toMatchObject({ being: 'wren', conversation: `telegram/${TG}` });
+    await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola' });
+    await vi.waitFor(async () => expect((await n.messages(encodeURIComponent(door.id))).some((m) => m.from === 'wren' && m.done)).toBe(true), { timeout: 5000 });
+    expect(n.turns).toHaveLength(1);
+    expect(n.turns[0].cwd).not.toBe(folderOf('telegram', TG, n.state()));
+    expect(n.spy.streams).toEqual([]);
+    n.node.stop();
+  });
+
   it('a door is an alias in the conversation\'s own bucket: its folder, the being\'s thread; a line typed in it reaches that thread and the reply comes back to the app only; the group\'s own replies stay in the group', async () => {
     const n = await bootDoors();
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
@@ -364,7 +383,7 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
 
   // kg 2026-12-02: "w estás?" in E's door woke wren AND E. wren as on kg: unboxed, pinned to one thread for every chat.
   it('a door line opening with another being\'s handle is that being\'s alone, its reply in the door; a plain line is still the door\'s being\'s', async () => {
-    const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'room/wren', conversation_defaults: { sandboxed: false } } } });
+    const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren', conversation_defaults: { sandboxed: false } } } });
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
     const folder = folderOf('whatsapp', GROUP, n.state());
     const answers = async () => (await n.messages(encodeURIComponent(door.id))).filter((m) => m.from === 'e' && m.done);   // a door shows any being's reply as its own being's (app.mjs view)

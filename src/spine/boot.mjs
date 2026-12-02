@@ -80,7 +80,7 @@ import { createTranscript } from './transcript.mjs';
 import { createSender, makeOutbound } from './sender.mjs';
 import { createBrainPool, isSandboxContradiction, globalReadPathsOf, sandboxOauthTokenOf, parseIdleTtl } from './brainpool.mjs';
 import { createRoomRelay } from './room-relay.mjs';
-import { createIdentityScope } from './identity-scope.mjs';
+import { createIdentityScope, scopePinOf } from './identity-scope.mjs';
 import { createPeerLiveness, tcpProbe } from './peer-liveness.mjs';
 import { fanoutInbound } from './bridge-fanout.mjs';
 // THE routing table's own two readings (operator 2026-08-31): which chats are TRANSIT (a
@@ -2535,10 +2535,11 @@ ${more}`, 'utf8');
     }
     return null;
   };
-  // What a door may open for a being: the conversations it is resident in and not off, newest transcript first. Not the
+  // What a door may open for a being: the conversations it is resident in (any, for a being pinned to one instance by
+  // scope:, which its handle wakes anywhere) and not off, newest transcript first. Not the
   // app's own chats, the console's rooms, a pinned being's own conversation, or a /split (another thread in its parent's folder).
   const appConversations = (state, being) => recentContacts(state, { limit: Infinity, recencyOf: (surface, slug) => statSync(Room.forChat(surface, slug).transcriptPath, { throwIfNoEntry: false })?.mtimeMs ?? 0 })
-    .filter((r) => !['app', 'room', 'agent'].includes(r.surface) && !isForkEntry(r.entry) && answersIn(r.entry, being)
+    .filter((r) => !['app', 'room', 'agent'].includes(r.surface) && !isForkEntry(r.entry) && (answersIn(r.entry, being) || !!scopePinOf(being, getConfig()))
       && resolveMode(getBeing(state, r.surface, r.jid, being), being, getConfig()).mode !== 'off')
     .map((r) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface }));
   let appHead = null;
