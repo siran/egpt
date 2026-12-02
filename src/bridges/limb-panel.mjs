@@ -24,6 +24,10 @@ export const readBody = (req, limit) => new Promise((resolve, reject) => {
 });
 // The cursor a read or a stream resumes after: Last-Event-ID, else ?since=.
 export const sinceOf = (req, url) => Number(req.headers['last-event-id'] ?? url.searchParams.get('since')) || 0;
+export const openStream = (res, headers = {}) => {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...headers });
+  res.write('retry: 3000\n\n');
+};
 
 // serve(req, res) behind a 500 for what it throws; no port: inert. ready → whether it listens.
 export function startServer({ bind, port, serve, log, listening }) {
@@ -59,7 +63,8 @@ export function createRetries() {
 }
 
 // view(m, panel): a message as the client reads it. A panel is { key, log, subs, ...own }.
-export function createPanels({ dir = null, now = () => Date.now(), log = () => {}, view }) {
+// onSettled(panel, m): once per being message, when it is first done; m.settled (kept in the log) is the seq it settled at.
+export function createPanels({ dir = null, now = () => Date.now(), log = () => {}, view, onSettled = null }) {
   const file = (key) => join(dir, `${key}.json`);
   // Every state write goes through one chain. A change rewrites its panel's file; changes made
   // before that write starts ride along in it.
@@ -99,6 +104,7 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
     m.seq = nextTick();
     m.id ??= String(m.seq);
     for (const res of chat.subs) put(res, frame(m, chat));
+    if (onSettled && m.from === 'being' && m.done && m.settled == null) { m.settled = m.seq; onSettled(chat, m); }
     saveLog(chat);
   };
   const append = (chat, from, text, done, own = {}) => {
@@ -110,8 +116,7 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
   };
   const since = (chat, after) => ({ seq: Math.max(after, ...chat.log.map((m) => m.seq)), messages: chat.log.filter((m) => m.seq > after).map((m) => view(m, chat)) });
   const stream = (res, chat, after, headers = {}) => {
-    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...headers });
-    res.write('retry: 3000\n\n');
+    openStream(res, headers);
     for (const m of chat.log) if (m.seq > after) res.write(frame(m, chat));
     chat.subs.add(res);
     res.on('close', () => chat.subs.delete(res));

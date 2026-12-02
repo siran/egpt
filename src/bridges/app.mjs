@@ -13,6 +13,9 @@
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
+//   GET  /app/events?since=<cursor>                  SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message}
+//                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
+//                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
@@ -36,13 +39,14 @@ import { stripInvisible } from '../invisible.mjs';
 import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
 import { confinedFile } from '../spine/reply-actions.mjs';
 import { savedEntry, withMediaLines } from './limb-intake.mjs';
-import { json, readBody, sinceOf, startServer, createRetries, createPanels, ID_RE, PING_MS } from './limb-panel.mjs';
+import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, ID_RE, PING_MS } from './limb-panel.mjs';
 import { SESSION_MS } from './app-devices.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
 export const APP_NOTE = '(a note, sent from the app\'s notes screen)';
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const EVENTS_MAX = 200;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -143,7 +147,7 @@ export async function startAppBridge({
   const newFileId = () => randomBytes(16).toString('base64url');
   const inChat = async (chat, path) => inDir(await folderOf(chat.chatId), path);
   const messagesDir = stateDir ? join(stateDir, MESSAGES_DIR) : null;
-  const panels = createPanels({ dir: messagesDir, now, log, view });
+  const panels = createPanels({ dir: messagesDir, now, log, view, onSettled: settled });
   const chats = new Map();   // being key, or a door's key → its panel
   const chatOf = (chatId) => chats.get(keyOf(chatId)) ?? null;
   const openChat = (key, said) => panels.open(key, said, { chatId: `${APP_PREFIX}${key}`, being: key.split('.')[0], door: DOOR_RE.test(key) });
@@ -163,6 +167,34 @@ export async function startAppBridge({
   const posted = createRetries();
   const streams = new Map();   // device → its open SSE responses: a revoke ends them
   devices.onRevoke((device) => { for (const res of streams.get(device) ?? []) res.end(); streams.delete(device); });
+  const hold = (device, res) => {
+    const own = streams.get(device) ?? new Set();
+    streams.set(device, own.add(res));
+    res.on('close', () => own.delete(res));
+  };
+  // GET /app/events: a stream { res, last } takes only an event past its last cursor, and its backlog and the live
+  // events go through one queue, so none repeats or comes out of order.
+  const feeds = new Set();
+  let feeding = Promise.resolve();
+  const inFeed = (fn) => { feeding = feeding.then(fn).catch((e) => log(`events: ${e?.message ?? e}`)); };
+  // The chat as an event names it, or null: a door whose alias is gone.
+  const cardOf = async (chat) => {
+    const door = await doorNow(chat);
+    return chat.door && !door ? null : { id: chat.chatId, title: nameOf(chat, door), being: handleOf(chat.being), emoji: emojiOf(chat.being) };
+  };
+  const feed = (s, cursor, chat, message) => {
+    if (cursor <= s.last) return;
+    s.last = cursor;
+    panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message })}\n\n`);
+  };
+  function settled(chat, m) {
+    const cursor = m.settled, message = view(m, chat);
+    inFeed(async () => {
+      if (!feeds.size) return;
+      const card = await cardOf(chat);
+      if (card) for (const s of feeds) feed(s, cursor, card, message);
+    });
+  }
   const deliver = (body, from) => {
     try { return Promise.resolve(onIncoming?.(body, from)).catch((e) => log(`onIncoming threw — ${e?.message ?? e}`)); }
     catch (e) { log(`onIncoming threw — ${e?.message ?? e}`); }
@@ -387,9 +419,28 @@ export async function startAppBridge({
 
   function events(chat, device, req, res, url) {
     panels.stream(res, chat, sinceOf(req, url));
-    const own = streams.get(device) ?? new Set();
-    streams.set(device, own.add(res));
-    res.on('close', () => own.delete(res));
+    hold(device, res);
+  }
+
+  // Every chat's settled being messages past the cursor (the last EVENTS_MAX), then each as it settles.
+  // No cursor: live only. X-Egpt-Cursor: the highest cursor at open, for an app that has none yet.
+  function allEvents(device, req, res, url) {
+    let top = 0;
+    for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
+    const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
+    const after = resume ? sinceOf(req, url) : top, s = { res, last: after };
+    let open = true;
+    openStream(res, { 'X-Egpt-Cursor': String(top) });
+    hold(device, res);
+    res.on('close', () => { open = false; feeds.delete(s); });
+    inFeed(async () => {
+      const missed = [...chats.values()].flatMap((chat) => chat.log.filter((m) => m.settled > after).map((m) => ({ chat, m })))
+        .sort((a, b) => a.m.settled - b.m.settled).slice(-EVENTS_MAX);
+      const cards = new Map();
+      for (const { chat } of missed) if (!cards.has(chat)) cards.set(chat, await cardOf(chat));
+      for (const { chat, m } of missed) if (cards.get(chat)) feed(s, m.settled, cards.get(chat), view(m, chat));
+      if (open && !res.writableEnded) feeds.add(s);
+    });
   }
 
   async function serve(req, res) {
@@ -406,6 +457,7 @@ export async function startAppBridge({
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'events' && id == null) return route === 'GET events' ? allEvents(device, req, res, url) : json(res, 405, { error: 'method not allowed' });
     if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1') : json(res, 405, { error: 'method not allowed' });
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });
@@ -435,7 +487,11 @@ export async function startAppBridge({
   let stopped = false;
   const { server, ready: startupReady, alive } = startServer({ bind, port, serve, log, listening: () => `listening on http://${bind}:${port}/app/ — ${chats.size} chat(s)` });
   await startupReady;
-  const ping = setInterval(() => { panels.ping(chats.values()); posted.prune(now()); }, PING_MS);
+  const ping = setInterval(() => {
+    panels.ping(chats.values());
+    for (const s of feeds) panels.put(s.res, ': ping\n\n');
+    posted.prune(now());
+  }, PING_MS);
   ping.unref?.();
 
   return {
@@ -451,6 +507,8 @@ export async function startAppBridge({
       stopped = true;
       clearInterval(ping);
       for (const chat of chats.values()) { for (const res of chat.subs) res.end(); chat.subs.clear(); }
+      for (const s of feeds) s.res.end();
+      feeds.clear();
       server.close();
       server.closeAllConnections?.();
       return panels.saved();
