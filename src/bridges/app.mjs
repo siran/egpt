@@ -11,11 +11,12 @@
 //   POST /app/chats {being}                          → {id, title, being, emoji}: get-or-create
 //   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation}: get-or-create that door
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
-//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?}]}
+//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
-//   GET  /app/events?since=<cursor>                  SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message}
+//   GET  /app/events?since=<cursor>                  SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
 //                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
+//   GET  /app/work?since=<seq>                       → [{chat: {id, title, being, emoji}, message}]: every chat's work messages, newest first
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
@@ -27,6 +28,8 @@
 // from: the handle of the being that said it (emoji: its emoji), or "operator"; ts, last_ts: epoch ms. A being's text is
 // its core alone: the app shows who speaks.
 // A message's file {id, name, size, mime}: a file of that chat's conversation folder, kept as its path there (never shown).
+// kind: "work" (v0.6), a background-work status, with work: {state: running|done|ended, items: [{title, state, minutes}]};
+// its event says work_done: true once an item of it finished.
 import { readdir, readFile, stat, mkdir, unlink, open } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -142,6 +145,7 @@ export async function startAppBridge({
       seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
       ...(m.note ? { note: true } : {}),
       ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime } } : {}),
+      ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
     };
   };
   const newFileId = () => randomBytes(16).toString('base64url');
@@ -182,10 +186,12 @@ export async function startAppBridge({
     const door = await doorNow(chat);
     return chat.door && !door ? null : { id: chat.chatId, title: nameOf(chat, door), being: handleOf(chat.being), emoji: emojiOf(chat.being) };
   };
+  const workDone = (m) => m.kind === 'work' && (m.work?.state !== 'running' || (m.work.items ?? []).some((x) => x.state !== 'running'));
   const feed = (s, cursor, chat, message) => {
     if (cursor <= s.last) return;
     s.last = cursor;
-    panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message })}\n\n`);
+    s.sent++;
+    panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message, ...(workDone(message) ? { work_done: true } : {}) })}\n\n`);
   };
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
@@ -276,6 +282,16 @@ export async function startAppBridge({
       out.push({ id: c.chatId, title: nameOf(c, door), being: handleOf(c.being), emoji: emojiOf(c.being), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null });
     }
     return json(res, 200, out);
+  }
+
+  async function listWork(res, after) {
+    const out = [];
+    for (const chat of chats.values()) {
+      const work = chat.log.filter((m) => m.kind === 'work' && m.seq > after);
+      const card = work.length ? await cardOf(chat) : null;
+      if (card) for (const m of work) out.push({ chat: card, message: view(m, chat) });
+    }
+    return json(res, 200, out.sort((a, b) => b.message.seq - a.message.seq));
   }
 
   // The operator's line: on the panel, delivered to the chat's being. A note reaches the being marked as one.
@@ -428,11 +444,16 @@ export async function startAppBridge({
     let top = 0;
     for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
-    const after = resume ? sinceOf(req, url) : top, s = { res, last: after };
+    const after = resume ? sinceOf(req, url) : top, s = { res, last: after, sent: 0 }, opened = now();
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
-    res.on('close', () => { open = false; feeds.delete(s); });
+    log(`events: ${device} opened (cursor ${after}, resume ${resume ? 'yes' : 'no'})`);
+    res.on('close', () => {
+      open = false;
+      feeds.delete(s);
+      log(`events: ${device} closed after ${Math.round((now() - opened) / 1000)}s, ${s.sent} sent`);
+    });
     inFeed(async () => {
       const missed = [...chats.values()].flatMap((chat) => chat.log.filter((m) => m.settled > after).map((m) => ({ chat, m })))
         .sort((a, b) => a.m.settled - b.m.settled).slice(-EVENTS_MAX);
@@ -458,6 +479,7 @@ export async function startAppBridge({
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res) : json(res, 405, { error: 'method not allowed' });
     if (what === 'events' && id == null) return route === 'GET events' ? allEvents(device, req, res, url) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'work' && id == null) return route === 'GET work' ? listWork(res, sinceOf(req, url)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1') : json(res, 405, { error: 'method not allowed' });
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });

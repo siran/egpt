@@ -9,7 +9,7 @@ const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLo
 export function chatsView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, 'Loading…'));
   const el = h('section', { class: 'view' },
-    header('Chats', { actions: [h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
+    header('Chats', { actions: [h('a', { class: 'btn', href: '#/work' }, 'Work'), h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
     h('div', { class: 'scroll' }, list));
   const row = (c) => h('a', { class: 'row', href: chatHref(c.id) },
     h('span', { class: 'avatar' }, c.emoji || '•'),

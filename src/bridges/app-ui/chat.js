@@ -1,5 +1,6 @@
 // chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
 // by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
+// Work messages (v0.6) are not shown: the header's badge says the newest one and opens the chat's work queue (work.js).
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -7,12 +8,14 @@ import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
+const JUST_MS = 10 * 60_000;   // finished work keeps its ✓ this long
 
 export function chatView(chatId) {
   let chat = { emoji: '' };
   const live = h('span', { class: 'live', title: 'live' });
   const titleEl = h('span', { class: 'grow' }, '…');
   const avatarEl = h('span', { class: 'avatar sm' });
+  const badge = h('a', { class: 'btn badge', href: `#/work/${encodeURIComponent(chatId)}` });
   const list = h('div', { class: 'messages' });
   const pendingBox = h('div', {});
   const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
@@ -20,10 +23,11 @@ export function chatView(chatId) {
   const chips = h('div', { class: 'chips staged', hidden: true });
   const box = composer({ key: `egpt-draft:${chatId}`, label: 'Message', onSend: send, above: chips,
     lead: h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker) });
-  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/' }), scroller, box.el);
+  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/', actions: [badge] }), scroller, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
+  let work = null, unbadge = null;   // the newest work message; the timer that ends its ✓
   const staged = [];         // files picked, sent with the next Send
   const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
   const keep = () => { if (stick) toBottom(); };
@@ -51,8 +55,24 @@ export function chatView(chatId) {
     el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
   }
 
+  // ⚙️ n running, or ✓ for JUST_MS once it finished; else nothing.
+  function drawBadge() {
+    clearTimeout(unbadge);
+    const w = work?.work;
+    const running = w?.state === 'running' ? (w.items ?? []).filter((x) => x.state === 'running').length : 0;
+    const left = w && w.state !== 'running' ? work.ts + JUST_MS - Date.now() : 0;
+    badge.textContent = running ? `⚙️ ${running} running` : `✓ ${w?.state ?? ''}`;
+    badge.hidden = !running && left <= 0;
+    if (!running && left > 0) unbadge = setTimeout(drawBadge, left);
+  }
+  drawBadge();
+
   // A message new (appended, under its day) or known (redrawn in place: an edit, a stream's update, its settling).
   function upsert(m) {
+    if (m.kind === 'work') {
+      if (!work || m.seq >= work.seq) { work = m; drawBadge(); }
+      return;
+    }
     const had = shown.get(m.id);
     if (had) { had.m = m; fill(had.el, m); return keep(); }
     let cont = false;
@@ -181,7 +201,7 @@ export function chatView(chatId) {
     onResize: keep,
     dispose() {
       keepScroll();
-      gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      gone = true; clearTimeout(retry); clearTimeout(unbadge); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       box.dispose();
     },
   };
