@@ -1,10 +1,10 @@
 // app-ui-markdown.test.mjs — the web UI's markdown (src/bridges/app-ui/markdown.js), DOM-free: escaped before anything,
-// links only to http(s) and mailto, and the markdown a being writes.
+// links only to http(s) and mailto, and the markdown a being writes; GFM tables; a document's (the reader's) layout.
 import { describe, it, expect } from 'vitest';
 import { renderMarkdown, inline, escapeHtml } from '../src/bridges/app-ui/markdown.js';
 
 // Every tag the renderer may write, with the only attributes it writes.
-const ALLOWED = /^(?:<\/(?:p|strong|em|del|code|pre|ul|ol|li|blockquote|a)>|<(?:p(?: class="h")?|br|strong|em|del|code|pre|ul|ol(?: start="\d+")?|li|blockquote|a href="(?:https?:\/\/|mailto:)[^"<>]*" target="_blank" rel="noopener noreferrer")>)$/;
+const ALLOWED = /^(?:<\/(?:p|strong|em|del|code|pre|ul|ol|li|blockquote|a|table|thead|tbody|tr|th|td|h[1-6])>|<(?:p(?: class="h")?|br|hr|strong|em|del|code|pre|ul|ol(?: start="\d+")?|li|blockquote|table|thead|tbody|tr|(?:th|td)(?: class="[lcr]")?|h[1-6]|a href="(?:https?:\/\/|mailto:)[^"<>]*" target="_blank" rel="noopener noreferrer")>)$/;
 const tagsOf = (html) => html.match(/<[^>]*>/g) ?? [];
 
 describe('XSS', () => {
@@ -27,12 +27,16 @@ describe('XSS', () => {
     '&lt;script&gt; &#106;avascript:alert(1)',
     '[<img src=x onerror=alert(1)>](https://a.example)',
     '\u0000 0\u0000 <svg onload=alert(1)>',
+    '| <script>alert(1)</script> | [x](javascript:alert(1)) |\n| :-: | --: |\n| <img src=x onerror=alert(1)> | `</td><script>` |',
+    '| a" onclick="alert(1) |\n|---|\n| https://a.example/"><svg onload=alert(1)> |',
+    '# <script>alert(1)</script>\n- [x](javascript:alert(1))\n  <iframe src=x>\n---\n> <img src=x onerror=alert(1)>',
   ];
-  it.each(hostile)('%j: only the renderer\'s own tags, no script, no event handler, no javascript: href', (text) => {
-    const html = renderMarkdown(text);
-    for (const tag of tagsOf(html)) expect(tag).toMatch(ALLOWED);
-    expect(html).not.toMatch(/<(script|img|iframe|svg|b)\b/i);
-    expect(html).not.toMatch(/href="(?!https?:\/\/|mailto:)/i);
+  it.each(hostile)('%j: only the renderer\'s own tags, no script, no event handler, no javascript: href (a message and a document)', (text) => {
+    for (const html of [renderMarkdown(text), renderMarkdown(text, { doc: true })]) {
+      for (const tag of tagsOf(html)) expect(tag).toMatch(ALLOWED);
+      expect(html).not.toMatch(/<(script|img|iframe|svg|b)\b/i);
+      expect(html).not.toMatch(/href="(?!https?:\/\/|mailto:)/i);
+    }
   });
 
   it('a refused link stays as its text, escaped', () => {
@@ -73,5 +77,51 @@ describe('markdown', () => {
     expect(inline('[**docs**](https://a.example/?q=1&r=2)')).toBe(a('https://a.example/?q=1&amp;r=2', '<strong>docs</strong>'));
     expect(inline('see https://a.example/x_y_z. ok')).toBe(`see ${a('https://a.example/x_y_z', 'https://a.example/x_y_z')}. ok`);
     expect(inline('[mail](mailto:a@b.example)')).toBe(a('mailto:a@b.example', 'mail'));
+  });
+});
+
+describe('tables', () => {
+  it('a header, its delimiter row and the rows after, in a message too; cells escaped, their inline markdown kept', () => {
+    expect(renderMarkdown('| a | **b** |\n|---|---|\n| 1 < 2 | `x\\|y` |\nafter')).toBe(
+      '<table><thead><tr><th>a</th><th><strong>b</strong></th></tr></thead><tbody><tr><td>1 &lt; 2</td><td><code>x|y</code></td></tr></tbody></table><p>after</p>');
+  });
+
+  it('alignment as a class; outer pipes optional; \\| is a pipe; short rows padded, long ones cut; no rows: no tbody', () => {
+    expect(renderMarkdown('l | c | r | n\n:-- | :-: | --: | ---\n1 | 2\n1 | 2 | 3 | 4 | 5')).toBe(
+      '<table><thead><tr><th class="l">l</th><th class="c">c</th><th class="r">r</th><th>n</th></tr></thead><tbody>'
+      + '<tr><td class="l">1</td><td class="c">2</td><td class="r"></td><td></td></tr><tr><td class="l">1</td><td class="c">2</td><td class="r">3</td><td>4</td></tr></tbody></table>');
+    expect(renderMarkdown('| a \\| b |\n|---|')).toBe('<table><thead><tr><th>a | b</th></tr></thead></table>');
+  });
+
+  it('not a table: no delimiter row, a column count that differs, a --- line under text', () => {
+    expect(renderMarkdown('a | b\nc | d')).toBe('<p>a | b<br>c | d</p>');
+    expect(renderMarkdown('| a | b |\n|---|')).toBe('<p>| a | b |<br>|---|</p>');
+    expect(renderMarkdown('a | b\n---')).toBe('<p>a | b<br>---</p>');
+  });
+});
+
+describe('a document (the reader)', () => {
+  const doc = (t) => renderMarkdown(t, { doc: true });
+
+  it('headings by level; a rule; a message keeps its bold heading line and its --- as text', () => {
+    expect(doc('# One\n### Three ###\n---')).toBe('<h1>One</h1><h3>Three</h3><hr>');
+    expect(renderMarkdown('# One\n---')).toBe('<p class="h"><strong>One</strong></p><p>---</p>');
+  });
+
+  it('a paragraph\'s lines run on; two trailing spaces or a backslash break the line; a message breaks every line', () => {
+    expect(doc('one\n  two  \nthree\\\nfour\n\nnext')).toBe('<p>one two<br>three<br>four</p><p>next</p>');
+    expect(doc('**bold\nacross** lines')).toBe('<p><strong>bold across</strong> lines</p>');
+    expect(renderMarkdown('one\ntwo')).toBe('<p>one<br>two</p>');
+  });
+
+  it('lists nest by indent and items run on; a message\'s indented items stay flat', () => {
+    expect(doc('- a\n  wraps\n  - a1\n    1. x\n  - a2\n- b\n2. c')).toBe(
+      '<ul><li>a wraps<ul><li>a1<ol><li>x</li></ol></li><li>a2</li></ul></li><li>b</li></ul><ol start="2"><li>c</li></ol>');
+    expect(renderMarkdown('- a\n  - a1')).toBe('<ul><li>a</li><li>a1</li></ul>');
+  });
+
+  it('a quote runs on; a code fence is kept as written', () => {
+    expect(doc('> a\n> b')).toBe('<blockquote>a b</blockquote>');
+    expect(doc('```\n  x  y\n```')).toBe('<pre><code>  x  y</code></pre>');
   });
 });

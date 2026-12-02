@@ -725,6 +725,37 @@ describe('web UI (v0.4)', () => {
     expect(r.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
   });
 
+  it('?view=1, the reader\'s frame: an HTML file inline, UTF-8 unless it declares a charset, under a sandbox CSP with no script or request; any other file stays an attachment', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-ui-view-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'informe ñ.html'), '<style>p{color:red}</style><p>señal</p><script>alert(1)</script>');
+    await writeFile(join(root, 'latin.htm'), '<meta charset="iso-8859-1"><p>x</p>');
+    await writeFile(join(root, 'notas.md'), '# hola');
+    const L = await uiLimb({ folderOf: async () => root }, { viaPort: true });
+    await L.byCookie('POST', 'chats', { being: 'e' }, W);
+    for (const f of ['informe ñ.html', 'latin.htm', 'notas.md']) await L.b.sendMedia('app:egpt', join(root, f));
+    const [html, latin, md] = (await (await L.byCookie('GET', 'chats/app%3Aegpt/messages')).json()).messages.map((m) => m.file);
+    const view = await L.byCookie('GET', `files/${html.id}?view=1`);
+    expect(view.status).toBe(200);
+    expect(view.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(view.headers.get('content-disposition')).toBe('inline; filename="informe _.html"; filename*=UTF-8\'\'informe%20%C3%B1.html');
+    expect(view.headers.get('x-content-type-options')).toBe('nosniff');
+    const csp = view.headers.get('content-security-policy');
+    expect(csp).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'");
+    expect(csp).not.toMatch(/script-src|allow-|unsafe-eval/);
+    expect(await view.text()).toContain('<p>señal</p>');
+    expect((await L.byCookie('GET', `files/${latin.id}?view=1`)).headers.get('content-type')).toBe('text/html');
+    const plain = await L.byCookie('GET', `files/${html.id}`);
+    expect(plain.headers.get('content-type')).toBe('application/octet-stream');
+    expect(plain.headers.get('content-disposition')).toMatch(/^attachment; /);
+    expect(plain.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    const other = await L.byCookie('GET', `files/${md.id}?view=1`);
+    expect(other.headers.get('content-type')).toBe('text/markdown');
+    expect(other.headers.get('content-disposition')).toMatch(/^attachment; /);
+    expect(other.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect((await fetch(`${L.base}files/${html.id}?view=1`)).status).toBe(401);
+  });
+
   it('CSRF: a write by cookie needs X-Egpt-App: 1 (403, nothing done); the bearer does not', async () => {
     const L = await uiLimb();
     for (const headers of [{}, { 'X-Egpt-App': '0' }]) {
@@ -805,7 +836,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'dom.js', 'markdown.js', 'status.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'dom.js', 'markdown.js', 'reader.js', 'status.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {

@@ -1,11 +1,11 @@
 // chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
 // by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
-import { api, upload, newId, chatPath, fileUrl, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
+import { api, upload, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
+import { readable, readerHref, remember } from './reader.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
-const native = () => (typeof window.egptNative?.download === 'function' ? window.egptNative : null);
 
 export function chatView(chatId) {
   let chat = { emoji: '' };
@@ -33,12 +33,14 @@ export function chatView(chatId) {
   const keep = () => { if (stick) toBottom(); };
   scroller.addEventListener('scroll', () => { stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; });
 
-  // Tap a file: the app downloads it with its token and opens it; a browser follows the link (the cookie).
+  // Tap a file: markdown, text and HTML open in the reader; any other the app downloads with its token and opens; a
+  // browser follows the link (the cookie).
   function fileView(f) {
     const href = fileUrl(f.id);
-    const open = (e) => { const n = native(); if (!n) return; e.preventDefault(); n.download(f.id, f.name, f.mime); };
+    const open = (e) => openInApp(e, f);
     if (/^image\//.test(f.mime)) return h('a', { class: 'thumb', href, download: f.name, onclick: open }, h('img', { src: href, alt: f.name, loading: 'lazy', onload: keep }));
-    return h('a', { class: 'filecard', href, download: f.name, onclick: open },
+    const card = readable(f) ? { href: readerHref(chatId, f.id), onclick: () => remember(f) } : { href, download: f.name, onclick: open };
+    return h('a', { class: 'filecard', ...card },
       h('span', { class: 'fileicon' }, '📄'),
       h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, `${size(f.size)} · ${f.mime}`)));
   }

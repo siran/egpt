@@ -1,12 +1,15 @@
 // app.js — the app's Chats and Status tabs, served by the node (app.mjs, GET /app/ui/). Routes by hash:
-// #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/status
+// #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/view/<chat id>/<file id>
+// a chat's file in the reader · #/status
 import { chatsView, newChatView } from './chats.js';
 import { chatView } from './chat.js';
+import { readerView } from './reader.js';
 import { statusView } from './status.js';
 import { clearError, showError } from './dom.js';
 
 const routes = [
   [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
+  [/^#\/view\/([^/]+)\/([^/]+)$/, (m) => readerView(decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   [/^#\/new\/(.+)$/, (m) => newChatView(decodeURIComponent(m[1]))],
   [/^#\/new$/, () => newChatView(null)],
   [/^#\/status$/, () => statusView()],
