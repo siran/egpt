@@ -17,6 +17,9 @@
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
 //   GET  /app/update                                 → {versionName, versionCode, size, file_id} from apk_dir/latest.json; 404: none
+//   POST /app/ui/session (bearer only)               → 204, Set-Cookie egpt_app: a session (app-devices.mjs) of that device
+//   GET  /app/ui/, /app/ui/<file>                    → the web UI, files of app-ui/ (v0.4: the app's Chats and Status tabs)
+// The cookie authenticates every /app/* call as its device's bearer does; a write by cookie needs X-Egpt-App: 1 (CSRF).
 // from: the being's handle, or "operator"; ts, last_ts: epoch ms. A being's text is its core alone: the app shows who speaks.
 // A message's file {id, name, size, mime}: a file of that chat's conversation folder, kept as its path there (never shown).
 import { readdir, readFile, stat, mkdir, unlink } from 'node:fs/promises';
@@ -24,6 +27,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, basename, extname, relative, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
 import { mentionStatus } from '../auto-mode.mjs';
 import { stripInvisible } from '../invisible.mjs';
@@ -31,6 +35,7 @@ import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
 import { confinedFile } from '../spine/reply-actions.mjs';
 import { savedEntry, withMediaLines } from './limb-intake.mjs';
 import { json, readBody, sinceOf, startServer, createRetries, createPanels, ID_RE, PING_MS } from './limb-panel.mjs';
+import { SESSION_MS } from './app-devices.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
@@ -42,6 +47,12 @@ const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_CHARS = 20_000;
 const MESSAGES_DIR = 'app-messages';
 const OPERATOR = 'operator';
+const COOKIE = 'egpt_app';
+const COOKIE_RE = /(?:^|;\s*)egpt_app=([^;\s]+)/;
+const UI_DIR = fileURLToPath(new URL('./app-ui/', import.meta.url));
+const UI_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const UI_TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png' };
+const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const mimeOf = (name) => MIME_BY_EXT[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream';
 const disposition = (name) => `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
@@ -91,6 +102,7 @@ export async function startAppBridge({
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title } now, or null: its alias is gone
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
+  uiDir = UI_DIR,             // the web UI's files
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
   wakeWords,
@@ -295,7 +307,7 @@ export async function startAppBridge({
   async function sendFile(id, res) {
     const f = FILE_ID_RE.test(id) ? await fileById(id) : null;
     if (!f) return json(res, 404, { error: 'no such file' });
-    res.writeHead(200, { 'Content-Type': f.mime, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name) });
+    res.writeHead(200, { 'Content-Type': f.mime, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
     await pipeline(createReadStream(f.abs), res).catch((e) => { if (e?.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(`file ${id}: ${e?.message ?? e}`); });
   }
 
@@ -327,6 +339,30 @@ export async function startAppBridge({
     return { file: { id: newFileId(), name: basename(f.abs), size: f.size, mime: mimeOf(f.abs), path: f.rel } };
   }
 
+  // POST ui/session by bearer: the device's cookie. GET ui/ and ui/<file>: app-ui/'s files, revalidated each time (ETag).
+  async function ui(req, res, device, byBearer, name, deeper) {
+    if (name === 'session' && !deeper) {
+      if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+      if (!byBearer) return json(res, 401, { error: 'a session is opened with the bearer token' }, { 'WWW-Authenticate': 'Bearer' });
+      res.writeHead(204, { 'Set-Cookie': `${COOKIE}=${devices.openSession(device)}; Path=/app; Secure; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}`, 'Cache-Control': 'no-store' });
+      log(`device "${device}" opened a UI session`);
+      return res.end();
+    }
+    if (name == null) { res.writeHead(308, { Location: 'ui/' }); return res.end(); }
+    if (deeper) return json(res, 404, { error: 'not found' });
+    if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+    const file = name || 'index.html';
+    const type = UI_TYPES[extname(file).slice(1)];
+    const f = type && UI_FILE_RE.test(file) ? await inDir(uiDir, file) : null;
+    if (!f || f.why) return json(res, 404, { error: 'not found' });
+    const body = await readFile(f.abs);
+    const etag = `"${createHash('sha256').update(body).digest('base64url').slice(0, 27)}"`;
+    const headers = { ETag: etag, 'Cache-Control': 'no-cache', 'Content-Security-Policy': UI_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+    if (String(req.headers['if-none-match'] ?? '').split(',').some((t) => t.trim().replace(/^W\//, '') === etag)) { res.writeHead(304, headers); return res.end(); }
+    res.writeHead(200, { ...headers, 'Content-Type': type, 'Content-Length': body.length });
+    res.end(body);
+  }
+
   function events(chat, device, req, res, url) {
     panels.stream(res, chat, sinceOf(req, url));
     const own = streams.get(device) ?? new Set();
@@ -340,8 +376,12 @@ export async function startAppBridge({
     const [what, id, action, ...more] = url.pathname.slice(5).split('/');
     const route = `${req.method} ${what}`;
     if (what === 'pair') return route === 'POST pair' ? pair(req, res) : json(res, 405, { error: 'method not allowed' });
-    const device = devices.auth(/^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1]);
+    const bearer = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
+    const cookie = bearer == null ? COOKIE_RE.exec(String(req.headers.cookie ?? ''))?.[1] : null;
+    const device = bearer != null ? devices.auth(bearer) : devices.session(cookie);
     if (!device) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+    if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
+    if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res) : json(res, 405, { error: 'method not allowed' });
     if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res) : json(res, 405, { error: 'method not allowed' });

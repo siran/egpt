@@ -1,0 +1,39 @@
+// app.js — the app's Chats and Status tabs, served by the node (app.mjs, GET /app/ui/). Routes by hash:
+// #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/status
+import { chatsView, newChatView } from './chats.js';
+import { chatView } from './chat.js';
+import { statusView } from './status.js';
+import { clearError, showError } from './dom.js';
+
+const routes = [
+  [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
+  [/^#\/new\/(.+)$/, (m) => newChatView(decodeURIComponent(m[1]))],
+  [/^#\/new$/, () => newChatView(null)],
+  [/^#\/status$/, () => statusView()],
+];
+
+let current = null;
+function route() {
+  current?.dispose?.();
+  clearError();
+  const hit = routes.find(([re]) => re.test(location.hash));
+  try { current = hit ? hit[1](hit[0].exec(location.hash)) : chatsView(); }
+  catch (e) { showError(e); current = chatsView(); }
+  document.getElementById('view').replaceChildren(current.el);
+}
+
+// The keyboard: the view is as tall as what is visible, so the composer stays above it.
+const vv = window.visualViewport;
+const fit = () => {
+  if (Math.abs(vv.scale - 1) > 0.01) return;
+  document.documentElement.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+  window.scrollTo(0, 0);
+  current?.onResize?.();
+};
+vv?.addEventListener('resize', fit);
+
+document.getElementById('error').addEventListener('click', clearError);
+window.addEventListener('unhandledrejection', (e) => showError(e.reason));
+window.addEventListener('hashchange', route);
+route();
+if (vv) fit();

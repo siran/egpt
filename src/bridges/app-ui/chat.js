@@ -1,0 +1,181 @@
+// chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
+// by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
+import { api, upload, newId, chatPath, fileUrl, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
+import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
+import { renderMarkdown } from './markdown.js';
+
+const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
+const native = () => (typeof window.egptNative?.download === 'function' ? window.egptNative : null);
+
+export function chatView(chatId) {
+  let chat = { emoji: '' };
+  const live = h('span', { class: 'live', title: 'live' });
+  const titleEl = h('span', { class: 'grow' }, '…');
+  const avatarEl = h('span', { class: 'avatar sm' });
+  const list = h('div', { class: 'messages' });
+  const pendingBox = h('div', {});
+  const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
+  const input = h('textarea', { rows: 1, placeholder: 'Message', 'aria-label': 'Message' });
+  const picker = h('input', { type: 'file', multiple: true, class: 'hidden' });
+  const chips = h('div', { class: 'chips staged', hidden: true });
+  const el = h('section', { class: 'view chat' },
+    header([avatarEl, titleEl, live], { back: '#/' }),
+    scroller,
+    h('div', { class: 'composer' }, chips, h('div', { class: 'compose-row' },
+      h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker),
+      input,
+      h('button', { type: 'button', class: 'send', 'aria-label': 'Send', onpointerdown: (e) => e.preventDefault(), onclick: send }, '➤'))));
+
+  const shown = new Map();   // message id → { m, el }
+  let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
+  const staged = [];         // files picked, sent with the next Send
+  const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+  const keep = () => { if (stick) toBottom(); };
+  scroller.addEventListener('scroll', () => { stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; });
+
+  // Tap a file: the app downloads it with its token and opens it; a browser follows the link (the cookie).
+  function fileView(f) {
+    const href = fileUrl(f.id);
+    const open = (e) => { const n = native(); if (!n) return; e.preventDefault(); n.download(f.id, f.name, f.mime); };
+    if (/^image\//.test(f.mime)) return h('a', { class: 'thumb', href, download: f.name, onclick: open }, h('img', { src: href, alt: f.name, loading: 'lazy', onload: keep }));
+    return h('a', { class: 'filecard', href, download: f.name, onclick: open },
+      h('span', { class: 'fileicon' }, '📄'),
+      h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, `${size(f.size)} · ${f.mime}`)));
+  }
+
+  function fill(el, m) {
+    const mine = m.from === 'operator';
+    el.classList.toggle('streaming', m.done === false);
+    const bubble = h('div', { class: 'bubble' },
+      m.file ? fileView(m.file) : null,
+      m.text ? h('div', { class: 'md', html: renderMarkdown(m.text) }) : null,
+      h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null));
+    el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, chat.emoji || '•')]), bubble);
+  }
+
+  // A message new (appended, under its day) or known (redrawn in place: an edit, a stream's update, its settling).
+  function upsert(m) {
+    const had = shown.get(m.id);
+    if (had) { had.m = m; fill(had.el, m); return keep(); }
+    let cont = false;
+    if (!last || dayKey(last.ts) !== dayKey(m.ts)) list.append(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))));
+    else cont = last.from === m.from && m.ts - last.ts < GROUP_MS;
+    const row = h('div', { class: `msg ${m.from === 'operator' ? 'mine' : 'theirs'}${cont ? ' cont' : ''}` });
+    fill(row, m);
+    list.append(row);
+    shown.set(m.id, { m, el: row });
+    last = m;
+    if (m.from === 'operator') stick = true;
+    keep();
+  }
+
+  function connect() {
+    clearTimeout(retry);
+    es?.close();
+    es = new EventSource(`${BASE}${chatPath(chatId)}/events?since=${seq}`);
+    es.onopen = () => { fails = 0; live.classList.add('on'); };
+    es.onmessage = (e) => { const m = JSON.parse(e.data); seq = Math.max(seq, m.seq); upsert(m); };
+    es.onerror = () => {
+      live.classList.remove('on');
+      if (es?.readyState !== EventSource.CLOSED) return;   // the browser reconnects by itself, from the last id
+      es = null;
+      later();
+    };
+  }
+  const later = () => { if (!gone) retry = setTimeout(catchUp, Math.min(30_000, 1000 * 2 ** fails++)); };
+  // A stream the browser gave up on: the read says why (a 401 reloads for a new session); what was missed, then a new stream.
+  async function catchUp() {
+    if (gone) return;
+    try {
+      const r = await api(`${chatPath(chatId)}/messages?since=${seq}`);
+      if (gone) return;
+      for (const m of r.messages) upsert(m);
+      seq = Math.max(seq, r.seq);
+      connect();
+    } catch (e) {
+      showError(e);
+      if (e.status !== 401 && e.status !== 404) later();
+    }
+  }
+  const onShow = () => { if (!document.hidden && !es && !gone) { clearTimeout(retry); catchUp(); } };
+  document.addEventListener('visibilitychange', onShow);
+
+  function drawChips() {
+    chips.replaceChildren(...staged.map((f, i) => h('span', { class: 'chip' }, `📎 ${f.name} · ${size(f.size)}`,
+      h('button', { type: 'button', class: 'x', 'aria-label': `Remove ${f.name}`, onclick: () => { staged.splice(i, 1); drawChips(); } }, '×'))));
+    chips.hidden = !staged.length;
+  }
+  picker.addEventListener('change', () => { staged.push(...picker.files); picker.value = ''; drawChips(); input.focus(); });
+
+  const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
+  input.addEventListener('input', grow);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); }
+  });
+
+  // Text alone is a message; with files, each file is one, the text the first one's caption.
+  function send() {
+    const text = input.value;
+    if (!text.trim() && !staged.length) return;
+    const files = staged.splice(0);
+    input.value = '';
+    grow();
+    drawChips();
+    if (!files.length) deliver({ text, id: newId() });
+    files.forEach((file, i) => deliver({ file, text: i === 0 && text.trim() ? text : '', id: newId() }));
+  }
+
+  // Shown at once as sending; sent in order; on failure the node's answer, Retry (the same client id) and Discard.
+  function deliver(p) {
+    const status = h('span', {}, p.file ? 'uploading…' : 'sending…');
+    const acts = h('span', { class: 'acts' });
+    const row = h('div', { class: 'msg mine sending' }, h('div', { class: 'bubble' },
+      p.file ? h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, '📎'), h('span', { class: 'grow' }, h('span', { class: 'fname' }, p.file.name), h('span', { class: 'sub' }, size(p.file.size)))) : null,
+      p.text ? h('div', { class: 'md', html: renderMarkdown(p.text) }) : null,
+      h('div', { class: 'meta' }, status, acts)));
+    pendingBox.append(row);
+    stick = true;
+    toBottom();
+    const attempt = async () => {
+      row.classList.remove('failed');
+      status.textContent = p.file ? 'uploading…' : 'sending…';
+      acts.replaceChildren();
+      try {
+        if (p.file && p.file.size > MAX_FILE_BYTES) throw new ApiError(413, `${p.file.name} is ${size(p.file.size)}; the node takes up to ${size(MAX_FILE_BYTES)}`);
+        const { message } = p.file
+          ? await upload(chatId, p.file, p.text, p.id)
+          : await api(`${chatPath(chatId)}/messages`, { method: 'POST', body: { text: p.text, id: p.id } });
+        row.remove();
+        upsert(message);
+      } catch (e) {
+        row.classList.add('failed');
+        status.textContent = e.message;
+        acts.replaceChildren(
+          ...(e.status === 413 ? [] : [h('button', { type: 'button', class: 'link', onclick: () => { queue = queue.then(attempt); } }, 'Retry')]),
+          h('button', { type: 'button', class: 'link', onclick: () => row.remove() }, 'Discard'));
+      }
+      keep();
+    };
+    queue = queue.then(attempt);
+  }
+
+  (async () => {
+    try {
+      const [chats, first] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`)]);
+      if (gone) return;
+      chat = chats.find((c) => c.id === chatId) ?? chat;
+      titleEl.textContent = chat.title ?? chatId;
+      avatarEl.textContent = chat.emoji || '•';
+      for (const m of first.messages) upsert(m);
+      seq = first.seq;
+      toBottom();
+      connect();
+    } catch (e) { showError(e); titleEl.textContent = chatId; }
+  })();
+
+  return {
+    el,
+    onResize: keep,
+    dispose() { gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); },
+  };
+}

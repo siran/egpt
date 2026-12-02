@@ -1,6 +1,7 @@
 // app-limb.test.mjs — the app limb (src/bridges/app.mjs) on a real loopback server: pairing, bearer auth, a chat
 // per being, the JSON and SSE reads, the operator's line (and a note) as it reaches the spine, revoke, status,
 // and the outbound through the port adapter (beeper-port.mjs), as the spine calls it. v0.2: files both ways, updates.
+// v0.4: the web UI's session cookie (auth, CSRF, revoke) and its files (confined, typed, ETag, CSP).
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -618,5 +619,182 @@ describe('doors (v0.3)', () => {
     expect(L.got[0].text).toBe('la lista\n(document lista.txt) [saved: media/lista.txt]');
     expect(L.got[0].from).toMatchObject({ chatId: id, network: 'whatsapp', lineMode: 'mention' });
     expect(await (await L.call('GET', `files/${message.file.id}`)).text()).toBe('pan');
+  });
+});
+
+describe('web UI (v0.4)', () => {
+  const COOKIE_RE = /^egpt_app=([A-Za-z0-9_-]{43}); Path=\/app; Secure; HttpOnly; SameSite=Strict; Max-Age=43200$/;
+  // A paired limb and a session's cookie; byCookie: a call with that cookie alone (no bearer).
+  async function uiLimb(extra = {}, how = {}) {
+    const L = await limb(extra, how);
+    const token = await L.pair();
+    const r = await fetch(`${L.base}ui/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    expect(r.status).toBe(204);
+    const cookie = COOKIE_RE.exec(r.headers.get('set-cookie'))?.[1];
+    expect(cookie).toBeTruthy();
+    const byCookie = (method, path, body, headers = {}) => fetch(`${L.base}${path}`, {
+      method,
+      headers: { Cookie: `egpt_app=${cookie}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { ...L, token, cookie, byCookie };
+  }
+  const W = { 'X-Egpt-App': '1' };
+  // A GET as written, its path not normalized by fetch.
+  const raw = (port, path, headers = {}) => new Promise((resolve, reject) => {
+    request({ host: '127.0.0.1', port, path, headers }, (res) => {
+      const parts = [];
+      res.on('data', (b) => parts.push(b));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts).toString('utf8') }));
+    }).on('error', reject).end();
+  });
+
+  it('POST /app/ui/session: the bearer gets a 204 and the cookie; not by the cookie, not without auth, POST only; the cookie is not logged', async () => {
+    const L = await uiLimb();
+    expect(L.lines.join('\n')).not.toContain(L.cookie);
+    expect(L.lines).toContain('device "pixel" opened a UI session');
+    expect((await fetch(`${L.base}ui/session`, { method: 'POST' })).status).toBe(401);
+    expect((await L.byCookie('POST', 'ui/session', undefined, W)).status).toBe(401);
+    expect((await fetch(`${L.base}ui/session`, { headers: { Authorization: `Bearer ${L.token}` } })).status).toBe(405);
+    const again = await fetch(`${L.base}ui/session`, { method: 'POST', headers: { Authorization: `Bearer ${L.token}` } });
+    expect(COOKIE_RE.exec(again.headers.get('set-cookie'))[1]).not.toBe(L.cookie);
+  });
+
+  it('the cookie authenticates every /app/* call as its device: reads, SSE, writes, and the operator\'s line', async () => {
+    const L = await uiLimb({ status: async () => ({ node: 'kg' }) }, { viaPort: true });
+    expect(await (await L.byCookie('GET', 'status')).json()).toEqual({ node: 'kg' });
+    expect((await (await L.byCookie('POST', 'chats', { being: 'e' }, W)).json()).id).toBe('app:egpt');
+    expect(await (await L.byCookie('GET', 'chats')).json()).toEqual([expect.objectContaining({ id: 'app:egpt' })]);
+    const stream = sse(`${L.base}chats/app%3Aegpt/events?since=0`, { Cookie: `egpt_app=${L.cookie}` });
+    const { message } = await (await L.byCookie('POST', 'chats/app%3Aegpt/messages', { text: 'hola', id: 'c'.repeat(20) }, W)).json();
+    await stream.until((ev) => ev.some((m) => m.id === message.id));
+    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    expect(L.got[0]).toMatchObject({ text: 'hola', from: { chatId: 'app:egpt', userId: 'operator', authorized: true } });
+    expect((await (await L.byCookie('GET', 'chats/app%3Aegpt/messages')).json()).messages).toEqual([message]);
+    for (const Cookie of ['egpt_app=nope', `other=${L.cookie}`]) expect((await fetch(`${L.base}chats`, { headers: { Cookie } })).status).toBe(401);
+    expect((await fetch(`${L.base}chats`, { headers: { Cookie: `a=1; egpt_app=${L.cookie}; b=2` } })).status).toBe(200);
+    await stream.close();
+  });
+
+  it('a file by cookie comes with nosniff and a sandbox CSP', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-ui-files-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'foto.png'), 'png');
+    const L = await uiLimb({ folderOf: async () => root }, { viaPort: true });
+    await L.byCookie('POST', 'chats', { being: 'e' }, W);
+    await L.b.sendMedia('app:egpt', join(root, 'foto.png'));
+    const { file } = (await (await L.byCookie('GET', 'chats/app%3Aegpt/messages')).json()).messages[0];
+    const r = await L.byCookie('GET', `files/${file.id}`);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe('png');
+    expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(r.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+  });
+
+  it('CSRF: a write by cookie needs X-Egpt-App: 1 (403, nothing done); the bearer does not', async () => {
+    const L = await uiLimb();
+    for (const headers of [{}, { 'X-Egpt-App': '0' }]) {
+      const r = await L.byCookie('POST', 'chats', { being: 'e' }, headers);
+      expect(r.status).toBe(403);
+      expect((await r.json()).error).toMatch(/X-Egpt-App: 1/);
+    }
+    expect(L.chats).toEqual([]);
+    expect((await L.call('POST', 'chats', { being: 'e' })).status).toBe(200);
+    expect((await L.byCookie('POST', 'chats/app%3Aegpt/messages', { text: 'x' })).status).toBe(403);
+    expect((await L.byCookie('POST', 'chats/app%3Aegpt/files', undefined, { 'X-Filename': 'a.txt' })).status).toBe(403);
+    expect(L.got).toEqual([]);
+    expect((await L.byCookie('POST', 'chats/app%3Aegpt/messages', { text: 'x' }, W)).status).toBe(200);
+  });
+
+  it('a revoke ends the cookie and the streams it opened; so does pairing that name again', async () => {
+    const L = await uiLimb();
+    await L.call('POST', 'chats', { being: 'e' });
+    const stream = sse(`${L.base}chats/app%3Aegpt/events`, { Cookie: `egpt_app=${L.cookie}` });
+    await stream.until((_, s) => s.status === 200);
+    expect(L.devices.revoke('pixel')).toBe(true);
+    await stream.until((_, s) => s.ended);
+    expect((await L.byCookie('GET', 'chats')).status).toBe(401);
+    expect((await L.byCookie('GET', 'ui/')).status).toBe(401);
+    await stream.close();
+    const M = await uiLimb();
+    await M.pair('pixel');
+    expect((await M.byCookie('GET', 'chats')).status).toBe(401);
+  });
+
+  it('GET /app/ui/ needs the cookie or the bearer; it serves the page, what it loads and what each module imports; /app/ui redirects', async () => {
+    const L = await uiLimb();
+    const none = await fetch(`${L.base}ui/`);
+    expect(none.status).toBe(401);
+    expect(await none.json()).toEqual({ error: 'unauthorized' });
+    expect((await fetch(`${L.base}ui/app.js`)).status).toBe(401);
+    const page = await L.byCookie('GET', 'ui/');
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    const html = await page.text();
+    expect((await L.call('GET', 'ui/')).status).toBe(200);
+    expect(await raw(L.port, '/app/ui', { Cookie: `egpt_app=${L.cookie}` })).toMatchObject({ status: 308, headers: { location: 'ui/' } });
+    const seen = new Set(), todo = [...html.matchAll(/(?:src|href)="([^":#]+)"/g)].map((m) => m[1]);
+    while (todo.length) {
+      const name = todo.pop();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const r = await L.byCookie('GET', `ui/${name}`);
+      expect(r.status, name).toBe(200);
+      expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
+      if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
+    }
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'dom.js', 'markdown.js', 'status.js']);
+  });
+
+  it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-ui-dir-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const uiDir = join(root, 'ui');
+    await mkdir(join(uiDir, 'sub'), { recursive: true });
+    await writeFile(join(uiDir, 'index.html'), '<p>ok</p>');
+    await writeFile(join(uiDir, 'sub', 'x.js'), 'x');
+    await writeFile(join(uiDir, '.env.js'), 'x');
+    await writeFile(join(uiDir, 'notes.txt'), 'x');
+    await writeFile(join(root, 'secret.js'), 'secret');
+    await symlink(join(root, 'secret.js'), join(uiDir, 'out.js'));
+    const L = await uiLimb({ uiDir });
+    const C = { Cookie: `egpt_app=${L.cookie}` };
+    expect((await raw(L.port, '/app/ui/', C)).body).toBe('<p>ok</p>');
+    for (const p of ['/app/ui/../secret.js', '/app/ui/..%2Fsecret.js', '/app/ui/%2e%2e/secret.js', '/app/ui/..%5Csecret.js', '/app/ui/..\\secret.js',
+      '/app/ui/sub', '/app/ui/sub/x.js', '/app/ui/.env.js', '/app/ui/notes.txt', '/app/ui/out.js', '/app/ui/missing.js']) {
+      const r = await raw(L.port, p, C);
+      expect(r.status, p).toBe(404);
+      expect(r.body).not.toContain('secret');
+    }
+  });
+
+  it('Content-Type by extension, Cache-Control: no-cache and an ETag: a match is a 304, a changed file a new ETag; a strict CSP', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-ui-etag-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const types = { 'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8', 'app.css': 'text/css; charset=utf-8', 'icon.svg': 'image/svg+xml', 'icon.png': 'image/png' };
+    for (const f of Object.keys(types)) await writeFile(join(root, f), `<!-- ${f} -->`);
+    const L = await uiLimb({ uiDir: root });
+    for (const [f, type] of Object.entries(types)) {
+      const r = await L.byCookie('GET', `ui/${f}`);
+      expect(r.headers.get('content-type'), f).toBe(type);
+      expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+    }
+    const first = await L.byCookie('GET', 'ui/');
+    const etag = first.headers.get('etag');
+    expect(etag).toMatch(/^"[A-Za-z0-9_-]{27}"$/);
+    expect(first.headers.get('cache-control')).toBe('no-cache');
+    const csp = first.headers.get('content-security-policy');
+    for (const d of ["default-src 'self'", "connect-src 'self'", "img-src 'self' blob: data:", "object-src 'none'", "frame-ancestors 'none'"]) expect(csp).toContain(d);
+    expect(csp).not.toMatch(/unsafe-(inline|eval)/);
+    const same = await L.byCookie('GET', 'ui/', undefined, { 'If-None-Match': etag });
+    expect(same.status).toBe(304);
+    expect(await same.text()).toBe('');
+    expect(same.headers.get('etag')).toBe(etag);
+    expect((await L.byCookie('GET', 'ui/', undefined, { 'If-None-Match': `"x", W/${etag}` })).status).toBe(304);
+    await writeFile(join(root, 'index.html'), '<p>2</p>');
+    const next = await L.byCookie('GET', 'ui/', undefined, { 'If-None-Match': etag });
+    expect(next.status).toBe(200);
+    expect(await next.text()).toBe('<p>2</p>');
+    expect(next.headers.get('etag')).not.toBe(etag);
   });
 });

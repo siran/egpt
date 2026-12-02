@@ -1,0 +1,64 @@
+// dom.js — element building (text is always textContent; only `html` takes markup, the markdown renderer's), times, sizes.
+export function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  el.append(...kids.flat(Infinity).filter((x) => x != null && x !== false));
+  return el;
+}
+
+// A view's top bar: back link (a hash), title, actions on the right.
+export const header = (title, { back = null, actions = [] } = {}) => h('header', { class: 'bar' },
+  back ? h('a', { class: 'icon back', href: back, 'aria-label': 'Back' }, '‹') : null,
+  h('h1', {}, title),
+  h('div', { class: 'actions' }, actions));
+
+const pad = (n) => String(n).padStart(2, '0');
+export const hhmm = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+export const dayKey = (ts) => { const d = new Date(ts); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+
+export function dayLabel(ts) {
+  const d = new Date(ts), today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (dayKey(ts) === dayKey(today)) return 'Today';
+  if (dayKey(ts) === dayKey(yesterday)) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+}
+
+// A list's time: HH:mm today, the day otherwise.
+export const whenShort = (ts) => (!ts ? '' : dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }));
+
+export function size(n) {
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let v = n / 1024, u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[u]}`;
+}
+
+export function uptime(s) {
+  const d = Math.floor(s / 86400), hr = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d ? `${d}d ${hr}h` : hr ? `${hr}h ${m}m` : `${m}m ${s % 60}s`;
+}
+
+// load() now, every `ms` and when the page is shown again; the stop function it returns ends that.
+export function refreshing(ms, load) {
+  load();
+  const onShow = () => { if (!document.hidden) load(); };
+  const timer = setInterval(onShow, ms);
+  document.addEventListener('visibilitychange', onShow);
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onShow); };
+}
+
+// The page's error line: shown until tapped or replaced.
+export function showError(e) {
+  const bar = document.getElementById('error');
+  bar.textContent = e?.message ?? String(e);
+  bar.hidden = false;
+}
+export const clearError = () => { document.getElementById('error').hidden = true; };

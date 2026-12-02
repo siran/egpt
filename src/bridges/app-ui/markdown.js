@@ -1,0 +1,75 @@
+// markdown.js — a message's text as HTML: escaped first, then a small markdown (bold, italic, strike, inline and
+// fenced code, lists, quotes, headings, links). Only http(s) and mailto links; everything else stays text. No DOM.
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+export const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ESC[c]);
+
+// An escaped URL fit for href, or null.
+export const safeHref = (url) => (/^(https?:\/\/|mailto:)/i.test(url) ? url : null);
+const link = (href, label) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+
+const emphasis = (s) => s
+  .replace(/\*\*(?=\S)(.*?\S)\*\*/g, '<strong>$1</strong>')
+  .replace(/(^|\W)__(?=\S)(.*?\S)__(?!\w)/g, '$1<strong>$2</strong>')
+  .replace(/(^|[^\w*])\*([^\s*](?:[^*]*?[^\s*])?)\*(?![\w*])/g, '$1<em>$2</em>')
+  .replace(/(^|\W)_([^\s_](?:[^_]*?[^\s_])?)_(?!\w)/g, '$1<em>$2</em>')
+  .replace(/~~(?=\S)(.*?\S)~~/g, '<del>$1</del>');
+
+// One line: code spans, links and bare URLs are held aside while the rest gets its emphasis.
+export function inline(raw) {
+  const held = [];
+  const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
+  let s = escapeHtml(String(raw).replace(/\u0000/g, ''));
+  s = s.replace(/(`+)(.+?)\1/g, (_, __, code) => hold(`<code>${code}</code>`));
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label, url) => (safeHref(url) ? hold(link(url, emphasis(label))) : all));
+  s = s.replace(/\bhttps?:\/\/(?:[^\s\u0000&]|&amp;)+/g, (url) => {
+    const [, u, tail] = /^(.*?)([.,;:!?)\]]*)$/.exec(url);
+    return `${hold(link(u, u))}${tail}`;
+  });
+  s = emphasis(s);
+  while (/\u0000\d+\u0000/.test(s)) s = s.replace(/\u0000(\d+)\u0000/g, (_, n) => held[n]);
+  return s;
+}
+
+const ITEM_RE = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
+const FENCE_RE = /^\s*(```|~~~)/;
+const QUOTE_RE = /^\s{0,3}>\s?(.*)$/;
+const HEAD_RE = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
+
+export function renderMarkdown(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let block = null;   // { kind: 'p' | 'quote' | 'ul' | 'ol', lines, start }
+  const flush = () => {
+    if (!block) return;
+    const { kind, lines: ls, start } = block;
+    if (kind === 'p') out.push(`<p>${ls.map(inline).join('<br>')}</p>`);
+    else if (kind === 'quote') out.push(`<blockquote>${ls.map(inline).join('<br>')}</blockquote>`);
+    else out.push(`<${kind}${kind === 'ol' && start !== 1 ? ` start="${start}"` : ''}>${ls.map((l) => `<li>${inline(l)}</li>`).join('')}</${kind}>`);
+    block = null;
+  };
+  const add = (kind, line, start) => {
+    if (block?.kind !== kind) { flush(); block = { kind, lines: [], start }; }
+    block.lines.push(line);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = FENCE_RE.exec(line);
+    if (fence) {
+      flush();
+      const code = [];
+      for (i++; i < lines.length && !lines[i].trimStart().startsWith(fence[1]); i++) code.push(lines[i]);
+      out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) { flush(); continue; }
+    const head = HEAD_RE.exec(line);
+    if (head) { flush(); out.push(`<p class="h"><strong>${inline(head[1])}</strong></p>`); continue; }
+    const item = ITEM_RE.exec(line);
+    if (item) { add(item[1] ? 'ul' : 'ol', item[3], Number(item[2])); continue; }
+    const quote = QUOTE_RE.exec(line);
+    if (quote) { add('quote', quote[1]); continue; }
+    add('p', line);
+  }
+  flush();
+  return out.join('');
+}

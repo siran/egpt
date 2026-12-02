@@ -1,11 +1,11 @@
 // app-devices.test.mjs — the app limb's pairing store (src/bridges/app-devices.mjs): a one-time code, valid
-// 10 minutes, traded once for a token; only sha256(token) on disk; wrong codes void the pending ones.
+// 10 minutes, traded once for a token; only sha256(token) on disk; wrong codes void the pending ones. Web UI sessions.
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { createAppDevices, CODE_MS, WRONG_MAX } from '../src/bridges/app-devices.mjs';
+import { createAppDevices, CODE_MS, WRONG_MAX, SESSION_MS } from '../src/bridges/app-devices.mjs';
 
 const dirs = [], open = [];
 afterEach(async () => {
@@ -124,5 +124,38 @@ describe('devices', () => {
     tick(60_000);
     d.auth(a.token);
     expect(d.list()[0].last_seen).not.toBe(first);
+  });
+});
+
+describe('web UI sessions', () => {
+  it('a session cookie is its device\'s for SESSION_MS, in memory only; each is new; a token is no cookie, nor the reverse', async () => {
+    const { d, path, tick, reopen } = await store();
+    const a = d.pair({ code: d.issue('pixel').code });
+    const one = d.openSession('pixel'), two = d.openSession('pixel');
+    expect(Buffer.from(one, 'base64url')).toHaveLength(32);
+    expect(one).not.toBe(two);
+    expect(d.session(one)).toBe('pixel');
+    expect(d.session(a.token)).toBeNull();
+    expect(d.auth(one)).toBeNull();
+    for (const v of ['', 'nope', undefined]) expect(d.session(v)).toBeNull();
+    await d.flush();
+    expect(await readFile(path, 'utf8')).not.toContain(createHash('sha256').update(one).digest('hex'));
+    expect((await reopen()).session(one)).toBeNull();
+    tick(SESSION_MS - 1);
+    expect(d.session(one)).toBe('pixel');
+    tick(1);
+    expect(d.session(one)).toBeNull();
+  });
+
+  it('a revoke ends the device\'s sessions, not another\'s; so does pairing that name again', async () => {
+    const { d } = await store();
+    d.pair({ code: d.issue('pixel').code });
+    d.pair({ code: d.issue('tablet').code });
+    const p = d.openSession('pixel'), t = d.openSession('tablet');
+    expect(d.revoke('pixel')).toBe(true);
+    expect(d.session(p)).toBeNull();
+    expect(d.session(t)).toBe('tablet');
+    d.pair({ code: d.issue('tablet').code });
+    expect(d.session(t)).toBeNull();
   });
 });
