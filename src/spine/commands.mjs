@@ -448,6 +448,7 @@ export function createCommands({
   background = null,                     // the node's background-work registry (src/spine/background.mjs) — the operator's bare /agents lists it
   beeperUpdate = null,                   // /update beeper (src/tools/beeper-update.mjs createBeeperUpdate); null → not wired here
   secretLink = null,                     // /secret: the secrets page's link and confirm (http-secrets.mjs createSecretLink); null → not wired here
+  appDevices = null,                     // /pair, /devices: the app limb's paired devices (app-devices.mjs createAppDevices); null → not wired here
   migrate = null,                        // /migrate: (args) => { exitCode, out, … } — boot wires daemon-runtime's runMigrationsChild (THE child-process helper the upgrade runs the runner through); null → not wired here
   send: rawSend,                         // (chatId, text) -> deliver a plain system reply
   msgAsk = null,                         // /msg in a BEING's line: ({ ev, being, term, text, replyTo }) → { error } | { asked | sent, name } — boot's ask (the operator's yes first, msg_approval); null → delivered at once
@@ -1080,6 +1081,12 @@ export function createCommands({
     // to who asked (http-secrets.mjs); the page's one-time code, typed back here, activates it. Operator-only, in the command gate (isCommand) and here.
     const secretMatch = /^\/secret\b[ \t]*(.*)$/i.exec(line);
     if (secretMatch) return await secretCmd(ev, secretMatch[1].trim());
+
+    // /pair [device], /devices [revoke <device>] — the app limb's pairing (app-devices.mjs). Operator-only.
+    const pairMatch = /^\/pair\b[ \t]*(.*)$/i.exec(line);
+    if (pairMatch) return await pairCmd(ev, pairMatch[1].trim());
+    const devicesMatch = /^\/devices\b[ \t]*(.*)$/i.exec(line);
+    if (devicesMatch) return await devicesCmd(ev, devicesMatch[1].trim());
 
     // /split — /<handle> split [<name>] spins a side-group backed by a NEW, DIVERGING conversation (its
     // beings' threads are copied); /send — reply /send to a message in a side group to relay it back to
@@ -4336,6 +4343,34 @@ export function createCommands({
     } catch (e) { await send?.(ev.chatId, `secrets: no link: ${e?.message ?? e}`); return 'failed'; }
     await send?.(ev.chatId, `secrets: ${r.url}\nvalid until ${new Date(r.expires).toISOString().slice(11, 16)} UTC (15 minutes, as many saves as you like). Open it, then type ${hintOf('secret confirm <the code on the page>', ev)} here; until then it accepts nothing. If the page says not found, someone else opened it first: ask again.`);
     return 'link';
+  }
+
+  // /pair [device] — a one-time 8-digit code the app trades for its token (POST /app/pair); the token never shows here.
+  async function pairCmd(ev, rest) {
+    if (!isOperator(ev)) { await send?.(ev.chatId, '/pair is operator-only'); return 'not operator'; }
+    if (!appDevices) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
+    const { code, until } = appDevices.issue(rest);
+    const url = cfg().limbs?.app?.public_url;
+    await send?.(ev.chatId, `pairing code${rest ? ` for "${rest}"` : ''}: ${code}\nvalid once, until ${new Date(until).toISOString().slice(11, 16)} UTC (10 minutes)\nnode URL: ${url || '(limbs.app.public_url is not set)'}`);
+    return 'code';
+  }
+  // /devices — the paired devices; /devices revoke <device> — its token stops working at once.
+  async function devicesCmd(ev, rest) {
+    if (!isOperator(ev)) { await send?.(ev.chatId, '/devices is operator-only'); return 'not operator'; }
+    if (!appDevices) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
+    const revoke = /^revoke\b[ \t]*(.*)$/i.exec(rest);
+    if (rest && !revoke?.[1].trim()) { await send?.(ev.chatId, `usage: ${hintOf('devices', ev)} · ${hintOf('devices revoke <device>', ev)}`); return; }
+    if (revoke) {
+      const name = revoke[1].trim();
+      const ok = appDevices.revoke(name);
+      await send?.(ev.chatId, ok ? `device "${name}" revoked` : `no paired device "${name}"`);
+      return ok ? 'revoked' : 'no such device';
+    }
+    const at = (iso) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+    const list = appDevices.list();
+    await send?.(ev.chatId, list.length
+      ? `paired devices:\n${list.map((d) => `· ${d.device} — paired ${at(d.created)}, last seen ${at(d.last_seen)}`).join('\n')}`
+      : `no paired devices — ${hintOf('pair [device]', ev)}`);
   }
 
   // /migrate — shells out to the node's own runner with --dry-run (the list), --approve or --decline

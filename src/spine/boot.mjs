@@ -8,7 +8,7 @@
 // the claude session factory, conv-state IO), so boot() itself is testable
 // end-to-end against fakes — the real services + real warm pool, fakes only at
 // the transport + process boundary (tests/spine-boot.test.mjs).
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile, writeFile, mkdir, unlink, readdir, rename, stat } from 'node:fs/promises';
 import { join, basename, extname, isAbsolute } from 'node:path';
 import { spawnSync, spawn, execFile } from 'node:child_process';
@@ -23,6 +23,8 @@ import { startTelegramBridge, readTelegramToken, isTelegramChatId, topicGroupOf 
 import { startHttpBridge, isHttpChatId, httpClientOf, renderTopicTitle, chatboxesOf, identityModeOf, json as httpJson, readBody as httpReadBody } from '../bridges/http.mjs';
 import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
+import { startAppBridge, isAppChatId, APP_PREFIX } from '../bridges/app.mjs';
+import { createAppDevices } from '../bridges/app-devices.mjs';
 import { shellTokenFrom } from '../shell/auth.mjs';
 import { readSecret, SHELL_TOKEN_FILE } from '../secrets.mjs';
 // THE MOUTH LINK (operator 2026-09-05): the peer spine holding the OTHER Beeper account, the
@@ -149,6 +151,7 @@ import { logLine, languagePack, fill } from '../tools/template.mjs';
 //   2. a spine whose ACTIVE transcription profile still lists a whisper-server-local engine
 //      in fallback_order — that engine lazily spawns + supervises its own.
 const WHISPER_DEFAULT_PORT = 8089;   // mirrors src/tools/whisper-server.mjs (port = 8089)
+const EGPT_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version ?? '?'; } catch { return '?'; } })();
 
 // The active transcription_service profile (transcription_service[use_config]) — the same
 // resolution src/spine/transcription.mjs uses; {} when unset.
@@ -2505,6 +2508,48 @@ ${more}`, 'utf8');
     }, { start: startHttpBridge });
     return sendGuard.wrap({ ...port, owns: isHttpChatId });
   })();
+  // THE APP LIMB (limbs.app: bind, port, public_url): egpt-android (src/bridges/app.mjs). A device paired by /pair
+  // (app-devices.mjs) is the operator; one conversation per being, app:<being>, seeded with it (strangerSeedOf).
+  // Same port adapter and send guard. Absent ⇒ null.
+  const appBlock = cfg.limbs?.app && typeof cfg.limbs.app === 'object' && !Array.isArray(cfg.limbs.app) ? cfg.limbs.app : null;
+  const alog = (m) => log.line?.(`[app] ${m}`);
+  if (appBlock && !Number.isInteger(appBlock.port)) alog('limbs.app has no port — not wired');
+  const appDevices = appBlock && Number.isInteger(appBlock.port) ? createAppDevices({ path: join(EGPT_HOME, 'state', 'app-devices.json'), now, log: alog }) : null;
+  await appDevices?.load();
+  // A being on this node by key, else by handle: { key, handle, name, emoji }, or null.
+  const appBeingOf = (word) => {
+    const w = String(word ?? '').toLowerCase();
+    const local = Object.entries(agents()).filter(([k, a]) => isLocalAgent(k, a));
+    const [key, a] = local.find(([k]) => k.toLowerCase() === w) ?? local.find(([k, x]) => wakeTokens(k, x).includes(w)) ?? [];
+    if (!key) return null;
+    const handle = wakeTokens(key, a)[0] ?? key;
+    return { key, handle, name: labelOf(key) || handle, emoji: bodyEmojiOf(key) };
+  };
+  let appHead = null;
+  const appStatus = () => {
+    const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean) };
+    const health = { spine: 'ok', ...Object.fromEntries(Object.entries(limbs).filter(([, ps]) => ps.length).map(([k, ps]) => [k, ps.every((p) => p.isAlive?.() !== false) ? 'ok' : 'down'])) };
+    return {
+      node: node_name, version: EGPT_VERSION, head: (appHead ??= shortSha()), uptime_s: Math.round(process.uptime()),
+      beings: Object.entries(agents()).filter(([k, a]) => isLocalAgent(k, a)).map(([k]) => appBeingOf(k)).map(({ handle, emoji, name }) => ({ handle, emoji, name })),
+      background: liveBackground().map((t) => ({ being: t.being, title: t.description, minutes: Math.floor((now() - t.since) / 60_000) })),
+      health,
+    };
+  };
+  const appPort = appDevices && await (async () => {
+    const port = await createBeeperBridgePort({
+      ...sharedBridgeOpts,
+      bind: appBlock.bind, port: appBlock.port, devices: appDevices, now,
+      node: () => ({ name: node_name, version: EGPT_VERSION }),
+      status: appStatus,
+      beingOf: appBeingOf,
+      onChat: async ({ chatId, chatName }) => {
+        if (!await contacts.resolve('app', chatId, { chatName, seed: strangerSeedOf({ surface: 'app', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
+      },
+      onLog: alog,
+    }, { start: startAppBridge });
+    return sendGuard.wrap({ ...port, owns: isAppChatId });
+  })();
   // /<handle> secret: with limbs.http.public_url the http limb serves the page; else a cloudflared quick tunnel (the browser
   // screens' tools/screen-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
   const secretLog = (m) => log.line?.(`[secrets] ${m}`);
@@ -2513,7 +2558,7 @@ ${more}`, 'utf8');
     sessions: secretSessions, door: secretDoor, httpLimb: () => !!httpPort,
     tunnel: createScreenTunnel({ egptHome: EGPT_HOME, stateDir: 'secret-link', screens: secretScreens({ door: secretDoor, sessions: secretSessions }), graceMs: 10_000, idleMs: 60_000, log: secretLog }),
   });
-  const limbPorts = [telegramPort, httpPort].filter(Boolean);
+  const limbPorts = [telegramPort, httpPort, appPort].filter(Boolean);
   // Bridge instances, keyed by ENDPOINT — the (base_url, token) pair, not the token alone
   // (operator 2026-09-02). The token was a sufficient key only while every connection reached
   // the SAME Beeper Desktop; two Desktops on one node are two different addresses, and keying
@@ -3225,7 +3270,9 @@ ${more}`, 'utf8');
   // A chatbox session's is its client's being, which any visitor may wake there (allowed_users), and
   // no public commands (commands read it, a line earlier too). With a team topic it is `mention`: the
   // visitor's every line addresses it (http.mjs replyToBeing), the team's only when they name it.
+  // An app chat's (app:<being>) is its being, on.
   const strangerSeedOf = (ev) => {
+    if (ev?.surface === 'app') { const b = appBeingOf(String(ev.chatId ?? '').slice(APP_PREFIX.length)); return b ? { agents: { [b.key]: { ...STRANGER_SEED } } } : null; }
     const client = ev?.surface === 'http' ? chatboxesOf(getConfig())[httpClientOf(ev.chatId)] : null;
     const chatbox = client?.being;
     if (chatbox) return { agents: { [chatbox]: { ...STRANGER_SEED, ...(client.team_group != null ? { mode: 'mention' } : {}), allowed_users: ['*'] } }, public_commands: [] };
@@ -3626,6 +3673,7 @@ ${more}`, 'utf8');
     beeperUpdate,                                     // /update beeper
     migrate: (args) => runMigrationsChild({ egptHome: EGPT_HOME, args, log: (m) => log.line?.(`[migrate] ${m}`) }),   // /migrate: the runner, through the daemon's own child helper
     secretLink,                                       // /<handle> secret [name | confirm <code>]: the secrets page's link (public_url or a tunnel) and its chat confirmation
+    appDevices,                                       // /<handle> pair [device], /<handle> devices [revoke <device>]: the app limb's paired devices
     floodBan,                                         // /unban + /bans — the SAME in-memory instance the bridges observe into
     background,                                       // the operator's bare /agents lists it
     send: commandTranscript.send,
@@ -4595,6 +4643,7 @@ ${more}`, 'utf8');
     spine, bridge, shellPort, pool, peerNodes,           // shellPort: the second LIMB — exposed so its regulation is assertable, like bridge's
     telegramPort,                                        // null unless limbs.telegram is wired
     httpPort,                                            // null unless limbs.http is wired
+    appPort, appDevices,                                 // null unless limbs.app is wired
     get cfg() { return cfg; },                           // the LIVE config (swapped by applyConfig)
     peerMouth,                                           // null on a node with no peer_spine — exposed for the same reason: "absent means absent" is assertable
     noticeToAdmin,                                       // the notice compaction says (log_to_group, else admin_channel) — exposed so it is assertable without a cooling timer

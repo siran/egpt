@@ -1,0 +1,90 @@
+// app-commands.test.mjs — /<handle> pair [device] and /<handle> devices [revoke <device>] (src/spine/commands.mjs):
+// operator-only, over the app limb's pairing store (app-devices.mjs).
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCommands } from '../src/spine/commands.mjs';
+import { createAppDevices } from '../src/bridges/app-devices.mjs';
+
+const dirs = [];
+afterEach(async () => { while (dirs.length) { const [dir, d] = dirs.pop(); await d.flush(); await rm(dir, { recursive: true, force: true }); } });
+
+async function harness({ wired = true, publicUrl = 'https://kg.example/app' } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'egpt-app-commands-'));
+  const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
+  dirs.push([dir, devices]);
+  const sent = [];
+  const cmds = createCommands({
+    getConfig: () => ({ agents: { e: {} }, limbs: { app: { port: 1, ...(publicUrl ? { public_url: publicUrl } : {}) } } }),
+    send: async (chatId, text) => sent.push({ chatId, text }),
+    exit: () => {},
+    appDevices: wired ? devices : null,
+    dueFor: () => ({ due: false }),
+  });
+  const run = async (body, ev = { authorized: true }) => {
+    const typed = cmds.commandOf({ body, chatId: '!admin', surface: 'whatsapp', ...ev });
+    if (!(await cmds.isCommand(typed))) return false;
+    await cmds.run(typed);
+    return true;
+  };
+  return { cmds, devices, sent, run };
+}
+
+describe('/<handle> pair', () => {
+  it('the operator gets a one-time 8-digit code and the node URL; the code pairs that device name', async () => {
+    const { run, sent, devices } = await harness();
+    expect(await run('/e pair tablet')).toBe(true);
+    expect(sent).toHaveLength(1);
+    const code = /pairing code for "tablet": (\d{8})\n/.exec(sent[0].text)?.[1];
+    expect(code).toBeTruthy();
+    expect(sent[0].text).toMatch(/valid once, until \d\d:\d\d UTC \(10 minutes\)/);
+    expect(sent[0].text).toContain('node URL: https://kg.example/app');
+    expect(devices.pair({ code, device: 'Pixel' }).device).toBe('tablet');
+  });
+
+  it('no public_url: the reply says so', async () => {
+    const { run, sent } = await harness({ publicUrl: null });
+    await run('/e pair');
+    expect(sent[0].text).toMatch(/^pairing code: \d{8}\n/);
+    expect(sent[0].text).toContain('limbs.app.public_url is not set');
+  });
+
+  it('is not a command for someone who is not the operator', async () => {
+    const { run, sent } = await harness();
+    expect(await run('/e pair', { authorized: false, isSender: false })).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it('no app limb: says so', async () => {
+    const { run, sent } = await harness({ wired: false });
+    await run('/e pair');
+    expect(sent[0].text).toMatch(/app limb is not wired/);
+  });
+});
+
+describe('/<handle> devices', () => {
+  it('lists the paired devices, revokes one, says when there is none', async () => {
+    const { run, sent, devices } = await harness();
+    await run('/e devices');
+    expect(sent.at(-1).text).toBe('no paired devices — /e pair [device]');
+    const a = devices.pair({ code: devices.issue('pixel').code });
+    devices.pair({ code: devices.issue('tablet').code });
+    await run('/e devices');
+    expect(sent.at(-1).text).toMatch(/^paired devices:\n· pixel — paired .+ UTC, last seen .+ UTC\n· tablet — /);
+    expect(sent.at(-1).text).not.toContain(a.token);
+    await run('/e devices revoke pixel');
+    expect(sent.at(-1).text).toBe('device "pixel" revoked');
+    expect(devices.auth(a.token)).toBeNull();
+    await run('/e devices revoke pixel');
+    expect(sent.at(-1).text).toBe('no paired device "pixel"');
+    await run('/e devices revoke');
+    expect(sent.at(-1).text).toMatch(/^usage: /);
+  });
+
+  it('is not a command for someone who is not the operator', async () => {
+    const { run, sent } = await harness();
+    expect(await run('/e devices', { authorized: false })).toBe(false);
+    expect(sent).toEqual([]);
+  });
+});

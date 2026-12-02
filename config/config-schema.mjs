@@ -846,7 +846,7 @@ export const CONFIG_SCHEMA = {
 
   limbs: `
     The node's conversational I/O transports, one block each (operator
-    2026-10-23): beeper, telegram and the http chatbox. Restart-only.
+    2026-10-23): beeper, telegram, the http chatbox and the app. Restart-only.
 
     Not the /book and /email action limbs (agents.<name>.actions,
     src/spine/reply-actions.mjs): those are not configured here.
@@ -1214,6 +1214,14 @@ export const CONFIG_SCHEMA = {
         as they are (nginx and Apache do by default), e.g.
           nginx:  location /ayde/ { proxy_pass http://edw.example.internal:8095; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; }
           Apache: ProxyPass /ayde/ http://edw.example.internal:8095/ayde/  (mod_proxy adds X-Forwarded-For)
+      app
+        { bind, port, public_url }: egpt-android's door to this node (src/bridges/app.mjs, API v0.1),
+        plain HTTP on bind (default 127.0.0.1):port under /app/, HTTPS in front at deploy. /<handle> pair
+        [device] gives a one-time 8-digit code (10 minutes) and public_url; the app trades it at POST
+        /app/pair for a token, kept only as its sha256 in <EGPT_HOME>/state/app-devices.json.
+        /<handle> devices lists them, /<handle> devices revoke <device> ends one. A paired device is
+        the operator. One conversation per being: chat id app:<being>, folder conversations/app/,
+        seeded with that being on.
   `,
 
   beeper: `

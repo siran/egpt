@@ -32,15 +32,15 @@
 // GET after a restart still returns them.
 // identity (per client, off by default): the host page's signed user, base64url(JSON).base64url(HMAC-SHA256);
 // a session belongs to the identity it started with, and every call on it must present that identity.
-import { createServer } from 'node:http';
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { readFile, writeFile, mkdir, readdir, rename, unlink, stat, realpath } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, unlink, stat, realpath } from 'node:fs/promises';
 import { join, resolve, isAbsolute, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { mentionStatus } from '../auto-mode.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { createBrowser, checkUser, LEVELS, RESERVED_USER, SUPPORT } from './http-ayde.mjs';
 import { createSecretsPage } from './http-secrets.mjs';
+import { json, readBody, sinceOf, startServer, createRetries, createPanels, ID_RE, PING_MS } from './limb-panel.mjs';
 
 export const HTTP_PREFIX = 'http:';
 export const SUPPORT_MODE = 'accum';   // the mode a support line is gated by (owner 2026-11-09); the visitor's lines keep the conversation's
@@ -62,11 +62,7 @@ export const HTTP_STRINGS = Object.freeze({
 });
 const UI_KEYS = Object.freeze(['open', 'close', 'placeholder', 'send', 'error', 'too_long', 'too_many', 'unavailable', 'end', 'end_confirm',
   'end_yes', 'cancel', 'support', 'intro', 'waiting', 'waiting_cold', 'prime_text']);
-const LOG_MAX = 200;                           // messages a session keeps for replay
 const RECAP_LINES = 5, RECAP_CHARS = 300;
-const RETRY_MS = 10 * 60_000;                  // a POST's id is remembered this long
-const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
-const PING_MS = 25_000;                        // SSE keep-alive, under common proxy idle timeouts
 const SESSIONS_FILE = 'http-sessions.json';
 const MESSAGES_DIR = 'http-messages';
 // A UI file: a flat name with one of these extensions, at most UI_FILE_MAX bytes.
@@ -248,18 +244,8 @@ export function chatboxesOf(cfg, log = () => {}) {
   return out;
 }
 
-// The JSON reply and the capped body read, shared with the secrets door (http-secrets.mjs createSecretsDoor, wired in boot).
-export const json = (res, status, body, headers = {}) => {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
-  res.end(JSON.stringify(body));
-};
-export const readBody = (req, limit) => new Promise((resolve, reject) => {
-  let size = 0, over = false;
-  const parts = [];
-  req.on('data', (b) => { size += b.length; if (size > limit) over = true; else parts.push(b); });
-  req.on('end', () => resolve(over ? null : Buffer.concat(parts).toString('utf8')));
-  req.on('error', reject);
-});
+// The JSON reply and the capped body read (limb-panel.mjs), shared with the secrets door (http-secrets.mjs createSecretsDoor, wired in boot).
+export { json, readBody };
 
 export async function startHttpBridge({
   bind = '127.0.0.1',
@@ -313,18 +299,15 @@ export async function startHttpBridge({
   const sessions = new Map(), chats = new Map();
   const sessionsPath = stateDir ? join(stateDir, SESSIONS_FILE) : null;
   const messagesDir = stateDir ? join(stateDir, MESSAGES_DIR) : null;
-  const logPath = (key) => join(messagesDir, `${key}.json`);
+  const view = (m) => ({ id: m.id, from: m.from, text: m.text, done: m.done, seq: m.seq, ...(m.by ? { by: m.by } : {}) });
+  const panels = createPanels({ dir: messagesDir, now, log, view });
+  const { readLog, saveLog, append, nextTick } = panels;
   const live = (s, n = now()) => !!s && n - s.lastAt < (clients.get(s.client)?.idleMs ?? 0);
   const chatKeyOf = (client, sid, who) => (who && clients.get(client)?.byIdentity ? createHash('sha256').update(JSON.stringify([client, who])).digest('hex').slice(0, 16) : sid);
   const fresh = (client, lastAt, sid, log = [], who = null) => {
     const key = chatKeyOf(client, sid, who);
-    if (!chats.has(key)) chats.set(key, { key, client, log, subs: new Set() });
+    if (!chats.has(key)) chats.set(key, panels.open(key, log, { client }));
     return { sid, client, lastAt, who, posts: [], chat: chats.get(key) };
-  };
-  // A reply cut by the restart is settled as it stood. No file: null.
-  const readLog = async (key) => {
-    try { return JSON.parse(await readFile(logPath(key), 'utf8')).slice(-LOG_MAX).map((m) => ({ ...m, done: true })); }
-    catch (e) { if (e?.code === 'ENOENT') return null; log(`${logPath(key)} unreadable (${e?.message ?? e}) — that conversation starts with no history`); return []; }
   };
   if (sessionsPath) {
     try {
@@ -341,27 +324,13 @@ export async function startHttpBridge({
       if (!chats.has(f.replace(/\.json$/, ''))) await unlink(join(messagesDir, f)).catch((e) => log(`could not remove ${f} — ${e?.message ?? e}`));
     }
   }
-  // Every state write goes through one chain. A change rewrites its conversation's file; changes made
-  // before that write starts ride along in it.
-  let saving = Promise.resolve();
-  const saveLog = (chat) => {
-    if (!messagesDir || chat.dirty) return;
-    chat.dirty = true;
-    const file = logPath(chat.key);
-    saving = saving.then(async () => {
-      chat.dirty = false;
-      await mkdir(messagesDir, { recursive: true });
-      await writeFile(`${file}.tmp`, JSON.stringify(chat.log), 'utf8');
-      await rename(`${file}.tmp`, file);
-    }).catch((e) => log(`could not save ${file} — ${e?.message ?? e}`));
-  };
   // A session goes; its conversation's panel with its last session.
   const forget = (sid) => {
     const { chat } = sessions.get(sid);
     sessions.delete(sid);
     if ([...sessions.values()].some((s) => s.chat === chat)) return;
     chats.delete(chat.key);
-    if (messagesDir) saving = saving.then(() => unlink(logPath(chat.key))).catch((e) => { if (e?.code !== 'ENOENT') log(`could not remove ${logPath(chat.key)} — ${e?.message ?? e}`); });
+    panels.removeLog(chat.key);
   };
   const persist = () => {
     if (!sessionsPath) return;
@@ -371,39 +340,16 @@ export async function startHttpBridge({
       if (live(s, n)) out[sid] = { client: s.client, lastAt: s.lastAt, ...(s.who ? { who: s.who } : {}) };
       else if (!s.chat.subs.size) forget(sid);
     }
-    saving = saving.then(() => mkdir(stateDir, { recursive: true }).then(() => writeFile(sessionsPath, JSON.stringify(out), 'utf8')))
-      .catch((e) => log(`could not save ${sessionsPath} — ${e?.message ?? e}`));
+    panels.chain(() => mkdir(stateDir, { recursive: true }).then(() => writeFile(sessionsPath, JSON.stringify(out), 'utf8')),
+      (e) => log(`could not save ${sessionsPath} — ${e?.message ?? e}`));
   };
 
-  // One clock for ids and cursors: increasing, and past every value from before a restart.
-  let tick = 0;
-  for (const chat of chats.values()) for (const m of chat.log) tick = Math.max(tick, m.seq);
-  const nextTick = () => (tick = Math.max(tick + 1, now()));
-  const put = (res, chunk) => { if (!res.writableEnded) res.write(chunk); };
-  const view = (m) => ({ id: m.id, from: m.from, text: m.text, done: m.done, seq: m.seq, ...(m.by ? { by: m.by } : {}) });
-  // Each frame goes to every open stream of the conversation: each tab of each of its sessions.
-  const changed = (chat, m) => {
-    if (m.ended) return;   // cleared by an end: a reply still streaming stays out of the fresh panel
-    m.seq = nextTick();
-    m.id ??= String(m.seq);
-    const frame = `id: ${m.seq}\ndata: ${JSON.stringify(view(m))}\n\n`;
-    for (const res of chat.subs) put(res, frame);
-    saveLog(chat);
-  };
-  const append = (chat, from, text, done, by = null) => {
-    const m = { id: null, from, text, done, seq: 0, ...(by ? { by } : {}) };
-    changed(chat, m);
-    chat.log.push(m);
-    if (chat.log.length > LOG_MAX) chat.log.splice(0, chat.log.length - LOG_MAX);
-    return m;
-  };
   const chatIdOf = (chat) => `${HTTP_PREFIX}${chat.client}-${chat.key}`;
   const chatOf = (chatId) => {
     const hit = CHAT_RE.exec(String(chatId ?? ''));
     const chat = hit && chats.get(hit[2]);
     return chat && chat.client === hit[1] ? chat : null;
   };
-  const ownMessage = (chat, msgId) => chat?.log.find((m) => m.id === String(msgId) && m.from === 'being') ?? null;
   // A known, unexpired token of this client → its session; else null.
   const sessionOfToken = (c, token) => {
     if (typeof token !== 'string' || !token || token.length > 200) return null;
@@ -445,7 +391,7 @@ export async function startHttpBridge({
     if (!c || chat?.client !== client) return null;
     if ([...text].length > c.maxChars) return { error: 'too long', status: 413, max: c.maxChars };
     const by = field(user), chatId = chatIdOf(chat), name = `${client}-${key}`;   // chat.name (last set by the visitor's line) is the folder's; none yet: the stored one stays
-    const m = append(chat, 'support', text, true, by);
+    const m = append(chat, 'support', text, true, by ? { by } : {});
     const st = mentionStatus(text, wakeWords, { addressWithoutAt });
     log(`incoming [${name}] support ${by}`);
     deliver(text, {
@@ -459,7 +405,6 @@ export async function startHttpBridge({
     return view(m);
   };
   const secretsPage = secretBase ? createSecretsPage({ home, sessions: secretSessions, base: secretBase, json, readBody, audit: onSecret, now, log }) : null;
-  const failures = new Map();
   const deliver = (body, from) => {
     try { return Promise.resolve(onIncoming?.(body, from)).catch((e) => log(`onIncoming threw — ${e?.message ?? e}`)); }
     catch (e) { log(`onIncoming threw — ${e?.message ?? e}`); }
@@ -467,7 +412,7 @@ export async function startHttpBridge({
 
   const opened = new Map();   // `<client> <address>` → when it opened new sessions, within the window
   const turns = new Map();    // `<client> <who>` → its lines' times within the hour (rate.turns_per_identity_per_hour)
-  const posted = new Map();   // `<client> <id>` → { at, reply }: a retried POST gets the first one's answer
+  const posted = createRetries();   // `<client> <id>`: a retried POST gets the first one's answer
   // The identity's turns within the hour (pruned); each visitor line counts.
   const spentOf = (k, n) => (turns.get(k) ?? []).filter((t) => n - t < HOUR_MS);
   // Seconds until this session may post again (its window pruned), or 0.
@@ -527,7 +472,8 @@ export async function startHttpBridge({
     if (opens && !idn.identity) return refuse(c, res, { status: 401, error: 'identity required' }, cors);
     const who = whoOf(c, idn.identity);
     const key = typeof body?.id === 'string' && ID_RE.test(body.id) ? `${c.name} ${body.id}` : null;
-    if (key && posted.has(key)) return answer(res, posted.get(key).reply, cors);
+    const again = key && posted.get(key);
+    if (again) return answer(res, again, cors);
     const n = now();
     const budget = lined && c.identityTurns && who ? `${c.name} ${who}` : null;
     const spent = budget ? spentOf(budget, n) : [];
@@ -601,7 +547,7 @@ export async function startHttpBridge({
       });
       return { session: token };
     })();
-    if (key) { posted.set(key, { at: n, reply }); reply.catch(() => posted.delete(key)); }
+    if (key) posted.keep(key, reply, n);
     return answer(res, reply, cors);
   }
 
@@ -640,28 +586,19 @@ export async function startHttpBridge({
     return json(res, 200, { ok: true }, cors);
   }
 
-  const since = (req, url) => Number(req.headers['last-event-id'] ?? url.searchParams.get('since')) || 0;
   function list(c, req, res, url, cors) {
     const idn = identityOf(c, url.searchParams.get('identity'));
     if (idn.status) return refuse(c, res, idn, cors);
     const hit = ownSession(c, url.searchParams.get('session'), idn);
     if (!hit) return json(res, 404, { error: 'unknown session' }, cors);
-    const after = since(req, url);
-    const messages = hit.s.chat.log.filter((m) => m.seq > after).map(view);
-    return json(res, 200, { session: url.searchParams.get('session'), seq: Math.max(after, ...hit.s.chat.log.map((m) => m.seq)), messages }, cors);
+    return json(res, 200, { session: url.searchParams.get('session'), ...panels.since(hit.s.chat, sinceOf(req, url)) }, cors);
   }
   function events(c, req, res, url, cors) {
     const idn = identityOf(c, url.searchParams.get('identity'));
     if (idn.status) return refuse(c, res, idn, cors);
     const hit = ownSession(c, url.searchParams.get('session'), idn);
     if (!hit) return json(res, 404, { error: 'unknown session' }, cors);
-    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...cors });
-    res.write('retry: 3000\n\n');
-    const after = since(req, url);
-    const { chat } = hit.s;
-    for (const m of chat.log) if (m.seq > after) res.write(`id: ${m.seq}\ndata: ${JSON.stringify(view(m))}\n\n`);
-    chat.subs.add(res);
-    res.on('close', () => chat.subs.delete(res));
+    panels.stream(res, hit.s.chat, sinceOf(req, url), cors);
   }
 
   // /ayde (http-ayde.mjs): off or no users file → 404. GET only, no CORS. HTTP Basic against the users
@@ -789,97 +726,39 @@ export async function startHttpBridge({
     return json(res, 404, { error: 'not found' }, cors);
   }
 
-  let alive = false, stopped = false;
-  const server = createServer((req, res) => {
-    serve(req, res).catch((e) => {
-      log(`${req.method} ${req.url?.split('?')[0]} failed — ${e?.message ?? e}`);
-      if (!res.headersSent) json(res, 500, { error: 'internal error' }); else res.end();
-    });
-  });
-  const startupReady = !Number.isInteger(port)
-    ? (log('no port — limb inert'), Promise.resolve(false))
-    : new Promise((resolve) => {
-      server.once('error', (e) => { log(`cannot listen on ${bind}:${port} — ${e?.message ?? e}; limb inert`); resolve(false); });
-      server.listen(port, bind, () => {
-        alive = true;
-        server.on('error', (e) => log(`server error — ${e?.message ?? e}`));
-        log(`listening on http://${bind}:${port}${base}<client>/ — clients: ${[...clients.keys()].join(', ') || 'none'}${aydeBase ? `; ayde at ${aydeBase}` : ''}`);
-        resolve(true);
-      });
-    });
+  let stopped = false;
+  const { server, ready: startupReady, alive } = startServer({ bind, port, serve, log,
+    listening: () => `listening on http://${bind}:${port}${base}<client>/ — clients: ${[...clients.keys()].join(', ') || 'none'}${aydeBase ? `; ayde at ${aydeBase}` : ''}` });
   await startupReady;
   const windowMs = Math.max(0, ...[...clients.values()].map((c) => c.newMs));
   const ping = setInterval(() => {
-    for (const chat of chats.values()) for (const res of chat.subs) put(res, ': ping\n\n');
+    panels.ping(chats.values());
     const n = now();
     for (const [key, times] of opened) if (n - times.at(-1) >= windowMs) opened.delete(key);
     for (const [key, times] of turns) if (n - times.at(-1) >= HOUR_MS) turns.delete(key);
-    for (const [key, p] of posted) if (n - p.at >= RETRY_MS) posted.delete(key);
+    posted.prune(n);
     for (const [key, r] of logins) if (r.until <= n && r.times.every((t) => n - t >= LOGIN_MS)) logins.delete(key);
   }, PING_MS);
   ping.unref?.();
 
   // --- outbound (the port's interface, as telegram.mjs) ---
-  async function send(text, { chatId } = {}) {
-    const chat = chatOf(chatId);
-    if (!chat) { failures.set(chatId, 'no live chatbox session'); log(`send refused — ${chatId} is not a live chatbox session`); return null; }
-    text = stripInvisible(text);
-    if (!text.trim()) return null;
-    const m = append(chat, 'being', text, true);
-    failures.delete(chatId);
-    return { messageId: m.id, confirmedId: m.id };
-  }
-  function editMessage(chatId, msgId, text) {
-    const chat = chatOf(chatId);
-    const m = ownMessage(chat, msgId);
-    if (!m) return false;
-    m.text = stripInvisible(text);
-    changed(chat, m);
-    return true;
-  }
-  // The placeholder at once, each update an edit, the final text in the same message (done).
-  function startStreamMessage(initialText, { chatId, existingMsgId = null } = {}) {
-    const chat = chatOf(chatId);
-    let m = existingMsgId != null ? ownMessage(chat, existingMsgId) : null;
-    let finished = false;
-    const h = { delivered: false, lastError: null, get confirmedId() { return m ? m.id : null; } };
-    if (!chat) h.lastError = 'no live chatbox session';
-    else if (m) { m.text = stripInvisible(initialText); m.done = false; changed(chat, m); }
-    else m = append(chat, 'being', stripInvisible(initialText), false);
-    h.update = (t) => { if (finished || !t || !m) return; m.text = stripInvisible(t); changed(chat, m); };
-    h.finish = async (t) => {
-      if (finished) return;
-      finished = true;
-      if (!m) return;
-      if (t) m.text = stripInvisible(t);
-      m.done = true;
-      changed(chat, m);
-      h.delivered = true;
-    };
-    h.fail = (e) => { finished = true; h.lastError = e?.message ?? String(e); log(`stream fail — ${h.lastError}`); };
-    return h;
-  }
+  const outbound = panels.outbound(chatOf, 'no live chatbox session');
 
   return {
     startupReady,
     visibleOnly: true,   // read by the port (beeper-port.mjs): a web page gets no invisible frame
-    send,
-    async sendAndGetId(text, { chatId } = {}) { return (await send(text, { chatId }))?.messageId ?? null; },
-    editMessage,
-    startStreamMessage,
-    wasSentByUs: (chatId, msgId) => !!ownMessage(chatOf(chatId), msgId),
-    sendFailure: (chatId) => failures.get(chatId) ?? null,
+    ...outbound,
     getChatName: (chatId) => { const hit = CHAT_RE.exec(String(chatId ?? '')); return hit ? `${hit[1]}-${hit[2]}` : null; },
-    isAlive: () => alive && !stopped,
+    isAlive: () => alive() && !stopped,
     // Settles once the state files are written.
     stop: () => {
-      if (stopped) return saving;
+      if (stopped) return panels.saved();
       stopped = true;
       clearInterval(ping);
       for (const chat of chats.values()) { for (const res of chat.subs) res.end(); chat.subs.clear(); }
       server.close();
       server.closeAllConnections?.();
-      return saving;
+      return panels.saved();
     },
   };
 }
