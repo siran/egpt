@@ -57,6 +57,7 @@ import { createCdpClient, createChannelTransport } from '../tools/cdp.mjs';
 import { resolveBrainProfile, chromePipeArgs, chromePlainArgs, stampGroupProfile, profileHolder as defaultProfileHolder, killProcessTree as defaultKillProcessTree, chromeProcesses as defaultChromeProcesses, cmdUsesProfile } from '../tools/chrome-launcher.mjs';
 import { connectChromeHost } from '../chrome-host.mjs';
 import { linkOf, GRACE_MS, IDLE_MS } from '../tools/screen-tunnel.mjs';
+import { appPublicUrl } from '../tools/front-door.mjs';
 import { admitLaunch, estimateChromeBytes, BRAIN_GROUP, SHARED_GROUP, isSafeGroupName, chromeConversationOf } from './chrome-pool.mjs';
 import { freemem } from 'node:os';
 import { helpText, COMMAND_SET, parseBeingCommand } from '../interpreter.mjs';
@@ -4355,7 +4356,7 @@ export function createCommands({
     if (!isOperator(ev)) { await send?.(ev.chatId, '/pair is operator-only'); return 'not operator'; }
     if (!appDevices) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
     const { code, until } = appDevices.issue(rest);
-    const url = cfg().limbs?.app?.public_url;
+    const url = appPublicUrl(cfg().limbs?.app);
     await send?.(ev.chatId, `pairing code${rest ? ` for "${rest}"` : ''}: ${code}\nvalid once, until ${new Date(until).toISOString().slice(11, 16)} UTC (10 minutes)\nnode URL: ${url || '(limbs.app.public_url is not set)'}`);
     return 'code';
   }

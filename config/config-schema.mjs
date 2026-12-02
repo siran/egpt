@@ -1215,8 +1215,8 @@ export const CONFIG_SCHEMA = {
           nginx:  location /ayde/ { proxy_pass http://edw.example.internal:8095; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; }
           Apache: ProxyPass /ayde/ http://edw.example.internal:8095/ayde/  (mod_proxy adds X-Forwarded-For)
       app
-        { bind, port, public_url }: egpt-android's door to this node (src/bridges/app.mjs, API v0.1),
-        plain HTTP on bind (default 127.0.0.1):port under /app/, HTTPS in front at deploy. /<handle> pair
+        { bind, port, public_url, front_door }: egpt-android's door to this node (src/bridges/app.mjs, API v0.1),
+        plain HTTP on bind (default 127.0.0.1):port under /app/, HTTPS in front (front_door, or a proxy). /<handle> pair
         [device] gives a one-time 8-digit code (10 minutes) and public_url; the app trades it at POST
         /app/pair for a token, kept only as its sha256 in <EGPT_HOME>/state/app-devices.json.
         /<handle> devices lists them, /<handle> devices revoke <device> ends one. A paired device is
@@ -1232,6 +1232,19 @@ export const CONFIG_SCHEMA = {
                     (transcripts, the being's prompt, accumulated context), as on WhatsApp ("An").
                     Display only: the API's from stays "operator", and so does the identity
                     (userId) the operator is authorized by.
+        public_url  optional: the URL /<handle> pair names. Default with front_door: https://<domain>
+                    (:<port> when not 443); else unset.
+        front_door  optional, no default: { caddy: { domain, port: 443, email: null } }, the limb's
+                    HTTPS door kept by the spine (src/tools/front-door.mjs). It fetches a pinned
+                    official Caddy release into <EGPT_HOME>/bin (SHA-512 checked), writes
+                    <EGPT_HOME>/state/Caddyfile (https://<domain> → the limb's bind:port, admin off,
+                    certificates in <EGPT_HOME>/state/caddy) and runs it, restarted with backoff,
+                    its lines in the node log as [caddy], stopped with the spine. Certificates by
+                    ACME TLS-ALPN-01 on port alone: no :80, no DNS credentials, but <domain> must
+                    resolve here and reach port as the internet's 443, and this user must be allowed
+                    to listen on it (Linux below 1024: CAP_NET_BIND_SERVICE or
+                    net.ipv4.ip_unprivileged_port_start). email: the ACME account's, optional.
+                    A change applies at restart (limbs).
   `,
 
   beeper: `

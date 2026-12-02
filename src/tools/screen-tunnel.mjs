@@ -42,7 +42,7 @@ export const linkOf = (url, password, viewOnly) => `${url}/vnc.html?autoconnect=
 
 const readOr = (p, fallback) => { try { return readFileSync(p, 'utf8'); } catch { return fallback; } };
 // Linux: /proc. Windows has none: the image name tasklist reports for that pid ([] when there is no such process).
-const procArgv = (pid) => {
+export const procArgv = (pid) => {
   if (process.platform !== 'win32') return readOr(`/proc/${pid}/cmdline`, '').split('\0').filter(Boolean);
   try { return [/^"([^"]*)"/.exec(execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true }))?.[1]].filter(Boolean); } catch { return []; }
 };
