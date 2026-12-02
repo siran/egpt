@@ -1063,8 +1063,11 @@ export const CONFIG_SCHEMA = {
                               not a bare init), before the being is invoked. command: an argv
                               list or one path, no shell; {folder}, {chat_id} and {client} in it
                               are filled (tools/template.mjs). stdin: one JSON object {folder,
-                              chat_id, client, claims} (claims: the verified identity's, null
-                              unsigned). timeout_ms default 8000 (then killed). Exit 0: the line
+                              chat_id, client, claims, identity_token} (claims: the verified
+                              identity's, null unsigned; identity_token: the signed token exactly
+                              as the host page sent it, already verified, null unsigned: only on
+                              stdin, never in argv or a log, so a hook can hand it on, e.g. to a
+                              database that checks the same signature). timeout_ms default 8000 (then killed). Exit 0: the line
                               goes on. Nonzero, a spawn error or the timeout: the being is not
                               invoked; the line is recorded only (transcript, panel, team topic)
                               and the chatbox's being says fail_text in that conversation. One
