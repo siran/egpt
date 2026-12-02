@@ -19,6 +19,7 @@
 //   GET  /app/work?since=<seq>                       → [{chat: {id, title, being, emoji}, message}]: every chat's work messages, newest first
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
+//                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
 //   GET  /app/files/<file id>?view=1                 → an HTML file inline, for the reader's sandboxed frame
 //   GET  /app/update                                 → {versionName, versionCode, size, file_id} from apk_dir/latest.json; 404: none
@@ -27,7 +28,8 @@
 // The cookie authenticates every /app/* call as its device's bearer does; a write by cookie needs X-Egpt-App: 1 (CSRF).
 // from: the handle of the being that said it (emoji: its emoji), or "operator"; ts, last_ts: epoch ms. A being's text is
 // its core alone: the app shows who speaks.
-// A message's file {id, name, size, mime}: a file of that chat's conversation folder, kept as its path there (never shown).
+// A message's file {id, name, size, mime, ready}: a file of that chat's conversation folder, kept as its path there (never
+// shown); ready: false until an upload is saved there, then the message again as an edit.
 // kind: "work" (v0.6), a background-work status, with work: {state: running|done|ended, items: [{title, state, minutes}]};
 // its event says work_done: true once an item of it finished.
 import { readdir, readFile, stat, mkdir, unlink, open } from 'node:fs/promises';
@@ -50,6 +52,7 @@ export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
 export const APP_NOTE = '(a note, sent from the app\'s notes screen)';
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const EVENTS_MAX = 200;
+export const BATCH_IDLE_MS = 15_000;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -71,6 +74,13 @@ const disposition = (name, how = 'attachment') => `${how}; filename="${name.repl
 // A header's percent-encoded text ('+' a space, as URLEncoder writes it): '' when absent, null when it does not decode.
 const headerText = (req, k) => { try { return stripInvisible(decodeURIComponent(String(req.headers[k] ?? '').replace(/\+/g, ' '))); } catch { return null; } };
 const refusal = (status, error, more = {}) => Object.assign(new Error(error), { status, more });
+// X-Batch, X-Batch-Count, X-Batch-Index: { id, count, index }; none: null; malformed: false.
+function batchHeaders(req) {
+  const id = req.headers['x-batch'];
+  if (id == null) return null;
+  const count = Number(req.headers['x-batch-count']), index = Number(req.headers['x-batch-index']);
+  return typeof id === 'string' && ID_RE.test(id) && Number.isInteger(count) && Number.isInteger(index) && index >= 0 && index < count ? { id, count, index } : false;
+}
 
 // `path` inside `dir` (confinedFile: no escape, links followed), a regular file: { abs, rel, size, mtimeMs } or { why }.
 async function inDir(dir, path) {
@@ -125,6 +135,7 @@ export async function startAppBridge({
   uiDir = UI_DIR,             // the web UI's files
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
+  batchIdleMs = BATCH_IDLE_MS,   // a batch's wait for its next file
   wakeWords,
   addressWithoutAt = true,
   onIncoming,
@@ -144,7 +155,7 @@ export async function startAppBridge({
     return {
       seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
       ...(m.note ? { note: true } : {}),
-      ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime } } : {}),
+      ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
     };
   };
@@ -321,39 +332,84 @@ export async function startAppBridge({
     const caption = headerText(req, 'x-caption');
     if (caption == null) return json(res, 400, { error: 'X-Caption: percent-encoded text' });
     if ([...caption].length > MAX_CHARS) return json(res, 413, { error: 'caption too long', max_chars: MAX_CHARS });
+    const batch = batchHeaders(req);
+    if (batch === false) return json(res, 400, { error: 'X-Batch: a client id, X-Batch-Count: n, X-Batch-Index: 0 to n-1' });
     const xid = req.headers['x-id'];
     const key = typeof xid === 'string' && ID_RE.test(xid) ? `${chat.key} ${xid}` : null;
     const again = key && posted.get(key);
     if (again) { req.resume(); return json(res, 200, await again); }
-    const reply = receive(chat, door, device, req, name, caption);
+    const reply = receive(chat, door, device, req, name, caption, batch);
     if (key) posted.keep(key, reply, now());
     try { return json(res, 200, await reply); }
     catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message, ...e.more }); }
   }
 
-  async function receive(chat, door, device, req, name, caption) {
-    await mkdir(mediaDir, { recursive: true });
+  // One Send of several files: held, then one line to the being, their captions and media lines in index order, once
+  // all n are saved, or once none has been on its way for batchIdleMs. busy: its files arriving or being saved.
+  const batches = new Map();   // `<chat key> <X-Batch>` → { count, busy, got: index → { m, door, caption, saved }, timer }
+  function batchOf(chat, { id, count }) {
+    const k = `${chat.key} ${id}`;
+    let b = batches.get(k);
+    if (b) return b;
+    b = { count, busy: 0, got: new Map(), timer: null };
+    batches.set(k, b);
+    const flush = () => {
+      if (batches.get(k) !== b || b.busy) return;
+      batches.delete(k);
+      clearTimeout(b.timer);
+      const got = [...b.got].sort(([x], [y]) => x - y).map(([, g]) => g);
+      const saved = got.filter((g) => g.saved);
+      if (got.length < b.count) log(`${chat.chatId}: batch ${id}: ${got.length} of ${b.count} file(s) came — the being is told of those`);
+      if (!saved.length) return;
+      const caption = got.map((g) => g.caption).filter((c) => c.trim()).join('\n\n');
+      deliver(withMediaLines(caption, saved.map((g) => g.saved)), fromOperator(chat, saved[0].door, caption, saved[0].m));
+    };
+    b.start = () => { b.busy++; clearTimeout(b.timer); };
+    b.settle = (index, g) => {
+      b.busy--;
+      if (g) b.got.set(index, g);
+      if (b.got.size >= b.count) return flush();
+      if (b.busy) return;
+      b.timer = setTimeout(() => inOrder(chat, flush), batchIdleMs);
+      b.timer.unref?.();
+    };
+    b.stop = () => clearTimeout(b.timer);
+    return b;
+  }
+
+  async function receive(chat, door, device, req, name, caption, batch) {
     const tmp = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
     const drop = () => unlink(tmp).catch(() => {});
-    const size = await bodyToFile(req, tmp, MAX_FILE_BYTES).catch(async (e) => { await drop(); throw e; });
-    if (size == null) { await drop(); throw refusal(413, 'file too large', { max_bytes: MAX_FILE_BYTES }); }
+    const b = batch ? batchOf(chat, batch) : null;
+    b?.start();
+    let size;
+    try {
+      await mkdir(mediaDir, { recursive: true });
+      size = await bodyToFile(req, tmp, MAX_FILE_BYTES);
+      if (size == null) throw refusal(413, 'file too large', { max_bytes: MAX_FILE_BYTES });
+    } catch (e) { await drop(); b?.settle(); throw e; }
     const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || mimeOf(name);
     const kind = mediaKind(mime, extname(name).slice(1));
     const m = panels.append(chat, OPERATOR, caption, true, { file: { id: newFileId(), name, size, mime, path: null } });
-    log(`incoming [${chat.chatId}] ${device}: file ${JSON.stringify(name)} (${size} bytes)`);
+    log(`incoming [${chat.chatId}] ${device}: file ${JSON.stringify(name)} (${size} bytes)${batch ? ` ${batch.index + 1}/${batch.count} of batch ${batch.id}` : ''}`);
     inOrder(chat, async () => {
+      let saved = null;
       try {
         const r = await onMedia?.({
           chatID: chat.chatId, chatName: nameOf(chat, door), chatType: 'private', network: door?.surface ?? 'app', msgId: m.id, senderName: operator,
           isSender: false, ts: m.ts, kind, mime, fileName: name, caption: caption.trim() ? caption : null, isVoiceNote: false, backlog: false, localPath: tmp,
         });
-        const saved = r ? savedEntry(r, { kind, localPath: tmp, fileName: name }) : null;
-        const f = saved ? await inChat(chat, saved.savedPath) : { why: 'the host saved nothing' };
+        const entry = r ? savedEntry(r, { kind, localPath: tmp, fileName: name }) : null;
+        const f = entry ? await inChat(chat, entry.savedPath) : { why: 'the host saved nothing' };
         if (f.why) { log(`${chat.chatId}: ${name} not saved (${f.why}) — the being is not told`); return; }
         m.file.path = f.rel;
-        panels.saveLog(chat);
-        deliver(withMediaLines(caption, [saved]), fromOperator(chat, door, caption, m));
-      } finally { await drop(); }
+        panels.changed(chat, m);
+        saved = entry;
+        if (!b) deliver(withMediaLines(caption, [saved]), fromOperator(chat, door, caption, m));
+      } finally {
+        await drop();
+        b?.settle(batch.index, { m, door, caption, saved });
+      }
     });
     return { message: view(m, chat) };
   }
@@ -528,6 +584,7 @@ export async function startAppBridge({
       if (stopped) return panels.saved();
       stopped = true;
       clearInterval(ping);
+      for (const b of batches.values()) b.stop();
       for (const chat of chats.values()) { for (const res of chat.subs) res.end(); chat.subs.clear(); }
       for (const s of feeds) s.res.end();
       feeds.clear();

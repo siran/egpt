@@ -341,7 +341,7 @@ describe('files (v0.2)', () => {
     expect(sent.confirmedId).toEqual(expect.any(String));
     const [m] = await messagesOf(L, id);
     expect(m).toMatchObject({ id: sent.confirmedId, from: 'e', text: 'el informe', done: true, file: { id: expect.any(String), name: 'informe ñ.pdf', size: bytes.length, mime: 'application/pdf' } });
-    expect(Object.keys(m.file).sort()).toEqual(['id', 'mime', 'name', 'size']);
+    expect(Object.keys(m.file).sort()).toEqual(['id', 'mime', 'name', 'ready', 'size']);
     const r = await L.call('GET', `files/${m.file.id}`);
     expect(r.status).toBe(200);
     expect(r.headers.get('content-type')).toBe('application/pdf');
@@ -449,6 +449,61 @@ describe('files (v0.2)', () => {
     await vi.waitFor(() => expect(L.got).toHaveLength(1));
     expect(L.saves).toHaveLength(1);
     expect(await messagesOf(L, 'app:egpt')).toHaveLength(1);
+  });
+
+  it('an upload is ready: false until it is saved, then the same message again over SSE as an edit, ready: true', async () => {
+    let release;
+    const hold = new Promise((r) => { release = r; });
+    const L = await filesLimb({ hold });
+    await L.call('POST', 'chats', { being: 'e' });
+    const stream = sse(`${L.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${L.token}` });
+    const { message } = await (await L.upload('app:egpt', Buffer.from('png'), { 'Content-Type': 'image/png', 'X-Filename': 'a.png' })).json();
+    expect(message.file.ready).toBe(false);
+    await stream.until((ev) => ev.some((e) => e.id === message.id));
+    expect((await L.call('GET', `files/${message.file.id}`)).status).toBe(404);
+    release();
+    const ev = await stream.until((e) => e.some((x) => x.id === message.id && x.file.ready));
+    const again = ev.filter((e) => e.id === message.id);
+    expect(again.map((e) => e.file.ready)).toEqual([false, true]);
+    expect(again[1]).toMatchObject({ text: '', edited: false, file: { id: message.file.id, name: 'a.png' } });
+    expect(again[1].seq).toBeGreaterThan(again[0].seq);
+    expect((await L.call('GET', `files/${message.file.id}`)).status).toBe(200);
+    expect((await messagesOf(L, 'app:egpt'))[0].file.ready).toBe(true);
+    await stream.close();
+  });
+
+  it('a batch (X-Batch, -Count, -Index): one line to the being, captions and media lines in index order', async () => {
+    const L = await filesLimb();
+    await L.call('POST', 'chats', { being: 'e' });
+    const batch = (index, extra = {}) => ({ 'X-Batch': 'batch-id-00000000001', 'X-Batch-Count': '2', 'X-Batch-Index': String(index), ...extra });
+    const two = await (await L.upload('app:egpt', Buffer.from('b'), { 'Content-Type': 'image/png', 'X-Filename': 'b.png', ...batch(1) })).json();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(L.got).toEqual([]);
+    const one = await (await L.upload('app:egpt', Buffer.from('a'), { 'Content-Type': 'image/png', 'X-Filename': 'a.png', 'X-Caption': encodeURIComponent('¿cuál es mejor?'), ...batch(0) })).json();
+    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    expect(L.got[0].text).toBe(`¿cuál es mejor?\n(image a.png) [saved: media/saved-${one.message.id}-a.png]\n(image b.png) [saved: media/saved-${two.message.id}-b.png]`);
+    expect(L.got[0].from).toMatchObject({ chatId: 'app:egpt', authorized: true, msgKey: one.message.id });
+    expect((await messagesOf(L, 'app:egpt')).map((m) => [m.file.name, m.text])).toEqual([['b.png', ''], ['a.png', '¿cuál es mejor?']]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(L.got).toHaveLength(1);
+    for (const bad of [{ 'X-Batch': 'short' }, batch(2), batch(-1), batch(0, { 'X-Batch-Count': 'x' }), { 'X-Batch': 'batch-id-00000000002' }]) {
+      expect((await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': 'x.txt', ...bad })).status).toBe(400);
+    }
+  });
+
+  it('a batch short of a file: what came reaches the being once none has been on its way for batchIdleMs', async () => {
+    const L = await filesLimb({ batchIdleMs: 300 });
+    await L.call('POST', 'chats', { being: 'e' });
+    const batch = (index) => ({ 'X-Batch': 'batch-id-00000000003', 'X-Batch-Count': '3', 'X-Batch-Index': String(index) });
+    const one = await (await L.upload('app:egpt', Buffer.from('a'), { 'X-Filename': 'a.txt', 'X-Caption': 'mira', ...batch(0) })).json();
+    const two = await (await L.upload('app:egpt', Buffer.from('b'), { 'X-Filename': 'b.txt', ...batch(1) })).json();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(L.got).toEqual([]);
+    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    expect(L.got[0].text).toBe(`mira\n(document a.txt) [saved: media/saved-${one.message.id}-a.txt]\n(document b.txt) [saved: media/saved-${two.message.id}-b.txt]`);
+    expect(L.lines.join('\n')).toMatch(/batch batch-id-00000000003: 2 of 3 file\(s\) came/);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(L.got).toHaveLength(1);
   });
 
   it('over 50 MB is a 413, declared or streamed: nothing kept, saved, delivered or shown', async () => {
@@ -839,7 +894,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'markdown.js', 'reader.js', 'status.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'markdown.js', 'reader.js', 'status.js', 'viewer.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -970,7 +1025,7 @@ describe('device events (v0.5)', () => {
     await stream.until((ev) => ev.length === 3);
     const [file] = await beingSaid(L, 'app:egpt');
     expect(stream.events[0]).toEqual({ cursor: file.seq, chat: E, message: file });
-    expect(file.file).toEqual({ id: expect.any(String), name: 'nota.txt', size: 1, mime: 'text/plain' });
+    expect(file.file).toEqual({ id: expect.any(String), name: 'nota.txt', size: 1, mime: 'text/plain', ready: true });
     expect(stream.events[1].chat).toEqual({ id: 'app:wren', title: 'Wren', being: 'wren', emoji: '🐦' });
     expect(stream.events[2].chat).toEqual({ id: door.id, title: 'e.Familia', being: 'e', emoji: '🐶' });
     doors.clear();
