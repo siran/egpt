@@ -2,7 +2,7 @@
 // work messages and says the newest in its header's badge (⚙️ n running, ✓ for a while once finished), which opens that
 // chat's queue, and a footer under the being's last message (moving to a newer one) says it too, its items on a tap.
 // v0.7: the Work view is the node's (GET /app/node/work), grouped by chat across surfaces, running first, live over
-// /app/events ({node_work}); its Heartbeats tab lists every beat with Pause/Resume and Run now (confirmed). Never markup.
+// /app/events?node_work=1 ({node_work}); its Heartbeats tab lists every beat with Pause/Resume and Run now (confirmed). Never markup.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -166,6 +166,7 @@ describe('a chat\'s work queue (v0.6)', () => {
     const v = workView('app:wren');
     await flush();
     expect(groups(v)).toEqual([['🐦 Wren', ['status 20']]]);
+    expect(streams[0].url).toBe('/app/events');   // a chat's queue does not ask for {node_work}
     expect(v.el.find((e) => e.className === 'icon back').href).toBe('#/chat/app%3Awren');
     push(streams[0], { cursor: 50, chat: A, message: work(50, 'running', RUN2) });
     expect(groups(v)).toEqual([['🐦 Wren', ['status 20']]]);
@@ -209,7 +210,7 @@ describe('the node\'s Work view (v0.7)', () => {
     const v = nodeWorkView();
     await flush();
     expect(fetched).toEqual([{ url: '/app/node/work', streams: 1 }]);
-    expect(streams[0].url).toBe('/app/events');
+    expect(streams[0].url).toBe('/app/events?node_work=1');
     expect(cards(v)).toEqual([
       ['Familia whatsapp', ['⚙️ task a', '✓ task c']],
       ['E app', ['⚙️ task b']],
@@ -247,6 +248,7 @@ describe('the node\'s Work view (v0.7)', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await flush();
     expect(fetched.at(-1)).toEqual({ url: '/app/node/work', streams: 2 });
+    expect(streams[1].url).toBe('/app/events?node_work=1');
     expect(cards(v).find(([t]) => t === 'Familia whatsapp')[1]).toEqual(['✓ task a', '✓ task c']);
     v.dispose();
   });

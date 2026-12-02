@@ -13,7 +13,7 @@
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
-//   GET  /app/events?since=<cursor>                  SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
+//   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
 //                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
 //   GET  /app/work?since=<seq>                       → [{chat: {id, title, being, emoji}, message}]: every chat's work messages, newest first
@@ -21,7 +21,8 @@
 //   GET  /app/node/heartbeats                        → every heartbeat the node runs: heartbeats.list()
 //   POST /app/node/heartbeats/<id>/pause|resume|run  → that beat after it: heartbeats.act(); 404 no such beat; 409 refused
 //                                                    /app/node/* is an operator device's alone (devices.roleOf), else 403;
-//                                                    /app/events gives it {node_work: item} as each task starts or ends
+//                                                    /app/events?node_work=1 gives it {node_work: item} as each task starts or ends;
+//                                                    without the flag the stream is v0.5/v0.6's alone (installed apps read every event so)
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
@@ -215,9 +216,10 @@ export async function startAppBridge({
     s.sent++;
     panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message, ...(workDone(message) ? { work_done: true } : {}) })}\n\n`);
   };
-  // A node work item (v0.7): to an operator's streams, in the one queue; no id, so a resume stays on the messages' cursor.
+  // A node work item (v0.7): to an operator's streams opened with ?node_work=1, in the one queue; no id, so a resume stays
+  // on the messages' cursor.
   nodeWork?.onChange((item) => inFeed(() => {
-    for (const s of feeds) if (s.operator) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ node_work: item })}\n\n`); }
+    for (const s of feeds) if (s.nodeWork) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ node_work: item })}\n\n`); }
   }));
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
@@ -516,7 +518,7 @@ export async function startAppBridge({
     let top = 0;
     for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
-    const after = resume ? sinceOf(req, url) : top, s = { res, last: after, sent: 0, operator: operatorOnly(device) }, opened = now();
+    const after = resume ? sinceOf(req, url) : top, s = { res, last: after, sent: 0, nodeWork: operatorOnly(device) && url.searchParams.get('node_work') === '1' }, opened = now();
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);

@@ -225,9 +225,9 @@ describe('the node (v0.7) through a real boot', () => {
     ]));
     expect(work).toHaveLength(2);
 
-    // live: a voice note being transcribed in WhatsApp reaches an operator's /app/events as {node_work}
+    // live: a voice note being transcribed in WhatsApp reaches an operator's /app/events?node_work=1 as {node_work}
     const ac = new AbortController();
-    const res = await fetch(`${n.base}events`, { headers: { Authorization: `Bearer ${n.token()}` }, signal: ac.signal });
+    const res = await fetch(`${n.base}events?node_work=1`, { headers: { Authorization: `Bearer ${n.token()}` }, signal: ac.signal });
     const reader = res.body.getReader();
     await new Promise((r) => setTimeout(r, 50));
     await n.node.spine.handleInbound({ body: '(voice note, 3s — being transcribed…)', from: {

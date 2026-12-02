@@ -1,6 +1,7 @@
 // work.js — background work. #/work: the node's (v0.7, GET /app/node/work), every task grouped by chat across surfaces,
-// running first, live over /app/events ({node_work}); its Heartbeats tab, #/heartbeats (GET /app/node/heartbeats): next
-// run, last result, Pause/Resume, Run now. #/work/<chat id>: that chat's queue (v0.6), its work messages (GET /app/work).
+// running first, live over /app/events?node_work=1 ({node_work}); its Heartbeats tab, #/heartbeats (GET
+// /app/node/heartbeats): next run, last result, Pause/Resume, Run now. #/work/<chat id>: that chat's queue (v0.6), its
+// work messages (GET /app/work).
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing } from './dom.js';
 
@@ -13,13 +14,14 @@ const tabs = (on) => h('nav', { class: 'tabs' },
 // A chat card's title: the chat (an app chat links to it) and its surface.
 const chatTitle = (chat) => [chat.surface === 'app' && chat.id ? h('a', { href: chatHref(chat.id) }, chat.title ?? chat.id) : (chat.title ?? chat.id ?? '?'), ' ', h('span', { class: 'surface' }, chat.surface ?? '?')];
 
-// A list read from path() and kept live over /app/events, the stream opened first, so what comes while the list is read
-// comes over it (take: each event; put: the list); a stream the browser gave up on: read again later. Returns its stop.
-function liveList(path, take, put) {
+// A list read from path() and kept live over /app/events (events: its query), the stream opened first, so what comes while
+// the list is read comes over it (take: each event; put: the list); a stream the browser gave up on: read again later.
+// Returns its stop.
+function liveList(path, take, put, events = '') {
   let es = null, retry = null, fails = 0, gone = false;
   function connect() {
     es?.close();
-    es = new EventSource(`${BASE}events`);
+    es = new EventSource(`${BASE}events${events}`);
     es.onopen = () => { fails = 0; };
     es.onmessage = (e) => take(JSON.parse(e.data));
     es.onerror = () => {
@@ -96,7 +98,7 @@ export function nodeWorkView() {
       ? [...groups.values()].map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), list.map(row)))
       : [h('p', { class: 'muted pad' }, 'No background work.')]));
   }
-  const stop = liveList(() => 'node/work', (ev) => { if (!ev.node_work) return; put(ev.node_work); draw(); }, (list) => { list.forEach(put); draw(); });
+  const stop = liveList(() => 'node/work', (ev) => { if (!ev.node_work) return; put(ev.node_work); draw(); }, (list) => { list.forEach(put); draw(); }, '?node_work=1');
   const timer = setInterval(draw, 30_000);   // running minutes
   return { el, dispose() { stop(); clearInterval(timer); } };
 }

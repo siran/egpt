@@ -3,7 +3,8 @@
 // and the outbound through the port adapter (beeper-port.mjs), as the spine calls it. v0.2: files both ways, updates.
 // v0.4: the web UI's session cookie (auth, CSRF, revoke) and its files (confined, typed, ETag, CSP).
 // v0.5: the device-wide notification stream, GET /app/events. v0.6: background-work statuses as kind: "work", GET /app/work.
-// v0.7: the node's work and heartbeats, /app/node/*, an operator device's alone; {node_work} events; a failed upload.
+// v0.7: the node's work and heartbeats, /app/node/*, an operator device's alone; {node_work} events on ?node_work=1 alone;
+// a failed upload.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1309,8 +1310,8 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     }
     expect(n.acts).toEqual([]);
     await L.call('POST', 'chats', { being: 'e' });
-    const theirs = sse(`${L.base}events`, { Authorization: `Bearer ${guest}` });
-    const ours = sse(`${L.base}events`, { Authorization: `Bearer ${op}` });
+    const theirs = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${guest}` });
+    const ours = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${op}` });
     await theirs.until((_, s) => s.status === 200);
     await ours.until((_, s) => s.status === 200);
     await new Promise((r) => setTimeout(r, 50));
@@ -1324,12 +1325,12 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     await ours.close();
   });
 
-  it('/app/events: {node_work: item} as a task starts or ends, with no id (the cursor stays the messages\'); v0.5/v0.6 events as before', async () => {
+  it('/app/events?node_work=1: {node_work: item} as a task starts or ends, with no id (the cursor stays the messages\'); v0.5/v0.6 events as before', async () => {
     const n = node();
     const L = await limb(n.opts, { viaPort: true });
     const token = await L.pair();
     await L.call('POST', 'chats', { being: 'e' });
-    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    const stream = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${token}` });
     await stream.until((_, s) => s.status === 200);
     await new Promise((r) => setTimeout(r, 50));
     await L.b.send('app:egpt', 'uno', { persona: 'egpt' });
@@ -1341,6 +1342,37 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     expect(stream.events[1]).toEqual({ node_work: ITEM });
     expect(stream.ids).toEqual([String(stream.events[0].cursor), null, null, String(stream.events[3].cursor)]);
     await stream.close();
+  });
+
+  it('/app/events without ?node_work=1 (an installed 0.5/0.6 app): exactly the v0.5/v0.6 stream, no {node_work}; a resume with since= too', async () => {
+    const n = node();
+    const L = await limb(n.opts, { viaPort: true });
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const plain = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    const flagged = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${token}` });
+    await plain.until((_, s) => s.status === 200);
+    await flagged.until((_, s) => s.status === 200);
+    await new Promise((r) => setTimeout(r, 50));
+    await L.b.send('app:egpt', 'uno', { persona: 'egpt' });
+    n.change(ITEM);
+    await L.b.send('app:egpt', 'dos', { persona: 'egpt' });
+    await flagged.until((ev) => ev.length === 3);
+    await plain.until((ev) => ev.length === 2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(plain.events.map((e) => Object.keys(e).sort().join())).toEqual(['chat,cursor,message', 'chat,cursor,message']);
+    expect(plain.ids).toEqual(plain.events.map((e) => String(e.cursor)));
+    expect(flagged.events.map((e) => e.node_work ? 'node_work' : e.message.text)).toEqual(['uno', 'node_work', 'dos']);
+    await plain.close();
+    await flagged.close();
+    const resumed = sse(`${L.base}events?since=0`, { Authorization: `Bearer ${token}` });
+    await resumed.until((ev) => ev.length === 2);
+    n.change(ITEM);
+    await L.b.send('app:egpt', 'tres', { persona: 'egpt' });
+    await resumed.until((ev) => ev.length === 3);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(resumed.events.map((e) => e.message?.text ?? 'node_work')).toEqual(['uno', 'dos', 'tres']);
+    await resumed.close();
   });
 });
 
