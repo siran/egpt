@@ -33,6 +33,8 @@ const fit = () => {
 vv?.addEventListener('resize', fit);
 
 document.getElementById('error').addEventListener('click', clearError);
+// The session not renewed (api.js): a reload only on a tap, the view disposed first (a chat saves its draft).
+document.getElementById('disconnected').addEventListener('click', () => { current?.dispose?.(); location.reload(); });
 window.addEventListener('unhandledrejection', (e) => showError(e.reason));
 window.addEventListener('hashchange', route);
 route();
