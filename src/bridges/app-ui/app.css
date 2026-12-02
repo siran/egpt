@@ -199,3 +199,9 @@ button { font: inherit; color: inherit; }
 .composer textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .send { flex: none; width: 40px; height: 40px; border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-size: 1.1rem; cursor: pointer; }
 .staged { padding: 2px 2px 6px; }
+.pressmenu {
+  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: flex; gap: 2px; padding: 4px;
+  border-radius: 999px; background: var(--panel); border: 1px solid var(--border); box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+}
+.pressmenu button { padding: 8px 14px; border: 0; border-radius: 999px; background: none; color: var(--text); font-size: 0.95rem; cursor: pointer; }
+.pressmenu[hidden] { display: none; }

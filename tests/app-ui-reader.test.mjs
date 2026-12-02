@@ -57,7 +57,7 @@ const FILES = {
 const meta = (f) => ({ id: f.id, name: f.name, size: f.bytes.length, mime: f.mime });
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-let doc, win, loc, downloads, sizeOf, store, session, selection, focused, posts, postReply;
+let said, doc, win, loc, downloads, sizeOf, store, session, selection, focused, posts, postReply;
 const node = vi.fn(async (url, init = {}) => {
   if (init.method === 'POST') { posts.push({ url, body: JSON.parse(init.body) }); return postReply(); }
   const file = /^\/app\/files\/([^?]+)$/.exec(url);
@@ -67,7 +67,8 @@ const node = vi.fn(async (url, init = {}) => {
   }
   if (url === '/app/chats') return json([{ id: 'app:egpt', title: 'E', emoji: '🐶' }]);
   if (url.startsWith('/app/chats/app%3Aegpt/messages')) {
-    return json({ seq: 5, messages: Object.values(FILES).map((f, i) => ({ seq: i + 1, id: `m${i}`, from: 'e', text: '', ts: 1, edited: false, done: true, file: meta(f) })) });
+    const files = Object.values(FILES).map((f, i) => ({ seq: i + 1, id: `m${i}`, from: 'e', text: '', ts: 1, edited: false, done: true, file: meta(f) }));
+    return json({ seq: 6, messages: said ? [...files, { seq: 6, id: 'say', from: 'e', text: said, ts: 1, edited: false, done: true }] : files });
   }
   return json({ error: 'not found' }, 404);
 });
@@ -80,6 +81,7 @@ beforeEach(() => {
   store = new Map();
   session = new Map();
   selection = null;
+  said = null;
   focused = null;
   posts = [];
   postReply = () => json({ message: { seq: 9, id: 'n1', from: 'operator', text: posts.at(-1).body.text, ts: 2, edited: false, done: true } });
@@ -455,5 +457,118 @@ describe('decodeText', () => {
     expect(decodeText(new Uint8Array([0xff, 0xfe, 0xf1, 0x00]))).toBe('ñ');
     expect(decodeText(new Uint8Array([0xfe, 0xff, 0x00, 0xf1]))).toBe('ñ');
     expect(decodeText(new Uint8Array([0x61, 0xf1, 0x6f, 0x80]))).toBe('año€');
+  });
+});
+
+describe('quoting in the chat', () => {
+  const SAID = 'Primera línea <b>x</b>\n\nSegunda línea';
+  async function open() {
+    said = SAID;
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView('app:egpt');
+    await flush();
+    const bubble = v.el.find((e) => e.className === 'bubble' && e.find((k) => k.className === 'md'));
+    return {
+      v, bubble,
+      input: v.el.find((e) => e.tagName === 'textarea'),
+      quote: v.el.find((e) => e.className === 'quote'),
+      menu: v.el.find((e) => e.className === 'pressmenu'),
+    };
+  }
+  const inBubble = (b) => { const t = el('p', 'x'); b.append(t); return t; };
+
+  it('text selected in a bubble shows Quote; Quote puts it in the composer as quote lines and focuses it, the draft saved', async () => {
+    const c = await open();
+    expect(c.quote.hidden).toBe(true);
+    selection = selecting(inBubble(c.bubble), 'Primera línea\n\nSegunda');
+    doc.dispatchEvent(new Event('selectionchange'));
+    expect(c.quote.hidden).toBe(false);
+    click(c.quote);
+    expect(c.input.value).toBe('> Primera línea\n>\n> Segunda\n\n');
+    expect(focused).toBe(c.input);
+    expect(c.quote.hidden).toBe(true);
+    expect(store.get('egpt-draft:app:egpt')).toBe(c.input.value);
+    c.v.dispose();
+  });
+
+  it('a selection outside the bubbles (the composer) shows nothing', async () => {
+    const c = await open();
+    selection = selecting(c.input, 'algo');
+    doc.dispatchEvent(new Event('selectionchange'));
+    expect(c.quote.hidden).toBe(true);
+    c.v.dispose();
+  });
+
+  describe('held 500 ms', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+    const hold = (b, ms = 500, up = true) => {
+      b.dispatchEvent(new Event('pointerdown'));
+      vi.advanceTimersByTime(ms);
+      if (up) b.dispatchEvent(new Event('pointerup'));
+    };
+
+    it('with no selection it offers Quote message (the whole text, clipped to 600 with …) and Copy', async () => {
+      said = `${'a'.repeat(700)}`;
+      const { chatView } = await import('../src/bridges/app-ui/chat.js');
+      const v = chatView('app:egpt');
+      await vi.advanceTimersByTimeAsync(50);
+      const bubble = v.el.find((e) => e.className === 'bubble' && e.find((k) => k.className === 'md'));
+      const menu = v.el.find((e) => e.className === 'pressmenu');
+      const input = v.el.find((e) => e.tagName === 'textarea');
+      expect(menu.hidden).toBe(true);
+      hold(bubble, 499);
+      expect(menu.hidden).toBe(true);
+      hold(bubble);
+      expect(menu.hidden).toBe(false);
+      expect(menu.kids.map((k) => k.text())).toEqual(['Quote message', 'Copy']);
+      menu.kids[0].dispatchEvent(new Event('click'));
+      expect(input.value).toBe(`> ${'a'.repeat(600)}…\n\n`);
+      expect(menu.hidden).toBe(true);
+      expect(store.get('egpt-draft:app:egpt')).toBe(input.value);
+      v.dispose();
+    });
+
+    it('Copy writes the whole message to the clipboard; a click after the hold is swallowed', async () => {
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal('navigator', { clipboard: { writeText } });
+      said = SAID;
+      const { chatView } = await import('../src/bridges/app-ui/chat.js');
+      const v = chatView('app:egpt');
+      await vi.advanceTimersByTimeAsync(50);
+      const bubble = v.el.find((e) => e.className === 'bubble' && e.find((k) => k.className === 'md'));
+      const menu = v.el.find((e) => e.className === 'pressmenu');
+      hold(bubble);
+      const tap = new Event('click', { cancelable: true });
+      bubble.dispatchEvent(tap);
+      expect(tap.defaultPrevented).toBe(true);
+      menu.kids[1].dispatchEvent(new Event('click'));
+      expect(writeText).toHaveBeenCalledWith(SAID);
+      expect(menu.hidden).toBe(true);
+      v.dispose();
+    });
+
+    it('not with a selection, a lifted finger, or a drift', async () => {
+      said = SAID;
+      const { chatView } = await import('../src/bridges/app-ui/chat.js');
+      const v = chatView('app:egpt');
+      await vi.advanceTimersByTimeAsync(50);
+      const bubble = v.el.find((e) => e.className === 'bubble' && e.find((k) => k.className === 'md'));
+      const menu = v.el.find((e) => e.className === 'pressmenu');
+      selection = selecting(inBubble(bubble), 'Primera');
+      hold(bubble);
+      expect(menu.hidden).toBe(true);
+      selection = null;
+      bubble.dispatchEvent(new Event('pointerdown'));
+      vi.advanceTimersByTime(200);
+      bubble.dispatchEvent(new Event('pointerup'));
+      vi.advanceTimersByTime(400);
+      expect(menu.hidden).toBe(true);
+      bubble.dispatchEvent(Object.assign(new Event('pointerdown'), { clientX: 0, clientY: 0 }));
+      bubble.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 0, clientY: 40 }));
+      vi.advanceTimersByTime(600);
+      expect(menu.hidden).toBe(true);
+      v.dispose();
+    });
   });
 });

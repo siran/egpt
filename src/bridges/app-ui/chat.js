@@ -5,16 +5,20 @@
 // Images open in the viewer over the chat (viewer.js): the chat's, from a message; a staged one, from its chip.
 // An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
 // the picker to choose it again.
+// Text selected in a bubble shows Quote (quote.js); a bubble held without a selection offers Quote message and Copy.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
+import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
 import { MARK } from './work.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const JUST_MS = 10 * 60_000;   // finished work keeps its ✓ this long
+const PRESS_MS = 500;           // a bubble held this long offers Quote message / Copy
+const PRESS_SLOP = 10;          // px a finger may drift meanwhile
 const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
 const isImage = (mime) => /^image\//.test(mime ?? '');
 
@@ -31,7 +35,14 @@ export function chatView(chatId) {
   const chips = h('div', { class: 'chips staged', hidden: true });
   const box = composer({ key: `egpt-draft:${chatId}`, label: 'Message', onSend: send, above: chips,
     lead: h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker) });
-  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/', actions: [badge] }), scroller, box.el);
+  const bubbleOf = (n) => { for (let x = n; x && x !== list; x = x.parentNode) if (x.classList?.contains('bubble')) return x; return null; };
+  const quoter = selectionQuoter({
+    within: (r) => (bubbleOf(r.commonAncestorContainer) ? {} : null),
+    onQuote: (text) => box.add(`${asQuote(text)}\n\n`),
+  });
+  const menu = h('div', { class: 'pressmenu', hidden: true });
+  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, menu);
+  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/', actions: [badge] }), pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
@@ -81,6 +92,38 @@ export function chatView(chatId) {
       h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, `${size(f.size)} · ${f.mime}`)));
   }
 
+  // Held on a bubble with no selection: Quote message (the whole text, clipped) and Copy. The tap that ends the hold is
+  // not a click on what is under it.
+  let pressing = null, swallow = false;
+  const stopPress = () => { clearTimeout(pressing); pressing = null; };
+  const closeMenu = () => { menu.hidden = true; document.removeEventListener('pointerdown', outside); };
+  function outside(e) { if (!menu.contains(e.target)) closeMenu(); }
+  function offer(m) {
+    if (document.getSelection()?.toString().trim()) return;
+    swallow = true;
+    const act = (f) => () => { closeMenu(); f(); };
+    menu.replaceChildren(
+      h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
+      h('button', { type: 'button', onclick: act(() => (navigator.clipboard ? navigator.clipboard.writeText(m.text).catch(showError) : showError(new Error('Copy is not available here')))) }, 'Copy'));
+    menu.hidden = false;
+    document.addEventListener('pointerdown', outside);
+  }
+  scroller.addEventListener('scroll', stopPress);
+  function holdable(bubble, m) {
+    if (!m.text) return;
+    let at = null;
+    bubble.addEventListener('pointerdown', (e) => {
+      swallow = false;
+      stopPress();
+      if (e.button > 0) return;
+      at = { x: e.clientX ?? 0, y: e.clientY ?? 0 };
+      pressing = setTimeout(() => { pressing = null; offer(m); }, PRESS_MS);
+    });
+    bubble.addEventListener('pointermove', (e) => { if (pressing && Math.hypot((e.clientX ?? 0) - at.x, (e.clientY ?? 0) - at.y) > PRESS_SLOP) stopPress(); });
+    for (const t of ['pointerup', 'pointercancel']) bubble.addEventListener(t, stopPress);
+    bubble.addEventListener('click', (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
+  }
+
   function fill(el, m) {
     const mine = m.from === 'operator';
     el.classList.toggle('streaming', m.done === false);
@@ -89,6 +132,7 @@ export function chatView(chatId) {
       m.text ? h('div', { class: 'md', html: renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
       el === footAt ? foot : null);
+    holdable(bubble, m);
     el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
   }
 
@@ -297,6 +341,7 @@ export function chatView(chatId) {
     dispose() {
       keepScroll();
       gone = true; clearTimeout(retry); clearTimeout(unbadge); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      stopPress(); closeMenu(); quoter.dispose();
       box.dispose();
       viewer?.dispose();
       staged.forEach(release);

@@ -5,10 +5,10 @@ import { api, request, sendText, newId, chatPath, fileUrl, openInApp } from './a
 import { h, header, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { composer } from './composer.js';
+import { asQuote, selectionQuoter } from './quote.js';
 
 export const PREVIEW_MAX = 2 * 1024 * 1024;
 const SENT_MS = 3000;
-const QUOTE_LINGER_MS = 400;
 const TEXT_EXTS = 'txt text log csv tsv json jsonl ndjson yaml yml toml ini conf cfg xml srt vtt diff patch'.split(' ');
 const BY_EXT = { md: 'md', markdown: 'md', html: 'html', htm: 'html', ...Object.fromEntries(TEXT_EXTS.map((e) => [e, 'text'])) };
 
@@ -47,7 +47,7 @@ function headingOf(article, node) {
 }
 
 export function readerView(chatId, fileId) {
-  let f = known.get(fileId) ?? null, gone = false, pre = null, content = null, picked = null, hiding = null, queue = Promise.resolve();
+  let f = known.get(fileId) ?? null, gone = false, pre = null, content = null, queue = Promise.resolve();
   const titleEl = h('span', { class: 'grow' }, f?.name ?? '…');
   const download = (cls) => h('a', { class: cls, href: fileUrl(fileId), download: f?.name ?? true, onclick: (e) => openInApp(e, f) }, 'Download');
   const dl = download('btn');
@@ -60,7 +60,10 @@ export function readerView(chatId, fileId) {
     ? h('button', { type: 'button', class: 'icon', 'aria-label': 'Open in new window', title: 'Open in new window', onclick: () => (app ? app.openWindow(location.href) : window.open(location.href, '_blank', 'noopener')) }, '↗')
     : null;
   const body = h('div', { class: 'scroll reader' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const quoteBtn = h('button', { type: 'button', class: 'quote', hidden: true, onpointerdown: (e) => { e.preventDefault(); clearTimeout(hiding); }, onclick: quote }, 'Quote');
+  const quoter = selectionQuoter({
+    within: (r) => (content?.contains(r.commonAncestorContainer) ? { at: content === pre ? null : headingOf(content, r.startContainer) } : null),
+    onQuote: (text, { at }) => { box.add(`${asQuote(text)}\n\n`); setSection(at); },
+  });
 
   // The note's first line names the file, and the section of the last passage quoted (× drops it), kept with the draft.
   const where = `${encodeURIComponent(chatId)}/${encodeURIComponent(fileId)}`;
@@ -81,7 +84,7 @@ export function readerView(chatId, fileId) {
   drawRef();
 
   const el = h('section', { class: 'view' }, header(titleEl, { back: `#/chat/${encodeURIComponent(chatId)}`, actions: [wrap, dl, ownWindow] }),
-    h('div', { class: 'reader-pane' }, body, quoteBtn), box.el);
+    h('div', { class: 'reader-pane' }, body, quoter.button), box.el);
   const say = (text) => body.replaceChildren(h('div', { class: 'empty' }, h('p', {}, text), f ? download('btn primary') : null));
   const tooLarge = (n) => say(`Too large to preview (${size(n)}; up to ${size(PREVIEW_MAX)}). Download it to open it.`);
 
@@ -154,32 +157,8 @@ export function readerView(chatId, fileId) {
     queue = queue.then(attempt);
   }
 
-  // A selection in the text (on Android by touch: selectionchange, not mouseup) shows Quote; it stays a moment after the
-  // selection goes, as a tap on it may clear the selection before its click.
-  function onSelect() {
-    const sel = document.getSelection();
-    const r = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
-    const text = r && content?.contains(r.commonAncestorContainer) ? sel.toString() : '';
-    clearTimeout(hiding);
-    if (text.trim()) {
-      picked = { text, at: content === pre ? null : headingOf(content, r.startContainer) };
-      quoteBtn.hidden = false;
-    } else if (picked) hiding = setTimeout(() => { picked = null; quoteBtn.hidden = true; }, QUOTE_LINGER_MS);
-  }
-  document.addEventListener('selectionchange', onSelect);
-  function quote() {
-    if (!picked) return;
-    const { text, at } = picked;
-    picked = null;
-    clearTimeout(hiding);
-    quoteBtn.hidden = true;
-    document.getSelection()?.removeAllRanges();
-    box.add(`${asQuote(text)}\n\n`);
-    setSection(at);
-  }
-
   return {
     el,
-    dispose() { gone = true; clearTimeout(hiding); document.removeEventListener('selectionchange', onSelect); box.dispose(); },
+    dispose() { gone = true; quoter.dispose(); box.dispose(); },
   };
 }
