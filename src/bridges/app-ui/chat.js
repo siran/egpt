@@ -1,6 +1,7 @@
 // chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
 // by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
-// Work messages (v0.6) are not shown: the header's badge says the newest one and opens the chat's work queue (work.js).
+// Work messages (v0.6) are not shown: the header's badge says the newest one and opens the chat's work queue (work.js);
+// a footer under the being's last message says it too, its items on a tap.
 // Images open in the viewer over the chat (viewer.js): the chat's, from a message; a staged one, from its chip.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
@@ -8,6 +9,7 @@ import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
 import { imageViewer } from './viewer.js';
+import { MARK } from './work.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const JUST_MS = 10 * 60_000;   // finished work keeps its ✓ this long
@@ -32,6 +34,8 @@ export function chatView(chatId) {
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
   let work = null, unbadge = null;   // the newest work message; the timer that ends its ✓
+  const foot = h('div', { class: 'workfoot', hidden: true });
+  let footAt = null, footOpen = false;   // the being's last row; the items listed
   const staged = [];         // files picked, sent with the next Send
   const thumbs = new Map();  // a staged image → its object URL
   let viewer = null;
@@ -66,7 +70,8 @@ export function chatView(chatId) {
     const bubble = h('div', { class: 'bubble' },
       m.file ? fileView(m.file) : null,
       m.text ? h('div', { class: 'md', html: renderMarkdown(m.text) }) : null,
-      h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null));
+      h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
+      el === footAt ? foot : null);
     el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
   }
 
@@ -79,6 +84,20 @@ export function chatView(chatId) {
     badge.textContent = running ? `⚙️ ${running} running` : `✓ ${w?.state ?? ''}`;
     badge.hidden = !running && left <= 0;
     if (!running && left > 0) unbadge = setTimeout(drawBadge, left);
+    drawFoot();
+  }
+  // As the badge: ⚙️ n running · the longest's minutes, or ✓ done: its titles (◦ ended); a tap lists every item.
+  function drawFoot() {
+    foot.hidden = badge.hidden;
+    if (foot.hidden) return;
+    const w = work.work, items = w.items ?? [];
+    const running = items.filter((x) => x.state === 'running');
+    const titles = items.filter((x) => x.state === w.state).map((x) => x.title).join(', ');
+    const said = w.state === 'running'
+      ? `${MARK.running} ${running.length} running${running.length ? ` · ${Math.max(...running.map((x) => x.minutes ?? 0))} min` : ''}`
+      : `${MARK[w.state] ?? '◦'} ${w.state}${titles ? `: ${titles}` : ''}`;
+    foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawFoot(); keep(); } }, said),
+      ...(footOpen ? [h('ul', { class: 'workitems' }, items.map((x) => h('li', {}, `${MARK[x.state] ?? '◦'} ${x.title} · ${x.state} · ${x.minutes ?? 0} min`)))] : []));
   }
   drawBadge();
 
@@ -95,6 +114,7 @@ export function chatView(chatId) {
     if (!last || dayKey(last.ts) !== dayKey(m.ts)) list.append(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))));
     else cont = last.from === m.from && m.ts - last.ts < GROUP_MS;
     const row = h('div', { class: `msg ${m.from === 'operator' ? 'mine' : 'theirs'}${cont ? ' cont' : ''}` });
+    if (m.from !== 'operator') footAt = row;
     fill(row, m);
     list.append(row);
     shown.set(m.id, { m, el: row });

@@ -1,6 +1,7 @@
 // app-ui-work.test.mjs — background work in the web UI (src/bridges/app-ui/, v0.6), on a small fake DOM: a chat hides its
 // work messages and says the newest in its header's badge (⚙️ n running, ✓ for a while once finished), which opens that
-// chat's queue; the Work view lists every chat's work grouped by chat, live over /app/events; their text is never markup.
+// chat's queue, and a footer under the being's last message (moving to a newer one) says it too, its items on a tap; the
+// Work view lists every chat's work grouped by chat, live over /app/events; their text is never markup.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -10,9 +11,9 @@ class El extends EventTarget {
     this.classList = { add() {}, remove() {}, toggle() {} };
   }
   setAttribute(k, v) { this[k] = v; }
-  append(...k) { this.kids.push(...k); }
-  replaceChildren(...k) { this.kids = k; }
-  remove() {}
+  append(...k) { for (const x of k) if (x instanceof El) { x.remove(); x.parentNode = this; } this.kids.push(...k); }
+  replaceChildren(...k) { for (const x of this.kids) if (x instanceof El) x.parentNode = null; this.kids = []; this.append(...k); }
+  remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); this.parentNode = null; }
   focus() {}
   all(p, out = []) {
     for (const k of this.kids) if (k instanceof El) { if (p(k)) out.push(k); k.all(p, out); }
@@ -105,6 +106,51 @@ describe('a chat (v0.6)', () => {
     expect(badge.hidden).toBe(true);
     push(es, line(7, 'e', 'sigo'));
     expect(rows()).toHaveLength(2);
+    v.dispose();
+  });
+
+  it('a footer under the being\'s last message says the work as the badge does; it moves to a newer one; a tap lists the items', async () => {
+    const { v, rows, badge } = await open([line(1, 'e', 'primero'), line(2, 'operator', 'hola'), work(3, 'running', RUN2), line(4, 'e', 'respuesta'), line(5, 'operator', 'gracias')]);
+    const feet = () => v.el.all((e) => e.className === 'workfoot');
+    const footOf = (row) => row.find((e) => e.className === 'workfoot');
+    const tap = () => feet()[0].find((e) => e.className === 'worksum').dispatchEvent(new Event('click'));
+    expect(feet()).toHaveLength(1);
+    expect(footOf(rows()[2])).toBe(feet()[0]);
+    expect(feet()[0].hidden).toBe(false);
+    expect(feet()[0].text()).toBe('⚙️ 2 running · 4 min');
+    expect(badge.textContent).toBe('⚙️ 2 running');
+    tap();
+    expect(feet()[0].find((e) => e.className === 'worksum')['aria-expanded']).toBe('true');
+    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['⚙️ Run the audit · running · 4 min', '⚙️ Lint · running · 1 min']);
+
+    const es = streams.at(-1);
+    push(es, line(6, 'e', 'otra'));
+    expect(feet()).toHaveLength(1);
+    expect(footOf(rows()[2])).toBeNull();
+    expect(footOf(rows()[4])).toBe(feet()[0]);
+    expect(feet()[0].all((e) => e.tagName === 'li')).toHaveLength(2);
+    push(es, { ...line(6, 'e', 'otra, editada'), seq: 7, edited: true });
+    expect(footOf(rows()[4])).toBe(feet()[0]);
+    push(es, line(8, 'operator', 'ok'));
+    expect(footOf(rows()[4])).toBe(feet()[0]);
+
+    push(es, work(9, 'done', [{ title: 'Run the audit', state: 'done', minutes: 9 }, { title: '<img src=x onerror=alert(1)>', state: 'done', minutes: 2 }]));
+    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('✓ done: Run the audit, <img src=x onerror=alert(1)>');
+    noMarkup(v.el);
+    tap();
+    expect(feet()[0].all((e) => e.tagName === 'li')).toEqual([]);
+    expect(feet()[0].text()).toBe('✓ done: Run the audit, <img src=x onerror=alert(1)>');
+    await vi.advanceTimersByTimeAsync(10 * min);
+    expect([badge.hidden, feet()[0].hidden]).toEqual([true, true]);
+    push(es, { ...work(10, 'ended', []), ts: Date.now() });
+    expect([badge.textContent, feet()[0].hidden, feet()[0].text()]).toEqual(['✓ ended', false, '◦ ended']);
+    v.dispose();
+  });
+
+  it('no being message yet: no footer, the badge alone', async () => {
+    const { v, badge } = await open([line(1, 'operator', 'hola'), work(2, 'running', RUN2)]);
+    expect(badge.hidden).toBe(false);
+    expect(v.el.find((e) => e.className === 'workfoot')).toBeNull();
     v.dispose();
   });
 });

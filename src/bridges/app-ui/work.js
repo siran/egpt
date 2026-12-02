@@ -3,7 +3,7 @@
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError } from './dom.js';
 
-const MARK = { running: '⚙️', done: '✓', ended: '◦' };
+export const MARK = { running: '⚙️', done: '✓', ended: '◦' };
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : `${dayLabel(ts)} ${hhmm(ts)}`);
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 
