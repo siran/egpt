@@ -33,7 +33,7 @@ button { font: inherit; color: inherit; }
 
 .view { display: flex; flex-direction: column; height: var(--app-h, 100dvh); }
 .view.busy { opacity: 0.6; pointer-events: none; }
-.scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 
 .bar {
   display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-height: 52px;
