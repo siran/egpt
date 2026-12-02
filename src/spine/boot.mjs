@@ -133,6 +133,7 @@ import { isSilenceReply, mentionStatus } from '../auto-mode.mjs';
 import { isBrainFailureResult } from '../brain-errors.mjs';
 import { createBrowserScreens } from '../tools/browser-screens.mjs';
 import { createScreenTunnel } from '../tools/screen-tunnel.mjs';
+import { createFrontDoor, frontDoorOf, upstreamOf } from '../tools/front-door.mjs';
 import { logLine, languagePack, fill } from '../tools/template.mjs';
 
 // STRAY WHISPER-SERVER REAP (operator 2026-07-10): dropping `local` from a
@@ -1160,6 +1161,7 @@ export async function boot({
   // per-request inside it) binds through here. Defaults to the real spawner; tests inject a
   // fake so a boot with synthesizer.enabled NEVER binds a real port (see below).
   startSynthesizerServer: startSynthesizerServerFn = startSynthesizerServer,
+  createFrontDoor: createFrontDoorFn = createFrontDoor,   // limbs.app.front_door's Caddy; tests inject a fake so nothing is fetched or spawned
 
   ingest = true,                      // watch EGPT_HOME/state/ingest for /restart, /upgrade, /rewind (tests pass false)
   exit = (code) => process.exit(code),// how a lifecycle command leaves (the daemon respawns on 42/43/44)
@@ -2508,7 +2510,7 @@ ${more}`, 'utf8');
     }, { start: startHttpBridge });
     return sendGuard.wrap({ ...port, owns: isHttpChatId });
   })();
-  // THE APP LIMB (limbs.app: bind, port, public_url, apk_dir): egpt-android (src/bridges/app.mjs). A device paired by /pair
+  // THE APP LIMB (limbs.app: bind, port, public_url, apk_dir, front_door): egpt-android (src/bridges/app.mjs). A device paired by /pair
   // (app-devices.mjs) is the operator; one conversation per being, app:<being>, seeded with it (strangerSeedOf).
   // Same port adapter and send guard. Absent ⇒ null.
   const appBlock = cfg.limbs?.app && typeof cfg.limbs.app === 'object' && !Array.isArray(cfg.limbs.app) ? cfg.limbs.app : null;
@@ -2610,6 +2612,13 @@ ${more}`, 'utf8');
     }, { start: startAppBridge });
     return sendGuard.wrap({ ...port, owns: isAppChatId });
   })();
+  // limbs.app.front_door: the limb's HTTPS door, a Caddy the spine keeps running. Not awaited: a first start fetches it.
+  const frontDoorCfg = appPort ? frontDoorOf(appBlock) : null;
+  if (frontDoorCfg?.error) log.line?.(`[caddy] limbs.app.front_door: ${frontDoorCfg.error} — not started`);
+  const frontDoor = frontDoorCfg && !frontDoorCfg.error
+    ? createFrontDoorFn({ egptHome: EGPT_HOME, ...frontDoorCfg, upstream: upstreamOf(appBlock.bind, appBlock.port), log: (m) => log.line?.(`[caddy] ${m}`) })
+    : null;
+  frontDoor?.start().catch((e) => log.line?.(`[caddy] not started: ${e?.message ?? e}`));
   // /<handle> secret: with limbs.http.public_url the http limb serves the page; else a cloudflared quick tunnel (the browser
   // screens' tools/screen-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
   const secretLog = (m) => log.line?.(`[secrets] ${m}`);
@@ -4728,6 +4737,7 @@ ${more}`, 'utf8');
       shellPort.stop();            // close the console listener + the seated editor's socket
       for (const w of peerLiveness.values()) w.stop();   // stop probing the peer spines
       lagProbe.stop();
+      frontDoor?.stop();
       spine.stop();
       return background?.flush();   // its last state/background.json write: await it before removing the profile
     },

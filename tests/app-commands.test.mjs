@@ -10,13 +10,13 @@ import { createAppDevices } from '../src/bridges/app-devices.mjs';
 const dirs = [];
 afterEach(async () => { while (dirs.length) { const [dir, d] = dirs.pop(); await d.flush(); await rm(dir, { recursive: true, force: true }); } });
 
-async function harness({ wired = true, publicUrl = 'https://kg.example/app' } = {}) {
+async function harness({ wired = true, publicUrl = 'https://kg.example/app', frontDoor = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'egpt-app-commands-'));
   const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
   dirs.push([dir, devices]);
   const sent = [];
   const cmds = createCommands({
-    getConfig: () => ({ agents: { e: {} }, limbs: { app: { port: 1, ...(publicUrl ? { public_url: publicUrl } : {}) } } }),
+    getConfig: () => ({ agents: { e: {} }, limbs: { app: { port: 1, ...(publicUrl ? { public_url: publicUrl } : {}), ...(frontDoor ? { front_door: frontDoor } : {}) } } }),
     send: async (chatId, text) => sent.push({ chatId, text }),
     exit: () => {},
     appDevices: wired ? devices : null,
@@ -48,6 +48,15 @@ describe('/<handle> pair', () => {
     await run('/e pair');
     expect(sent[0].text).toMatch(/^pairing code: \d{8}\n/);
     expect(sent[0].text).toContain('limbs.app.public_url is not set');
+  });
+
+  it('no public_url but a front door: names https://<domain>, with the port when it is not 443', async () => {
+    const a = await harness({ publicUrl: null, frontDoor: { caddy: { domain: 'nu.example.org' } } });
+    await a.run('/e pair');
+    expect(a.sent[0].text).toMatch(/node URL: https:\/\/nu\.example\.org$/m);
+    const b = await harness({ publicUrl: null, frontDoor: { caddy: { domain: 'nu.example.org', port: 8443 } } });
+    await b.run('/e pair');
+    expect(b.sent[0].text).toMatch(/node URL: https:\/\/nu\.example\.org:8443$/m);
   });
 
   it('is not a command for someone who is not the operator', async () => {

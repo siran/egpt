@@ -64,7 +64,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor } = {}) {
   const port = await freeSafeHttpPort();
   const io = memIo();
   const turns = [], lines = [];
@@ -86,9 +86,10 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
     io, ingest: false, tickMs: 0,
     ...(spawn ? { spawn } : {}),
     ...(backgroundFile ? { backgroundFile } : {}),
+    ...(createFrontDoor ? { createFrontDoor } : {}),
     log: { line: (s) => lines.push(s) },
   });
-  const base = `http://127.0.0.1:${port}/app/`;
+  const base =`http://127.0.0.1:${port}/app/`;
   let token = null;
   const call = (method, path, body) => fetch(`${base}${path}`, {
     method,
@@ -260,6 +261,36 @@ describe('the node (v0.7) through a real boot', () => {
     expect(await fs.readFile(join(_HOME, 'config', 'rooms.yaml'), 'utf8')).toBe(rooms);
     expect(n.lines).toContain(`[heartbeat] app/${slug}:saludo: paused by pixel`);
     n.node.stop();
+  });
+});
+
+// limbs.app.front_door: boot makes the limb's Caddy (src/tools/front-door.mjs, tested there) and stops it with the node.
+describe('limbs.app.front_door through a real boot', () => {
+  const doors = () => {
+    const made = [];
+    const create = (o) => { const d = { o, started: 0, stopped: 0, start: async () => { d.started++; }, stop: () => { d.stopped++; } }; made.push(d); return d; };
+    return { made, create };
+  };
+
+  it('starts a Caddy for the limb: its domain, port 443, no email, the limb behind it; node.stop() stops it', async () => {
+    const f = doors();
+    const n = await bootApp({ app: { front_door: { caddy: { domain: 'NU.example.org' } } }, createFrontDoor: f.create });
+    expect(f.made).toHaveLength(1);
+    expect(f.made[0].o).toMatchObject({ egptHome: process.env.EGPT_HOME, domain: 'nu.example.org', port: 443, email: null, upstream: `127.0.0.1:${new URL(n.base).port}` });
+    expect(f.made[0].started).toBe(1);
+    n.node.stop();
+    expect(f.made[0].stopped).toBe(1);
+  });
+
+  it('a wrong front_door is said and starts nothing; none set, none made', async () => {
+    const f = doors();
+    const n = await bootApp({ app: { front_door: { caddy: { domain: 'not a host' } } }, createFrontDoor: f.create });
+    expect(f.made).toEqual([]);
+    expect(n.lines).toContain('[caddy] limbs.app.front_door: domain "not a host" is not a host name — not started');
+    n.node.stop();
+    const m = await bootApp({ createFrontDoor: f.create });
+    expect(f.made).toEqual([]);
+    m.node.stop();
   });
 });
 
