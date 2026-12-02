@@ -1,14 +1,18 @@
 // chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
 // by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
 // Work messages (v0.6) are not shown: the header's badge says the newest one and opens the chat's work queue (work.js).
+// Images open in the viewer over the chat (viewer.js): the chat's, from a message; a staged one, from its chip.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
+import { imageViewer } from './viewer.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const JUST_MS = 10 * 60_000;   // finished work keeps its ✓ this long
+const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
+const isImage = (mime) => /^image\//.test(mime ?? '');
 
 export function chatView(chatId) {
   let chat = { emoji: '' };
@@ -29,16 +33,27 @@ export function chatView(chatId) {
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
   let work = null, unbadge = null;   // the newest work message; the timer that ends its ✓
   const staged = [];         // files picked, sent with the next Send
+  const thumbs = new Map();  // a staged image → its object URL
+  let viewer = null;
   const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
   const keep = () => { if (stick) toBottom(); };
   scroller.addEventListener('scroll', () => { stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; });
 
-  // Tap a file: markdown, text and HTML open in the reader; any other the app downloads with its token and opens; a
-  // browser follows the link (the cookie).
+  // Tap a file: an image opens in the viewer; markdown, text and HTML in the reader; any other the app downloads with its
+  // token and opens; a browser follows the link (the cookie). Not saved yet (ready: false): processing…, until its edit.
   function fileView(f) {
     const href = fileUrl(f.id);
     const open = (e) => openInApp(e, f);
-    if (/^image\//.test(f.mime)) return h('a', { class: 'thumb', href, download: f.name, onclick: open }, h('img', { src: href, alt: f.name, loading: 'lazy', onload: keep }));
+    if (f.ready === false) {
+      return h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, isImage(f.mime) ? '🖼️' : '📄'),
+        h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, 'processing…')));
+    }
+    if (isImage(f.mime)) {
+      let tries = 0;
+      const img = h('img', { src: href, alt: f.name, loading: 'lazy', onload: keep,
+        onerror: () => { if (tries < IMG_RETRIES) setTimeout(() => { if (!gone) img.src = `${href}?try=${++tries}`; }, 1000 * 2 ** tries); } });
+      return h('a', { class: 'thumb', href, download: f.name, onclick: (e) => { e.preventDefault(); viewImages(f.id); } }, img);
+    }
     const card = readable(f) ? { href: readerHref(chatId, f.id), onclick: () => remember(f) } : { href, download: f.name, onclick: open };
     return h('a', { class: 'filecard', ...card },
       h('span', { class: 'fileicon' }, '📄'),
@@ -74,6 +89,7 @@ export function chatView(chatId) {
       return;
     }
     const had = shown.get(m.id);
+    if (had && m.seq < had.m.seq) return;   // an older copy (a POST's answer after its edit came)
     if (had) { had.m = m; fill(had.el, m); return keep(); }
     let cont = false;
     if (!last || dayKey(last.ts) !== dayKey(m.ts)) list.append(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))));
@@ -118,21 +134,60 @@ export function chatView(chatId) {
   const onShow = () => { if (!document.hidden && !es && !gone) { clearTimeout(retry); catchUp(); } };
   document.addEventListener('visibilitychange', onShow);
 
+  // An image's chip: its thumbnail, a tap previews it.
   function drawChips() {
-    chips.replaceChildren(...staged.map((f, i) => h('span', { class: 'chip' }, `📎 ${f.name} · ${size(f.size)}`,
-      h('button', { type: 'button', class: 'x', 'aria-label': `Remove ${f.name}`, onclick: () => { staged.splice(i, 1); drawChips(); } }, '×'))));
+    chips.replaceChildren(...staged.map((f) => {
+      const label = `${f.name} · ${size(f.size)}`;
+      const x = h('button', { type: 'button', class: 'x', 'aria-label': `Remove ${f.name}`, onclick: () => unstage(f) }, '×');
+      return thumbs.has(f)
+        ? h('span', { class: 'chip pic' }, h('button', { type: 'button', class: 'peek', 'aria-label': `Preview ${f.name}`, onclick: () => previewStaged(f) }, h('img', { src: thumbs.get(f), alt: '' }), label), x)
+        : h('span', { class: 'chip' }, `📎 ${label}`, x);
+    }));
     chips.hidden = !staged.length;
   }
-  picker.addEventListener('change', () => { staged.push(...picker.files); picker.value = ''; drawChips(); box.input.focus(); });
+  const release = (f) => { const u = thumbs.get(f); if (u) URL.revokeObjectURL(u); thumbs.delete(f); };
+  function unstage(f) {
+    const i = staged.indexOf(f);
+    if (i >= 0) staged.splice(i, 1);
+    release(f);
+    drawChips();
+  }
+  picker.addEventListener('change', () => {
+    for (const f of picker.files) { staged.push(f); if (isImage(f.type)) thumbs.set(f, URL.createObjectURL(f)); }
+    picker.value = '';
+    drawChips();
+    box.input.focus();
+  });
+
+  function view(items, at) {
+    if (viewer || at < 0) return;
+    viewer = imageViewer(items, at, () => { viewer = null; });
+    el.append(viewer.el);
+  }
+  // The chat's images, from the one tapped, each with Download (the app's, or the link).
+  function viewImages(fileId) {
+    const files = [...shown.values()].map(({ m }) => m.file).filter((f) => f && f.ready !== false && isImage(f.mime));
+    view(files.map((f) => ({ src: fileUrl(f.id), name: f.name,
+      actions: () => [h('a', { class: 'btn', href: fileUrl(f.id), download: f.name, onclick: (e) => openInApp(e, f) }, 'Download')] })),
+    files.findIndex((f) => f.id === fileId));
+  }
+  function previewStaged(file) {
+    const files = staged.filter((f) => thumbs.has(f));
+    view(files.map((f) => ({ src: thumbs.get(f), name: f.name,
+      actions: () => [h('button', { type: 'button', class: 'btn', onclick: () => { unstage(f); viewer?.close(); } }, 'Remove')] })),
+    files.indexOf(file));
+  }
 
   // Text alone is a message; with files, each file is one, the text the first one's caption.
   function send() {
     if (!box.input.value.trim() && !staged.length) return;
     const files = staged.splice(0);
+    files.forEach(release);
     const text = box.take();
     drawChips();
     if (!files.length) deliver({ text, id: newId() });
-    files.forEach((file, i) => deliver({ file, text: i === 0 && text.trim() ? text : '', id: newId() }));
+    const batch = files.length > 1 ? newId() : null;
+    files.forEach((file, i) => deliver({ file, text: i === 0 && text.trim() ? text : '', id: newId(), batch: batch && { id: batch, count: files.length, index: i } }));
   }
 
   // Shown at once as sending; sent in order; on failure the node's answer, Retry (the same client id) and Discard.
@@ -153,7 +208,7 @@ export function chatView(chatId) {
       try {
         if (p.file && p.file.size > MAX_FILE_BYTES) throw new ApiError(413, `${p.file.name} is ${size(p.file.size)}; the node takes up to ${size(MAX_FILE_BYTES)}`);
         const { message } = p.file
-          ? await upload(chatId, p.file, p.text, p.id)
+          ? await upload(chatId, p.file, p.text, p.id, p.batch)
           : await sendText(chatId, p.text, p.id);
         row.remove();
         box.settled(p.text);
@@ -203,6 +258,8 @@ export function chatView(chatId) {
       keepScroll();
       gone = true; clearTimeout(retry); clearTimeout(unbadge); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       box.dispose();
+      viewer?.dispose();
+      staged.forEach(release);
     },
   };
 }

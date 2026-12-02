@@ -96,6 +96,9 @@ button { font: inherit; color: inherit; }
 .chip.ok { background: var(--ok-bg); color: var(--ok); }
 .chip.bad { background: var(--bad-bg); color: var(--bad); }
 .chip .x { border: 0; background: none; cursor: pointer; font-size: 1rem; padding: 0 2px; }
+.chip.pic { padding-left: 3px; }
+.peek { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none; font-size: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peek img { flex: none; width: 26px; height: 26px; border-radius: 999px; object-fit: cover; }
 
 .chat-scroll { padding: 8px 10px 12px; }
 .day { text-align: center; margin: 14px 0 8px; }
@@ -169,6 +172,12 @@ button { font: inherit; color: inherit; }
 .filecard { display: flex; align-items: center; gap: 10px; margin: 2px 0 4px; padding: 8px 10px; border-radius: 10px; background: var(--code); color: var(--text); text-decoration: none; min-width: 180px; }
 .fileicon { font-size: 1.5rem; }
 .fname { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.viewer { position: fixed; inset: 0; z-index: 8; display: flex; flex-direction: column; background: #000; color: #fff; }
+.viewer .bar { background: rgb(0 0 0 / 0.6); border-color: transparent; }
+.viewer .btn { background: none; color: #fff; border-color: rgb(255 255 255 / 0.4); }
+.stage { flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
+.stage img { display: block; width: 100%; height: 100%; object-fit: contain; transform-origin: center; will-change: transform; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
 
 .composer { background: var(--panel); border-top: 1px solid var(--border); padding: 6px 8px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 .compose-row { display: flex; align-items: flex-end; gap: 6px; }
