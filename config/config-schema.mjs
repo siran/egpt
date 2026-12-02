@@ -1234,9 +1234,11 @@ export const CONFIG_SCHEMA = {
                     (userId) the operator is authorized by.
         public_url  optional: the URL /<handle> pair names. Default with front_door: https://<domain>
                     (:<port> when not 443); else unset.
-        front_door  optional, no default: { caddy: { domain, port: 443, email: null } }, the limb's
-                    HTTPS door kept by the spine (src/tools/front-door.mjs). It fetches a pinned
-                    official Caddy release into <EGPT_HOME>/bin (SHA-512 checked), writes
+        front_door  optional, no default: { caddy: { domain, port: 443, email: null, bin: null } }, the
+                    limb's HTTPS door kept by the spine (src/tools/front-door.mjs). Its Caddy: bin (an
+                    absolute path) when set; else /usr/local/bin/caddy when it runs and is the pinned
+                    version (the docker image's, allowed to bind below 1024); else it fetches a pinned
+                    official Caddy release into <EGPT_HOME>/bin (SHA-512 checked). It writes
                     <EGPT_HOME>/state/Caddyfile (https://<domain> → the limb's bind:port, admin off,
                     certificates in <EGPT_HOME>/state/caddy) and runs it, restarted with backoff,
                     its lines in the node log as [caddy], stopped with the spine. Certificates by

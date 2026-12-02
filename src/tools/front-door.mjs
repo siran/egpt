@@ -1,15 +1,16 @@
 // src/tools/front-door.mjs — limbs.app.front_door: the app limb's HTTPS door, a Caddy the spine installs, configures and
-// keeps running. { caddy: { domain, port: 443, email: null } }:
-//   - a pinned official release (CADDY_ASSETS: SHA-512 from the release's checksums.txt) into EGPT_HOME/bin;
+// keeps running. { caddy: { domain, port: 443, email: null, bin: null } }:
+//   - bin, else SYSTEM_CADDY when it runs and is CADDY_VERSION (the image's, allowed to bind 443), else a pinned
+//     official release (CADDY_ASSETS: SHA-512 from the release's checksums.txt) into EGPT_HOME/bin;
 //   - a generated EGPT_HOME/state/Caddyfile: reverse_proxy to the limb, admin off, storage EGPT_HOME/state/caddy;
 //   - certificates by ACME TLS-ALPN-01 on that port alone (no :80, no DNS credentials): it must be the internet's 443;
 //   - restarted with backoff while the spine runs, stopped with it. Its pid is kept in state/caddy/caddy.pid, so one a
 //     killed spine left holding the port is stopped by the next spine before it starts its own.
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync, rmSync } from 'node:fs';
-import { join, basename, dirname } from 'node:path';
+import { join, basename, dirname, isAbsolute } from 'node:path';
 import { procArgv } from './screen-tunnel.mjs';
 
 // Bump the version and every hash together, from https://github.com/caddyserver/caddy/releases (caddy_<v>_checksums.txt).
@@ -19,22 +20,28 @@ export const CADDY_ASSETS = {
   'linux-arm64': { file: `caddy_${CADDY_VERSION}_linux_arm64.tar.gz`, exe: 'caddy', sha512: '9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0' },
   'win32-x64': { file: `caddy_${CADDY_VERSION}_windows_amd64.zip`, exe: 'caddy.exe', sha512: '98753d5d42650383d00619ac70917a217141f9e92314185bf6c1b8b439cfcfdf8393da0ebb4675c8cb3b23d29a19aabe99dc5aca64fa1bfc3a1ba22509b06871' },
 };
+export const SYSTEM_CADDY = '/usr/local/bin/caddy';   // docker/Dockerfile: root-owned, cap_net_bind_service
 export const RESTART_MIN_MS = 1_000;
 export const RESTART_MAX_MS = 300_000;
 const STABLE_MS = 60_000;
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const EMAIL_RE = /^[^\s@{}"]+@[^\s@{}"]+$/;
 
-// limbs.app.front_door.caddy → { domain, port, email }, { error } when a value is wrong, null when absent.
+// limbs.app.front_door.caddy → { domain, port, email, bin }, { error } when a value is wrong, null when absent.
 export function frontDoorOf(app) {
   const c = app?.front_door?.caddy;
   if (!c || typeof c !== 'object') return null;
-  const domain = String(c.domain ?? '').trim().toLowerCase(), port = c.port ?? 443, email = c.email ?? null;
+  const domain = String(c.domain ?? '').trim().toLowerCase(), port = c.port ?? 443, email = c.email ?? null, bin = c.bin ?? null;
   if (!DOMAIN_RE.test(domain)) return { error: `domain ${JSON.stringify(c.domain ?? null)} is not a host name` };
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: `port ${JSON.stringify(port)} is not a port` };
   if (email !== null && !EMAIL_RE.test(String(email))) return { error: `email ${JSON.stringify(email)} is not an address` };
-  return { domain, port, email };
+  if (bin !== null && !(typeof bin === 'string' && isAbsolute(bin))) return { error: `bin ${JSON.stringify(bin)} is not an absolute path` };
+  return { domain, port, email, bin };
 }
+
+// `<exe> version`'s first word (v2.11.9), or null when it does not run.
+export const caddyVersionOf = (exe) => new Promise((done) => execFile(exe, ['version'], { timeout: 10_000, windowsHide: true },
+  (e, out) => done(e ? null : String(out).trim().split(/\s+/)[0] || null)));
 
 // limbs.app.public_url, else https://<front door domain>[:port].
 export function appPublicUrl(app) {
@@ -104,12 +111,12 @@ export function fileFromArchive(archive, name) {
 }
 
 /**
- * @param {object} o  egptHome; domain, port, email (frontDoorOf); upstream (upstreamOf); log(line)
- * Seams (tests): spawn, fetch, platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout.
+ * @param {object} o  egptHome; domain, port, email, bin (frontDoorOf); upstream (upstreamOf); log(line)
+ * Seams (tests): spawn, fetch, versionOf(exe), platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout.
  */
 export function createFrontDoor({
-  egptHome, domain, port = 443, email = null, upstream, log = () => {},
-  spawn = nodeSpawn, fetch = globalThis.fetch, platform = process.platform, arch = process.arch,
+  egptHome, domain, port = 443, email = null, bin: configured = null, upstream, log = () => {},
+  spawn = nodeSpawn, fetch = globalThis.fetch, versionOf = caddyVersionOf, platform = process.platform, arch = process.arch,
   argvOf = procArgv, kill = (pid) => process.kill(pid), onExit = (fn) => process.once('exit', fn),
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout,
 }) {
@@ -121,6 +128,10 @@ export function createFrontDoor({
   let child = null, stopped = false, backoff = RESTART_MIN_MS, retry = null, stable = null, saidBind = false;
 
   async function install() {
+    if (configured) return configured;
+    const v = await versionOf(SYSTEM_CADDY);
+    if (v === `v${CADDY_VERSION}`) return SYSTEM_CADDY;
+    if (v) log(`${SYSTEM_CADDY} is ${v}, not v${CADDY_VERSION}: not used`);
     if (existsSync(bin)) return bin;
     if (!asset) throw new Error(`no Caddy release for ${platform}-${arch} (${Object.keys(CADDY_ASSETS).join(', ')}): put one at ${bin}`);
     log(`fetching Caddy ${CADDY_VERSION} (${asset.file}) into ${bin}`);
@@ -185,7 +196,7 @@ export function createFrontDoor({
     c.on('exit', (code, signal) => end(`exited (${signal ?? code})`));
     c.on('error', (e) => end(`could not run ${exe}: ${e?.message ?? e}`));
     if (c.pid) writeFileSync(pidFile, String(c.pid));
-    log(`running ${basename(exe)}: https://${domain}${port === 443 ? '' : `:${port}`} → ${upstream} (pid ${c.pid})`);
+    log(`running ${exe}: https://${domain}${port === 443 ? '' : `:${port}`} → ${upstream} (pid ${c.pid})`);
     stable = later(() => { if (child === c) backoff = RESTART_MIN_MS; }, STABLE_MS);
   }
 

@@ -88,6 +88,17 @@ RUN --mount=type=bind,source=docker/awscli.asc,target=/tmp/awscli.asc \
 RUN mkdir -p /usr/local/share/ca-rds \
   && curl -fsSL -o /usr/local/share/ca-rds/global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
 
+# Caddy for limbs.app.front_door (src/tools/front-door.mjs prefers it; same version and SHA-512 as its CADDY_ASSETS).
+# Root-owned; the one binary that may bind below 1024, so it alone opens 443.
+ARG CADDY_VERSION=2.11.9
+ARG CADDY_SHA512=0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75
+RUN apt-get update && apt-get install -y --no-install-recommends libcap2-bin && rm -rf /var/lib/apt/lists/* \
+  && cd /tmp && curl -fsSL -o caddy.tar.gz "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_linux_amd64.tar.gz" \
+  && echo "$CADDY_SHA512  caddy.tar.gz" | sha512sum -c - \
+  && tar -xzf caddy.tar.gz caddy && install -o root -g root -m 755 caddy /usr/local/bin/caddy \
+  && setcap cap_net_bind_service=+ep /usr/local/bin/caddy \
+  && rm -f caddy.tar.gz caddy
+
 COPY --from=whisper /src/whisper.cpp/build/bin/whisper-cli /src/whisper.cpp/build/bin/whisper-server /usr/local/bin/
 COPY --from=whisper /src/whisper.cpp/samples/jfk.wav /opt/whisper/samples/jfk.wav
 
