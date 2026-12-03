@@ -23,7 +23,7 @@ import { startTelegramBridge, readTelegramToken, isTelegramChatId, topicGroupOf 
 import { startHttpBridge, isHttpChatId, httpClientOf, renderTopicTitle, chatboxesOf, identityModeOf, json as httpJson, readBody as httpReadBody } from '../bridges/http.mjs';
 import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
-import { startAppBridge, isAppChatId, APP_PREFIX } from '../bridges/app.mjs';
+import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { shellTokenFrom } from '../shell/auth.mjs';
 import { readSecret, SHELL_TOKEN_FILE } from '../secrets.mjs';
@@ -73,7 +73,7 @@ import { createGating, resolveMode } from './gating.mjs';
 // createRouter + THE wake vocabulary. wakeTokens is the ONE rule for "which @tokens address this
 // agent" (declared `handles:`, else the map key) — imported, not re-implemented, so the persona
 // wake set boot hands the ports and the router's own @token scan can never disagree again.
-import { createRouter, wakeTokens, voiceWakeTokens, fallbackWake, strangerAgentFor, addressableTokens, agentsInChat, STRANGER_SEED, configWarnings, isLocalAgent, ownersOf, adminChatIdsOf, isOwner, mayWake } from './router.mjs';
+import { createRouter, wakeTokens, voiceWakeTokens, fallbackWake, strangerAgentFor, addressableTokens, agentsInChat, STRANGER_SEED, GUEST_SEED, configWarnings, isLocalAgent, ownersOf, adminChatIdsOf, isOwner, mayWake } from './router.mjs';
 import { createTranscript } from './transcript.mjs';
 // createSender: the reply path. makeOutbound: the ONE answer to "which connection does this
 // outbound go out on" (sender.mjs's header), asked by makePeerMouth below rather than copied.
@@ -2573,6 +2573,17 @@ ${more}`, 'utf8');
       node: () => ({ name: node_name, version: EGPT_VERSION }),
       status: appStatus,
       beingOf: appBeingOf,
+      // Every being here; for a guest, those that take it (router.mayWake: its id or guest:* named, never '*'), asked as
+      // its line in its own chat with that being would be.
+      beingsFor: async (guest) => {
+        const local = Object.entries(agents()).filter(([k, a]) => isLocalAgent(k, a));
+        if (guest == null) return local.map(([k]) => appBeingOf(k));
+        const state = await _loadState(), config = getConfig();
+        return local.filter(([k, a]) => {
+          const chatId = guestChatId(guest, k);
+          return mayWake(k, a, { surface: 'app', chatId, senderId: guest }, { state, config, seed: strangerSeedOf({ surface: 'app', chatId })?.agents?.[k] ?? null });
+        }).map(([k]) => appBeingOf(k));
+      },
       onChat: async ({ chatId, chatName }) => {
         if (!await contacts.resolve('app', chatId, { chatName, seed: strangerSeedOf({ surface: 'app', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
       },
@@ -2610,6 +2621,7 @@ ${more}`, 'utf8');
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),
       operatorName: appBlock.operator_name,
+      rate: appBlock.rate,
       onLog: alog,
     }, { start: startAppBridge });
     // beingAccount: the app shows the being itself, so a reaction there is the being's (the emoji train, the steer ack).
@@ -3354,9 +3366,16 @@ ${more}`, 'utf8');
   // A chatbox session's is its client's being, which any visitor may wake there (allowed_users), and
   // no public commands (commands read it, a line earlier too). With a team topic it is `mention`: the
   // visitor's every line addresses it (http.mjs replyToBeing), the team's only when they name it.
-  // An app chat's (app:<being>) is its being, on.
+  // An app chat's (app:<being>) is its being, on. A guest's (API v1.0) too, held to its folder (reader, sandboxed: the
+  // box once its level is raised), no public commands; a DM's: every being so held, none its owner.
   const strangerSeedOf = (ev) => {
-    if (ev?.surface === 'app') { const b = appBeingOf(String(ev.chatId ?? '').slice(APP_PREFIX.length)); return b ? { agents: { [b.key]: { ...STRANGER_SEED } } } : null; }
+    if (ev?.surface === 'app') {
+      const at = appChatOf(ev.chatId);
+      if (at?.dm) return { agents: Object.fromEntries(Object.keys(agents()).filter((k) => isLocalAgent(k, agents()[k])).map((k) => [k, { ...GUEST_SEED }])), public_commands: [] };
+      const b = at && !at.door ? appBeingOf(at.being) : null;
+      if (!b) return null;
+      return at.guest ? { agents: { [b.key]: { ...STRANGER_SEED, ...GUEST_SEED } }, public_commands: [] } : { agents: { [b.key]: { ...STRANGER_SEED } } };
+    }
     const client = ev?.surface === 'http' ? chatboxesOf(getConfig())[httpClientOf(ev.chatId)] : null;
     const chatbox = client?.being;
     if (chatbox) return { agents: { [chatbox]: { ...STRANGER_SEED, ...(client.team_group != null ? { mode: 'mention' } : {}), allowed_users: ['*'] } }, public_commands: [] };

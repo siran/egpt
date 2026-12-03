@@ -52,6 +52,12 @@ export function startServer({ bind, port, serve, log, listening }) {
   return { server, ready, alive: () => alive };
 }
 
+// A rate window: the times (epoch ms, oldest first) still within `ms` of n, and the seconds until one more fits under max (0: now).
+export const windowWait = (times, max, ms, n) => {
+  const kept = times.filter((t) => n - t < ms);
+  return { kept, wait: kept.length >= max ? Math.ceil((kept[0] + ms - n) / 1000) : 0 };
+};
+
 // A retried POST (same client id within RETRY_MS) gets the first one's answer; a failed one may be tried again.
 export function createRetries() {
   const posted = new Map();
@@ -63,8 +69,9 @@ export function createRetries() {
 }
 
 // view(m, panel): a message as the client reads it. A panel is { key, log, subs, ...own }.
-// onSettled(panel, m): once per being message, when it is first done; m.settled (kept in the log) is the seq it settled at.
-export function createPanels({ dir = null, now = () => Date.now(), log = () => {}, view, onSettled = null }) {
+// onSettled(panel, m): once per message settles(panel, m) names (default: a being's), when it is first done; m.settled
+// (kept in the log) is the seq it settled at.
+export function createPanels({ dir = null, now = () => Date.now(), log = () => {}, view, onSettled = null, settles = (chat, m) => m.from === 'being' }) {
   const file = (key) => join(dir, `${key}.json`);
   // Every state write goes through one chain. A change rewrites its panel's file; changes made
   // before that write starts ride along in it.
@@ -104,7 +111,7 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
     m.seq = nextTick();
     m.id ??= String(m.seq);
     for (const res of chat.subs) put(res, frame(m, chat));
-    if (onSettled && m.from === 'being' && m.done && m.settled == null) { m.settled = m.seq; onSettled(chat, m); }
+    if (onSettled && m.done && m.settled == null && settles(chat, m)) { m.settled = m.seq; onSettled(chat, m); }
     saveLog(chat);
   };
   const append = (chat, from, text, done, own = {}) => {

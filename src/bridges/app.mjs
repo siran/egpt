@@ -40,9 +40,19 @@
 //   DELETE /app/notes/<id> {base_rev}                → {note}, a tombstone; base_rev not its rev: {note, conflict: true}, not deleted
 //                                                    /app/notes is an operator device's alone, else 403; /app/events?notes=1 gives
 //                                                    it {notes_changed: now} on each change
+//   GET  /app/contacts                               → [{kind: being|person, id, name, emoji?, node}] (v1.0): an operator's: every
+//                                                    being, then every paired guest (id guest:<key>); a guest's: the operator
+//                                                    (id <name>@<node>), then the beings that take it
+//   POST /app/chats {person: <contact id>}           → {id, title, being: null, emoji: '', kind: 'dm', person: {id, name}}: the DM
+//                                                    operator ↔ guest, app:dm.<guest key>
+// Guests (v1.0, a device paired by /pair guest <name>): status is {node, version, you, beings: those that take it, operator};
+// its chats are its own (app:g.<guest key>.<being key>, a being that takes it) and its DM; 403 on /app/node/*, /app/notes,
+// /app/conversations and doors; another chat: 404. Its lines enter authorized: false, sender guest:<key>, its name as typed,
+// within limbs.app.rate (a chatbox's rate block, per guest). An operator device sees its own chats, its doors and every DM.
+// A DM's lines settle at once: each reaches the other person's /app/events. status, for every device, has you: {name, role}.
 // The cookie authenticates every /app/* call as its device's bearer does; a write by cookie needs X-Egpt-App: 1 (CSRF).
-// from: the handle of the being that said it (emoji: its emoji), or "operator"; ts, last_ts: epoch ms. A being's text is
-// its core alone: the app shows who speaks.
+// from: the handle of the being that said it (emoji: its emoji), "operator", or a guest's id; ts, last_ts: epoch ms. A being's
+// text is its core alone: the app shows who speaks. name: who said a person's line, in a DM or a guest's chat.
 // A message's file {id, name, size, mime, ready, failed?}: a file of that chat's conversation folder, kept as its path there
 // (never shown); ready: false until an upload is saved there, then the message again as an edit; failed: true, again, if
 // its save failed (or a restart cut it).
@@ -62,8 +72,9 @@ import { stripInvisible } from '../invisible.mjs';
 import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
 import { confinedFile } from '../spine/reply-actions.mjs';
 import { savedEntry, withMediaLines } from './limb-intake.mjs';
-import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, ID_RE, PING_MS } from './limb-panel.mjs';
-import { SESSION_MS } from './app-devices.mjs';
+import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS } from './limb-panel.mjs';
+import { SESSION_MS, GUEST_PREFIX, guestKey } from './app-devices.mjs';
+import { HTTP_DEFAULTS } from './http.mjs';
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf } from './app-notes.mjs';
 
 export const APP_PREFIX = 'app:';
@@ -74,6 +85,9 @@ export const EVENTS_MAX = 200;
 export const BATCH_IDLE_MS = 15_000;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
+const GUEST_RE = /^g\.([a-z0-9_-]+)\.([a-z0-9][a-z0-9_-]*)$/;   // a guest's chat with a being: g.<guest key>.<being key>
+const DM_RE = /^dm\.([a-z0-9_-]+)$/;                            // a DM: dm.<guest key> (never 12 hex: guestKey)
+const HOUR_MS = 3600_000;
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BEAT_ACTIONS = ['pause', 'resume', 'run'];
 const CHANNELS = ['stable', 'candidate'];
@@ -89,6 +103,21 @@ const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: dat
 const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
+
+// A chat's key → { being (its key, null in a DM), door?, guest? (guest:<key>), dm? }; null: no app chat's.
+const chatKind = (key) => {
+  if (KEY_RE.test(key)) return { being: key };
+  if (DOOR_RE.test(key)) return { being: key.split('.')[0], door: true };
+  const g = GUEST_RE.exec(key);
+  if (g) return { being: g[2], guest: `${GUEST_PREFIX}${g[1]}` };
+  const d = DM_RE.exec(key);
+  return d ? { being: null, guest: `${GUEST_PREFIX}${d[1]}`, dm: true } : null;
+};
+export const appChatOf = (chatId) => (isAppChatId(chatId) ? chatKind(String(chatId).slice(APP_PREFIX.length)) : null);
+const keyOfGuest = (id) => id.slice(GUEST_PREFIX.length);
+const guestChatKey = (guest, being) => `g.${keyOfGuest(guest)}.${being}`;
+export const guestChatId = (guest, being) => `${APP_PREFIX}${guestChatKey(guest, being)}`;
+const posInt = (v, d) => (Number.isInteger(v) && v > 0 ? v : d);
 
 const mimeOf = (name) => MIME_BY_EXT[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream';
 const disposition = (name, how = 'attachment') => `${how}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
@@ -144,8 +173,9 @@ export async function startAppBridge({
   stateDir = null,
   devices,                    // createAppDevices (app-devices.mjs)
   node = () => ({}),          // () → { name, version }
-  status = async () => ({}),  // () → GET /app/status's body
+  status = async () => ({}),  // () → GET /app/status's body, an operator's
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
+  beingsFor = async () => [], // (guest id | null) → [{ key, handle, name, emoji }]: the beings that take that guest; null: every one
   onChat = async () => {},    // ({ chatId, chatName, being }), awaited by POST /app/chats: the conversation, that being resident
   conversations = async () => [],   // (being key) → [{ conversation, title, surface }] a door may open, newest first
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
@@ -156,6 +186,7 @@ export async function startAppBridge({
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   notesDir = null,            // EGPT_HOME/notes: the operator's notes (app-notes.mjs); null: /app/notes 404
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
+  rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
   uiDir = UI_DIR,             // the web UI's files
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
@@ -170,14 +201,28 @@ export async function startAppBridge({
   const handleOf = (key) => beingOf(key)?.handle ?? key;
   const titleOf = (key) => beingOf(key)?.name || handleOf(key);
   const emojiOf = (key) => beingOf(key)?.emoji ?? '';
-  // A chat's name: a door's `<being handle>.<its conversation's name>`, else the being's.
-  const nameOf = (chat, door) => (door ? `${handleOf(chat.being)}.${door.title}` : titleOf(chat.being));
+  // A conversation's name: a door's `<being handle>.<its conversation's name>`, a guest's `<being handle>.<guest key>`,
+  // a DM's `dm.<guest key>`; else the being's.
+  const nameOf = (chat, door) => (door ? `${handleOf(chat.being)}.${door.title}`
+    : chat.dm ? `dm.${keyOfGuest(chat.guest)}` : chat.guest ? `${handleOf(chat.being)}.${keyOfGuest(chat.guest)}` : titleOf(chat.being));
   const operator = String(operatorName ?? '').trim() || OPERATOR;
+  const operatorId = () => `${guestKey(operator) || OPERATOR}@${node().name ?? ''}`.toLowerCase();
+  const guestName = (id) => devices.guests?.().find((g) => g.id === id)?.name ?? keyOfGuest(id);
+  // The person a device is: the operator, or a guest (id null: a guest device with no person, which sees nothing).
+  const whoOf = (device) => (devices.roleOf(device) === 'operator' ? { role: 'operator', id: OPERATOR, name: operator } : { role: 'guest', id: null, name: null, ...devices.personOf?.(device) });
+  const sees = (who, chat) => (who.role === 'operator' ? !chat.guest || !!chat.dm : who.id != null && chat.guest === who.id);
+  const reachable = async (who) => (who.role === 'operator' ? beingsFor(null) : who.id ? beingsFor(who.id) : []);
+  // A chat as a device lists it: a DM named for the other person.
+  const cardFor = (chat, door, who) => {
+    if (!chat.dm) return { id: chat.chatId, title: chat.guest ? titleOf(chat.being) : nameOf(chat, door), being: handleOf(chat.being), emoji: emojiOf(chat.being) };
+    const person = who.role === 'operator' ? { id: chat.guest, name: guestName(chat.guest) } : { id: operatorId(), name: operator };
+    return { id: chat.chatId, title: person.name, being: null, emoji: '', kind: 'dm', person };
+  };
   // A being's message: the being that said it (the persona its send named), else the chat's.
   const view = (m, chat) => {
     const by = m.from === 'being' ? (m.being ?? chat.being) : null;
     return {
-      seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
+      seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), ...(m.name ? { name: m.name } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
       ...(m.note ? { note: true } : {}),
       ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null, ...(m.file.failed ? { failed: true } : {}) } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
@@ -187,15 +232,16 @@ export async function startAppBridge({
   const newFileId = () => randomBytes(16).toString('base64url');
   const inChat = async (chat, path) => inDir(await folderOf(chat.chatId), path);
   const messagesDir = stateDir ? join(stateDir, MESSAGES_DIR) : null;
-  const panels = createPanels({ dir: messagesDir, now, log, view, onSettled: settled });
-  const chats = new Map();   // being key, or a door's key → its panel
+  // A DM's every line settles, so each reaches the other person's /app/events.
+  const panels = createPanels({ dir: messagesDir, now, log, view, onSettled: settled, settles: (chat, m) => m.from === 'being' || !!chat.dm });
+  const chats = new Map();   // a chat's key (chatKind) → its panel
   const chatOf = (chatId) => chats.get(keyOf(chatId)) ?? null;
-  const openChat = (key, said) => panels.open(key, said, { chatId: `${APP_PREFIX}${key}`, being: key.split('.')[0], door: DOOR_RE.test(key) });
+  const openChat = (key, said) => panels.open(key, said, { chatId: `${APP_PREFIX}${key}`, ...chatKind(key) });
   for (const f of messagesDir ? await readdir(messagesDir).catch(() => []) : []) {
     const key = f.replace(/\.json$/, '');
-    if (key === f || !(KEY_RE.test(key) || DOOR_RE.test(key))) continue;
+    if (key === f || !chatKind(key)) continue;
     const said = await panels.readLog(key);
-    for (const m of said ?? []) if (m.file && m.file.path == null && m.from === OPERATOR) m.file.failed = true;   // its save was cut
+    for (const m of said ?? []) if (m.file && m.file.path == null && m.from !== 'being') m.file.failed = true;   // its save was cut
     if (said) chats.set(key, openChat(key, said));
   }
   // A door's conversation now (and its name, kept for getChatName), or null: gone. A being's own chat: null.
@@ -219,10 +265,10 @@ export async function startAppBridge({
   const feeds = new Set();
   let feeding = Promise.resolve();
   const inFeed = (fn) => { feeding = feeding.then(fn).catch((e) => log(`events: ${e?.message ?? e}`)); };
-  // The chat as an event names it, or null: a door whose alias is gone.
-  const cardOf = async (chat) => {
+  // The chat as an event names it to `who`, or null: a door whose alias is gone.
+  const cardOf = async (chat, who) => {
     const door = await doorNow(chat);
-    return chat.door && !door ? null : { id: chat.chatId, title: nameOf(chat, door), being: handleOf(chat.being), emoji: emojiOf(chat.being) };
+    return chat.door && !door ? null : cardFor(chat, door, who);
   };
   const workDone = (m) => m.kind === 'work' && (m.work?.state !== 'running' || (m.work.items ?? []).some((x) => x.state !== 'running'));
   const feed = (s, cursor, chat, message) => {
@@ -242,12 +288,14 @@ export async function startAppBridge({
     onChange: (n) => inFeed(() => { for (const s of feeds) if (s.notes) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ notes_changed: n })}\n\n`); } }),
   }) : null;
   await notes?.load().catch((e) => log(`notes: not loaded — ${e?.message ?? e}`));
+  // To every stream whose device sees the chat, but its own person's line.
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
     inFeed(async () => {
-      if (!feeds.size) return;
-      const card = await cardOf(chat);
-      if (card) for (const s of feeds) feed(s, cursor, card, message);
+      const to = [...feeds].filter((s) => sees(s.who, chat) && m.from !== s.who.id);
+      if (!to.length) return;
+      const door = await doorNow(chat);
+      if (!chat.door || door) for (const s of to) feed(s, cursor, cardFor(chat, door, s.who), message);
     });
   }
   const deliver = (body, from) => {
@@ -256,23 +304,41 @@ export async function startAppBridge({
   };
   // A chat's lines reach the spine in the order they came: a file's once it is saved.
   const inOrder = (chat, fn) => { chat.intake = (chat.intake ?? Promise.resolve()).then(fn).catch((e) => log(`${chat.chatId}: ${e?.message ?? e}`)); };
-  // The operator's line as it enters the spine (m: its panel message). A door's enters as its conversation's surface
+  // A person's line as it enters the spine (m: its panel message): the operator's authorized (earned: the bearer token of
+  // a paired operator device), a guest's not, under its id. A door's enters as its conversation's surface
   // (the alias there is its folder and thread), arrived in the app (origin), and addresses the door's being alone: the
   // conversation's other beings take it only when named (lineMode). A line a handle opens is addressed as in the group.
-  // via: its transcript line says .app, where it was typed.
-  const fromOperator = (chat, door, text, m) => {
+  // via: its transcript line says .app, where it was typed. A DM's addresses no being: one wakes when named at its start.
+  const lineOf = (chat, door, who, text, m) => {
     const st = mentionStatus(text, wakeWords, { addressWithoutAt });
     const chatName = nameOf(chat, door);
     return {
       chatId: chat.chatId, chatName, chatType: 'private', network: door?.surface ?? 'app',
-      userId: OPERATOR, senderName: operator, firstName: operator,
-      isSender: false, authorized: true,   // earned: the bearer token of a paired device
+      userId: who.id, senderName: who.name, firstName: who.name,
+      isSender: false, authorized: who.role === 'operator',
       atEStart: st.atEStart, atEAnywhere: st.atEAnywhere,
-      replyToBot: true, replyToBeing: chat.being, isReaction: false, isTranscriptFromVoice: false,
+      replyToBot: !chat.dm, replyToBeing: chat.being, isReaction: false, isTranscriptFromVoice: false,
       msgKey: m.id, msgTs: m.ts,
       ...(door ? { origin: { surface: 'app', chatId: chat.chatId, chatName }, via: 'app', lineMode: 'mention', ...(st.atEStart ? { replyToBot: false, replyToBeing: null } : {}) } : {}),
+      ...(chat.dm ? { lineMode: 'mention-direct' } : {}),
     };
   };
+  // A guest's line now (0), or the seconds until one more fits (limbs.app.rate, per guest); the operator's: 0.
+  const limits = { messages: posInt(rate?.messages, HTTP_DEFAULTS.rateMessages), ms: posInt(rate?.minutes, HTTP_DEFAULTS.rateMinutes) * 60_000, turns: posInt(rate?.turns_per_identity_per_hour, 0) };
+  const spent = new Map();   // guest id → { posts, turns }: its lines' times within each window
+  const guestWait = (who, n) => {
+    if (who.role === 'operator') return 0;
+    const s = spent.get(who.id) ?? { posts: [], turns: [] };
+    const a = windowWait(s.posts, limits.messages, limits.ms, n);
+    const b = limits.turns ? windowWait(s.turns, limits.turns, HOUR_MS, n) : { kept: [], wait: 0 };
+    const wait = Math.max(a.wait, b.wait);
+    spent.set(who.id, wait ? { posts: a.kept, turns: b.kept } : { posts: [...a.kept, n], turns: limits.turns ? [...b.kept, n] : [] });
+    if (wait) log(`${who.id}: a line refused — over limbs.app.rate (${wait}s)`);
+    return wait;
+  };
+  const tooMany = (res, wait) => json(res, 429, { error: 'too many messages', retry_after_s: wait }, { 'Retry-After': String(wait) });
+  // A person's line on the panel: its id as from; its name too in a DM or a guest's chat.
+  const byline = (chat, who) => (chat.dm || chat.guest ? { name: who.name } : {});
   const bodyOf = async (req, res, limit, max = { max_chars: MAX_CHARS }) => {
     if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) { json(res, 415, { error: 'send application/json' }); return null; }
     const raw = await readBody(req, limit);
@@ -285,25 +351,43 @@ export async function startAppBridge({
     if (!body) return;
     const r = devices.pair({ code: body.code, device: body.device });
     if (!r) { log('a pairing code refused'); return json(res, 401, { error: 'invalid or expired code' }); }
-    return json(res, 200, { token: r.token, node: node() });
+    return json(res, 200, { token: r.token, node: node(), role: r.role, name: r.person ?? operator });
   }
 
-  async function newChat(req, res) {
-    const body = await bodyOf(req, res, 4096);
-    if (!body) return;
-    const b = beingOf(String(body.being ?? '').trim());
-    if (!b) return json(res, 404, { error: 'no such being on this node' });
-    if (!KEY_RE.test(b.key)) return json(res, 400, { error: `being '${b.key}' cannot have an app chat` });
-    if (body.conversation != null) return newDoor(res, b, String(body.conversation));
-    const chatId = `${APP_PREFIX}${b.key}`;
-    await onChat({ chatId, chatName: titleOf(b.key), being: b.key });
-    if (!chats.has(b.key)) {
-      const chat = openChat(b.key, []);
-      chats.set(b.key, chat);
+  // Get-or-make a chat by its key: its conversation (onChat), then its panel.
+  async function ensureChat(key) {
+    const kind = chatKind(key), chatId = `${APP_PREFIX}${key}`;
+    await onChat({ chatId, chatName: nameOf(kind, null), being: kind.being });
+    let chat = chats.get(key);
+    if (!chat) {
+      chat = openChat(key, []);
+      chats.set(key, chat);
       panels.saveLog(chat);
       log(`new chat ${chatId}`);
     }
-    return json(res, 200, { id: chatId, title: titleOf(b.key), being: b.handle, emoji: b.emoji ?? '' });
+    return chat;
+  }
+
+  // A being's own chat; a guest's, with a being that takes it (another: 404, as status does not list it); or a DM.
+  async function newChat(req, res, who) {
+    const body = await bodyOf(req, res, 4096);
+    if (!body) return;
+    if (body.person != null) return newDm(res, who, String(body.person).trim().toLowerCase());
+    const b = beingOf(String(body.being ?? '').trim());
+    const guest = who.role !== 'operator';
+    if (!b || (guest && !(await reachable(who)).some((x) => x.key === b.key))) return json(res, 404, { error: 'no such being on this node' });
+    if (!KEY_RE.test(b.key)) return json(res, 400, { error: `being '${b.key}' cannot have an app chat` });
+    if (body.conversation != null) return guest ? json(res, 403, { error: 'operator devices only' }) : newDoor(res, b, String(body.conversation));
+    const chat = await ensureChat(guest ? guestChatKey(who.id, b.key) : b.key);
+    return json(res, 200, cardFor(chat, null, who));
+  }
+
+  // The DM of the operator and a paired guest: the operator names the guest, a guest the operator.
+  async function newDm(res, who, person) {
+    const guest = who.role === 'operator' ? devices.guests?.().find((g) => g.id === person)?.id : person === operatorId() ? who.id : null;
+    if (!guest) return json(res, 404, { error: 'no such person on this node' });
+    const chat = await ensureChat(`dm.${keyOfGuest(guest)}`);
+    return json(res, 200, cardFor(chat, null, who));
   }
 
   // A door: its id fixed by the being and the conversation, so asking again gets the same one.
@@ -323,28 +407,45 @@ export async function startAppBridge({
     return json(res, 200, { id: chatId, title: chat.title, being: b.handle, emoji: b.emoji ?? '', conversation: door.conversation });
   }
 
-  async function listChats(res) {
+  async function listChats(res, who) {
     const out = [];
     for (const c of chats.values()) {
+      if (!sees(who, c)) continue;
       const door = await doorNow(c);
       if (c.door && !door) continue;
-      out.push({ id: c.chatId, title: nameOf(c, door), being: handleOf(c.being), emoji: emojiOf(c.being), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null });
+      out.push({ ...cardFor(c, door, who), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null });
     }
     return json(res, 200, out);
   }
 
-  async function listWork(res, after) {
+  async function listWork(res, after, who) {
     const out = [];
     for (const chat of chats.values()) {
-      const work = chat.log.filter((m) => m.kind === 'work' && m.seq > after);
-      const card = work.length ? await cardOf(chat) : null;
+      const work = sees(who, chat) ? chat.log.filter((m) => m.kind === 'work' && m.seq > after) : [];
+      const card = work.length ? await cardOf(chat, who) : null;
       if (card) for (const m of work) out.push({ chat: card, message: view(m, chat) });
     }
     return json(res, 200, out.sort((a, b) => b.message.seq - a.message.seq));
   }
 
-  // The operator's line: on the panel, delivered to the chat's being. A note reaches the being marked as one.
-  async function post(chat, door, device, req, res) {
+  // GET /app/status: the operator's, as the spine assembles it; a guest's, its name, the beings that take it, the operator's name.
+  async function statusOf(who) {
+    if (who.role === 'operator') return { ...(await status()), you: { name: operator, role: 'operator' } };
+    const { name, version } = node();
+    const beings = (await reachable(who)).map(({ handle, emoji, name: n }) => ({ handle, emoji, name: n }));
+    return { node: name, version, you: { name: who.name, role: who.role }, beings, operator: { name: operator } };
+  }
+
+  // GET /app/contacts: an operator's beings, then the paired guests; a guest's operator, then the beings that take it.
+  async function contactsOf(who) {
+    const at = node().name;
+    const beings = (await reachable(who)).map((b) => ({ kind: 'being', id: b.handle, name: b.name, emoji: b.emoji ?? '', node: at }));
+    if (who.role !== 'operator') return [{ kind: 'person', id: operatorId(), name: operator, node: at }, ...beings];
+    return [...beings, ...(devices.guests?.() ?? []).map((g) => ({ kind: 'person', id: g.id, name: g.name, node: at }))];
+  }
+
+  // A person's line: on the panel, delivered to the chat's being. A note reaches the being marked as one.
+  async function post(chat, door, who, device, req, res) {
     const body = await bodyOf(req, res, MAX_CHARS * 4 + 1024);
     if (!body) return;
     const text = stripInvisible(String(body.text ?? ''));
@@ -354,17 +455,19 @@ export async function startAppBridge({
     const again = key && posted.get(key);
     if (again) return json(res, 200, await again);
     const n = now(), note = body.note === true;
-    const m = panels.append(chat, OPERATOR, text, true, note ? { note: true } : {});
+    const wait = guestWait(who, n);
+    if (wait) return tooMany(res, wait);
+    const m = panels.append(chat, who.id, text, true, { ...(note ? { note: true } : {}), ...byline(chat, who) });
     log(`incoming [${chat.chatId}] ${device}${note ? ' (note)' : ''}: ${JSON.stringify(text.slice(0, 60))}`);
-    inOrder(chat, () => { deliver(note ? `${APP_NOTE} ${text}` : text, fromOperator(chat, door, text, m)); });
+    inOrder(chat, () => { deliver(note ? `${APP_NOTE} ${text}` : text, lineOf(chat, door, who, text, m)); });
     const reply = Promise.resolve({ message: view(m, chat) });
     if (key) posted.keep(key, reply, n);
     return json(res, 200, await reply);
   }
 
-  // The operator's file: on disk, on the panel, answered. Then saved under media/ by the host's onMedia, as every limb's,
+  // A person's file: on disk, on the panel, answered. Then saved under media/ by the host's onMedia, as every limb's,
   // and delivered as its media line after the caption.
-  async function upload(chat, door, device, req, res) {
+  async function upload(chat, door, who, device, req, res) {
     const name = headerText(req, 'x-filename')?.split(/[\\/]/).pop().trim();
     if (!name || name === '.' || name === '..') return json(res, 400, { error: 'X-Filename: the percent-encoded file name' });
     const caption = headerText(req, 'x-caption');
@@ -376,7 +479,9 @@ export async function startAppBridge({
     const key = typeof xid === 'string' && ID_RE.test(xid) ? `${chat.key} ${xid}` : null;
     const again = key && posted.get(key);
     if (again) { req.resume(); return json(res, 200, await again); }
-    const reply = receive(chat, door, device, req, name, caption, batch);
+    const wait = guestWait(who, now());
+    if (wait) { req.resume(); return tooMany(res, wait); }
+    const reply = receive(chat, door, who, device, req, name, caption, batch);
     if (key) posted.keep(key, reply, now());
     try { return json(res, 200, await reply); }
     catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message, ...e.more }); }
@@ -384,7 +489,7 @@ export async function startAppBridge({
 
   // One Send of several files: held, then one line to the being, their captions and media lines in index order, once
   // all n are saved, or once none has been on its way for batchIdleMs. busy: its files arriving or being saved.
-  const batches = new Map();   // `<chat key> <X-Batch>` → { count, busy, got: index → { m, door, caption, saved }, timer }
+  const batches = new Map();   // `<chat key> <X-Batch>` → { count, busy, got: index → { m, door, who, caption, saved }, timer }
   function batchOf(chat, { id, count }) {
     const k = `${chat.key} ${id}`;
     let b = batches.get(k);
@@ -400,7 +505,7 @@ export async function startAppBridge({
       if (got.length < b.count) log(`${chat.chatId}: batch ${id}: ${got.length} of ${b.count} file(s) came — the being is told of those`);
       if (!saved.length) return;
       const caption = got.map((g) => g.caption).filter((c) => c.trim()).join('\n\n');
-      deliver(withMediaLines(caption, saved.map((g) => g.saved)), fromOperator(chat, saved[0].door, caption, saved[0].m));
+      deliver(withMediaLines(caption, saved.map((g) => g.saved)), lineOf(chat, saved[0].door, saved[0].who, caption, saved[0].m));
     };
     b.start = () => { b.busy++; clearTimeout(b.timer); };
     b.settle = (index, g) => {
@@ -415,7 +520,7 @@ export async function startAppBridge({
     return b;
   }
 
-  async function receive(chat, door, device, req, name, caption, batch) {
+  async function receive(chat, door, who, device, req, name, caption, batch) {
     const tmp = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
     const drop = () => unlink(tmp).catch(() => {});
     const b = batch ? batchOf(chat, batch) : null;
@@ -428,13 +533,13 @@ export async function startAppBridge({
     } catch (e) { await drop(); b?.settle(); throw e; }
     const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || mimeOf(name);
     const kind = mediaKind(mime, extname(name).slice(1));
-    const m = panels.append(chat, OPERATOR, caption, true, { file: { id: newFileId(), name, size, mime, path: null } });
+    const m = panels.append(chat, who.id, caption, true, { file: { id: newFileId(), name, size, mime, path: null }, ...byline(chat, who) });
     log(`incoming [${chat.chatId}] ${device}: file ${JSON.stringify(name)} (${size} bytes)${batch ? ` ${batch.index + 1}/${batch.count} of batch ${batch.id}` : ''}`);
     inOrder(chat, async () => {
       let saved = null;
       try {
         const r = await onMedia?.({
-          chatID: chat.chatId, chatName: nameOf(chat, door), chatType: 'private', network: door?.surface ?? 'app', msgId: m.id, senderName: operator,
+          chatID: chat.chatId, chatName: nameOf(chat, door), chatType: 'private', network: door?.surface ?? 'app', msgId: m.id, senderName: who.name,
           isSender: false, ts: m.ts, kind, mime, fileName: name, caption: caption.trim() ? caption : null, isVoiceNote: false, backlog: false, localPath: tmp,
         });
         const entry = r ? savedEntry(r, { kind, localPath: tmp, fileName: name }) : null;
@@ -443,20 +548,20 @@ export async function startAppBridge({
         m.file.path = f.rel;
         panels.changed(chat, m);
         saved = entry;
-        if (!b) deliver(withMediaLines(caption, [saved]), fromOperator(chat, door, caption, m));
+        if (!b) deliver(withMediaLines(caption, [saved]), lineOf(chat, door, who, caption, m));
       } finally {
         await drop();
         if (!saved) { m.file.failed = true; panels.changed(chat, m); }
-        b?.settle(batch.index, { m, door, caption, saved });
+        b?.settle(batch.index, { m, door, who, caption, saved });
       }
     });
     return { message: view(m, chat) };
   }
 
-  // A message's file, in its chat's folder now; else the offered APK. { abs, size, name, mime } or null.
-  async function fileById(id) {
+  // A message's file, in the folder of a chat `who` sees; else the offered APK. { abs, size, name, mime } or null.
+  async function fileById(id, who) {
     for (const chat of chats.values()) {
-      const file = chat.log.find((m) => m.file?.id === id)?.file;
+      const file = sees(who, chat) ? chat.log.find((m) => m.file?.id === id)?.file : null;
       if (!file) continue;
       const f = file.path != null ? await inChat(chat, file.path) : { why: 'not saved' };
       if (f.why) { log(`file ${id}: ${f.why}`); return null; }
@@ -470,8 +575,8 @@ export async function startAppBridge({
   }
 
   // ?view=1 on an HTML file: inline, as UTF-8 unless its first 1024 bytes declare a charset. Any other: an attachment.
-  async function sendFile(id, res, view) {
-    const f = FILE_ID_RE.test(id) ? await fileById(id) : null;
+  async function sendFile(id, res, view, who) {
+    const f = FILE_ID_RE.test(id) ? await fileById(id, who) : null;
     if (!f) return json(res, 404, { error: 'no such file' });
     const html = view && (/\.html?$/i.test(f.name) || /^text\/html\b/i.test(f.mime));
     const type = html ? (/<meta[^>]+charset/i.test((await head(f.abs, 1024)).toString('latin1')) ? 'text/html' : 'text/html; charset=utf-8') : f.mime;
@@ -553,15 +658,16 @@ export async function startAppBridge({
     hold(device, res);
   }
 
-  // Every chat's settled being messages past the cursor (the last EVENTS_MAX), then each as it settles.
-  // No cursor: live only. X-Egpt-Cursor: the highest cursor at open, for an app that has none yet.
+  // The settled messages past the cursor of every chat the device sees, not its own person's (the last EVENTS_MAX), then
+  // each as it settles. No cursor: live only. X-Egpt-Cursor: the highest cursor at open, for an app that has none yet.
   function allEvents(device, req, res, url) {
+    const who = whoOf(device), mine = [...chats.values()].filter((chat) => sees(who, chat));
     let top = 0;
-    for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
+    for (const chat of mine) for (const m of chat.log) if (m.settled > top) top = m.settled;
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
     const op = operatorOnly(device);
     const after = resume ? sinceOf(req, url) : top, opened = now();
-    const s = { res, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1' };
+    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1' };
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
@@ -572,10 +678,10 @@ export async function startAppBridge({
       log(`events: ${device} closed after ${Math.round((now() - opened) / 1000)}s, ${s.sent} sent`);
     });
     inFeed(async () => {
-      const missed = [...chats.values()].flatMap((chat) => chat.log.filter((m) => m.settled > after).map((m) => ({ chat, m })))
+      const missed = mine.flatMap((chat) => chat.log.filter((m) => m.settled > after && m.from !== who.id).map((m) => ({ chat, m })))
         .sort((a, b) => a.m.settled - b.m.settled).slice(-EVENTS_MAX);
       const cards = new Map();
-      for (const { chat } of missed) if (!cards.has(chat)) cards.set(chat, await cardOf(chat));
+      for (const { chat } of missed) if (!cards.has(chat)) cards.set(chat, await cardOf(chat, who));
       for (const { chat, m } of missed) if (cards.get(chat)) feed(s, m.settled, cards.get(chat), view(m, chat));
       if (open && !res.writableEnded) feeds.add(s);
     });
@@ -628,35 +734,38 @@ export async function startAppBridge({
     const device = bearer != null ? devices.auth(bearer) : devices.session(cookie);
     if (!device) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
     if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
+    const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action != null) : json(res, 403, { error: 'operator devices only' });
-    if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await statusOf(who)) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'contacts' && id == null) return route === 'GET contacts' ? json(res, 200, await contactsOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res, url.searchParams.get('channel') ?? 'stable') : json(res, 405, { error: 'method not allowed' });
     if (what === 'events' && id == null) return route === 'GET events' ? allEvents(device, req, res, url) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'work' && id == null) return route === 'GET work' ? listWork(res, sinceOf(req, url)) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1') : json(res, 405, { error: 'method not allowed' });
+    if (what === 'work' && id == null) return route === 'GET work' ? listWork(res, sinceOf(req, url), who) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1', who) : json(res, 405, { error: 'method not allowed' });
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });
+      if (who.role !== 'operator') return json(res, 403, { error: 'operator devices only' });
       const b = beingOf(String(url.searchParams.get('being') ?? '').trim());
       return b ? json(res, 200, await conversations(b.key)) : json(res, 404, { error: 'no such being on this node' });
     }
     if (what !== 'chats' || more.length) return json(res, 404, { error: 'not found' });
     if (id == null || id === '') {
-      if (route === 'GET chats') return listChats(res);
-      if (route === 'POST chats') return newChat(req, res);
+      if (route === 'GET chats') return listChats(res, who);
+      if (route === 'POST chats') return newChat(req, res, who);
       return json(res, 405, { error: 'method not allowed' });
     }
     let chatId;
     try { chatId = decodeURIComponent(id); } catch { return json(res, 404, { error: 'unknown chat' }); }
     const chat = chatOf(chatId);
-    const door = chat && await doorNow(chat);
-    if (!chat || (chat.door && !door)) return json(res, 404, { error: 'unknown chat' });
+    const door = chat && sees(who, chat) && await doorNow(chat);
+    if (!chat || !sees(who, chat) || (chat.door && !door)) return json(res, 404, { error: 'unknown chat' });
     const call = `${req.method} ${action}`;
-    if (call === 'POST messages') return post(chat, door, device, req, res);
+    if (call === 'POST messages') return post(chat, door, who, device, req, res);
     if (call === 'GET messages') return json(res, 200, panels.since(chat, sinceOf(req, url)));
     if (call === 'GET events') return events(chat, device, req, res, url);
-    if (call === 'POST files') return upload(chat, door, device, req, res);
+    if (call === 'POST files') return upload(chat, door, who, device, req, res);
     const known = ['messages', 'events', 'files'].includes(action);
     return json(res, known ? 405 : 404, { error: known ? 'method not allowed' : 'not found' });
   }
@@ -667,7 +776,9 @@ export async function startAppBridge({
   const ping = setInterval(() => {
     panels.ping(chats.values());
     for (const s of feeds) panels.put(s.res, ': ping\n\n');
-    posted.prune(now());
+    const n = now();
+    posted.prune(n);
+    for (const [id, s] of spent) if (n - Math.max(0, ...s.posts, ...s.turns) >= Math.max(limits.ms, HOUR_MS)) spent.delete(id);
   }, PING_MS);
   ping.unref?.();
 
@@ -676,7 +787,7 @@ export async function startAppBridge({
     visibleOnly: true,   // read by the port (beeper-port.mjs): the app gets no invisible frame
     bare: true,          // …nor a stamp or signature layers: the app shows the being itself
     ...panels.outbound(chatOf, 'no such app chat', { fileOf }),
-    getChatName: (chatId) => { const c = chatOf(chatId); return !c ? null : c.door ? (c.title ?? null) : titleOf(c.being); },
+    getChatName: (chatId) => { const c = chatOf(chatId); return !c ? null : c.door ? (c.title ?? null) : nameOf(c, null); },
     sendReaction: (chatId, msgId, emoji) => setReaction(chatId, msgId, emoji, true),
     removeReaction: (chatId, msgId, emoji) => setReaction(chatId, msgId, emoji, false),
     ownReactions: (chatId, msgId) => { const at = messageOf(chatId, msgId); return at ? (at.m.reactions ?? []).filter((r) => r.by === at.chat.being).map((r) => r.emoji) : null; },

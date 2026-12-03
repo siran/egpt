@@ -40,7 +40,7 @@ import { mentionStatus } from '../auto-mode.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { createBrowser, checkUser, LEVELS, RESERVED_USER, SUPPORT } from './http-ayde.mjs';
 import { createSecretsPage } from './http-secrets.mjs';
-import { json, readBody, sinceOf, startServer, createRetries, createPanels, ID_RE, PING_MS } from './limb-panel.mjs';
+import { json, readBody, sinceOf, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS } from './limb-panel.mjs';
 
 export const HTTP_PREFIX = 'http:';
 export const SUPPORT_MODE = 'accum';   // the mode a support line is gated by (owner 2026-11-09); the visitor's lines keep the conversation's
@@ -415,12 +415,11 @@ export async function startHttpBridge({
   const opened = new Map();   // `<client> <address>` → when it opened new sessions, within the window
   const turns = new Map();    // `<client> <who>` → its lines' times within the hour (rate.turns_per_identity_per_hour)
   const posted = createRetries();   // `<client> <id>`: a retried POST gets the first one's answer
-  // The identity's turns within the hour (pruned); each visitor line counts.
-  const spentOf = (k, n) => (turns.get(k) ?? []).filter((t) => n - t < HOUR_MS);
   // Seconds until this session may post again (its window pruned), or 0.
   const rateWait = (c, s, n) => {
-    s.posts = s.posts.filter((t) => n - t < c.rateMs);
-    return s.posts.length >= c.rateMessages ? Math.ceil((s.posts[0] + c.rateMs - n) / 1000) : 0;
+    const w = windowWait(s.posts, c.rateMessages, c.rateMs, n);
+    s.posts = w.kept;
+    return w.wait;
   };
   // The panel's settled lines so far, for a team topic seated after them: their count, then the last few.
   const recapOf = (c, chat, { header = true } = {}) => {
@@ -478,9 +477,9 @@ export async function startHttpBridge({
     if (again) return answer(res, again, cors);
     const n = now();
     const budget = lined && c.identityTurns && who ? `${c.name} ${who}` : null;
-    const spent = budget ? spentOf(budget, n) : [];
-    if (budget && spent.length >= c.identityTurns) {
-      const wait = Math.ceil((spent[0] + HOUR_MS - n) / 1000);
+    // The identity's turns within the hour; each visitor line counts.
+    const { kept: spent, wait } = budget ? windowWait(turns.get(budget) ?? [], c.identityTurns, HOUR_MS, n) : { kept: [], wait: 0 };
+    if (wait) {
       log(`${c.name}: a line refused — ${c.identityTurns} already from one identity in 60 min`);
       return json(res, 429, { error: 'too many messages from this identity', retry_after_s: wait }, { ...cors, 'Retry-After': String(wait) });
     }
