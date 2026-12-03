@@ -36,7 +36,7 @@ export function decodeText(bytes) {
 }
 
 // A passage as a markdown quote, blank lines inside it one.
-export const asQuote = (s) => s.replace(/\r\n?/g, '\n').trim().replace(/\n\s*\n/g, '\n\n').split('\n').map((l) => (l.trim() ? `> ${l.trimEnd()}` : '>')).join('\n');
+export { asQuote };   // re-exported for existing importers; the one definition is quote.js
 
 // The heading a node is under: an article's blocks are flat, so the last heading at or before the block holding it.
 function headingOf(article, node) {
