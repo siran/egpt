@@ -299,7 +299,7 @@ export async function startHttpBridge({
   const sessions = new Map(), chats = new Map();
   const sessionsPath = stateDir ? join(stateDir, SESSIONS_FILE) : null;
   const messagesDir = stateDir ? join(stateDir, MESSAGES_DIR) : null;
-  const view = (m) => ({ id: m.id, from: m.from, text: m.text, done: m.done, seq: m.seq, ...(m.by ? { by: m.by } : {}) });
+  const view = (m) => ({ id: m.id, from: m.from, text: m.text, done: m.done, seq: m.seq, ...(m.by ? { by: m.by } : {}), ...(m.answers?.length ? { answers: m.answers } : {}) });
   const panels = createPanels({ dir: messagesDir, now, log, view });
   const { readLog, saveLog, append, nextTick } = panels;
   const live = (s, n = now()) => !!s && n - s.lastAt < (clients.get(s.client)?.idleMs ?? 0);

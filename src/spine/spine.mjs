@@ -1462,7 +1462,7 @@ export function createSpine({
   // exist. Quoting from the START is also what removes the delete+repost churn for the common
   // case: E's /reply at the message it is answering is now GENUINELY redundant, so it strips
   // instead of tearing the placeholder down and posting a fresh quote in its place.
-  function openAndRunReply({ to, ev, d, turnKey, pinned = false, trigger = null, answer = null }) {
+  function openAndRunReply({ to, ev, d, turnKey, pinned = false, trigger = null, answer = null, answers = [] }) {
     // d.replyChatId: the chat's side group (gating.decide; a function when it is made only once the reply
     // has something to post) — the reply goes there, unquoted, and never falls back to ev's chat. The
     // transcript stays keyed to ev.
@@ -1475,7 +1475,7 @@ export function createSpine({
     // ambient in any mode and never opens before it ends: no timer, tool use or partial opens it (operator 2026-10-31).
     // So is every turn with the emoji train (2026-11-03).
     const ambient = whole(d) || (d.mode === 'on' && !humanTurn(ev));
-    const out = sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, queued: ahead > 0, queuedAhead: ahead, auto: d.mode === 'auto', ambient, hideSilence: d.mode === 'on', origin: at ? null : ev.chatId });
+    const out = sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, queued: ahead > 0, queuedAhead: ahead, auto: d.mode === 'auto', ambient, hideSilence: d.mode === 'on', origin: at ? null : ev.chatId, answers });
     const marks = markOf(to, d, ev);
     return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, ambient, marks, answer }));
   }
@@ -1539,14 +1539,15 @@ export function createSpine({
     if (!d.mayReply) { note(`wake ${where}: mode ${d.mode} — not woken`); return false; }
     if (guard) await guardCountNonHuman(ev, channel, true);
     const { key: turnKey, pinned } = await turns.keyOf(being, ev);
+    const answers = turns.steeredIds?.(being, chatId, steered) ?? [];   // the steered lines this answer is for, said to the chat's limb
     note(`wake ${where}: ${what}`);
     if (direct) {
       const said = steered.length && !summaries.length ? `[egpt] ${aSteer[0].toUpperCase()}${aSteer.slice(1)} was answered on its own.` : `[egpt] A background task you started has finished: ${what}.`;
-      const sent = await openAndRunReply({ to: being, ev: { ...ev, body: said, line: said }, d, turnKey, pinned, answer: reply });
+      const sent = await openAndRunReply({ to: being, ev: { ...ev, body: said, line: said }, d, turnKey, pinned, answer: reply, answers });
       if (sent) return true;
       note(`wake ${where}: FALLBACK — the CLI's own answer to ${what} was not delivered (see the turn note above); the being is asked to send it`);
     }
-    return openAndRunReply({ to: being, ev, d, turnKey, pinned });
+    return openAndRunReply({ to: being, ev, d, turnKey, pinned, answers });
   }
   // The being's own thread continuing — gated as a reply to it, so mute/off/paused still hold.
   const WAKE_MENTION = { replyToBot: true };

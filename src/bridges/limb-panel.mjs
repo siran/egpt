@@ -130,13 +130,19 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
   function outbound(chatOf, missing, { fileOf = null } = {}) {
     const failures = new Map();
     const whose = (persona) => (persona ? { being: persona } : {});
+    // The visitor lines a being message answers: the ones its turn ran for (replyTo) and the steered ones the model took
+    // (answers), as the panel holds them. Not a support line, not a status. None: no `answers` (an older client's rule).
+    const answering = (chat, ...ids) => {
+      const said = [...new Set(ids.flat().filter((id) => id != null).map(String))].filter((id) => chat.log.some((l) => l.id === id && l.from === 'visitor'));
+      return said.length ? { answers: said } : {};
+    };
     const ownMessage = (chat, msgId) => chat?.log.find((m) => m.id === String(msgId) && m.from === 'being') ?? null;
-    async function send(text, { chatId, persona = null, work = null } = {}) {
+    async function send(text, { chatId, persona = null, work = null, replyToMessageID = null, answers = [] } = {}) {
       const chat = chatOf(chatId);
       if (!chat) { failures.set(chatId, missing); log(`send refused — ${chatId}: ${missing}`); return null; }
       text = stripInvisible(text);
       if (!text.trim()) return null;
-      const m = append(chat, 'being', text, true, { ...whose(persona), ...(work ? { kind: 'work', work } : {}) });
+      const m = append(chat, 'being', text, true, { ...whose(persona), ...(work ? { kind: 'work', work } : answering(chat, replyToMessageID, answers)) });
       failures.delete(chatId);
       return { messageId: m.id, confirmedId: m.id };
     }
@@ -150,14 +156,22 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
       return true;
     }
     // The placeholder at once, each update an edit, the final text in the same message (done).
-    function startStreamMessage(initialText, { chatId, persona = null, existingMsgId = null } = {}) {
+    function startStreamMessage(initialText, { chatId, persona = null, existingMsgId = null, replyToMessageID = null, answers = [] } = {}) {
       const chat = chatOf(chatId);
       let m = existingMsgId != null ? ownMessage(chat, existingMsgId) : null;
       let finished = false;
       const h = { delivered: false, lastError: null, get confirmedId() { return m ? m.id : null; } };
       if (!chat) h.lastError = missing;
       else if (m) { m.text = stripInvisible(initialText); m.done = false; changed(chat, m); }
-      else m = append(chat, 'being', stripInvisible(initialText), false, whose(persona));
+      else m = append(chat, 'being', stripInvisible(initialText), false, { ...whose(persona), ...answering(chat, replyToMessageID, answers) });
+      // A steered line the model took, after the message is up: the same edit as any, its seq bumped.
+      h.answers = (ids) => {
+        if (!m || !chat) return;
+        const now = answering(chat, m.answers ?? [], ids).answers;
+        if (!now || now.length === (m.answers?.length ?? 0)) return;
+        m.answers = now;
+        changed(chat, m);
+      };
       h.update = (t) => { if (finished || !t || !m) return; m.text = stripInvisible(t); changed(chat, m); };
       h.finish = async (t) => {
         if (finished) return;
