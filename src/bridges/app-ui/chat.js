@@ -24,6 +24,9 @@ const isImage = (mime) => /^image\//.test(mime ?? '');
 
 export function chatView(chatId) {
   let chat = { id: chatId, emoji: '' };
+  // The viewer's own line: the operator's; a guest's (v1.0), whose chats are its own. In a DM, the side the other is not.
+  const isGuest = (from) => String(from ?? '').startsWith('guest:');
+  const mine = (m) => (chat.kind === 'dm' ? (isGuest(chat.person?.id) ? m.from === 'operator' : isGuest(m.from)) : m.from === 'operator' || isGuest(m.from));
   const live = h('span', { class: 'live', title: 'live' });
   const titleEl = h('span', { class: 'grow' }, '…');
   const avatarEl = h('span', { class: 'avatar sm' });
@@ -140,7 +143,7 @@ export function chatView(chatId) {
   }
 
   function fill(el, m) {
-    const mine = m.from === 'operator';
+    const own = mine(m);
     const reacted = !!m.reactions?.length;
     el.classList.toggle('streaming', m.done === false);
     el.classList.toggle('reacted', reacted);
@@ -151,7 +154,7 @@ export function chatView(chatId) {
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: 'reaction', title: r.by }, r.emoji))) : null);
     holdable(bubble, m);
-    el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
+    el.replaceChildren(...(own ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
   }
 
   // ⚙️ n running, or what finished (✓ done) for JUST_MS; else nothing. Redrawn every 30 s while shown: minutes, expiry.
@@ -193,13 +196,13 @@ export function chatView(chatId) {
     let cont = false;
     if (!last || dayKey(last.ts) !== dayKey(m.ts)) list.append(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))));
     else cont = last.from === m.from && m.ts - last.ts < GROUP_MS;
-    const row = h('div', { class: `msg ${m.from === 'operator' ? 'mine' : 'theirs'}${cont ? ' cont' : ''}` });
-    if (m.from !== 'operator') footAt = row;
+    const row = h('div', { class: `msg ${mine(m) ? 'mine' : 'theirs'}${cont ? ' cont' : ''}` });
+    if (!mine(m)) footAt = row;
     fill(row, m);
     list.append(row);
     shown.set(m.id, { m, el: row });
     last = m;
-    if (m.from === 'operator') { stick = true; follow = null; toBottom(); }
+    if (mine(m)) { stick = true; follow = null; toBottom(); }
     else if (stick) { follow = row; followStep(); }
     else pill.hidden = false;
   }
