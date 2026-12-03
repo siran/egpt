@@ -112,6 +112,9 @@ describe('clients.<c>.identity', () => {
     expect(Object.keys(hooks[0].identity).sort()).toEqual(['abrin', 'claims', 'short_name', 'user_id', 'user_type', 'username']);
     expect(hooks[0].identity.claims).toEqual({ ...JP, user_id: 4711, exp: expect.any(Number) });
     expect(lines.join('\n')).not.toContain(identity.split('.')[0]);
+    // the signed token rides along for before_line only: there, but not enumerable (no claim list, JSON or title carries it)
+    expect(hooks[0].identity.token).toBe(identity);
+    expect(JSON.stringify(hooks[0].identity)).not.toContain(identity.split('.')[1]);
   });
 
   it('the session is bound to its identity: the same user continues (a fresh token too); another user, or none, gets a new session and chat', async () => {

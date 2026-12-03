@@ -368,6 +368,8 @@ export async function startHttpBridge({
     if (!key) { log(`${c.name}: a signed visitor refused — no key for this client`); return { status: 503, error: 'identity unavailable' }; }
     const r = verifyIdentity(token, key, now(), c.required);
     if (r.why) { log(`${c.name}: an ${r.why} identity refused`); return { status: 401, error: `identity ${r.why}` }; }
+    // the signed token as the host page sent it, for before_line only: not enumerable, so no claim list, title, log or JSON carries it
+    Object.defineProperty(r.identity, 'token', { value: String(token), enumerable: false });
     return r;
   };
   const refuse = (c, res, idn, cors) => json(res, idn.status, { error: idn.error, ...(idn.status === 401 ? { message: c.identityText } : {}) }, cors);

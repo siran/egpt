@@ -924,7 +924,9 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     const stdin = JSON.parse(one.stdin);
     expect(stdin).toMatchObject({ folder: folderOf(n), client: 'contoso', claims: expect.objectContaining(JP) });
     expect(stdin.chat_id).toMatch(/^http:contoso-/);
-    expect(Object.keys(stdin).sort()).toEqual(['chat_id', 'claims', 'client', 'folder']);
+    expect(Object.keys(stdin).sort()).toEqual(['chat_id', 'claims', 'client', 'folder', 'identity_token']);
+    expect(stdin.identity_token).toBe(identity);   // the signed token, on stdin only (never argv, never a log line)
+    expect(n.lines.join('\n')).not.toContain(identity.split('.')[1]);
     expect(n.lines.join('\n')).not.toMatch(/before_line/);
     n.app.stop();
   });

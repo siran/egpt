@@ -2460,7 +2460,7 @@ ${more}`, 'utf8');
             done(`${how}${stderr ? `: ${String(stderr).slice(0, 200)}` : ''}`);
           });
           child.stdin?.on('error', () => {});
-          child.stdin?.end(JSON.stringify({ folder, chat_id: chatId, client, claims: identity?.claims ?? null }));
+          child.stdin?.end(JSON.stringify({ folder, chat_id: chatId, client, claims: identity?.claims ?? null, identity_token: identity?.token ?? null }));
         });
         if (why) {
           const being = c.being;
