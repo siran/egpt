@@ -550,18 +550,20 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
 });
 
 describe('reactions in an app chat through a real boot: the emoji train and the steer ack, as on Beeper', () => {
-  // A turn held open until `release()`; a line handed into it is taken by the model at once (the CLI's replay).
+  // A turn held open until `release()`; `entered`: the model has it (the pool marks a turn live before handing it over).
+  // A line handed into it is taken by the model at once (the CLI's replay).
   function heldBrain() {
-    let release;
+    let release, enter;
     const gate = new Promise((r) => { release = r; });
+    const entered = new Promise((r) => { enter = r; });
     const injected = [];
     const session = (turns) => () => ({
       sessionId: 'sess-1',
-      async turn(m) { turns.push({ m }); await gate; return { text: `respuesta a ${m.split('\n').at(-1)}`, sessionId: 'sess-1' }; },
+      async turn(m) { turns.push({ m }); enter(); await gate; return { text: `respuesta a ${m.split('\n').at(-1)}`, sessionId: 'sess-1' }; },
       inject(m) { injected.push(m); return { ack: Promise.resolve({ ok: true }) }; },
       close() {},
     });
-    return { session, release: () => release(), injected };
+    return { session, release: () => release(), entered, injected };
   }
   // Every data event of an SSE stream, as it arrives.
   function sse(href, headers) {
@@ -585,6 +587,7 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
   // What a message showed, frame by frame: its reactions, '' for none.
   const shownOn = (events, id) => events.filter((e) => e.id === id).map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
   const squash = (xs) => xs.filter((x, i) => x !== xs[i - 1]);
+  const BACKSTOP = { timeout: 15_000 };   // every wait is on an event or a condition; this only bounds a failure
   const FRAMES = { dispatch: { thinking_frames: ['🤔', '🤓'], thinking_frame_ms: 30 } };
   const TWO_BEEPER = { beeper: { primary: { account: 'a@example.com', token: 'T1' }, secondary: { account: 'b@example.com', token: 'T2' } } };
   const fakeBeeper = async () => ({ async send() { return { ok: true }; }, isAlive: () => true, stop() {} });
@@ -598,12 +601,13 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
       await n.call('POST', 'chats', { being: 'e' });
       const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
       const { message: mine } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
-      await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), { timeout: 5000 });
+      await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), BACKSTOP);
       expect(squash(shownOn(chat.events, mine.id)).slice(0, 4)).toEqual(['', '👾e', '🤔e', '🤓e']);
+      await b.entered;
       expect(n.turns).toHaveLength(1);
       b.release();
-      await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
-      await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), { timeout: 5000 });
+      await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), BACKSTOP);
+      await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), BACKSTOP);
       const own = (await n.messages('app:egpt')).find((m) => m.id === mine.id);
       expect(own.reactions).toEqual([]);
       expect(own.edited).toBe(false);
@@ -614,18 +618,18 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
 
   it('REPRODUCE: a line steered into the live turn gets ✍️, then 👍 once the model took it; no turn of its own', async () => {
     const b = heldBrain();
-    const n = await bootApp({ session: b.session, cfg: FRAMES });
+    const n = await bootApp({ session: b.session });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     await n.call('POST', 'chats', { being: 'e' });
     const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
-    const { message: first } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
-    await vi.waitFor(() => expect(shownOn(chat.events, first.id)).toContain('🤔e'), { timeout: 5000 });
+    await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' });
+    await b.entered;   // not the 🤔: it goes on before the turn reaches the model, and a line before that queues
     const { message: more } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'y también esto' })).json();
-    await vi.waitFor(() => expect(shownOn(chat.events, more.id).at(-1)).toBe('👍e'), { timeout: 5000 });
+    await vi.waitFor(() => expect(shownOn(chat.events, more.id).at(-1)).toBe('👍e'), BACKSTOP);
     expect(squash(shownOn(chat.events, more.id))).toEqual(['', '✍️e', '👍e']);
     expect(b.injected).toEqual([expect.stringContaining('y también esto')]);
     b.release();
-    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
+    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), BACKSTOP);
     expect(n.turns).toHaveLength(1);
     expect((await n.messages('app:egpt')).find((m) => m.id === more.id).reactions).toEqual([{ emoji: '👍', by: 'e' }]);
     chat.close();
@@ -640,12 +644,13 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
     const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
     const all = sse(`${n.base}events`, { Authorization: `Bearer ${n.token()}` });
     const { message: mine } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
-    await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), { timeout: 5000 });
+    await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), BACKSTOP);
     b.release();
-    await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), { timeout: 5000 });
-    await vi.waitFor(() => expect(all.events).toHaveLength(1), { timeout: 5000 });
-    await new Promise((r) => setTimeout(r, 100));
-    expect(all.events.map((e) => [e.chat.id, e.message.from])).toEqual([['app:egpt', 'e']]);
+    await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), BACKSTOP);
+    // A later being line closes the window: the feed is one ordered queue, so a notification for the train would come first.
+    await n.node.appPort.send('app:egpt', 'fin', { persona: 'egpt' });
+    await vi.waitFor(() => expect(all.events.at(-1)?.message.text).toBe('fin'), BACKSTOP);
+    expect(all.events.map((e) => [e.chat.id, e.message.from])).toEqual([['app:egpt', 'e'], ['app:egpt', 'e']]);
     expect(all.events[0].message.text).toMatch(/^respuesta a .*: hola$/);
     chat.close();
     all.close();
