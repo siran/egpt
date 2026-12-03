@@ -18,6 +18,8 @@ export const CADDY_VERSION = '2.11.9';
 export const CADDY_ASSETS = {
   'linux-x64': { file: `caddy_${CADDY_VERSION}_linux_amd64.tar.gz`, exe: 'caddy', sha512: '0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75' },
   'linux-arm64': { file: `caddy_${CADDY_VERSION}_linux_arm64.tar.gz`, exe: 'caddy', sha512: '9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0' },
+  'darwin-x64': { file: `caddy_${CADDY_VERSION}_mac_amd64.tar.gz`, exe: 'caddy', sha512: 'c36155058098d916a2f3049be3ade6ccb0a1cb0cf3cb50ee8806ea67d5249e567cf053024a5a4d2d50df5ec338c84c52aae1dfb147dfc62cabe1574a36d39282' },
+  'darwin-arm64': { file: `caddy_${CADDY_VERSION}_mac_arm64.tar.gz`, exe: 'caddy', sha512: '166a8fdd183dc597ebe3a12d71e2e8eb313ab673ae8d3e286cb92bb0078d04233c23347543f7d7e8285b44136416e6718b0d106afe973de8ede4d81b6809c6bb' },
   'win32-x64': { file: `caddy_${CADDY_VERSION}_windows_amd64.zip`, exe: 'caddy.exe', sha512: '98753d5d42650383d00619ac70917a217141f9e92314185bf6c1b8b439cfcfdf8393da0ebb4675c8cb3b23d29a19aabe99dc5aca64fa1bfc3a1ba22509b06871' },
 };
 export const SYSTEM_CADDY = '/usr/local/bin/caddy';   // docker/Dockerfile: root-owned, cap_net_bind_service
