@@ -30,7 +30,7 @@ class El extends EventTarget {
 }
 class FakeEventSource {
   static CLOSED = 2;
-  constructor(url) { this.url = url; this.readyState = 0; streams.push(this); }
+  constructor(url) { this.url = url; this.readyState = 0; if (url.startsWith('/app/chats/')) streams.push(this); }   // the chat's own; its work's: app-ui-work
   close() { this.readyState = 2; }
 }
 
@@ -60,6 +60,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 async function open(messages) {
   routes['/app/chats'] = [{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶' }];
   routes['/app/chats/app%3Aegpt/messages?since=0'] = { seq: Math.max(0, ...messages.map((m) => m.seq)), messages };
+  routes['/app/node/work'] = [];
   const { chatView } = await import('../src/bridges/app-ui/chat.js');
   const v = chatView('app:egpt');
   await flush();

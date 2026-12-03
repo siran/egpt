@@ -28,7 +28,7 @@ class El extends EventTarget {
 }
 class FakeEventSource {
   static CLOSED = 2;
-  constructor(url) { this.url = url; streams.push(this); }
+  constructor(url) { this.url = url; if (url.startsWith('/app/chats/')) streams.push(this); }   // the chat's own; its work's: app-ui-work
   close() {}
 }
 
@@ -48,6 +48,7 @@ const node = vi.fn(async (url, init = {}) => {
   if (init.method === 'POST') { uploads.push({ url, headers: init.headers, body: init.body }); return uploadReply(init); }
   if (url === '/app/chats') return json([{ id: 'app:egpt', title: 'E', emoji: '🐶' }]);
   if (url.startsWith('/app/chats/app%3Aegpt/messages')) return json({ seq: 5, messages: MESSAGES });
+  if (url === '/app/node/work') return json([]);
   return json({ error: 'not found' }, 404);
 });
 

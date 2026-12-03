@@ -1,11 +1,13 @@
 // work.js — background work. #/work: the node's (v0.7, GET /app/node/work), every task grouped by chat across surfaces,
 // running first, live over /app/events?node_work=1 ({node_work}); its Heartbeats tab, #/heartbeats (GET
-// /app/node/heartbeats): next run, last result, Pause/Resume, Run now. #/work/<chat id>: that chat's queue (v0.6), its
-// work messages (GET /app/work).
+// /app/node/heartbeats): next run, last result, Pause/Resume, Run now. #/work/<chat id>: that chat's queue, what runs for
+// it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing } from './dom.js';
 
 export const MARK = { running: '⚙️', done: '✓', failed: '✗', stopped: '⏹', ended: '◦' };
+const JUST_MS = 10 * 60_000;    // finished work keeps its mark this long
+const STALE_MS = 15 * 60_000;   // a running post with nothing newer: liveness posts again every 10 min while work runs
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : `${dayLabel(ts)} ${hhmm(ts)}`);
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const tabs = (on) => h('nav', { class: 'tabs' },
@@ -16,8 +18,8 @@ const chatTitle = (chat) => [chat.surface === 'app' && chat.id ? h('a', { href: 
 
 // A list read from path() and kept live over /app/events (events: its query), the stream opened first, so what comes while
 // the list is read comes over it (take: each event; put: the list); a stream the browser gave up on: read again later.
-// Returns its stop.
-function liveList(path, take, put, events = '') {
+// refused: the read answered 403 or 404 — stopped, and told. Returns its stop.
+function liveList(path, take, put, events = '', refused = null) {
   let es = null, retry = null, fails = 0, gone = false;
   function connect() {
     es?.close();
@@ -38,67 +40,127 @@ function liveList(path, take, put, events = '') {
       const list = await api(path());
       if (!gone) put(list);
     } catch (e) {
-      showError(e);
       es?.close();
       es = null;
+      if (refused && (e.status === 403 || e.status === 404)) { stop(); return refused(); }
+      showError(e);
       if (e.status !== 401) later();
     }
   }
   const onShow = () => { if (!document.hidden && !es && !gone) { clearTimeout(retry); load(); } };
+  function stop() { gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); }
   document.addEventListener('visibilitychange', onShow);
   load();
-  return () => { gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); };
+  return stop;
 }
 
-// One chat's work messages, newest first.
+// A task's minutes: a running one's as of t.
+export const minutesOf = (x, t = Date.now()) => (x.state === 'running' && x.started_ts ? Math.floor((t - x.started_ts) / 60_000) : x.minutes ?? 0);
+// Running first (newest first), then finished (latest first).
+const rank = (x) => (x.state === 'running' ? [0, -(x.started_ts ?? 0)] : [1, -(x.ended_ts ?? 0)]);
+const byRank = (a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1];
+// Finished work as one word: done if all of it was, failed if any failed, else ended.
+export const settled = (list) => (list.every((x) => x.state === 'done') ? 'done' : list.some((x) => x.state === 'failed') ? 'failed' : 'ended');
+// A registry task is a chat's when it is its being's and there (the chat, or a door's conversation); a pinned being's (one
+// instance everywhere, scope:) wherever it was last addressed.
+export const ofChat = (x, chat) => !!chat?.being && x.being === chat.being
+  && (!!x.pinned || x.chat?.id === chat.id || (!!chat.conversation && `${x.chat?.surface}/${x.chat?.id}` === chat.conversation));
+
+// The registry's tasks by id. A finished one is never taken back to running by a list read before it ended; a running one
+// a later read lacks is gone, unless an event told it after that read began.
+function taskStore() {
+  const items = new Map();
+  let told = new Set();
+  const put = (x) => { const had = items.get(x.id); if (!(had && had.state !== 'running' && x.state === 'running')) items.set(x.id, x); };
+  return {
+    items,
+    reading() { told = new Set(); },
+    tell(x) { told.add(x.id); put(x); },
+    read(list) {
+      const ids = new Set(list.map((x) => x.id));
+      for (const [id, x] of items) if (x.state === 'running' && !ids.has(id) && !told.has(id)) items.delete(id);
+      list.forEach(put);
+    },
+  };
+}
+
+// A task as a Work row: its mark and title; being, kind, how it finished, minutes.
+const taskRow = (x) => h('div', { class: 'work' },
+  h('div', { class: 'worktext' }, `${MARK[x.state] ?? '◦'} ${x.title}`),
+  h('div', { class: 'meta' }, [x.being, x.kind, x.state === 'running' ? null : `${x.state}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, `${minutesOf(x)} min`].filter(Boolean).join(' · ')));
+
+// What a chat's badge, footer and queue say of its work, kept live; changed() on each change. now(): { known, all, running,
+// recent } (recent: finished in the last JUST_MS; known: false until a first read). An operator's device: the node's
+// registry, the chat's tasks (ofChat). Else (GET /app/node/work refused): the work posts of every chat (GET /app/work), the
+// chat's newest one's running items believed until STALE_MS, or until a newer post of its being has the item finished.
+// history: the chat's posts kept either way, newest first. chatOf: () → the chat's card ({ id, being, conversation? }).
+export function chatWork(chatOf, changed, { history = false } = {}) {
+  const tasks = taskStore();
+  const posts = new Map();   // chat id + message id → message
+  let from = null, seq = 0, stopPosts = null;   // from: 'registry' or 'posts', once known
+  const saw = ({ chat, message }) => {
+    if (message?.kind !== 'work') return false;
+    posts.set(`${chat.id}\n${message.id}`, { chat: chat.id, ...message });
+    seq = Math.max(seq, message.seq);
+    return true;
+  };
+  const watchPosts = () => { stopPosts ??= liveList(() => `work?since=${seq}`, (ev) => { if (saw(ev)) changed(); }, (list) => { list.forEach(saw); changed(); }); };
+  const stopTasks = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (ev.node_work) { tasks.tell(ev.node_work); changed(); } },
+    (list) => { from = 'registry'; tasks.read(list); changed(); }, '?node_work=1', () => { from = 'posts'; watchPosts(); changed(); });
+  if (history) watchPosts();
+  const mine = () => [...posts.values()].filter((m) => m.chat === chatOf()?.id).sort((a, b) => b.seq - a.seq);
+
+  function fromPosts(t) {
+    const last = mine()[0];
+    if (!last) return [];
+    const ended = (title) => [...posts.values()].some((m) => m.seq > last.seq && m.from === last.from && (m.work?.items ?? []).some((i) => i.title === title && i.state !== 'running'));
+    return (last.work?.items ?? [])
+      .map((i) => ({ ...i, being: last.from, ...(i.state === 'running' ? { started_ts: last.ts - (i.minutes ?? 0) * 60_000 } : { ended_ts: last.ts }) }))
+      .filter((x) => (x.state === 'running' ? t - last.ts < STALE_MS && !ended(x.title) : t - last.ts < JUST_MS));
+  }
+  function now(t = Date.now()) {
+    const all = from === 'registry' ? [...tasks.items.values()].filter((x) => ofChat(x, chatOf())).sort(byRank) : from === 'posts' ? fromPosts(t) : [];
+    return { known: !!from, all, running: all.filter((x) => x.state === 'running'), recent: all.filter((x) => x.state !== 'running' && t - (x.ended_ts ?? 0) < JUST_MS) };
+  }
+  return { now, history: mine, stop() { stopTasks(); stopPosts?.(); } };
+}
+
+// One chat's work: what runs for it now and what finished (chatWork), then its work posts as they were posted, newest first.
 export function workView(only) {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
   const el = h('section', { class: 'view' }, header('Background work', { back: chatHref(only) }), h('div', { class: 'scroll' }, body));
-  const known = new Map();   // message id → { chat, message }
-  let seq = 0;
-
-  const add = ({ chat, message }) => {
-    if (message?.kind !== 'work' || chat.id !== only) return;
-    known.set(message.id, { chat, message });
-    seq = Math.max(seq, message.seq);
-  };
-  const entry = (m) => h('div', { class: 'work' },
-    h('div', { class: 'meta' }, `${MARK[m.work?.state] ?? '◦'} ${m.work?.state ?? 'work'} · ${when(m.ts)}`),
-    h('div', { class: 'worktext' }, m.text));
+  let chat = { id: only }, gone = false;
+  const posted = (m) => h('div', { class: 'work' }, h('div', { class: 'meta' }, `posted ${when(m.ts)}`), h('div', { class: 'worktext' }, m.text));
   function draw() {
-    const list = [...known.values()].sort((a, b) => b.message.seq - a.message.seq);
-    body.replaceChildren(...(list.length
-      ? [h('div', { class: 'card' }, h('h2', {}, h('a', { href: chatHref(only) }, `${list[0].chat.emoji || '•'} ${list[0].chat.title}`)), list.map((x) => entry(x.message)))]
-      : [h('p', { class: 'muted pad' }, 'No background work.')]));
+    const { known, all } = jobs.now(), past = jobs.history();
+    body.replaceChildren(
+      h('div', { class: 'card' }, h('h2', {}, h('a', { href: chatHref(only) }, `${chat.emoji || '•'} ${chat.title ?? only}`)),
+        all.length ? all.map(taskRow) : h('p', { class: 'muted' }, known ? 'Nothing running.' : 'Loading…')),
+      ...(past.length ? [h('div', { class: 'card' }, h('h2', {}, 'Posted'), past.map(posted))] : []));
   }
-  const stop = liveList(() => `work?since=${seq}`, (ev) => { if (ev.message?.kind !== 'work') return; add(ev); draw(); }, (list) => { for (const x of list) add(x); draw(); });
-  return { el, dispose: stop };
+  const jobs = chatWork(() => chat, draw, { history: true });
+  api('chats').then((list) => { if (gone) return; chat = list.find((c) => c.id === only) ?? chat; draw(); }).catch((e) => { if (!gone) showError(e); });
+  const timer = setInterval(draw, 30_000);   // running minutes
+  return { el, dispose() { gone = true; jobs.stop(); clearInterval(timer); } };
 }
 
 // The node's work: grouped by chat, the chat with running work first; in each, running (newest first), then finished (latest first).
 export function nodeWorkView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
   const el = h('section', { class: 'view' }, header('Work', { back: '#/' }), tabs('work'), h('div', { class: 'scroll' }, body));
-  const items = new Map();   // id → item
-  // An item as known; a finished one is never taken back to running by a list read before it ended.
-  const put = (x) => { const had = items.get(x.id); if (!(had && had.state !== 'running' && x.state === 'running')) items.set(x.id, x); };
-  const order = (x) => (x.state === 'running' ? [0, -(x.started_ts ?? 0)] : [1, -(x.ended_ts ?? 0)]);
-  const minutes = (x) => (x.state === 'running' && x.started_ts ? Math.floor((Date.now() - x.started_ts) / 60_000) : x.minutes ?? 0);
-  const row = (x) => h('div', { class: 'work' },
-    h('div', { class: 'worktext' }, `${MARK[x.state] ?? '◦'} ${x.title}`),
-    h('div', { class: 'meta' }, [x.being, x.kind, x.state === 'running' ? null : `${x.state}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, `${minutes(x)} min`].filter(Boolean).join(' · ')));
+  const tasks = taskStore();
   function draw() {
     const groups = new Map();
-    for (const x of [...items.values()].sort((a, b) => order(a)[0] - order(b)[0] || order(a)[1] - order(b)[1])) {
+    for (const x of [...tasks.items.values()].sort(byRank)) {
       const k = `${x.chat?.surface}\n${x.chat?.id}`;
       if (!groups.has(k)) groups.set(k, { chat: x.chat ?? {}, list: [] });
       groups.get(k).list.push(x);
     }
     body.replaceChildren(...(groups.size
-      ? [...groups.values()].map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), list.map(row)))
+      ? [...groups.values()].map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), list.map(taskRow)))
       : [h('p', { class: 'muted pad' }, 'No background work.')]));
   }
-  const stop = liveList(() => 'node/work', (ev) => { if (!ev.node_work) return; put(ev.node_work); draw(); }, (list) => { list.forEach(put); draw(); }, '?node_work=1');
+  const stop = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (list) => { tasks.read(list); draw(); }, '?node_work=1');
   const timer = setInterval(draw, 30_000);   // running minutes
   return { el, dispose() { stop(); clearInterval(timer); } };
 }

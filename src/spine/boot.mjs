@@ -2556,9 +2556,10 @@ ${more}`, 'utf8');
     };
   };
   // The node's background work and heartbeats for an operator's app (API v0.7): the registry's (background.mjs) and the
-  // heartbeat loader's, each chat named from the contacts registry, each being by its handle.
+  // heartbeat loader's, each chat named from the contacts registry, each being by its handle. pinned: the being is one
+  // instance everywhere (scope:), so its task's chat is only where it was last addressed; every chat of it has the task.
   const appHandle = (key) => (key ? appBeingOf(key)?.handle ?? key : null);
-  const appWorkItem = (state, x) => ({ ...x, being: appHandle(x.being), chat: { ...x.chat, title: x.chat.title ?? getContact(state, x.chat.surface, x.chat.id)?.entry?.pushedName ?? null } });
+  const appWorkItem = (state, x) => ({ ...x, being: appHandle(x.being), chat: { ...x.chat, title: x.chat.title ?? getContact(state, x.chat.surface, x.chat.id)?.entry?.pushedName ?? null }, ...(x.being && scopePinOf(x.being, getConfig()) ? { pinned: true } : {}) });
   const appBeat = (state, { ns, being, ...b }) => {
     const at = ns ? chatIdForEntity(state, ns) : null, slug = ns?.slice(ns.indexOf('/') + 1);
     const chat = !ns ? null : at ? { surface: at.surface, id: at.chatId, title: getContact(state, at.surface, at.chatId)?.entry?.pushedName ?? slug } : { surface: ns.slice(0, ns.indexOf('/')), id: null, title: slug };

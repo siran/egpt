@@ -207,7 +207,7 @@ describe('limbs.app on a node with no Beeper', () => {
 describe('the node (v0.7) through a real boot', () => {
   afterEach(async () => { await fs.rm(join(_HOME, 'config'), { recursive: true, force: true }); });
 
-  it('GET /app/node/work: the background registry\'s tasks across surfaces, each chat by its name, each being by its handle', async () => {
+  it('GET /app/node/work: the background registry\'s tasks across surfaces, each chat by its name, each being by its handle, a pinned being\'s marked', async () => {
     let st = ensureContact(emptyState(), 'app', 'app:egpt', { pushedName: 'E' }).state;
     st = ensureContact(st, 'whatsapp', '!fam:beeper.local', { pushedName: 'Familia' }).state;
     const backgroundFile = join(_HOME, 'state', 'background.json');
@@ -217,12 +217,12 @@ describe('the node (v0.7) through a real boot', () => {
       { being: 'wren', surface: 'whatsapp', chatId: '!fam:beeper.local', taskId: 'b1', description: 'Crawl the docs', since },
       { being: 'egpt', surface: 'app', chatId: 'app:egpt', taskId: 'b2', taskType: 'local_bash', description: '1 command', since },
     ] }));
-    const n = await bootApp({ state: st, backgroundFile });
+    const n = await bootApp({ state: st, backgroundFile, cfg: { agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren' } } } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     const work = await (await n.call('GET', 'node/work')).json();
-    expect(work.map((x) => [x.being, x.chat, x.title, x.kind, x.state])).toEqual(expect.arrayContaining([
-      ['wren', { surface: 'whatsapp', id: '!fam:beeper.local', title: 'Familia' }, 'Crawl the docs', 'agent', 'ended'],
-      ['e', { surface: 'app', id: 'app:egpt', title: 'E' }, '1 command', 'shell', 'ended'],
+    expect(work.map((x) => [x.being, x.chat, x.title, x.kind, x.state, x.pinned])).toEqual(expect.arrayContaining([
+      ['wren', { surface: 'whatsapp', id: '!fam:beeper.local', title: 'Familia' }, 'Crawl the docs', 'agent', 'ended', true],
+      ['e', { surface: 'app', id: 'app:egpt', title: 'E' }, '1 command', 'shell', 'ended', undefined],
     ]));
     expect(work).toHaveLength(2);
 

@@ -17,7 +17,8 @@
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
 //                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
 //   GET  /app/work?since=<seq>                       → [{chat: {id, title, being, emoji}, message}]: every chat's work messages, newest first
-//   GET  /app/node/work                              → the node's background work (v0.7), every chat and surface: nodeWork.list()
+//   GET  /app/node/work                              → the node's background work (v0.7), every chat and surface: nodeWork.list();
+//                                                    pinned: true on a task of a being pinned to one instance (scope:)
 //   GET  /app/node/heartbeats                        → every heartbeat the node runs: heartbeats.list()
 //   POST /app/node/heartbeats/<id>/pause|resume|run  → that beat after it: heartbeats.act(); 404 no such beat; 409 refused
 //                                                    /app/node/* is an operator device's alone (devices.roleOf), else 403;
