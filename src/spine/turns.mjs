@@ -374,7 +374,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   function steeredIds(to, chatId, texts) {
     const ids = [];
     for (const text of texts) {
-      const i = steerLedger.findIndex((l) => l.to === to && l.chatId === chatId && l.text.trim() === String(text).trim());
+      const i = steerLedger.findLastIndex((l) => l.to === to && l.chatId === chatId && l.text.trim() === String(text).trim());   // newest first: a stale entry (its own turn never came) must not take a later identical line's id
       if (i >= 0) ids.push(steerLedger.splice(i, 1)[0].id);
     }
     return ids;
