@@ -29,9 +29,17 @@
 //                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
 //   GET  /app/files/<file id>?view=1                 → an HTML file inline, for the reader's sandboxed frame
-//   GET  /app/update                                 → {versionName, versionCode, size, file_id} from apk_dir/latest.json; 404: none
+//   GET  /app/update?channel=stable|candidate        → {versionName, versionCode, size, file_id} of that channel in apk_dir/latest.json
+//                                                    (flat {versionName, versionCode, file}: stable; or {stable, candidate}); no
+//                                                    channel: stable; 404: none
 //   POST /app/ui/session (bearer only)               → 204, Set-Cookie egpt_app: a session (app-devices.mjs) of that device
 //   GET  /app/ui/, /app/ui/<file>                    → the web UI, files of app-ui/ (v0.4: the app's Chats and Status tabs)
+//   GET  /app/notes?since=<now>                      → {notes: [{id, created, updated, rev, deleted, title, body, outbox?}], now} (v0.9,
+//                                                    app-notes.mjs): the notes this node took in after since
+//   PUT  /app/notes/<id> {body, base_rev, outbox?}   → {note}; base_rev not its rev: {note: <id>-conflict-<device>-<ts>, conflict: true}
+//   DELETE /app/notes/<id> {base_rev}                → {note}, a tombstone; base_rev not its rev: {note, conflict: true}, not deleted
+//                                                    /app/notes is an operator device's alone, else 403; /app/events?notes=1 gives
+//                                                    it {notes_changed: now} on each change
 // The cookie authenticates every /app/* call as its device's bearer does; a write by cookie needs X-Egpt-App: 1 (CSRF).
 // from: the handle of the being that said it (emoji: its emoji), or "operator"; ts, last_ts: epoch ms. A being's text is
 // its core alone: the app shows who speaks.
@@ -56,6 +64,7 @@ import { confinedFile } from '../spine/reply-actions.mjs';
 import { savedEntry, withMediaLines } from './limb-intake.mjs';
 import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, ID_RE, PING_MS } from './limb-panel.mjs';
 import { SESSION_MS } from './app-devices.mjs';
+import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf } from './app-notes.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
@@ -67,6 +76,7 @@ const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BEAT_ACTIONS = ['pause', 'resume', 'run'];
+const CHANNELS = ['stable', 'candidate'];
 const MAX_CHARS = 20_000;
 const MESSAGES_DIR = 'app-messages';
 const OPERATOR = 'operator';
@@ -144,6 +154,7 @@ export async function startAppBridge({
   nodeWork = null,            // { list: async () → [item], onChange: (fn(item)) }: the node's background work (v0.7)
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused } }
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
+  notesDir = null,            // EGPT_HOME/notes: the operator's notes (app-notes.mjs); null: /app/notes 404
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   uiDir = UI_DIR,             // the web UI's files
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
@@ -225,6 +236,12 @@ export async function startAppBridge({
   nodeWork?.onChange((item) => inFeed(() => {
     for (const s of feeds) if (s.nodeWork) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ node_work: item })}\n\n`); }
   }));
+  // A notes change (v0.9): {notes_changed: now} to an operator's streams opened with ?notes=1, likewise with no id.
+  const notes = notesDir ? createAppNotes({
+    dir: notesDir, indexPath: stateDir ? join(stateDir, 'app-notes.json') : null, now, log: (m) => log(`notes: ${m}`),
+    onChange: (n) => inFeed(() => { for (const s of feeds) if (s.notes) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ notes_changed: n })}\n\n`); } }),
+  }) : null;
+  await notes?.load().catch((e) => log(`notes: not loaded — ${e?.message ?? e}`));
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
     inFeed(async () => {
@@ -256,10 +273,10 @@ export async function startAppBridge({
       ...(door ? { origin: { surface: 'app', chatId: chat.chatId, chatName }, via: 'app', lineMode: 'mention', ...(st.atEStart ? { replyToBot: false, replyToBeing: null } : {}) } : {}),
     };
   };
-  const bodyOf = async (req, res, limit) => {
+  const bodyOf = async (req, res, limit, max = { max_chars: MAX_CHARS }) => {
     if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) { json(res, 415, { error: 'send application/json' }); return null; }
     const raw = await readBody(req, limit);
-    if (raw == null) { json(res, 413, { error: 'too long', max_chars: MAX_CHARS }); return null; }
+    if (raw == null) { json(res, 413, { error: 'too long', ...max }); return null; }
     try { return JSON.parse(raw) ?? {}; } catch { json(res, 400, { error: 'not JSON' }); return null; }
   };
 
@@ -445,8 +462,11 @@ export async function startAppBridge({
       if (f.why) { log(`file ${id}: ${f.why}`); return null; }
       return { ...f, name: file.name, mime: file.mime };
     }
-    const u = await offered();
-    return u?.file_id === id ? u : null;
+    for (const channel of CHANNELS) {
+      const u = await offered(channel);
+      if (u?.file_id === id) return u;
+    }
+    return null;
   }
 
   // ?view=1 on an HTML file: inline, as UTF-8 unless its first 1024 bytes declare a charset. Any other: an attachment.
@@ -459,23 +479,27 @@ export async function startAppBridge({
     await pipeline(createReadStream(f.abs), res).catch((e) => { if (e?.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(`file ${id}: ${e?.message ?? e}`); });
   }
 
-  // apk_dir/latest.json {versionName, versionCode, file}: the APK it names beside it, its id fixed by path, size and time; or null.
-  async function offered() {
+  // A channel of apk_dir/latest.json, {versionName, versionCode, file} (flat: stable; or under stable / candidate): the APK
+  // it names beside it, its id fixed by path, size and time; or null.
+  async function offered(channel) {
     if (!apkDir) return null;
     const at = join(apkDir, 'latest.json');
-    let j;
-    try { j = JSON.parse(await readFile(at, 'utf8')); }
+    let doc;
+    try { doc = JSON.parse(await readFile(at, 'utf8')); }
     catch (e) { if (e?.code !== 'ENOENT') log(`${at} unreadable — ${e?.message ?? e}`); return null; }
+    const j = doc && typeof doc === 'object' && ('stable' in doc || 'candidate' in doc) ? doc[channel] : channel === 'stable' ? doc : null;
+    if (j == null) return null;
     const file = typeof j?.file === 'string' ? j.file : '';
     const f = file && !isAbsolute(file) ? await inDir(apkDir, file) : { why: 'its file must name the APK beside it' };
     const why = f.why ?? (!Number.isInteger(j.versionCode) || typeof j.versionName !== 'string' ? 'versionName (text) and versionCode (an integer) are required' : null);
-    if (why) { log(`${at}: ${why} — no update offered`); return null; }
+    if (why) { log(`${at}: ${channel}: ${why} — no update offered`); return null; }
     const fileId = createHash('sha256').update(`${f.abs}\n${f.size}\n${f.mtimeMs}`).digest('base64url').slice(0, 22);
     return { ...f, name: basename(f.abs), mime: mimeOf(f.abs), versionName: j.versionName, versionCode: j.versionCode, file_id: fileId };
   }
 
-  async function update(res) {
-    const u = await offered();
+  async function update(res, channel) {
+    if (!CHANNELS.includes(channel)) return json(res, 400, { error: `channel: ${CHANNELS.join(' or ')}` });
+    const u = await offered(channel);
     if (!u) return json(res, 404, { error: 'no update offered' });
     return json(res, 200, { versionName: u.versionName, versionCode: u.versionCode, size: u.size, file_id: u.file_id });
   }
@@ -535,7 +559,9 @@ export async function startAppBridge({
     let top = 0;
     for (const chat of chats.values()) for (const m of chat.log) if (m.settled > top) top = m.settled;
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
-    const after = resume ? sinceOf(req, url) : top, s = { res, last: after, sent: 0, nodeWork: operatorOnly(device) && url.searchParams.get('node_work') === '1' }, opened = now();
+    const op = operatorOnly(device);
+    const after = resume ? sinceOf(req, url) : top, opened = now();
+    const s = { res, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1' };
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
@@ -571,6 +597,26 @@ export async function startAppBridge({
     }
   }
 
+  // /app/notes (v0.9): the store's (app-notes.mjs). serve() lets only an operator device in.
+  async function notesCall(req, res, device, url, id, more) {
+    if (!notes || more) return json(res, 404, { error: 'not found' });
+    if (!id) return req.method === 'GET' ? json(res, 200, await notes.list(Number(url.searchParams.get('since')) || 0)) : json(res, 405, { error: 'method not allowed' });
+    if (!NOTE_ID_RE.test(id)) return json(res, 400, { error: 'a note id: 8 to 64 of A-Z a-z 0-9 _ -' });
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return json(res, 405, { error: 'method not allowed' });
+    const body = await bodyOf(req, res, MAX_NOTE_BYTES * 6 + 4096, { max_bytes: MAX_NOTE_BYTES });
+    if (!body) return;
+    const base = body.base_rev ?? 0;
+    if (!Number.isInteger(base) || base < 0) return json(res, 400, { error: 'base_rev: the rev the change was made on (0: a new note)' });
+    if (req.method === 'DELETE') {
+      const r = await notes.remove(id, base, device);
+      return r ? json(res, 200, r) : json(res, 404, { error: 'no such note' });
+    }
+    if (typeof body.body !== 'string') return json(res, 400, { error: 'body: the note\'s markdown' });
+    if (Buffer.byteLength(body.body) > MAX_NOTE_BYTES) return json(res, 413, { error: 'note too large', max_bytes: MAX_NOTE_BYTES });
+    if (body.outbox != null && !outboxOf(body.outbox)) return json(res, 400, { error: 'outbox: {node, chat, sent_ts}' });
+    return json(res, 200, await notes.put(id, { body: body.body, base, outbox: body.outbox === undefined ? undefined : outboxOf(body.outbox) }, device));
+  }
+
   async function serve(req, res) {
     const url = new URL(req.url, 'http://app');
     if (!url.pathname.startsWith('/app/')) return json(res, 404, { error: 'not found' });
@@ -584,8 +630,9 @@ export async function startAppBridge({
     if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await status()) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'update' && id == null) return route === 'GET update' ? update(res) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'update' && id == null) return route === 'GET update' ? update(res, url.searchParams.get('channel') ?? 'stable') : json(res, 405, { error: 'method not allowed' });
     if (what === 'events' && id == null) return route === 'GET events' ? allEvents(device, req, res, url) : json(res, 405, { error: 'method not allowed' });
     if (what === 'work' && id == null) return route === 'GET work' ? listWork(res, sinceOf(req, url)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1') : json(res, 405, { error: 'method not allowed' });
