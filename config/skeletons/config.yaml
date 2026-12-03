@@ -553,7 +553,7 @@ networks:
 # going_down / started / back_up / pending_updates also go to the announce chat: one template, both places. Placeholders per key: config/config-schema.mjs, MANUAL.md.
 # system_messages:
 #   command_audit: "{command} in {chat} by {sender}{details}"   # {command} {chat} {sender} {outcome} {details}
-#   going_down: "↻ {kind}… (pid {pid})"   # {kind} {pid}
+#   going_down: "↻ {kind}… (pid {pid}){details}"   # {kind} {pid} {details}
 #   started: "✅ egpt started ({sha}) pid {pid}{details}"   # {sha} {pid} {subject} {details}
 #   back_up: "✅ egpt back up! ({head}) {pids}{details}"   # {head} {pids} {kind} {outcome} {note} {subject} {details}
 #   pending_updates: "⬆ pending: {details}{ask}"   # {details} {ask}

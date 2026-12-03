@@ -38,13 +38,15 @@ afterAll(async () => {
 });
 
 const CHAT = '!room:beeper.com';
+const CHAT2 = '!room2:beeper.com';
 const SELF_DM = '!self-dm';
-const CONFIG = () => ({
+const NAMES = { [CHAT]: 'fam', [CHAT2]: 'fam2', [SELF_DM]: 'self-dm' };
+const CONFIG = (agent = {}) => ({
   node_name: 'kg',
   user_name: 'An',
   networks: { whatsapp: { chat_ids: [SELF_DM], allowed_users: ['u-1'] } },
   beeper: { use: 'main', main: { account: 'you@example.com', token: 'TOK' } },
-  agents: { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], default: true } },
+  agents: { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], default: true, ...agent } },
 });
 
 function memIo() {
@@ -64,10 +66,10 @@ function memIo() {
 function fakeTransport() {
   const built = [];
   const start = async (opts) => {
-    const spy = { onIncoming: opts.onIncoming, streams: [] };
+    const spy = { onIncoming: opts.onIncoming, streams: [], sent: [] };
     built.push(spy);
     return {
-      async send() { return { ok: true }; },
+      async send(text, o) { spy.sent.push({ chatId: o?.chatId, text }); return { ok: true }; },
       startStreamMessage(init, o) {
         const h = { init, finals: [], chatId: o?.chatId, update() {}, async finish(t) { this.finals.push(t); } };
         spy.streams.push(h); return h;
@@ -80,7 +82,7 @@ function fakeTransport() {
 }
 
 // The daemon side, once per test; each spine is a boot over its own IPC pair to it.
-function daemon() {
+function daemon({ agent } = {}) {
   const spawns = [];
   const host = createCliHost({
     log: () => {}, setPriority: () => {},
@@ -105,7 +107,7 @@ function daemon() {
     host.attach(pair.daemonSide);
     const { start, built } = fakeTransport();
     const app = await boot({
-      readConfig: CONFIG,
+      readConfig: () => CONFIG(agent),
       startBridge: start,
       cliHost: connectCliHost(pair.spineSide, { [CLI_HOST_ENV]: '1' }),
       // The real warm session — and never a real claude: a spawn that did not come from the host is refused.
@@ -121,15 +123,18 @@ function daemon() {
       log: { line: (s) => lines.push(s) },
     });
     const say = (body, chatId = CHAT) => built[0].onIncoming(body, {
-      chatId, chatName: chatId === CHAT ? 'fam' : 'self-dm', network: 'whatsapp', userId: 'u-1', senderName: 'An', authorized: true,
+      chatId, chatName: NAMES[chatId], network: 'whatsapp', userId: 'u-1', senderName: 'An', authorized: true,
       msgKey: `m-${Math.random()}`, ...(chatId === SELF_DM ? {} : { atEStart: true, atEAnywhere: true }),
     });
     return { pair, app, spy: built[0], say };
   };
-  const ens = ensureContact(emptyState(), 'whatsapp', CHAT, { pushedName: 'fam', slugHint: 'fam' });
-  const entry = ens.state.contacts.whatsapp[CHAT];
-  entry.agents = { ...(entry.agents ?? {}), egpt: { ...(entry.agents?.egpt ?? {}), mode: 'on' } };
-  state.conv = ens.state;
+  let conv = emptyState();
+  for (const chat of [CHAT, CHAT2]) {
+    conv = ensureContact(conv, 'whatsapp', chat, { pushedName: NAMES[chat], slugHint: NAMES[chat] }).state;
+    const entry = conv.contacts.whatsapp[chat];
+    entry.agents = { ...(entry.agents ?? {}), egpt: { ...(entry.agents?.egpt ?? {}), mode: 'on' } };
+  }
+  state.conv = conv;
   return { host, spawns, spine, exits, lines };
 }
 const finals = (spy) => spy.streams.flatMap((s) => s.finals);
@@ -160,7 +165,7 @@ describe('boot — the daemon holds the sessions across a spine restart', () => 
   });
 
   it('step C no longer holds a SPINE restart for background work the daemon keeps: /restart leaves at once', async () => {
-    const d = daemon();
+    const d = daemon({ agent: { name: 'E' } });
     const one = await d.spine();
     await one.say('e, bg: run the audit');
     await vi.waitFor(() => expect(finals(one.spy)).toHaveLength(1), { timeout: 5000 });
@@ -169,7 +174,58 @@ describe('boot — the daemon holds the sessions across a spine restart', () => 
     await vi.waitFor(() => expect(d.exits).toEqual([43]), { timeout: 5000 });
     expect(d.lines.some((l) => l.includes('drain: waiting for'))).toBe(false);
     expect(d.spawns[0].child.killed).toBe(false);
+    expect(one.spy.sent.map((m) => m.text)).toContainEqual(expect.stringMatching(/^↻ \/restart… \(pid \d+\) · background work carries on: E — audit/));
     one.app.stop();
+  });
+
+  // kg 2026-12-02 22:25-22:28: wren's own turn on a finished agent queued /restart, the spine left at once, and
+  // the report that turn wrote next ("The acks are in…") never reached the chat.
+  it('the CLI\'s own turn on a finished task, cut by a /restart, still reaches the chat once', async () => {
+    const d = daemon();
+    const one = await d.spine();
+    await one.say('e, bg: run the audit');
+    await vi.waitFor(() => expect(finals(one.spy)).toHaveLength(1), { timeout: 5000 });
+    const claude = d.spawns[0].child;
+    const out = (ev) => claude.stdout.emit('data', `${JSON.stringify({ session_id: 'sess-1', ...ev })}\n`);
+    out({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'completed' });
+    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+    out({ type: 'system', subtype: 'init', model: claude.model });
+    out({ type: 'user', isReplay: true, origin: { kind: 'task-notification' }, message: { role: 'user', content: [{ type: 'text', text: '<task-notification>' }] } });
+    await vi.waitFor(() => expect(d.lines.some((l) => l.includes('the CLI answers on its own'))).toBe(true), { timeout: 5000 });
+    await one.say('/e restart', SELF_DM);
+    await vi.waitFor(() => expect(d.exits).toEqual([43]), { timeout: 5000 });
+    one.app.stop();
+    one.pair.drop();
+    out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'the audit is done' } } });
+    out({ type: 'result', subtype: 'success', result: 'the audit is done', origin: { kind: 'task-notification' } });
+
+    const two = await d.spine();
+    await vi.waitFor(() => expect(finals(two.spy).some((f) => f.includes('the audit is done'))).toBe(true), { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(two.spy.streams.filter((s) => s.finals.some((f) => f.includes('the audit is done'))).map((s) => s.chatId)).toEqual([CHAT]);
+    two.app.stop();
+  });
+
+  // kg 2026-12-02 14:28: wren (scope agent/wren) last ran in app:wren; after the restart its finished task woke in the
+  // WhatsApp chat its process was spawned in, the meta the daemon held.
+  it('one thread across chats: a task finishing after the restart wakes where the thread last ran, not where its process started', async () => {
+    const d = daemon({ agent: { scope: 'agent/egpt' } });
+    const one = await d.spine();
+    await one.say('e, bg: run the audit');
+    await vi.waitFor(() => expect(finals(one.spy)).toHaveLength(1), { timeout: 5000 });
+    await one.say('e, hola', CHAT2);
+    await vi.waitFor(() => expect(finals(one.spy)).toHaveLength(2), { timeout: 5000 });
+    expect(d.spawns).toHaveLength(1);
+    await one.say('/e restart', SELF_DM);
+    await vi.waitFor(() => expect(d.exits).toEqual([43]), { timeout: 5000 });
+    one.app.stop();
+    one.pair.drop();
+    d.spawns[0].child.finishBg();
+
+    const two = await d.spine();
+    await vi.waitFor(() => expect(finals(two.spy).some((f) => f.includes('the audit is done'))).toBe(true), { timeout: 5000 });
+    expect(two.spy.streams.filter((s) => s.finals.some((f) => f.includes('the audit is done'))).map((s) => s.chatId)).toEqual([CHAT2]);
+    two.app.stop();
   });
 });
 

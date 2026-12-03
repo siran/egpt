@@ -2,7 +2,7 @@
 # same {placeholders} as en_US.yaml; a key left out falls back to en_US. Docs: MANUAL.md.
 system_messages:
   command_audit: "{command} en {chat} por {sender}{details}"
-  going_down: "↻ {kind}… (pid {pid})"
+  going_down: "↻ {kind}… (pid {pid}){details}"
   started: "✅ egpt iniciado ({sha}) pid {pid}{details}"
   back_up: "✅ ¡egpt de vuelta! ({head}) {pids}{details}"
   pending_updates: "⬆ pendiente: {details}{ask}"

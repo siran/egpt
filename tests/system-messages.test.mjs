@@ -13,7 +13,7 @@ const N = 'HQ';
 // kind → [vars, the exact text the code posted before system_messages existed]
 const LOCKED = {
   command_audit: [{ command: '/status', chat: 'Team', sender: 'ana', outcome: 'archived Team', details: ' → archived Team' }, '/status in Team by ana → archived Team'],
-  going_down: [{ kind: '/upgrade full', pid: 4242 }, '↻ /upgrade full… (pid 4242)'],
+  going_down: [{ kind: '/upgrade full', pid: 4242, details: '' }, '↻ /upgrade full… (pid 4242)'],
   started: [{ sha: 'abc1234', pid: 77, subject: 'fix x', details: '\n\nfix x' }, '✅ egpt started (abc1234) pid 77\n\nfix x'],
   back_up: [{ head: 'a1 → b2', pids: 'pid 1 → 2', details: ' — /upgrade: pulled\n\n⚠️ migrate\n\nfix x' }, '✅ egpt back up! (a1 → b2) pid 1 → 2 — /upgrade: pulled\n\n⚠️ migrate\n\nfix x'],
   pending_updates: [{ details: 'eGPT 2 commits', ask: '. Apply now?' }, '⬆ pending: eGPT 2 commits. Apply now?'],
@@ -80,7 +80,7 @@ describe('language packs', () => {
   it('lookup: system_messages override → language pack → en_US; blank = null at any rung', () => {
     const v = { node: N, details: 'd' };
     expect(logLine({ language: 'es_VE' }, 'lag_probe', v)).toBe('HQ · d');
-    expect(logLine({ language: 'es_VE' }, 'going_down', { kind: '/restart', pid: 1 })).toBe('↻ /restart… (pid 1)');
+    expect(logLine({ language: 'es_VE' }, 'going_down', { kind: '/restart', pid: 1, details: '' })).toBe('↻ /restart… (pid 1)');
     expect(logLine({ language: 'es_VE' }, 'public_error', { being: 'e', chat: 'c', text: 't' })).toBe('e en c: t');
     expect(logLine({ language: 'en_US' }, 'public_error', { being: 'e', chat: 'c', text: 't' })).toBe('e in c: t');
     expect(logLine({ language: 'es_VE', system_messages: { public_error: 'X {text}' } }, 'public_error', { being: 'e', chat: 'c', text: 't' })).toBe('X t');
