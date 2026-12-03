@@ -134,15 +134,18 @@ describe('limbs.app.front_door: the pinned Caddy', () => {
     expect(CADDY_VERSION).toBe('2.11.9');
     expect(CADDY_ASSETS['linux-x64']).toEqual({ file: 'caddy_2.11.9_linux_amd64.tar.gz', exe: 'caddy', sha512: '0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75' });
     expect(CADDY_ASSETS['linux-arm64']).toEqual({ file: 'caddy_2.11.9_linux_arm64.tar.gz', exe: 'caddy', sha512: '9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0' });
+    expect(CADDY_ASSETS['darwin-x64']).toEqual({ file: 'caddy_2.11.9_mac_amd64.tar.gz', exe: 'caddy', sha512: 'c36155058098d916a2f3049be3ade6ccb0a1cb0cf3cb50ee8806ea67d5249e567cf053024a5a4d2d50df5ec338c84c52aae1dfb147dfc62cabe1574a36d39282' });
+    expect(CADDY_ASSETS['darwin-arm64']).toEqual({ file: 'caddy_2.11.9_mac_arm64.tar.gz', exe: 'caddy', sha512: '166a8fdd183dc597ebe3a12d71e2e8eb313ab673ae8d3e286cb92bb0078d04233c23347543f7d7e8285b44136416e6718b0d106afe973de8ede4d81b6809c6bb' });
     expect(CADDY_ASSETS['win32-x64']).toEqual({ file: 'caddy_2.11.9_windows_amd64.zip', exe: 'caddy.exe', sha512: '98753d5d42650383d00619ac70917a217141f9e92314185bf6c1b8b439cfcfdf8393da0ebb4675c8cb3b23d29a19aabe99dc5aca64fa1bfc3a1ba22509b06871' });
   });
 
-  for (const [platform, key, archive] of [['linux', 'linux-x64', tarGz({ LICENSE: Buffer.from('l'), caddy: CADDY })], ['win32', 'win32-x64', zip({ LICENSE: Buffer.from('l'), 'caddy.exe': CADDY })]]) {
-    it(`${platform}: fetches the pinned asset, installs its ${CADDY_ASSETS[key].exe} only when the hash matches, runs it on the generated Caddyfile`, async () => {
+  for (const [platform, arch, archive] of [['linux', 'x64', tarGz({ LICENSE: Buffer.from('l'), caddy: CADDY })], ['darwin', 'x64', tarGz({ LICENSE: Buffer.from('l'), caddy: CADDY })], ['darwin', 'arm64', tarGz({ LICENSE: Buffer.from('l'), caddy: CADDY })], ['win32', 'x64', zip({ LICENSE: Buffer.from('l'), 'caddy.exe': CADDY })]]) {
+    const key = `${platform}-${arch}`;
+    it(`${key}: fetches the pinned asset, installs its ${CADDY_ASSETS[key].exe} only when the hash matches, runs it on the generated Caddyfile`, async () => {
       const saved = CADDY_ASSETS[key].sha512;
       CADDY_ASSETS[key].sha512 = sha512(archive);
       try {
-        const w = world({ platform, archive, installed: false });
+        const w = world({ platform, arch, archive, installed: false });
         await w.door.start();
         expect(w.urls).toEqual([`https://github.com/caddyserver/caddy/releases/download/v2.11.9/${CADDY_ASSETS[key].file}`]);
         expect(w.door.bin).toBe(join(w.home, 'bin', platform === 'win32' ? 'caddy-2.11.9.exe' : 'caddy-2.11.9'));
@@ -165,10 +168,10 @@ describe('limbs.app.front_door: the pinned Caddy', () => {
   });
 
   it('a platform with no release is said, not guessed', async () => {
-    const w = world({ platform: 'darwin', arch: 'arm64', installed: false });
+    const w = world({ platform: 'freebsd', arch: 'x64', installed: false });
     await w.door.start();
     expect(w.urls).toEqual([]);
-    expect(w.logs.at(-1)).toMatch(/^not installed: no Caddy release for darwin-arm64 \(linux-x64, linux-arm64, win32-x64\): put one at .*caddy-2\.11\.9; again in 1s$/);
+    expect(w.logs.at(-1)).toMatch(/^not installed: no Caddy release for freebsd-x64 \(linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64\): put one at .*caddy-2\.11\.9; again in 1s$/);
   });
 });
 
