@@ -14,7 +14,7 @@ import { join, basename, extname, isAbsolute } from 'node:path';
 import { spawnSync, spawn, execFile } from 'node:child_process';
 
 import { createSpine } from './spine.mjs';
-import { LIVENESS_EVERY_MS, LIVENESS_BACKGROUND_EVERY_MS, LIVENESS_BACKGROUND_CHANGE_MS } from './liveness.mjs';
+import { LIVENESS_EVERY_MS, LIVENESS_BACKGROUND_EVERY_MS, LIVENESS_BACKGROUND_CHANGE_MS, workOf } from './liveness.mjs';
 import { createLagProbe, intakeCap } from './lag-probe.mjs';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { createBeeperBridgePort } from '../bridges/beeper-port.mjs';
@@ -3222,6 +3222,8 @@ ${more}`, 'utf8');
   // --- lifecycle announce: "restarting…" to Self before exit, "back up! <commit>"
   //     on the next boot. The bounce is otherwise invisible to the operator. ---
   const sidecar = join(EGPT_HOME, 'state', 'restart-announce.json');
+  // Where each daemon-held session last ran, for the next spine's adoption (the meta the daemon holds says where it started).
+  const heldFile = join(EGPT_HOME, 'state', 'cli-held.json');
   const KIND_OF = { 43: '/restart', 42: '/upgrade', 44: '/rewind', 45: '/standdown', 46: '/upgrade full' };
   const gitOut = (args) => { try { return spawnSync('git', args, { cwd: process.cwd() }).stdout?.toString().trim() || ''; } catch { return ''; } };
   const shortSha = () => gitOut(['rev-parse', '--short', 'HEAD']) || '?';
@@ -3248,9 +3250,17 @@ ${more}`, 'utf8');
     // Beeper account that id does not exist there (operator 2026-09-11).
     // The failure is SAID rather than swallowed: a restart line that never landed leaves the
     // operator watching a silent chat, and this is the last thing the process does.
-    try { await Promise.race([sayLifecycle(selfDm, logMsg('going_down', { kind: KIND_OF[code] ?? 'restart', pid: process.pid })), new Promise((r) => setTimeout(r, 3000))]); }
+    // 42/43 leave the daemon's sessions running: the line names the background work that carries on.
+    const kept = cliHost && (code === UPGRADE_EXIT_CODE || code === 43);
+    const carryOn = kept ? liveBackground().filter((t) => !t.ambient && !t.parentTaskId) : [];
+    const details = carryOn.length ? ` · background work carries on: ${workOf(carryOn, null, labelOf).join('; ')}` : '';
+    try { await Promise.race([sayLifecycle(selfDm, logMsg('going_down', { kind: KIND_OF[code] ?? 'restart', pid: process.pid, details })), new Promise((r) => setTimeout(r, 3000))]); }
     catch (e) { log.line?.(`[announce] could not post the going-down line (${e?.message ?? e}) — leaving anyway`); }
     try { await unlink(drainingFile); } catch { /* no drain was published — the usual case */ }
+    if (kept) {
+      try { await writeFile(heldFile, JSON.stringify(Object.fromEntries(pool.stats().keys.map((k) => [k, brain.convOfKey(k)])))); }
+      catch (e) { log.line?.(`[cli-host] could not write ${heldFile} (${e?.message ?? e}) — adopted sessions wake where they started`); }
+    }
     exit(code);
   }
   // ONE BRANCH, HERE, because this is where BOTH ways a lifecycle command arrives converge: the
@@ -4350,6 +4360,8 @@ ${more}`, 'utf8');
   // replayed into it, so a finished task or reply wakes the being through the usual path. After the
   // spine exists, because that replay can wake it. Anything not adoptable is ended.
   if (cliHost) (async () => {
+    const held = await readFile(heldFile, 'utf8').then(JSON.parse).catch(() => null) ?? {};   // none after a crash: where each started
+    await unlink(heldFile).catch(() => {});
     for (const h of await cliHost.list()) {
       const m = h.meta ?? {};
       const [being, , surface, slug] = String(h.key ?? '').split(':');   // a fork's key adds :<fork>
@@ -4358,7 +4370,7 @@ ${more}`, 'utf8');
       try {
         const a = await cliHost.adopt(h.hid);
         const link = m.link && beingLink.forBeing({ being, surface, slug, boxed: m.opened.sandboxed === true });
-        brain.adoptKey(h.key, m.conv);
+        brain.adoptKey(h.key, held[h.key] ?? m.conv);
         pool.adopt(h.key, { brainOptions: { ...m.opened, sessionId: a.sessionId ?? m.sessionId ?? null, adopt: a, ...(link ? { beingLink: { mint: () => link.mint(m.link) } } : {}) }, klass: m.klass, idleTtlMs: m.idleTtlMs, opened: m.opened, launch: m.launch ?? undefined });
         log.line?.(`[cli-host] adopted ${h.key} pid ${a.pid}${a.background?.length ? ` (${a.background.length} background task(s))` : ''}${a.orphan ? ' — a turn still running' : ''}`);
       } catch (e) { log.line?.(`[cli-host] could not adopt ${h.key}, ending it: ${e?.message ?? e}`); cliHost.kill(h.hid); }

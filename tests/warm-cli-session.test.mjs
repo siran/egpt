@@ -1096,6 +1096,66 @@ describe('warm-cli-session — a background task finishes', () => {
     s.close();
   });
 
+  // kg 2026-12-02 22:25-22:28: wren's own turn on a finished agent queued /restart and wrote its report after the
+  // spine had gone. The daemon handed that report to the next spine, whose session had not seen the turn start.
+  describe('the CLI\'s own turn begun under the previous spine (cli-host adoption)', () => {
+    const ACROSS = 'a background task (reported across a restart)';
+    function restartMidSelfTurn(f) {
+      let p;
+      const one = createWarmCliSession({ spawn: (...a) => (p = f.spawn(...a)), onBackgroundDone: () => { throw new Error('the old spine is gone'); } });
+      return {
+        one,
+        adopt: (onBackgroundDone) => {
+          p.stdout.removeAllListeners('data');
+          p.removeAllListeners('close');
+          return createWarmCliSession({ adopt: { proc: p, sessionId: 'sess-1', background: [] }, onBackgroundDone });
+        },
+      };
+    }
+
+    it('its answer is reported up once by the adopting session', async () => {
+      const f = backgroundClaude();
+      const r = restartMidSelfTurn(f);
+      await r.one.turn('START BG');
+      const release = f.finishBg({ hold: true });
+      await settle();
+      const done = [];
+      const two = r.adopt((i) => done.push(i));
+      release();
+      await settle();
+      expect(done).toEqual([{ summaries: [ACROSS], reply: 'self report' }]);
+      expect((await two.turn('next')).text).toBe('echo:next');
+      expect(done).toHaveLength(1);
+      two.close();
+    });
+
+    it('a turn written before it ends still gets its own answer, and the report still goes up', async () => {
+      const f = backgroundClaude();
+      const r = restartMidSelfTurn(f);
+      await r.one.turn('START BG');
+      const release = f.finishBg({ hold: true });
+      await settle();
+      const done = [];
+      const two = r.adopt((i) => done.push(i));
+      const q = two.turn('Q');
+      await settle();
+      release();
+      expect((await q).text).toBe('echo:Q');
+      expect(done).toEqual([{ summaries: [ACROSS], reply: 'self report' }]);
+      two.close();
+    });
+
+    it('a turn the previous spine started and the next adopted is not mistaken for it', async () => {
+      const f = backgroundClaude();
+      const done = [];
+      const s = createWarmCliSession({ adopt: { proc: f.spawn(), sessionId: 'sess-1', background: [], orphan: { opener: 'Q' } }, onBackgroundDone: (i) => done.push(i) });
+      f.out({ type: 'result', subtype: 'success', result: 'echo:Q', session_id: 'sess-1' });
+      await settle();
+      expect(done).toEqual([{ reply: 'echo:Q' }]);
+      s.close();
+    });
+  });
+
   it('with nobody listening the CLI\'s own turn is left alone — and a turn still waits behind it', async () => {
     const f = backgroundClaude();
     const s = createWarmCliSession({ spawn: f.spawn });

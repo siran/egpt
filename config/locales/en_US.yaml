@@ -2,7 +2,7 @@
 # A language pack lists the same keys, translated, with exactly the same {placeholders}. Docs: MANUAL.md.
 system_messages:
   command_audit: "{command} in {chat} by {sender}{details}"
-  going_down: "↻ {kind}… (pid {pid})"
+  going_down: "↻ {kind}… (pid {pid}){details}"
   started: "✅ egpt started ({sha}) pid {pid}{details}"
   back_up: "✅ egpt back up! ({head}) {pids}{details}"
   pending_updates: "⬆ pending: {details}{ask}"

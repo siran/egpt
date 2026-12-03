@@ -32,7 +32,7 @@ const NODE = "this node's name (node_name)";
 const DETAILS = 'the assembled body, with its own leading separator; may be empty';
 export const SYSTEM_MESSAGES = {
   command_audit: { vars: { command: "the command, `/name`, or `alias 'x' → /name`; never its arguments", chat: 'the conversation it was typed in', sender: 'who typed it', outcome: 'what a silent handler reports (/end); may be empty', details: "' → {outcome}', or empty" } },
-  going_down: { vars: { kind: 'the lifecycle command: /restart, /upgrade, /upgrade full, /rewind, /standdown', pid: 'the process that is going down' } },
+  going_down: { vars: { kind: 'the lifecycle command: /restart, /upgrade, /upgrade full, /rewind, /standdown', pid: 'the process that is going down', details: "' · background work carries on: …' (a /restart or /upgrade the daemon's sessions outlive), or empty" } },
   started: { vars: { sha: 'the commit the node came up on', pid: 'the new process', subject: "the commit's subject line", details: "blank line + {subject}, or empty" } },
   back_up: { vars: { head: "the commit, or 'old → new' when it changed", pids: "'pid N', or 'pid old → new'", kind: 'the lifecycle command that led here; may be empty', outcome: 'what /upgrade or /rewind did, from the daemon; may be empty', note: "the daemon's ⚠️ paragraph (a recovery, a migration that needs the operator); may be empty", subject: "the commit's subject line", details: "' — {kind}: {outcome}', then the ⚠️ {note} paragraph, then the {subject} paragraph; each only when present" } },
   pending_updates: { vars: { details: 'what is pending, joined with " · "', ask: "'. Apply now?' when a human still has to type something, else empty" } },

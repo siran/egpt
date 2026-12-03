@@ -147,6 +147,8 @@ const UNREADABLE_LOG_CAP = 5;
 // A background completion's own turn starts 50-110ms after its notification (measured); past this
 // none is coming and a waiting turn goes ahead.
 const SELF_TURN_START_MS = 5_000;
+// What the CLI's own turn finished, when it began under the previous spine and only its answer reached this one.
+const ACROSS_RESTART = 'a background task (reported across a restart)';
 
 // A written turn is answered on stdout within seconds (its replay, init; a cold boxed spawn + --resume
 // measured ~13s on kg). Nothing at all past this: nobody reads the pipe — the pool retries once, fresh.
@@ -322,6 +324,7 @@ export function createWarmCliSession(options = {}) {
   let finished = [];                // completions no turn has taken yet
   const outcomes = new Map();       // task_id -> { status, message, at }: how each ended, the last OUTCOMES_KEPT
   let selfTurn = null;              // the CLI's own turn on `finished`: { done, end, timer, started, summaries }
+  let adoptedSelf = false;          // adopted, no `result` yet: one from the CLI's own turn began under the previous spine
   let model = null;                 // the model the CLI reports in its `init` event (agent stats)
   // A listed task as kept: the live background agent that launched it (parent_task_id; the status nests
   // it, operator 2026-10-31), and `ambient` (the CLI's doc: "not activity … hosts should exclude them from activity
@@ -432,8 +435,7 @@ export function createWarmCliSession(options = {}) {
   // spine hands it to the being to send (`reply`, the adopted turn's path). None (an error, or an empty
   // result: measured 2.1.309, a second notification queued behind the first gives a 0-turn "" result
   // and is answered by the next one) — the completion alone, and the being is asked to report.
-  function reportSelfTurn(ev) {
-    const { summaries } = selfTurn;
+  function reportSelfTurn(ev, summaries = selfTurn.summaries) {
     endSelfTurn();
     if (typeof options.onBackgroundDone !== 'function') return;
     const reply = ev.subtype === 'success' && ev.is_error !== true && typeof ev.result === 'string' && ev.result.trim() ? ev.result : null;
@@ -494,6 +496,15 @@ export function createWarmCliSession(options = {}) {
       }
       // A subagent's own events (measured 2.1.301): parent_tool_use_id = its Agent call. Not the being's words.
       if (ev.parent_tool_use_id) continue;
+      // Adopted mid-way through the CLI's own turn: its start went to the previous spine, its answer is still the chat's.
+      if (ev.type === 'result' && adoptedSelf) {
+        adoptedSelf = false;
+        if (ev.origin?.kind === 'task-notification' && !selfTurn?.started) {
+          if (pending) Object.assign(pending, { acc: '', msgBreak: false, verboseBlocks: [] });
+          reportSelfTurn(ev, [ACROSS_RESTART]);
+          continue;
+        }
+      }
       if (selfTurn?.started && !pending) { if (ev.type === 'result') reportSelfTurn(ev); continue; }
       // THE INJECTION ACK (operator 2026-09-09 — see the header measurement). `isReplay` marks
       // the CLI echoing back a user line it has just TAKEN, which is the only thing in this
@@ -690,6 +701,7 @@ export function createWarmCliSession(options = {}) {
     sessionId = a.sessionId ?? sessionId;
     model = a.model ?? null;
     background = new Map((a.background ?? []).map((t) => [t.task_id, taskOf(t, t.since)]));
+    adoptedSelf = true;
     // A turn the previous spine was waiting on: its result is still this conversation's reply.
     if (a.orphan) {
       const opener = String(a.orphan.opener ?? '');
