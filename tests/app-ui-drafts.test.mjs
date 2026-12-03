@@ -26,7 +26,7 @@ class El extends EventTarget {
 }
 class FakeEventSource {
   static CLOSED = 2;
-  constructor(url) { this.url = url; this.readyState = 0; streams.push(this); }
+  constructor(url) { this.url = url; this.readyState = 0; if (url.startsWith('/app/chats/')) streams.push(this); }   // the chat's own; its work's: app-ui-work
   close() { this.readyState = 2; }
 }
 
@@ -38,6 +38,7 @@ const node = vi.fn(async (url, init = {}) => {
   if (!fresh) return json({ error: 'unauthorized' }, 401);
   if (init.method === 'POST') return postReply(JSON.parse(init.body));
   if (url === '/app/chats') return json([{ id: 'app:egpt', title: 'E', emoji: '🐶' }]);
+  if (url === '/app/node/work') return json([]);
   return json({ seq: 5, messages: [] });
 });
 

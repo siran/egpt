@@ -1,7 +1,9 @@
-// app-ui-work.test.mjs — background work in the web UI (src/bridges/app-ui/, v0.6), on a small fake DOM: a chat hides its
-// work messages and says the newest in its header's badge (⚙️ n running, ✓ for a while once finished), which opens that
-// chat's queue, and a footer under the being's last message (moving to a newer one) says it too, its items on a tap.
-// v0.7: the Work view is the node's (GET /app/node/work), grouped by chat across surfaces, running first, live over
+// app-ui-work.test.mjs — background work in the web UI (src/bridges/app-ui/), on a small fake DOM. A chat hides its work
+// messages; its header's badge (⚙️ n running, its mark for a while once finished) says what runs for it now — the node's
+// registry (GET /app/node/work, live {node_work}), the chat's being's tasks, a pinned being's from any chat — and opens the
+// chat's queue (what runs now, then its posts as posted); a footer under the being's last message says it too, its items
+// on a tap. A device the registry refuses: the work posts of every chat, a running one believed until stale or until a
+// newer post ends its item. v0.7: the Work view is the node's, grouped by chat across surfaces, running first, live over
 // /app/events?node_work=1 ({node_work}); its Heartbeats tab lists every beat with Pause/Resume and Run now (confirmed). Never markup.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -52,7 +54,7 @@ beforeEach(() => {
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', loc);
-  vi.stubGlobal('fetch', vi.fn(async (url) => { fetched.push({ url, streams: streams.length }); return url in routes ? json(routes[url]) : json({ error: 'not found' }, 404); }));
+  vi.stubGlobal('fetch', vi.fn(async (url) => { fetched.push({ url, streams: streams.length }); return !(url in routes) ? json({ error: 'not found' }, 404) : typeof routes[url] === 'function' ? routes[url]() : json(routes[url]); }));
   vi.stubGlobal('EventSource', FakeEventSource);
   vi.stubGlobal('requestAnimationFrame', (f) => f());
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -69,49 +71,60 @@ afterEach(() => {
 const push = (es, data) => es.onmessage({ data: JSON.stringify(data) });
 const noMarkup = (el) => expect(el.all((e) => e.innerHTML !== '').map((e) => e.innerHTML).join('')).not.toMatch(/<img|<b>/);
 
-describe('a chat (v0.6)', () => {
-  async function open(messages) {
+const WA = { surface: 'whatsapp', id: '!fam', title: 'Familia' };
+const APP = { surface: 'app', id: 'app:egpt', title: 'E' };
+const TG = { surface: 'telegram', id: 'tg:1', title: '<b>Tg</b>' };
+const item = (id, chat, state, extra = {}) => ({ id, being: 'wren', chat, title: `task ${id}`, state, started_ts: T - 10 * min, minutes: 10, kind: 'agent', ...extra });
+const refused = () => json({ error: 'operator devices only' }, 403);
+const byUrl = (url) => streams.filter((s) => s.url === url).at(-1);
+
+describe('a chat', () => {
+  async function open(messages, tasks = []) {
     routes['/app/chats'] = [A];
     routes['/app/chats/app%3Aegpt/messages?since=0'] = { seq: Math.max(0, ...messages.map((m) => m.seq)), messages };
+    routes['/app/node/work'] = tasks;
     const { chatView } = await import('../src/bridges/app-ui/chat.js');
     const v = chatView('app:egpt');
     await flush();
     const rows = () => v.el.find((e) => e.className === 'messages').kids.filter((k) => /\bmsg\b/.test(k.className));
-    return { v, rows, badge: v.el.find((e) => e.className === 'btn badge') };
+    return { v, rows, badge: v.el.find((e) => e.className === 'btn badge'), own: () => byUrl('/app/chats/app%3Aegpt/events?since=' + Math.max(0, ...messages.map((m) => m.seq))), node: () => byUrl('/app/events?node_work=1') };
   }
+  const E = (id, state, extra = {}) => item(id, APP, state, { being: 'e', ...extra });
 
   it('work messages are not in the stream; the badge says ⚙️ n running and opens the chat\'s work queue', async () => {
-    const { v, rows, badge } = await open([line(1, 'operator', 'hola'), work(2, 'running', RUN2), line(3, 'e', 'respuesta')]);
+    const { v, rows, badge } = await open([line(1, 'operator', 'hola'), work(2, 'running', RUN2), line(3, 'e', 'respuesta')], [E('a', 'running'), E('b', 'running')]);
     expect(rows().map((r) => r.find((e) => e.className === 'md').innerHTML)).toEqual([expect.stringContaining('hola'), expect.stringContaining('respuesta')]);
     expect(v.el.text()).not.toContain('status 2');
     expect(badge.hidden).toBe(false);
     expect(badge.textContent).toBe('⚙️ 2 running');
     expect(badge.href).toBe('#/work/app%3Aegpt');
     v.dispose();
+    expect(streams.every((s) => s.readyState === FakeEventSource.CLOSED)).toBe(true);
   });
 
-  it('no work: no badge. Finished over SSE: ✓ for 10 minutes, then none; an older work message changes nothing', async () => {
-    const { v, rows, badge } = await open([line(1, 'e', 'hola')]);
+  it('no work: no badge. A task ends over {node_work}: its mark for 10 minutes, then none; a work post changes nothing', async () => {
+    const { v, rows, badge, own, node } = await open([line(1, 'e', 'hola')]);
     expect(badge.hidden).toBe(true);
-    const es = streams.at(-1);
-    push(es, work(5, 'running', RUN2.slice(0, 1)));
+    push(node(), { node_work: E('a', 'running', { started_ts: T }) });
     expect([badge.hidden, badge.textContent]).toEqual([false, '⚙️ 1 running']);
-    push(es, work(6, 'done', [{ title: 'Run the audit', state: 'done', minutes: 9 }]));
+    push(node(), { node_work: E('a', 'done', { ended_ts: T, minutes: 9 }) });
     expect([badge.hidden, badge.textContent]).toEqual([false, '✓ done']);
-    push(es, { ...work(4, 'running', RUN2), seq: 4 });
+    push(own(), work(4, 'running', RUN2));
+    push(node(), { node_work: E('a', 'running', { started_ts: T }) });
     expect(badge.textContent).toBe('✓ done');
     expect(rows()).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(10 * min - 1);
+    await vi.advanceTimersByTimeAsync(10 * min - 30_000);
     expect(badge.hidden).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(badge.hidden).toBe(true);
-    push(es, line(7, 'e', 'sigo'));
+    push(own(), line(7, 'e', 'sigo'));
     expect(rows()).toHaveLength(2);
     v.dispose();
   });
 
   it('a footer under the being\'s last message says the work as the badge does; it moves to a newer one; a tap lists the items', async () => {
-    const { v, rows, badge } = await open([line(1, 'e', 'primero'), line(2, 'operator', 'hola'), work(3, 'running', RUN2), line(4, 'e', 'respuesta'), line(5, 'operator', 'gracias')]);
+    const tasks = [E('a', 'running', { title: 'Run the audit', started_ts: T - 4 * min }), E('b', 'running', { title: 'Lint', kind: 'shell', started_ts: T - min })];
+    const { v, rows, badge, own, node } = await open([line(1, 'e', 'primero'), line(2, 'operator', 'hola'), work(3, 'running', RUN2), line(4, 'e', 'respuesta'), line(5, 'operator', 'gracias')], tasks);
     const feet = () => v.el.all((e) => e.className === 'workfoot');
     const footOf = (row) => row.find((e) => e.className === 'workfoot');
     const tap = () => feet()[0].find((e) => e.className === 'worksum').dispatchEvent(new Event('click'));
@@ -122,61 +135,122 @@ describe('a chat (v0.6)', () => {
     expect(badge.textContent).toBe('⚙️ 2 running');
     tap();
     expect(feet()[0].find((e) => e.className === 'worksum')['aria-expanded']).toBe('true');
-    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['⚙️ Run the audit · running · 4 min', '⚙️ Lint · running · 1 min']);
+    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['⚙️ Lint · running · 1 min', '⚙️ Run the audit · running · 4 min']);
 
-    const es = streams.at(-1);
-    push(es, line(6, 'e', 'otra'));
+    push(own(), line(6, 'e', 'otra'));
     expect(feet()).toHaveLength(1);
     expect(footOf(rows()[2])).toBeNull();
     expect(footOf(rows()[4])).toBe(feet()[0]);
     expect(feet()[0].all((e) => e.tagName === 'li')).toHaveLength(2);
-    push(es, { ...line(6, 'e', 'otra, editada'), seq: 7, edited: true });
+    push(own(), { ...line(6, 'e', 'otra, editada'), seq: 7, edited: true });
     expect(footOf(rows()[4])).toBe(feet()[0]);
-    push(es, line(8, 'operator', 'ok'));
+    push(own(), line(8, 'operator', 'ok'));
     expect(footOf(rows()[4])).toBe(feet()[0]);
 
-    push(es, work(9, 'done', [{ title: 'Run the audit', state: 'done', minutes: 9 }, { title: '<img src=x onerror=alert(1)>', state: 'done', minutes: 2 }]));
+    await vi.advanceTimersByTimeAsync(2 * min);
+    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('⚙️ 2 running · 6 min');
+    push(node(), { node_work: E('a', 'done', { title: 'Run the audit', ended_ts: Date.now(), minutes: 9 }) });
+    push(node(), { node_work: E('b', 'done', { title: '<img src=x onerror=alert(1)>', ended_ts: Date.now(), minutes: 2 }) });
     expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('✓ done: Run the audit, <img src=x onerror=alert(1)>');
     noMarkup(v.el);
     tap();
     expect(feet()[0].all((e) => e.tagName === 'li')).toEqual([]);
-    expect(feet()[0].text()).toBe('✓ done: Run the audit, <img src=x onerror=alert(1)>');
+    tap();
+    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['✓ Run the audit · done · 9 min', '✓ <img src=x onerror=alert(1)> · done · 2 min']);
     await vi.advanceTimersByTimeAsync(10 * min);
     expect([badge.hidden, feet()[0].hidden]).toEqual([true, true]);
-    push(es, { ...work(10, 'ended', []), ts: Date.now() });
-    expect([badge.textContent, feet()[0].hidden, feet()[0].text()]).toEqual(['✓ ended', false, '◦ ended']);
+    push(node(), { node_work: E('c', 'failed', { title: 'Crawl', ended_ts: Date.now() - 1000 }) });
+    push(node(), { node_work: E('d', 'stopped', { title: 'Wait', ended_ts: Date.now() }) });
+    expect([badge.textContent, feet()[0].hidden, feet()[0].find((e) => e.className === 'worksum').text()]).toEqual(['✗ failed', false, '✗ failed: Wait, Crawl']);
     v.dispose();
   });
 
   it('no being message yet: no footer, the badge alone', async () => {
-    const { v, badge } = await open([line(1, 'operator', 'hola'), work(2, 'running', RUN2)]);
+    const { v, badge } = await open([line(1, 'operator', 'hola'), work(2, 'running', RUN2)], [E('a', 'running')]);
     expect(badge.hidden).toBe(false);
     expect(v.el.find((e) => e.className === 'workfoot')).toBeNull();
     v.dispose();
   });
 });
 
-describe('a chat\'s work queue (v0.6)', () => {
-  const list = () => [{ chat: A, message: work(30, 'running', RUN2) }, { chat: B, message: work(20, 'done', [{ title: 'Crawl', state: 'done', minutes: 3 }]) }, { chat: A, message: work(10, 'ended', []) }];
-  const groups = (v) => v.el.all((e) => e.className === 'card').map((c) => [c.find((e) => e.tagName === 'h2').text(), c.all((e) => e.className === 'worktext').map((e) => e.text())]);
+describe('a chat on a device the registry refuses (403): the work posts of every chat', () => {
+  async function open(posts) {
+    routes['/app/chats'] = [A, B];
+    routes['/app/chats/app%3Aegpt/messages?since=0'] = { seq: 0, messages: [line(1, 'e', 'hola')] };
+    routes['/app/node/work'] = refused;
+    routes['/app/work?since=0'] = posts;
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView('app:egpt');
+    await flush();
+    return { v, badge: v.el.find((e) => e.className === 'btn badge'), foot: () => v.el.find((e) => e.className === 'workfoot'), all: () => byUrl('/app/events') };
+  }
 
-  it('a chat\'s queue: that chat alone, back to the chat; a stream the browser gave up on is read again after the newest seq', async () => {
+  it('the chat\'s newest post says it, no error shown; a running one is believed 15 minutes, then nothing', async () => {
+    const { v, badge, foot } = await open([{ chat: A, message: work(3, 'running', RUN2) }, { chat: A, message: work(2, 'done', []) }]);
+    expect(fetched.map((f) => f.url)).toEqual(expect.arrayContaining(['/app/node/work', '/app/work?since=0']));
+    expect(document.getElementById('error').textContent).toBe('');
+    expect(byUrl('/app/events?node_work=1').readyState).toBe(FakeEventSource.CLOSED);
+    expect(badge.textContent).toBe('⚙️ 2 running');
+    expect(foot().text()).toBe('⚙️ 2 running · 4 min');
+    await vi.advanceTimersByTimeAsync(15 * min - 30_000);
+    expect([badge.hidden, foot().text()]).toEqual([false, '⚙️ 2 running · 18 min']);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(badge.hidden).toBe(true);
+    v.dispose();
+  });
+
+  it('a newer post of the same being in any chat that has an item finished ends it here; a finished post: its mark for 10 minutes', async () => {
+    const { v, badge, all } = await open([{ chat: A, message: work(3, 'running', RUN2) }]);
+    expect(badge.textContent).toBe('⚙️ 2 running');
+    push(all(), { cursor: 4, chat: B, message: { ...work(4, 'running', [{ title: 'Lint', state: 'done', minutes: 2 }]), from: 'wren' } });
+    expect(badge.textContent).toBe('⚙️ 2 running');
+    push(all(), { cursor: 5, chat: B, message: work(5, 'done', [{ title: 'Lint', state: 'done', minutes: 2 }]) });
+    expect(badge.textContent).toBe('⚙️ 1 running');
+    push(all(), { cursor: 6, chat: A, message: { ...work(6, 'ended', [{ title: 'Run the audit', state: 'stopped', minutes: 5 }]), ts: Date.now() } });
+    expect(badge.textContent).toBe('◦ ended');
+    await vi.advanceTimersByTimeAsync(10 * min);
+    expect(badge.hidden).toBe(true);
+    v.dispose();
+  });
+});
+
+describe('a chat\'s work queue', () => {
+  const list = () => [{ chat: A, message: work(30, 'running', RUN2) }, { chat: B, message: work(20, 'done', [{ title: 'Crawl', state: 'done', minutes: 3 }]) }, { chat: A, message: work(10, 'ended', []) }];
+
+  it('what runs for the chat now (the registry), then its posts as posted; back to the chat; a stream the browser gave up on is read again after the newest seq', async () => {
+    routes['/app/chats'] = [A, B];
     routes['/app/work?since=0'] = list();
+    routes['/app/node/work'] = [item('a', WA, 'running', { pinned: true }), item('b', APP, 'running', { being: 'e' }), item('c', TG, 'done', { pinned: true, ended_ts: T - min, minutes: 2 })];
     const { workView } = await import('../src/bridges/app-ui/work.js');
     const v = workView('app:wren');
     await flush();
-    expect(groups(v)).toEqual([['🐦 Wren', ['status 20']]]);
-    expect(streams[0].url).toBe('/app/events');   // a chat's queue does not ask for {node_work}
+    expect(cards(v)).toEqual([['🐦 Wren', ['⚙️ task a', '✓ task c']], ['Posted', ['status 20']]]);
+    expect(v.el.all((e) => e.className === 'meta').map((e) => e.text())).toEqual(['wren · agent · 10 min', expect.stringMatching(/^wren · agent · done \d\d:\d\d · 2 min$/), expect.stringMatching(/^posted \d\d:\d\d$/)]);
     expect(v.el.find((e) => e.className === 'icon back').href).toBe('#/chat/app%3Awren');
-    push(streams[0], { cursor: 50, chat: A, message: work(50, 'running', RUN2) });
-    expect(groups(v)).toEqual([['🐦 Wren', ['status 20']]]);
-    routes['/app/work?since=20'] = [{ chat: B, message: work(60, 'done', []) }];
-    streams[0].readyState = FakeEventSource.CLOSED;
-    streams[0].onerror();
+    push(byUrl('/app/events'), { cursor: 50, chat: A, message: work(50, 'running', RUN2) });
+    push(byUrl('/app/events?node_work=1'), { node_work: item('a', WA, 'done', { pinned: true, ended_ts: T, minutes: 10 }) });
+    expect(cards(v)).toEqual([['🐦 Wren', ['✓ task a', '✓ task c']], ['Posted', ['status 20']]]);
+    routes['/app/work?since=50'] = [{ chat: B, message: work(60, 'done', []) }];
+    const posts = byUrl('/app/events');
+    posts.readyState = FakeEventSource.CLOSED;
+    posts.onerror();
     await vi.advanceTimersByTimeAsync(1000);
     await flush();
-    expect(fetched.at(-1)).toEqual({ url: '/app/work?since=20', streams: 2 });
-    expect(groups(v)).toEqual([['🐦 Wren', ['status 60', 'status 20']]]);
+    expect(fetched.at(-1).url).toBe('/app/work?since=50');
+    expect(cards(v)[1]).toEqual(['Posted', ['status 60', 'status 20']]);
+    v.dispose();
+    expect(streams.every((s) => s.readyState === FakeEventSource.CLOSED)).toBe(true);
+  });
+
+  it('a device the registry refuses: what the posts still say runs, then the posts', async () => {
+    routes['/app/chats'] = [A, B];
+    routes['/app/work?since=0'] = list();
+    routes['/app/node/work'] = refused;
+    const { workView } = await import('../src/bridges/app-ui/work.js');
+    const v = workView('app:egpt');
+    await flush();
+    expect(cards(v)).toEqual([['🐶 E', ['⚙️ Run the audit', '⚙️ Lint']], ['Posted', ['status 30', 'status 10']]]);
+    await vi.advanceTimersByTimeAsync(15 * min);
     v.dispose();
   });
 
@@ -190,10 +264,6 @@ describe('a chat\'s work queue (v0.6)', () => {
   });
 });
 
-const WA = { surface: 'whatsapp', id: '!fam', title: 'Familia' };
-const APP = { surface: 'app', id: 'app:egpt', title: 'E' };
-const TG = { surface: 'telegram', id: 'tg:1', title: '<b>Tg</b>' };
-const item = (id, chat, state, extra = {}) => ({ id, being: 'wren', chat, title: `task ${id}`, state, started_ts: T - 10 * min, minutes: 10, kind: 'agent', ...extra });
 const cards = (v) => v.el.all((e) => e.className === 'card').map((c) => [c.find((e) => e.tagName === 'h2').text(), c.all((e) => e.className === 'worktext').map((e) => e.text())]);
 
 describe('the node\'s Work view (v0.7)', () => {
@@ -333,6 +403,74 @@ describe('the Heartbeats tab (v0.7)', () => {
     tap('alive', 'Pause');
     await flush();
     expect(document.getElementById('error')).toMatchObject({ hidden: false, textContent: "HTTP 409 — alive is the node's deadman" });
+    v.dispose();
+  });
+});
+
+// kg 2026-12-02 23:54, "3 running or 1? ui is confusing": the registry had no running task, yet app:wren's badge said 3 —
+// wren is one thread across chats, so a task's start is posted in one chat and its end in another. The badge, the footer
+// and the queue say the node's registry (an operator's device), the chat's being's tasks (a pinned being's anywhere).
+describe('a chat says what runs now, from the node\'s registry', () => {
+  const WREN = (seq, state, items, ts = T) => ({ ...work(seq, state, items), from: 'wren', emoji: '🐦', ts });
+  const DOOR = { id: 'app:egpt.0123456789ab', title: 'e.Familia', being: 'e', emoji: '🐶', conversation: 'whatsapp/!fam' };
+  async function openChat(chat, messages, tasks) {
+    routes['/app/chats'] = [A, B, DOOR];
+    routes[`/app/chats/${encodeURIComponent(chat.id)}/messages?since=0`] = { seq: Math.max(0, ...messages.map((m) => m.seq)), messages };
+    routes['/app/node/work'] = tasks;
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView(chat.id);
+    await flush();
+    const foot = () => v.el.find((e) => e.className === 'workfoot');
+    return { v, badge: v.el.find((e) => e.className === 'btn badge'), foot, node: () => streams.find((s) => s.url === '/app/events?node_work=1') };
+  }
+  const running = (v) => v.el.all((e) => e.className === 'work').filter((r) => r.find((e) => e.className === 'worktext').text().startsWith('⚙️'));
+
+  it('its last work post says running while the registry runs nothing: nothing running is shown', async () => {
+    const { v, badge, foot } = await openChat(B, [line(1, 'operator', 'hola'), WREN(2, 'running', RUN2), line(3, 'wren', 'ok')], [
+      item('a', { surface: 'app', id: 'app:wren', title: 'Wren' }, 'ended', { ended_ts: T - 60 * min }),
+      item('b', WA, 'done', { ended_ts: T - 120 * min }),
+    ]);
+    expect(badge.hidden).toBe(true);
+    expect(foot().hidden).toBe(true);
+    v.dispose();
+  });
+
+  it('the registry\'s running tasks of the chat\'s being count: a pinned being\'s from any chat, another\'s from that chat alone', async () => {
+    const tasks = [
+      item('a', WA, 'running', { pinned: true, started_ts: T - 7 * min }),
+      item('c', TG, 'running', { pinned: true, started_ts: T - 2 * min }),
+      item('b', APP, 'running', { being: 'e' }),
+      item('f', WA, 'running', { being: 'e' }),
+    ];
+    const { v, badge, foot, node } = await openChat(B, [line(1, 'wren', 'hola')], tasks);
+    expect(badge.textContent).toBe('⚙️ 2 running');
+    expect(foot().text()).toBe('⚙️ 2 running · 7 min');
+    push(node(), { node_work: item('a', WA, 'done', { pinned: true, ended_ts: T, minutes: 7 }) });
+    expect(badge.textContent).toBe('⚙️ 1 running');
+    v.dispose();
+
+    const e = await openChat(A, [], tasks);
+    expect(e.badge.textContent).toBe('⚙️ 1 running');
+    e.v.dispose();
+    const door = await openChat(DOOR, [], tasks);
+    expect(door.badge.textContent).toBe('⚙️ 1 running');
+    door.v.dispose();
+  });
+
+  it('the badge counts what the Work view lists as running for that being', async () => {
+    const tasks = [
+      item('a', WA, 'running', { pinned: true, started_ts: T - 7 * min }),
+      item('c', TG, 'running', { pinned: true, started_ts: T - 2 * min, kind: 'watcher' }),
+      item('d', { surface: 'app', id: 'app:wren', title: 'Wren' }, 'ended', { pinned: true, ended_ts: T - 60 * min }),
+      item('b', APP, 'running', { being: 'e' }),
+    ];
+    const { v, badge } = await openChat(B, [WREN(2, 'running', [...RUN2, { title: 'x', state: 'running', minutes: 1 }])], tasks);
+    const { nodeWorkView } = await import('../src/bridges/app-ui/work.js');
+    const w = nodeWorkView();
+    await flush();
+    const wrens = running(w).filter((r) => r.find((e) => e.className === 'meta').text().startsWith('wren'));
+    expect(badge.textContent).toBe(`⚙️ ${wrens.length} running`);
+    w.dispose();
     v.dispose();
   });
 });

@@ -1,7 +1,7 @@
 // chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
 // by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
-// Work messages (v0.6) are not shown: the header's badge says the newest one and opens the chat's work queue (work.js);
-// a footer under the being's last message says it too, its items on a tap.
+// Work messages (v0.6) are not shown, nor trusted: the header's badge says what runs for the chat now (chatWork, work.js:
+// the node's registry) and opens the chat's work queue; a footer under the being's last message says it too, its items on a tap.
 // Images open in the viewer over the chat (viewer.js): the chat's, from a message; a staged one, from its chip.
 // An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
 // the picker to choose it again.
@@ -14,17 +14,16 @@ import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
 import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
-import { MARK } from './work.js';
+import { MARK, chatWork, minutesOf, settled } from './work.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
-const JUST_MS = 10 * 60_000;   // finished work keeps its ✓ this long
 const PRESS_MS = 500;           // a bubble held this long offers Quote message / Copy
 const PRESS_SLOP = 10;          // px a finger may drift meanwhile
 const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
 const isImage = (mime) => /^image\//.test(mime ?? '');
 
 export function chatView(chatId) {
-  let chat = { emoji: '' };
+  let chat = { id: chatId, emoji: '' };
   const live = h('span', { class: 'live', title: 'live' });
   const titleEl = h('span', { class: 'grow' }, '…');
   const avatarEl = h('span', { class: 'avatar sm' });
@@ -47,7 +46,7 @@ export function chatView(chatId) {
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
-  let work = null, unbadge = null;   // the newest work message; the timer that ends its ✓
+  let work = null, tick = null;   // what the badge says (chatWork's now()); its redraw while shown
   const foot = h('div', { class: 'workfoot', hidden: true });
   let footAt = null, footOpen = false;   // the being's last row; the items listed
   const staged = [];         // files picked, sent with the next Send
@@ -140,38 +139,33 @@ export function chatView(chatId) {
     el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
   }
 
-  // ⚙️ n running, or ✓ for JUST_MS once it finished; else nothing.
+  // ⚙️ n running, or what finished (✓ done) for JUST_MS; else nothing. Redrawn every 30 s while shown: minutes, expiry.
   function drawBadge() {
-    clearTimeout(unbadge);
-    const w = work?.work;
-    const running = w?.state === 'running' ? (w.items ?? []).filter((x) => x.state === 'running').length : 0;
-    const left = w && w.state !== 'running' ? work.ts + JUST_MS - Date.now() : 0;
-    badge.textContent = running ? `⚙️ ${running} running` : `✓ ${w?.state ?? ''}`;
-    badge.hidden = !running && left <= 0;
-    if (!running && left > 0) unbadge = setTimeout(drawBadge, left);
+    clearTimeout(tick);
+    work = jobs.now();
+    const s = settled(work.recent);
+    badge.textContent = work.running.length ? `${MARK.running} ${work.running.length} running` : `${MARK[s]} ${s}`;
+    badge.hidden = !work.running.length && !work.recent.length;
+    if (!badge.hidden) tick = setTimeout(drawBadge, 30_000);
     drawFoot();
   }
-  // As the badge: ⚙️ n running · the longest's minutes, or ✓ done: its titles (◦ ended); a tap lists every item.
+  // As the badge: ⚙️ n running · the longest's minutes, or ✓ done: the titles; a tap lists them, running first.
   function drawFoot() {
     foot.hidden = badge.hidden;
     if (foot.hidden) return;
-    const w = work.work, items = w.items ?? [];
-    const running = items.filter((x) => x.state === 'running');
-    const titles = items.filter((x) => x.state === w.state).map((x) => x.title).join(', ');
-    const said = w.state === 'running'
-      ? `${MARK.running} ${running.length} running${running.length ? ` · ${Math.max(...running.map((x) => x.minutes ?? 0))} min` : ''}`
-      : `${MARK[w.state] ?? '◦'} ${w.state}${titles ? `: ${titles}` : ''}`;
+    const { running, recent } = work, t = Date.now(), s = settled(recent);
+    const said = running.length
+      ? `${MARK.running} ${running.length} running · ${Math.max(...running.map((x) => minutesOf(x, t)))} min`
+      : `${MARK[s]} ${s}: ${recent.map((x) => x.title).join(', ')}`;
     foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawFoot(); keep(); } }, said),
-      ...(footOpen ? [h('ul', { class: 'workitems' }, items.map((x) => h('li', {}, `${MARK[x.state] ?? '◦'} ${x.title} · ${x.state} · ${x.minutes ?? 0} min`)))] : []));
+      ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, `${MARK[x.state] ?? '◦'} ${x.title} · ${x.state} · ${minutesOf(x, t)} min`)))] : []));
   }
+  const jobs = chatWork(() => chat, drawBadge);
   drawBadge();
 
   // A message new (appended, under its day) or known (redrawn in place: an edit, a stream's update, its settling).
   function upsert(m) {
-    if (m.kind === 'work') {
-      if (!work || m.seq >= work.seq) { work = m; drawBadge(); }
-      return;
-    }
+    if (m.kind === 'work') return;
     const had = shown.get(m.id);
     if (had && m.seq < had.m.seq) return;   // an older copy (a POST's answer after its edit came)
     if (had) { had.m = m; fill(had.el, m); return keep(); }
@@ -329,6 +323,7 @@ export function chatView(chatId) {
       chat = chats.find((c) => c.id === chatId) ?? chat;
       titleEl.textContent = chat.title ?? chatId;
       avatarEl.textContent = chat.emoji || '•';
+      drawBadge();
       for (const m of first.messages) upsert(m);
       seq = first.seq;
       const back = scrolled();
@@ -344,7 +339,7 @@ export function chatView(chatId) {
     onResize: keep,
     dispose() {
       keepScroll();
-      gone = true; clearTimeout(retry); clearTimeout(unbadge); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      gone = true; clearTimeout(retry); clearTimeout(tick); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       stopPress(); closeMenu(); quoter.dispose();
       box.dispose();
       viewer?.dispose();
