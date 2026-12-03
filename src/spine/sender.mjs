@@ -476,7 +476,7 @@ export function createSender({ bridge, bridgeOf = null, bodyEmojiOf = () => null
     // `hideSilence`: an 'on' turn — a partial that may still be its '…' silence is never shown (operator 2026-10-18).
     open(chatId, opts = {}) {
       if (typeof chatId === 'function') return later(chatId, opts);
-      let { being = null, replyTo = null, replyIn = undefined, replyKey = null, queued = false, queuedAhead = 0, auto = false, ambient = false, hideSilence = false, origin = null, status = null } = opts;
+      let { being = null, replyTo = null, replyIn = undefined, replyKey = null, queued = false, queuedAhead = 0, auto = false, ambient = false, hideSilence = false, origin = null, status = null, answers = [] } = opts;
       const { bridge: bridgeForThisBeing, route: peerRoute, keyOf } = outbound(being, chatId);
       // ROUTED-TARGET FALLBACK (never a silent drop): a send the sending account can't place on the
       // routed room (a super/alias room it isn't a member of → resolveChatId null → DROPPED) re-sends
@@ -537,7 +537,7 @@ export function createSender({ bridge, bridgeOf = null, bodyEmojiOf = () => null
           get confirmedId() { return sendResult?.confirmedId ?? null; },
         };
       }
-      const tag = { ...stampOf(being), replyTo };   // the bridge enforces the persona stamp (emoji + label) + wraps the layers from these; `persona` names the being in the invisible frame (persona-wrap.mjs)
+      const tag = { ...stampOf(being), replyTo, ...(answers.length ? { answers: [...answers] } : {}) };   // the bridge enforces the persona stamp (emoji + label) + wraps the layers from these; `persona` names the being in the invisible frame (persona-wrap.mjs)
       // WHOSE STAMP A PEER-SAID REPLY CARRIES: THIS node's, the BRAIN's (operator 2026-09-05, "if
       // an receives 'e hi' if Rodz is present let him reply as the king"). A routed reply used to
       // cross the wire as bare text and be posted bare, because the mouth posts VERBATIM by
@@ -706,6 +706,8 @@ export function createSender({ bridge, bridgeOf = null, bodyEmojiOf = () => null
         activate() { activated = true; if (queued) push(THINKING); },
         // ambient: open the train now (the being started working, or a human steered in). No-op otherwise.
         begin() { if (!ended) start(); },
+        // More lines this reply answers (a steered one the model took): on the reply's tag for a message not yet open, else on its message.
+        answers(ids) { tag.answers = [...new Set([...(tag.answers ?? []), ...ids])]; stream?.answers?.(ids); },
         // absorb() runs UNCONDITIONALLY, before the push. `stream?.update?.(`${absorb(t)} …`)`
         // reads as if it did, but optional chaining short-circuits the WHOLE call expression —
         // arguments included — so with no stream yet (a peer route being resolved, or a peer

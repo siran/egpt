@@ -119,6 +119,11 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   // THE CHAT is recorded beside the sender (operator 2026-09-01) because the KEY no longer
   // implies one: keyOf resolves it through brain.scopeOf, so a SHARED SCOPE puts several chats
   // on one key. Every caller that claims the live slot records both — see admitsNewInput.
+  // The lines handed to a live turn whose model-take is not known (or never came): { to, chatId, text, id }. A turn that
+  // ends without taking one lets the CLI answer it in a turn of its own, reported up by its text (wakeOnBackground), which
+  // asks steeredIds for the ids to say it answers. A line the model took leaves at once (its turn's reply answers it).
+  const steerLedger = [];
+  const STEER_LEDGER_MAX = 200;
   const liveTurnBy = new Map();                // convKey -> { senderId, chatId, out? } of the message the LIVE turn is answering (out: its reply)
 
   // Per-conversation turn key = the routed being + the conversation its INSTANCE lives in.
@@ -364,6 +369,16 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   // node's account, on the other side of the wire — so the responder passes ack:false and the
   // reaction is simply not attempted. Every local caller omits it and is unchanged.
   // `human`: the line is a human's — handed in, it opens an ambient live turn's train.
+  const took = (line) => { const i = steerLedger.indexOf(line); if (i >= 0) steerLedger.splice(i, 1); };
+  // The ids of the lines `texts` (what the CLI ran in a turn of its own) are, consumed from the ledger; texts it has no line for are skipped.
+  function steeredIds(to, chatId, texts) {
+    const ids = [];
+    for (const text of texts) {
+      const i = steerLedger.findLastIndex((l) => l.to === to && l.chatId === chatId && l.text.trim() === String(text).trim());   // newest first: a stale entry (its own turn never came) must not take a later identical line's id
+      if (i >= 0) ids.push(steerLedger.splice(i, 1)[0].id);
+    }
+    return ids;
+  }
   async function steerLiveTurn({ to, ev, turnKey, ack = true, human = false }) {
     const live = liveTurnBy.get(turnKey);
     if (!live) return false;                          // nothing streaming on this key to steer
@@ -396,6 +411,8 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     // "wove … into the live turn", said on the strength of a successful stdin write.
     note(`steer ${to}/${ev.chatId}: handed ${who}'s message to the live turn (allow_new_input=${allow})`);
     if (human) live.out?.begin?.();
+    const handedLine = ev.msgId != null ? { to, chatId: ev.chatId, text: ev.line ?? ev.body ?? '', id: ev.msgId } : null;
+    if (handedLine) { steerLedger.push(handedLine); if (steerLedger.length > STEER_LEDGER_MAX) steerLedger.shift(); }
 
     // 👍 — THE MODEL'S OWN ACKNOWLEDGEMENT, AND ONLY THAT (operator 2026-09-09). `handed.ack`
     // settles from CLI events alone (warm-cli-session.mjs: the `--replay-user-messages` echo of
@@ -410,9 +427,12 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     // evidence, so it gets no 👍. That is the contract stated as a default rather than enforced
     // with a branch.
     const evidence = handed?.ack;
+    if (typeof evidence?.then === 'function' && !ack) evidence.then((r) => { if (r?.ok) took(handedLine); }, () => {});
     if (ack && typeof evidence?.then === 'function') {
       evidence.then(async (r) => {
         if (r?.ok) {
+          took(handedLine);
+          if (handedLine) live.out?.answers?.([handedLine.id]);   // the reply being written answers this line too
           note(`steer ${to}/${ev.chatId}: the model took the steered message — placing the ${STEER_ACK_EMOJI}`);
           await receipt;
           await lines.get(lineOf(ev))?.gone;
@@ -471,6 +491,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     setLive: (key, live) => { liveTurnBy.set(key, live); },
     clearLive: (key) => { liveTurnBy.delete(key); },
     steerLiveTurn,
+    steeredIds,
     steerRelayedTurn,
     receipt,
     train,
