@@ -124,7 +124,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
       // non-streamed §7 fallback, a plain/auto post, a system line. Only the persona STAMP needs
       // a bodyEmoji/label; the node signature does not (a mesh envelope is the one exception).
       // `work`: a background status as data (sender.post), for a transport that keeps it apart (the app).
-      return real.send(wrapPersona(opts, text), { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null, ...(opts.work ? { work: opts.work } : {}) });
+      return real.send(wrapPersona(opts, text), { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null, ...(opts.work ? { work: opts.work } : {}), ...(opts.answers?.length ? { answers: opts.answers } : {}) });
     },
 
     // THE WRAP ITSELF, HANDED OUT (operator 2026-09-05, "if an receives 'e hi' if Rodz is present
@@ -220,7 +220,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
       // ALREADY-posted placeholder (post_id) in place instead of posting a fresh one. Default
       // null → every existing caller (the reply train) is unaffected. showThink is NOT forwarded:
       // it is consumed HERE (see mark above) because only this layer holds the raw core.
-      const h = real.startStreamMessage(placeholder, { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null, existingMsgId: opts.existingMsgId ?? null });
+      const h = real.startStreamMessage(placeholder, { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null, existingMsgId: opts.existingMsgId ?? null, ...(opts.answers?.length ? { answers: opts.answers } : {}) });
       return {
         update: (t) => h.update(frame(mark(t, LIVE_FRAME_MARK))),
         finish: (t) => h.finish(frame(mark(t, DONE_MARK))),
@@ -228,6 +228,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
         get lastError() { return h.lastError; },
         get confirmedId() { return h.confirmedId; },
         fail: (e) => h.fail?.(e),
+        answers: (ids) => h.answers?.(ids),   // lines this reply also answers (a steer the model took), after it is posted
       };
     },
 

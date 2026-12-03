@@ -12,6 +12,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { createSpine } from '../src/spine/spine.mjs';
+import { createTurns } from '../src/spine/turns.mjs';
 import { createStopGuard } from '../src/stop-guard.mjs';
 import { createWarmPool } from '../src/warm-sessions.mjs';
 import { createWarmCliSession } from '../src/warm-cli-session.mjs';
@@ -37,7 +38,7 @@ function recordingSender() {
   };
 }
 
-function build({ brain, mode = 'mention', mayReply = null, guard = null, stopPresent = false } = {}) {
+function build({ brain, mode = 'mention', mayReply = null, guard = null, stopPresent = false, turns = null } = {}) {
   const sender = recordingSender();
   const logged = [];
   const notes = [];
@@ -58,6 +59,7 @@ function build({ brain, mode = 'mention', mayReply = null, guard = null, stopPre
     router: { resolve: () => ({ being: 'egpt' }) },
     gating,
     sender,
+    ...(turns ? { turns } : {}),
     transcript: { async log(ev, reply) { logged.push({ chatId: ev.chatId, reply: reply ? (reply.text ?? '') : null }); } },
     heartbeats: { runDue() {} },
     guard,
@@ -202,6 +204,16 @@ describe('spine — a background task\'s result wakes the being', () => {
     expect(b.sender.placeholders).toHaveLength(1);
     expect(b.sender.placeholders[0].finished).toEqual({ text: 'yes, here', surface: true });
     expect(b.logged).toEqual([{ chatId: CHAT, reply: 'yes, here' }]);
+  });
+
+  it('the CLI\'s own answer to a steered line says WHICH line it answers (answers), from the lines steerLiveTurn handed over', async () => {
+    const turns = createTurns({ brain: { async allowNewInput() { return 'any'; }, steer: async () => ({ ack: Promise.resolve({ ok: false, reason: 'the turn ended first' }) }) }, bridge: { async react() { return true; } }, peerMouth: { route: async () => null, mouthIsElsewhere: () => false }, log: { line() {} } });
+    turns.setLive('k', { senderId: 'u', chatId: CHAT });
+    await turns.steerLiveTurn({ to: 'egpt', ev: { surface: 'whatsapp', chatId: CHAT, senderId: 'u', line: 'are you there?', msgId: 'q1' }, turnKey: 'k' });
+    const b = build({ brain: stubBrain(), mode: 'mention', turns });
+    expect(await b.spine.wakeOnBackground({ being: 'egpt', surface: 'whatsapp', chatId: CHAT, steered: ['are you there?'], reply: 'yes, here' })).toBe(true);
+    expect(b.sender.placeholders[0].opts.answers).toEqual(['q1']);
+    expect(b.sender.placeholders[0].finished).toEqual({ text: 'yes, here', surface: true });
   });
 
   it('a steered line the CLI never ran: the being is handed the line itself to answer, once', async () => {
