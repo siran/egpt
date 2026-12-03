@@ -323,7 +323,13 @@ export function createWarmCliSession(options = {}) {
   let background = new Map();       // task_id -> { description, since, taskType?, parentTaskId?, ambient? }, still running
   let finished = [];                // completions no turn has taken yet
   const outcomes = new Map();       // task_id -> { status, message, at }: how each ended, the last OUTCOMES_KEPT
-  let selfTurn = null;              // the CLI's own turn on `finished`: { done, end, timer, started, summaries }
+  let selfTurn = null;              // the CLI's own turn on `finished` / `stray`: { done, end, timer, started, summaries, steered }
+  // STEERED LINES THE TURN ENDED WITHOUT INGESTING (2026-12-03). Measured (header, 2026-08-30 and 09-09): in a
+  // pure-text turn the CLI does not absorb the mid-flight line — after the turn's `result` it opens a second `init`,
+  // echoes the line, and answers it in a turn of its own. With no `pending` that answer reached no chat (live: 58
+  // `steer NOT INGESTED`, the visitor never answered) and a following turn() could take its `result` as its own.
+  // Kept here until that turn starts: [{ text, seen }]. It is the SAME self-turn machinery as a finished background task.
+  let stray = [];
   let adoptedSelf = false;          // adopted, no `result` yet: one from the CLI's own turn began under the previous spine
   let model = null;                 // the model the CLI reports in its `init` event (agent stats)
   // A listed task as kept: the live background agent that launched it (parent_task_id; the status nests
@@ -395,9 +401,14 @@ export function createWarmCliSession(options = {}) {
     let end;
     const done = new Promise((r) => { end = r; });
     const timer = setTimeout(() => {
-      onLog(`warm-cli: ${finished.length} background completion(s) and no turn followed in ${SELF_TURN_START_MS}ms`);
+      onLog(`warm-cli: ${finished.length} background completion(s) and ${stray.length} steered line(s) and no turn followed in ${SELF_TURN_START_MS}ms`);
       finished = [];
+      // The CLI never ran the line it was handed: nobody answered it, so the being is asked to (once).
+      const lost = stray.splice(0).map((r) => r.text);
       endSelfTurn();
+      if (lost.length && typeof options.onBackgroundDone === 'function') {
+        try { options.onBackgroundDone({ steered: lost }); } catch (e) { onLog(`warm-cli: onBackgroundDone threw: ${e?.message ?? e}`); }
+      }
     }, SELF_TURN_START_MS);
     timer.unref?.();
     selfTurn = { done, end, timer, started: false };
@@ -428,19 +439,27 @@ export function createWarmCliSession(options = {}) {
     clearTimeout(t.timer);
     t.started = true;
     t.summaries = finished.splice(0);
-    if (typeof options.onBackgroundDone !== 'function') { onLog(`warm-cli: the CLI answers ${t.summaries.length} finished background task(s) on its own — nobody is listening`); return; }
-    onLog(`warm-cli: background task(s) finished with no turn in flight (${t.summaries.join('; ')}) — the CLI answers on its own, reported up when it ends`);
+    t.steered = stray.splice(0);
+    if (typeof options.onBackgroundDone !== 'function') { onLog(`warm-cli: the CLI answers ${t.summaries.length} finished background task(s) and ${t.steered.length} steered line(s) on its own — nobody is listening`); return; }
+    onLog(`warm-cli: ${t.steered.length ? `${t.steered.length} steered line(s) the turn ended without ingesting${t.summaries.length ? ' and ' : ''}` : ''}${t.summaries.length ? `background task(s) finished (${t.summaries.join('; ')})` : ''} with no turn in flight — the CLI answers on its own, reported up when it ends`);
   }
   // Its `result`: the answer is the being's report on the task(s), and it has reached no chat — the
   // spine hands it to the being to send (`reply`, the adopted turn's path). None (an error, or an empty
   // result: measured 2.1.309, a second notification queued behind the first gives a 0-turn "" result
   // and is answered by the next one) — the completion alone, and the being is asked to report.
   function reportSelfTurn(ev, summaries = selfTurn.summaries) {
+    const steered = selfTurn?.steered ?? [];
+    // Steered lines this turn never echoed are still queued in the CLI behind it (a second steer): their own turn follows,
+    // so it is expected — and a turn() waits for it — instead of its `result` being taken by the next real line.
+    const later = steered.filter((r) => !r.seen);
+    const took = later.length === steered.length ? steered : steered.filter((r) => r.seen);
     endSelfTurn();
+    if (took.length !== steered.length) { stray = later; expectSelfTurn(); }
     if (typeof options.onBackgroundDone !== 'function') return;
     const reply = ev.subtype === 'success' && ev.is_error !== true && typeof ev.result === 'string' && ev.result.trim() ? ev.result : null;
-    onLog(`warm-cli: the CLI's own turn on ${summaries.join('; ')} ended (${reply == null ? `no answer: ${ev.subtype}` : `${reply.length} chars`}) — reporting up`);
-    try { options.onBackgroundDone(reply == null ? { summaries } : { summaries, reply }); } catch (e) { onLog(`warm-cli: onBackgroundDone threw: ${e?.message ?? e}`); }
+    const said = steered.length ? { steered: took.map((r) => r.text) } : {};
+    onLog(`warm-cli: the CLI's own turn on ${[...summaries, ...took.map(() => 'a steered line')].join('; ')} ended (${reply == null ? `no answer: ${ev.subtype}` : `${reply.length} chars`}) — reporting up`);
+    try { options.onBackgroundDone(reply == null ? { summaries, ...said } : { summaries, ...said, reply }); } catch (e) { onLog(`warm-cli: onBackgroundDone threw: ${e?.message ?? e}`); }
   }
 
   function onStdout(chunk) {
@@ -485,7 +504,7 @@ export function createWarmCliSession(options = {}) {
           if (pending) pending.bgStarted = (pending.bgStarted ?? 0) + tasks.filter((t) => !background.has(t.task_id)).length;
           background = new Map(tasks.map((t) => [t.task_id, background.get(t.task_id) ?? taskOf(t, Date.now())]));
         } else if (ev.subtype === 'task_notification' && background.has(ev.task_id)) finished.push(`${background.get(ev.task_id).description} — ${ev.status ?? 'done'}`);
-        else if (ev.subtype === 'init' && !pending && finished.length) startSelfTurn();
+        else if (ev.subtype === 'init' && !pending && (finished.length || stray.length)) startSelfTurn();
         if (ev.subtype === 'task_notification' && background.has(ev.task_id) && ENDED[ev.status]) taskEnded(ev.task_id, ENDED[ev.status], ev.reason || ev.summary);
         else if (ev.subtype === 'task_updated' && background.has(ev.task_id) && ENDED[ev.patch?.status]) taskEnded(ev.task_id, ENDED[ev.patch.status], ev.patch.error);
       }
@@ -505,7 +524,15 @@ export function createWarmCliSession(options = {}) {
           continue;
         }
       }
-      if (selfTurn?.started && !pending) { if (ev.type === 'result') reportSelfTurn(ev); continue; }
+      if (selfTurn?.started && !pending) {
+        if (ev.type === 'user' && ev.isReplay === true && selfTurn.steered?.length) {
+          const echoed = (Array.isArray(ev.message?.content) ? ev.message.content : []).filter((c) => c?.type === 'text').map((c) => c.text).join('').trim();
+          const r = selfTurn.steered.find((x) => !x.seen && x.text.trim() === echoed);
+          if (r) r.seen = true;
+        }
+        if (ev.type === 'result') reportSelfTurn(ev);
+        continue;
+      }
       // THE INJECTION ACK (operator 2026-09-09 — see the header measurement). `isReplay` marks
       // the CLI echoing back a user line it has just TAKEN, which is the only thing in this
       // stream that says the model got a steered message; the write itself says nothing.
@@ -641,7 +668,11 @@ export function createWarmCliSession(options = {}) {
     if (!pending || pending.settled) return;
     pending.settled = true;
     const p = pending; pending = null;
+    // The turn ended with its `result`, the process alive: the CLI runs each line it was handed and did not echo as a turn
+    // of its own, next. Expect it (the next turn() waits behind it) and report its answer up (see `stray`).
+    const left = p.injections.filter((r) => !r.done).map((r) => ({ text: r.text, seen: false }));
     settleInjections(p, 'the turn ended before the CLI ingested it');
+    if (left.length && proc && !closed) { stray.push(...left); expectSelfTurn(); }
     // The CLI's own verdict: an API error (401/403/429/5xx, a safeguards refusal) ends a "success" with is_error.
     const failed = result?.is_error === true ? { failed: true, failReason: ['is_error', result.terminal_reason, result.api_error_status].filter((x) => x != null).join(' ') } : {};
     p.resolve({ text, sessionId, ...turnStats(result, p), ...failed });
@@ -676,6 +707,7 @@ export function createWarmCliSession(options = {}) {
     proc = null;
     background = new Map();
     finished = [];
+    stray = [];
     endSelfTurn();
     for (const c of controls.values()) c.reject(new Error(`claude exited ${code}`));
     controls.clear();

@@ -1506,17 +1506,24 @@ export function createSpine({
   // `summaries` WITH a `reply` (ED, live 2026-10-30): that CLI's own turn on a finished task answered it,
   // and the answer reached no chat. It is no longer stopped — stopping it killed the being's other
   // background agents — so the being is handed its answer to send, as an adopted turn's is.
-  async function wakeOnBackground({ being, surface, chatId, summaries = [], reply = null, lost = null, why = null, line = null }) {
-    const restarted = reply != null && !summaries.length;
-    const what = restarted ? 'a reply written across a restart' : lost != null ? 'a turn cut off across a restart' : summaries.length ? summaries.join('; ') : 'a background task';
+  // `steered` (2026-12-03): lines handed to a live turn that ended without taking them (steerLiveTurn handed them over and
+  // does not queue them). The CLI answered them in a turn of its own (`reply`), or never ran them (no reply): either way
+  // each is answered exactly once, through this same path.
+  async function wakeOnBackground({ being, surface, chatId, summaries = [], reply = null, lost = null, why = null, line = null, steered = [] }) {
+    const own = summaries.length || steered.length;     // the CLI's own turn answered it (or should have)
+    const restarted = reply != null && !own;
+    const aSteer = 'a message sent while you were answering';
+    const what = steered.length && !summaries.length ? aSteer : restarted ? 'a reply written across a restart' : lost != null ? 'a turn cut off across a restart' : summaries.length ? summaries.join('; ') : 'a background task';
     // That CLI's own answer is a bare polite silence ('…', live 2026-10-30): there is nothing to send, so
     // no turn is spent sending it — answered, the status left to its pulse as after any finished wake.
-    if (summaries.length && reply != null && isDeliberateSilence(reply)) { note(`wake ${being}/${chatId}: ${what} — its own turn answered it with silence — not woken`); return true; }
+    if (own && reply != null && isDeliberateSilence(reply)) { note(`wake ${being}/${chatId}: ${what} — its own turn answered it with silence — not woken`); return true; }
     // THE CLI'S OWN ANSWER IS SENT AS IT IS, through the reply path below (`answer`), to the chat the task
     // ran in — the being is not asked to type it again (live 2026-11-20, every time: the first answer was
     // discarded and only the re-prompt's resend reached the chat). The re-prompt stays as the fallback.
-    const direct = summaries.length && reply != null && line == null;
-    line ??= restarted
+    const direct = own && reply != null && line == null;
+    line ??= steered.length && reply == null
+      ? `[egpt] ${aSteer[0].toUpperCase()}${aSteer.slice(1)} was never taken by the model (the turn ended first), so it is still unanswered:\n\n${steered.join('\n\n')}\n\nAnswer it now.`
+      : restarted
       ? `[egpt] Your last reply was written while the bridge restarted and never reached the chat. It was:\n\n${reply}\n\nSend it to the chat now.`
       : lost != null
         ? `[egpt] The bridge restarted while you were answering, and that process ended before you replied (${why}) — nothing reached the chat. The message was:\n\n${lost}\n\nAnswer it now.`
@@ -1534,7 +1541,8 @@ export function createSpine({
     const { key: turnKey, pinned } = await turns.keyOf(being, ev);
     note(`wake ${where}: ${what}`);
     if (direct) {
-      const sent = await openAndRunReply({ to: being, ev: { ...ev, body: `[egpt] A background task you started has finished: ${what}.`, line: `[egpt] A background task you started has finished: ${what}.` }, d, turnKey, pinned, answer: reply });
+      const said = steered.length && !summaries.length ? `[egpt] ${aSteer[0].toUpperCase()}${aSteer.slice(1)} was answered on its own.` : `[egpt] A background task you started has finished: ${what}.`;
+      const sent = await openAndRunReply({ to: being, ev: { ...ev, body: said, line: said }, d, turnKey, pinned, answer: reply });
       if (sent) return true;
       note(`wake ${where}: FALLBACK — the CLI's own answer to ${what} was not delivered (see the turn note above); the being is asked to send it`);
     }

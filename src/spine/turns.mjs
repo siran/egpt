@@ -341,6 +341,9 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   // safety story: the pool's `steer` never runs a turn as a fallback (warm-sessions.mjs), so a
   // false can never leave a turn running that nobody delivers.
   //
+  // RULED 2026-12-03: a line handed here that the turn ends without taking is NOT lost. The CLI runs it as a turn of its own
+  // right after (pure-text turns do not absorb it), and warm-cli-session.mjs reports that answer up (`steered`, onBackgroundDone)
+  // to spine.wakeOnBackground, which posts it to the chat once — or, if the CLI never ran it, hands the being the line.
   // HANDED TO IS NOT INGESTED BY, AND THE RETURN VALUE STILL CANNOT TELL THEM APART (operator
   // 2026-09-09, OPEN). Whether the model TOOK the line is knowable — that is what `handed.ack`
   // answers — but not in time to be this function's answer: measured on the real CLI, the ack
