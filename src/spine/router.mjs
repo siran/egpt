@@ -38,6 +38,8 @@ import { getBeing, getContact, allowedUsersPermits, defaultBeingOf } from '../co
 import { surfaceOf, SHELL_SURFACE } from './identity.mjs';
 import { fromOtherNode } from './node-names.mjs';
 import { resolveMode } from './gating.mjs';
+import { scopePinOf } from './identity-scope.mjs';
+import { isGuestId, GUEST_PREFIX } from '../bridges/app-devices.mjs';
 
 // Is this agents-map entry a LOCAL being (not a relay, not a `_` comment key)?
 export const isLocalAgent = (k, a) => !k.startsWith('_') && !!a && typeof a === 'object' && !Array.isArray(a)
@@ -106,11 +108,14 @@ const fromBeing = (ev) => ev?.fromBeing != null;
 // isHumanTurn, the one the spine's humanTurn / kindOf are built on; its backlog clause is about age, not authorship.
 const personLine = (ev) => isHumanTurn({ ...ev, backlog: false });
 
+// A guest of the app limb (API v1.0): its sender id is guest:<key> (app-devices.mjs).
+const fromGuest = (ev) => isGuestId(ev?.senderId);
+
 // Is this sender the Operator where the line ARRIVED? Its id on that surface's owner lists, or, for a
 // person's line, the flag its bridge set (the account owner, an id on that list, the authenticated console).
-// Never a being's line.
+// Never a being's line, never a guest's.
 export function isOwner(ev, config = {}) {
-  if (fromBeing(ev)) return false;
+  if (fromBeing(ev) || fromGuest(ev)) return false;
   if ((ev?.authorized === true || ev?.isSender === true) && personLine(ev)) return true;
   return allowedUsersPermits(ownersOf(config, (ev?.origin ?? ev)?.surface), ev?.senderId);
 }
@@ -119,8 +124,9 @@ export function isOwner(ev, config = {}) {
 // (isOwner) always passes, and whoever is on the node's lists, the agent's conversation_defaults or the
 // conversation's own may wake the being, unless a level is final (allowed_users_inheritance: false: its list
 // alone, plus the Operator). A list holds ids or '*' only: '*' anywhere is anyone, [] adds
-// nobody. A being's line is admitted by '*' alone. `seed`: the block a conversation with no entry yet will
-// be created with — its list is the conversation's.
+// nobody. A being's line is admitted by '*' alone. A guest's only by its own id or guest:* — '*' is not a
+// guest's, and never a being pinned to one instance (scope:). `seed`: the block a conversation with no entry
+// yet will be created with — its list is the conversation's.
 export function mayWake(being, agent, ev, { state = null, config = {}, surface = ev?.surface, chatId = ev?.chatId, seed = null } = {}) {
   let conv = null;
   if (state) { try { conv = getBeing(state, surface, chatId, being); } catch { conv = null; } }
@@ -139,6 +145,10 @@ export function mayWake(being, agent, ev, { state = null, config = {}, surface =
     if (final) break;
   }
   if (fromBeing(ev)) return lists.includes('*');
+  if (fromGuest(ev)) {
+    const id = String(ev.senderId).toLowerCase();
+    return !scopePinOf(being, { agents: { [being]: agent } }) && lists.some((u) => [`${GUEST_PREFIX}*`, id].includes(String(u).toLowerCase()));
+  }
   return isOwner(ev, config) || allowedUsersPermits(lists, ev?.senderId);
 }
 
@@ -154,6 +164,8 @@ export function strangerAgentFor(ev, config = {}) {
 }
 // The block a stranger's new conversation is seeded with for its agent: its owner, answering every line.
 export const STRANGER_SEED = Object.freeze({ default: true, mode: 'on' });
+// A guest's conversation (app limb, API v1.0) holds a being to its folder; sandboxed is the box once its level is raised.
+export const GUEST_SEED = Object.freeze({ access_level: 'reader', sandboxed: true });
 
 // What boot logs (and verify-install warns) about a config under the no-default-agent rule
 // (operator 2026-10-22/23): `default:` is ignored, and an on/auto mode set for a being or for the

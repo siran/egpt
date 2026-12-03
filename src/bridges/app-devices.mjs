@@ -3,7 +3,8 @@
 // when it paired and was last seen, in <EGPT_HOME>/state/app-devices.json. WRONG_MAX wrong codes void every pending one.
 // A web UI session (POST /app/ui/session): a cookie for a paired device, valid SESSION_MS; its sha256, device and expiry
 // kept in the same file, so a restart keeps it. A revoke or a re-pair of that name ends it.
-// A device's role: "operator", every paired device today (a record without one); a later guest role is written on its record.
+// A device's role: "operator" (a record without one), or "guest" (API v1.0): /pair guest <name>'s code pairs a device
+// named guest:<id> (its person's id, guestKey) with role and person (the name as typed) on its record.
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -19,10 +20,18 @@ const sha = (s) => createHash('sha256').update(String(s)).digest();
 const same = (a, b) => a.length === b.length && timingSafeEqual(a, b);
 const iso = (ms) => new Date(ms).toISOString();
 export const deviceName = (v) => [...stripInvisible(String(v ?? '')).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, NAME_MAX).join('');
+// A guest's id is guest:<key>: what allowed_users names, its lines' sender id. The key: the name folded to a-z 0-9 _ -;
+// '' when nothing is left, or when it is 12 hex (a door's key shape, app.mjs).
+export const GUEST_PREFIX = 'guest:';
+export const isGuestId = (id) => String(id ?? '').toLowerCase().startsWith(GUEST_PREFIX);
+export const guestKey = (name) => {
+  const k = deviceName(name).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 32).replace(/-$/, '');
+  return /^[0-9a-f]{12}$/.test(k) ? '' : k;
+};
 
 export function createAppDevices({ path, now = () => Date.now(), log = () => {} }) {
-  let devices = [];   // { device, sha256 (hex), created, last_seen }
-  let pending = [];   // { hash, device, until }
+  let devices = [];   // { device, sha256 (hex), created, last_seen, role?, person? }
+  let pending = [];   // { hash, device, until, role?, person? }
   let sessions = [];  // { hash, device, until }
   let wrong = 0;
   const seenAt = new Map();
@@ -48,16 +57,20 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     } catch (e) { if (e?.code !== 'ENOENT') log(`${path} unreadable (${e?.message ?? e}) — no paired devices`); }
   }
 
-  // A new code for `device` (the /pair argument; empty: the name the app sends).
-  function issue(device) {
+  // A new code for `device` (the /pair argument; empty: the name the app sends). guest: a person's name, the code a guest
+  // device's ({ code, until, guest: <id>, name }); null when the name gives no key.
+  function issue(device, { guest = null } = {}) {
+    const key = guest == null ? null : guestKey(guest);
+    if (key === '') return null;
+    const person = key ? { device: `${GUEST_PREFIX}${key}`, role: 'guest', person: deviceName(guest) } : { device: deviceName(device) };
     const code = String(randomInt(0, 100_000_000)).padStart(8, '0');
     const until = now() + CODE_MS;
-    pending = [...pending.filter((p) => p.until > now()), { hash: sha(code), device: deviceName(device), until }];
+    pending = [...pending.filter((p) => p.until > now()), { hash: sha(code), ...person, until }];
     wrong = 0;
-    return { code, until };
+    return { code, until, ...(key ? { guest: person.device, name: person.person } : {}) };
   }
 
-  // { token, device } for a pending, unexpired code (then spent); null otherwise. A device of the same name is replaced.
+  // { token, device, role, person? } for a pending, unexpired code (then spent); null otherwise. A device of the same name is replaced.
   function pair({ code, device } = {}) {
     const n = now();
     pending = pending.filter((p) => p.until > n);
@@ -75,12 +88,13 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     const name = hit.device || deviceName(device) || 'device';
     const token = randomBytes(32).toString('base64url');
     const old = named(name);
-    devices = [...devices.filter((d) => d !== old), { device: name, sha256: sha(token).toString('hex'), created: iso(n), last_seen: iso(n) }];
+    const guest = hit.role ? { role: hit.role, person: hit.person } : {};
+    devices = [...devices.filter((d) => d !== old), { device: name, sha256: sha(token).toString('hex'), created: iso(n), last_seen: iso(n), ...guest }];
     if (old) gone(old.device);
     seenAt.set(name, n);
     save();
-    log(`device "${name}" paired${old ? ' (it replaces the one of that name)' : ''}`);
-    return { token, device: name };
+    log(`device "${name}" paired${hit.role ? ` (${hit.role})` : ''}${old ? ' (it replaces the one of that name)' : ''}`);
+    return { token, device: name, role: hit.role ?? 'operator', ...(hit.person ? { person: hit.person } : {}) };
   }
 
   const seen = (d) => {
@@ -114,8 +128,11 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return d ? seen(d) : null;
   }
 
-  const list = () => devices.map(({ device, created, last_seen }) => ({ device, created, last_seen }));
+  const list = () => devices.map(({ device, created, last_seen, role, person }) => ({ device, role: role ?? 'operator', ...(person ? { person } : {}), created, last_seen }));
   const roleOf = (name) => { const d = name ? named(name) : null; return d ? d.role ?? 'operator' : null; };
+  // A guest device's person { id, name }; null for any other (a role written by hand, without a person, is no one).
+  const personOf = (name) => { const d = name ? named(name) : null; return d?.role === 'guest' && d.person && isGuestId(d.device) ? { id: d.device.toLowerCase(), name: d.person } : null; };
+  const guests = () => devices.map((d) => personOf(d.device)).filter(Boolean);
 
   function revoke(name) {
     const d = named(deviceName(name));
@@ -127,5 +144,5 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return true;
   }
 
-  return { load, issue, pair, auth, openSession, session, list, roleOf, revoke, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
+  return { load, issue, pair, auth, openSession, session, list, roleOf, personOf, guests, revoke, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
 }
