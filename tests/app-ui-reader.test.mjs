@@ -23,6 +23,7 @@ class El extends EventTarget {
   replaceChildren(...k) { this.kids = []; this.append(...k); }
   remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((k) => k !== this); }
   focus() { focused = this; }
+  getBoundingClientRect() { return { top: 0 }; }
   setSelectionRange(a, b) { this.caret = [a, b]; }
   contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
   get previousElementSibling() { const sibs = this.parentNode?.kids.filter((k) => k instanceof El) ?? []; return sibs[sibs.indexOf(this) - 1] ?? null; }

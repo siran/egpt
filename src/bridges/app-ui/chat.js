@@ -41,11 +41,12 @@ export function chatView(chatId) {
     onQuote: (text) => box.add(`${asQuote(text)}\n\n`),
   });
   const menu = h('div', { class: 'pressmenu', hidden: true });
-  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, menu);
+  const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, '↓ new');
+  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, menu);
   const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/', actions: [badge] }), pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
-  let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, queue = Promise.resolve();
+  let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve();
   let work = null, tick = null;   // what the badge says (chatWork's now()); its redraw while shown
   const foot = h('div', { class: 'workfoot', hidden: true });
   let footAt = null, footOpen = false;   // the being's last row; the items listed
@@ -54,9 +55,23 @@ export function chatView(chatId) {
   const uploaded = new Map();   // file id of an upload this view made → what was sent ({ file, text }), for a failed save
   const resent = new Set();     // file ids sent again
   let viewer = null;
-  const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+  const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  const setTop = (v) => { scroller.scrollTop = v; auto = scroller.scrollTop; stick = atBottom(); if (stick) pill.hidden = true; };
+  const toBottom = () => setTop(scroller.scrollHeight);
   const keep = () => { if (stick) toBottom(); };
-  scroller.addEventListener('scroll', () => { stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80; });
+  // A new being's message is followed down until its top reaches the viewport's top; then the reader reads on from its start.
+  const topOf = (row) => row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  function followStep() {
+    const to = Math.min(scroller.scrollHeight - scroller.clientHeight, topOf(follow));
+    if (to > scroller.scrollTop) setTop(to);
+    if (topOf(follow) <= scroller.scrollTop) follow = null;
+  }
+  scroller.addEventListener('scroll', () => {
+    stick = atBottom();
+    if (stick) pill.hidden = true;
+    else if (scroller.scrollTop < auto - 1) follow = null;   // the reader moved it up, not us
+    auto = scroller.scrollTop;
+  });
 
   // Tap a file: an image opens in the viewer; markdown, text and HTML in the reader; any other the app downloads with its
   // token and opens; a browser follows the link (the cookie). Not saved yet (ready: false): processing…, until its edit.
@@ -168,7 +183,13 @@ export function chatView(chatId) {
     if (m.kind === 'work') return;
     const had = shown.get(m.id);
     if (had && m.seq < had.m.seq) return;   // an older copy (a POST's answer after its edit came)
-    if (had) { had.m = m; fill(had.el, m); return keep(); }
+    if (had) {
+      had.m = m; fill(had.el, m);
+      if (follow) followStep();
+      else if (stick) toBottom();
+      else pill.hidden = false;
+      return;
+    }
     let cont = false;
     if (!last || dayKey(last.ts) !== dayKey(m.ts)) list.append(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))));
     else cont = last.from === m.from && m.ts - last.ts < GROUP_MS;
@@ -178,8 +199,9 @@ export function chatView(chatId) {
     list.append(row);
     shown.set(m.id, { m, el: row });
     last = m;
-    if (m.from === 'operator') stick = true;
-    keep();
+    if (m.from === 'operator') { stick = true; follow = null; toBottom(); }
+    else if (stick) { follow = row; followStep(); }
+    else pill.hidden = false;
   }
 
   function connect() {
@@ -279,6 +301,7 @@ export function chatView(chatId) {
       h('div', { class: 'meta' }, status, acts)));
     pendingBox.append(row);
     stick = true;
+    follow = null;
     toBottom();
     const attempt = async () => {
       row.classList.remove('failed');
@@ -325,6 +348,7 @@ export function chatView(chatId) {
       avatarEl.textContent = chat.emoji || '•';
       drawBadge();
       for (const m of first.messages) upsert(m);
+      follow = null;
       seq = first.seq;
       const back = scrolled();
       if (back == null) toBottom();

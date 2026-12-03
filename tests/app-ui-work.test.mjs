@@ -18,6 +18,7 @@ class El extends EventTarget {
   replaceChildren(...k) { for (const x of this.kids) if (x instanceof El) x.parentNode = null; this.kids = []; this.append(...k); }
   remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); this.parentNode = null; }
   focus() {}
+  getBoundingClientRect() { return { top: 0 }; }
   all(p, out = []) {
     for (const k of this.kids) if (k instanceof El) { if (p(k)) out.push(k); k.all(p, out); }
     return out;
