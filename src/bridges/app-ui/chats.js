@@ -1,5 +1,6 @@
 // chats.js — the chats list (GET /app/chats) and the New-chat picker: a being (GET /app/status), then its own
-// chat or a door into one of its conversations (GET /app/conversations), made by POST /app/chats.
+// chat or a door into one of its conversations (GET /app/conversations), made by POST /app/chats; or a person
+// (GET /app/contacts, v1.0), a DM. A guest's being is its own chat at once: a guest has no doors.
 import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 
@@ -8,12 +9,14 @@ const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLo
 
 export function chatsView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, 'Loading…'));
+  const work = h('a', { class: 'btn', href: '#/work' }, 'Work');
   const el = h('section', { class: 'view' },
-    header('Chats', { actions: [h('a', { class: 'btn', href: '#/work' }, 'Work'), h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
+    header('Chats', { actions: [work, h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
     h('div', { class: 'scroll' }, list));
+  api('status').then((s) => { if (s?.you?.role === 'guest') work.remove(); }).catch(() => {});   // the node's work is no guest's
   const row = (c) => h('a', { class: 'row', href: chatHref(c.id) },
-    h('span', { class: 'avatar' }, c.emoji || '•'),
-    h('span', { class: 'grow' }, h('span', { class: 'title' }, c.title), h('span', { class: 'sub' }, c.conversation ? `${c.being} · door` : `${c.being} · own chat`)),
+    h('span', { class: 'avatar' }, c.emoji || (c.kind === 'dm' ? '👤' : '•')),
+    h('span', { class: 'grow' }, h('span', { class: 'title' }, c.title), h('span', { class: 'sub' }, c.kind === 'dm' ? 'direct message' : c.conversation ? `${c.being} · door` : `${c.being} · own chat`)),
     h('span', { class: 'time' }, whenShort(c.last_ts)));
   let gone = false;
   const stop = refreshing(15_000, async () => {
@@ -46,13 +49,19 @@ export function newChatView(handle) {
 
   (async () => {
     try {
-      const { beings = [] } = await api('status');
+      const [{ beings = [], you }, contacts] = await Promise.all([api('status'), handle ? [] : api('contacts')]);
       if (gone) return;
       if (!handle) {
-        body.replaceChildren(h('p', { class: 'muted pad' }, 'Who do you want to talk to?'), ...beings.map((b) => h('a', { class: 'row', href: `#/new/${encodeURIComponent(b.handle)}` },
-          h('span', { class: 'avatar' }, b.emoji || '•'),
-          h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle)))));
-        if (!beings.length) body.append(h('p', { class: 'muted pad' }, 'No beings on this node.'));
+        const guest = you?.role === 'guest', people = contacts.filter((c) => c.kind === 'person');
+        const being = (b) => [h('span', { class: 'avatar' }, b.emoji || '•'), h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))];
+        body.replaceChildren(h('p', { class: 'muted pad' }, 'Who do you want to talk to?'),
+          ...beings.map((b) => (guest
+            ? h('button', { type: 'button', class: 'row', onclick: () => open({ being: b.handle }) }, ...being(b))
+            : h('a', { class: 'row', href: `#/new/${encodeURIComponent(b.handle)}` }, ...being(b)))),
+          ...people.map((p) => h('button', { type: 'button', class: 'row', onclick: () => open({ person: p.id }) },
+            h('span', { class: 'avatar' }, '👤'),
+            h('span', { class: 'grow' }, h('span', { class: 'title' }, p.name), h('span', { class: 'sub' }, `${p.id} · direct message`)))));
+        if (!beings.length && !people.length) body.append(h('p', { class: 'muted pad' }, 'No one to talk to on this node.'));
         return;
       }
       const b = beings.find((x) => x.handle === handle) ?? { handle, name: handle, emoji: '' };

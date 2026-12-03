@@ -1,11 +1,12 @@
 // app-devices.test.mjs — the app limb's pairing store (src/bridges/app-devices.mjs): a one-time code, valid
 // 10 minutes, traded once for a token; only sha256(token) on disk; wrong codes void the pending ones. Web UI sessions.
+// v1.0: a guest's code pairs a device guest:<key> with role guest and its person's name.
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { createAppDevices, CODE_MS, WRONG_MAX, SESSION_MS } from '../src/bridges/app-devices.mjs';
+import { createAppDevices, CODE_MS, WRONG_MAX, SESSION_MS, guestKey } from '../src/bridges/app-devices.mjs';
 
 const dirs = [], open = [];
 afterEach(async () => {
@@ -204,5 +205,46 @@ describe('web UI sessions', () => {
     await d.flush();
     expect(JSON.parse(await readFile(path, 'utf8')).sessions).toEqual([]);
     expect((await reopen()).session(t)).toBeNull();
+  });
+});
+
+describe('guests (v1.0)', () => {
+  it('a guest code pairs a device named guest:<key> with role guest and the name as typed, kept across a restart', async () => {
+    const { d, path, reopen } = await store();
+    const issued = d.issue(null, { guest: 'María José' });
+    expect(issued).toMatchObject({ code: expect.stringMatching(/^\d{8}$/), guest: 'guest:maria-jose', name: 'María José' });
+    const r = d.pair({ code: issued.code, device: 'Pixel 7' });
+    expect(r).toEqual({ token: expect.any(String), device: 'guest:maria-jose', role: 'guest', person: 'María José' });
+    d.pair({ code: d.issue('pixel').code });
+    expect([d.roleOf('guest:maria-jose'), d.roleOf('pixel')]).toEqual(['guest', 'operator']);
+    expect([d.personOf('guest:maria-jose'), d.personOf('pixel')]).toEqual([{ id: 'guest:maria-jose', name: 'María José' }, null]);
+    expect(d.guests()).toEqual([{ id: 'guest:maria-jose', name: 'María José' }]);
+    expect(d.list().map(({ device, role, person }) => ({ device, role, person }))).toEqual([
+      { device: 'guest:maria-jose', role: 'guest', person: 'María José' }, { device: 'pixel', role: 'operator', person: undefined }]);
+    await d.flush();
+    const doc = JSON.parse(await readFile(path, 'utf8'));
+    expect(doc.devices[0]).toMatchObject({ device: 'guest:maria-jose', role: 'guest', person: 'María José' });
+    expect((await reopen()).personOf('guest:maria-jose')).toEqual({ id: 'guest:maria-jose', name: 'María José' });
+  });
+
+  it('a re-pair of the same guest replaces its device; a name with no letters or digits, or a door key\'s shape, gives no code', async () => {
+    const { d } = await store();
+    const a = d.pair({ code: d.issue(null, { guest: 'Maria' }).code });
+    const b = d.pair({ code: d.issue(null, { guest: 'maria' }).code });
+    expect([d.auth(a.token), d.auth(b.token)]).toEqual([null, 'guest:maria']);
+    expect(d.issue(null, { guest: '  ¿?  ' })).toBeNull();
+    expect(d.issue(null, { guest: 'abcdef012345' })).toBeNull();
+    expect([guestKey('Ana  Lucía'), guestKey('--x--'), guestKey('')]).toEqual(['ana-lucia', 'x', '']);
+  });
+
+  it('a role written by hand without a person is no guest person: personOf null, not in guests()', async () => {
+    const { d, path, reopen } = await store();
+    d.pair({ code: d.issue('tablet').code });
+    await d.flush();
+    const doc = JSON.parse(await readFile(path, 'utf8'));
+    doc.devices[0].role = 'guest';
+    await writeFile(path, JSON.stringify(doc));
+    const again = await reopen();
+    expect([again.roleOf('tablet'), again.personOf('tablet'), again.guests()]).toEqual(['guest', null, []]);
   });
 });

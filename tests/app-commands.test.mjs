@@ -10,13 +10,13 @@ import { createAppDevices } from '../src/bridges/app-devices.mjs';
 const dirs = [];
 afterEach(async () => { while (dirs.length) { const [dir, d] = dirs.pop(); await d.flush(); await rm(dir, { recursive: true, force: true }); } });
 
-async function harness({ wired = true, publicUrl = 'https://kg.example/app', frontDoor = null } = {}) {
+async function harness({ wired = true, publicUrl = 'https://kg.example/app', frontDoor = null, operatorName = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'egpt-app-commands-'));
   const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
   dirs.push([dir, devices]);
   const sent = [];
   const cmds = createCommands({
-    getConfig: () => ({ agents: { e: {} }, limbs: { app: { port: 1, ...(publicUrl ? { public_url: publicUrl } : {}), ...(frontDoor ? { front_door: frontDoor } : {}) } } }),
+    getConfig: () => ({ agents: { e: {} }, limbs: { app: { port: 1, ...(publicUrl ? { public_url: publicUrl } : {}), ...(frontDoor ? { front_door: frontDoor } : {}), ...(operatorName ? { operator_name: operatorName } : {}) } } }),
     send: async (chatId, text) => sent.push({ chatId, text }),
     exit: () => {},
     appDevices: wired ? devices : null,
@@ -72,6 +72,33 @@ describe('/<handle> pair', () => {
   });
 });
 
+describe('/<handle> pair guest <name> (v1.0)', () => {
+  it('a guest code: the person, its id and role in the reply; the code pairs a guest device for that person', async () => {
+    const { run, sent, devices } = await harness();
+    expect(await run('/e pair guest Maria')).toBe(true);
+    const code = /^pairing code for guest Maria \(guest:maria, role guest\): (\d{8})\n/.exec(sent[0].text)?.[1];
+    expect(code).toBeTruthy();
+    expect(sent[0].text).toContain('node URL: https://kg.example/app');
+    expect(sent[0].text).toContain('allowed_users names guest:maria or guest:*');
+    expect(devices.pair({ code, device: 'Pixel 7' })).toMatchObject({ device: 'guest:maria', role: 'guest', person: 'Maria' });
+  });
+
+  it('no name, a name with no letters, or the operator\'s own name: usage, no code', async () => {
+    const { run, sent } = await harness({ operatorName: 'An' });
+    for (const line of ['/e pair guest', '/e pair guest ¿?', '/e pair guest an']) {
+      await run(line);
+      expect(sent.at(-1).text, line).toMatch(/^usage: \/e pair guest <name>/);
+    }
+    expect(sent.some((m) => /\d{8}/.test(m.text))).toBe(false);
+  });
+
+  it('is not a command for a guest (authorized: false)', async () => {
+    const { run, sent } = await harness();
+    expect(await run('/e pair guest Juan', { authorized: false, isSender: false, senderId: 'guest:maria' })).toBe(false);
+    expect(sent).toEqual([]);
+  });
+});
+
 describe('/<handle> devices', () => {
   it('lists the paired devices, revokes one, says when there is none', async () => {
     const { run, sent, devices } = await harness();
@@ -80,7 +107,10 @@ describe('/<handle> devices', () => {
     const a = devices.pair({ code: devices.issue('pixel').code });
     devices.pair({ code: devices.issue('tablet').code });
     await run('/e devices');
-    expect(sent.at(-1).text).toMatch(/^paired devices:\n· pixel — paired .+ UTC, last seen .+ UTC\n· tablet — /);
+    expect(sent.at(-1).text).toMatch(/^paired devices:\n· pixel — operator, paired .+ UTC, last seen .+ UTC\n· tablet — operator, /);
+    devices.pair({ code: devices.issue(null, { guest: 'Maria' }).code });
+    await run('/e devices');
+    expect(sent.at(-1).text).toMatch(/\n· guest:maria — guest Maria, paired .+ UTC, last seen .+ UTC$/);
     expect(sent.at(-1).text).not.toContain(a.token);
     await run('/e devices revoke pixel');
     expect(sent.at(-1).text).toBe('device "pixel" revoked');

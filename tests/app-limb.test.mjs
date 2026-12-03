@@ -35,6 +35,7 @@ async function limb(extra = {}, { viaPort = false } = {}) {
     node: () => ({ name: 'kg', version: '0.2.0' }),
     status: async () => ({ node: 'kg', beings: [] }),
     beingOf, onChat: async (c) => { chats.push(c); },
+    beingsFor: async () => Object.values(BEINGS),
     onIncoming: (text, from) => got.push({ text, from }),
     onLog: (m) => lines.push(m),
     ...extra,
@@ -54,7 +55,13 @@ async function limb(extra = {}, { viaPort = false } = {}) {
     token = (await r.json()).token;
     return token;
   };
-  return { b, port, base, dir, devices, got, chats, lines, call, pair, setToken: (t) => { token = t; } };
+  // A guest's device (v1.0): /pair guest <name>'s code.
+  const pairGuest = async (name = 'Maria') => {
+    const r = await call('POST', 'pair', { code: devices.issue(null, { guest: name }).code, device: 'Pixel 7' });
+    token = (await r.json()).token;
+    return token;
+  };
+  return { b, port, base, dir, devices, got, chats, lines, call, pair, pairGuest, setToken: (t) => { token = t; } };
 }
 
 // Every `data:` event of an SSE response, as it arrives; ids: each one's `id:`.
@@ -888,7 +895,7 @@ describe('web UI (v0.4)', () => {
 
   it('the cookie authenticates every /app/* call as its device: reads, SSE, writes, and the operator\'s line', async () => {
     const L = await uiLimb({ status: async () => ({ node: 'kg' }) }, { viaPort: true });
-    expect(await (await L.byCookie('GET', 'status')).json()).toEqual({ node: 'kg' });
+    expect(await (await L.byCookie('GET', 'status')).json()).toEqual({ node: 'kg', you: { name: 'operator', role: 'operator' } });
     expect((await (await L.byCookie('POST', 'chats', { being: 'e' }, W)).json()).id).toBe('app:egpt');
     expect(await (await L.byCookie('GET', 'chats')).json()).toEqual([expect.objectContaining({ id: 'app:egpt' })]);
     const stream = sse(`${L.base}chats/app%3Aegpt/events?since=0`, { Cookie: `egpt_app=${L.cookie}` });
@@ -1407,14 +1414,14 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     const n = node();
     const L = await limb(n.opts);
     const op = await L.pair('pixel');
-    const guest = await L.pair('tablet');
-    const roleOf = L.devices.roleOf;
-    L.devices.roleOf = (d) => (d === 'tablet' ? 'guest' : roleOf(d));
+    const guest = await L.pairGuest('Maria');
     for (const [m, p] of [['GET', 'node/work'], ['GET', 'node/heartbeats'], ['POST', 'node/heartbeats/b1/pause'], ['POST', 'node/heartbeats/b1/run'], ['GET', 'node/nope']]) {
       const r = await L.call(m, p);
       expect([r.status, await r.json()], `${m} ${p}`).toEqual([403, { error: 'operator devices only' }]);
     }
     expect(n.acts).toEqual([]);
+    await L.call('POST', 'chats', { being: 'e' });
+    L.setToken(op);
     await L.call('POST', 'chats', { being: 'e' });
     const theirs = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${guest}` });
     const ours = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${op}` });
@@ -1423,6 +1430,7 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     await new Promise((r) => setTimeout(r, 50));
     n.change(ITEM);
     await L.b.send('hola', { chatId: 'app:egpt' });
+    await L.b.send('hola', { chatId: 'app:g.maria.egpt' });
     await ours.until((ev) => ev.length === 2);
     await theirs.until((ev) => ev.length === 1);
     expect(ours.events.map((e) => Object.keys(e).sort().join())).toEqual(['node_work', 'chat,cursor,message']);
@@ -1703,9 +1711,8 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
 
   it('operator devices only: another role gets 403 on every /app/notes route and no notes_changed; no token 401; no notes dir 404', async () => {
     const N = await notesLimb();
-    const guest = await N.pair('tablet');
-    const roleOf = N.devices.roleOf;
-    N.devices.roleOf = (d) => (d === 'tablet' ? 'guest' : roleOf(d));
+    const guest = await N.pairGuest('Maria');
+    await N.call('POST', 'chats', { being: 'e' });
     for (const [m, p, body] of [['GET', 'notes'], ['PUT', 'notes/abcdefgh', { body: 'x', base_rev: 0 }], ['DELETE', 'notes/abcdefgh', { base_rev: 0 }], ['GET', 'notes/nope/x']]) {
       const r = await N.call(m, p, body);
       expect([r.status, await r.json()], `${m} ${p}`).toEqual([403, { error: 'operator devices only' }]);
@@ -1718,7 +1725,9 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     await N.put('abcdefgh', { body: 'x', base_rev: 0 });
     await N.call('POST', 'chats', { being: 'e' });
     await N.b.send('hola', { chatId: 'app:egpt' });
+    await N.b.send('hola', { chatId: 'app:g.maria.egpt' });
     await theirs.until((ev) => ev.length === 1);
+    expect(theirs.events[0].chat.id).toBe('app:g.maria.egpt');
     expect(Object.keys(theirs.events[0]).sort()).toEqual(['chat', 'cursor', 'message']);
     await theirs.close();
     N.setToken(null);
@@ -1758,5 +1767,185 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     expect(plain.events.map((e) => Object.keys(e).sort().join())).toEqual(['chat,cursor,message']);
     await flagged.close();
     await plain.close();
+  });
+});
+
+describe('guests and people (v1.0)', () => {
+  // Maria is taken by E alone; every other guest by nobody.
+  const beingsFor = async (g) => (g == null ? Object.values(BEINGS) : g === 'guest:maria' ? [BEINGS.egpt] : []);
+  async function people(extra = {}) {
+    const L = await limb({ beingsFor, operatorName: 'An', ...extra });
+    const op = await L.pair('pixel');
+    const maria = await L.pairGuest('Maria');
+    const as = (t) => (m, p, b) => { L.setToken(t); return L.call(m, p, b); };
+    const stream = (t, q = '') => sse(`${L.base}events${q}`, { Authorization: `Bearer ${t}` });
+    return { ...L, op, maria, as, asOp: as(op), asMaria: as(maria), stream };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 60));
+
+  it('pairing: a guest\'s reply says role guest and its name; an operator\'s says operator and the operator\'s name', async () => {
+    const L = await limb({ operatorName: 'An' });
+    const g = await (await L.call('POST', 'pair', { code: L.devices.issue(null, { guest: 'Maria' }).code, device: 'Pixel 7' })).json();
+    expect(g).toEqual({ token: expect.any(String), node: { name: 'kg', version: '0.2.0' }, role: 'guest', name: 'Maria' });
+    const o = await (await L.call('POST', 'pair', { code: L.devices.issue('pixel').code, device: 'Pixel 8' })).json();
+    expect(o).toEqual({ token: expect.any(String), node: { name: 'kg', version: '0.2.0' }, role: 'operator', name: 'An' });
+  });
+
+  it('a guest\'s status: its name and role, the beings that take it, the operator\'s name; the operator\'s status gains you', async () => {
+    const P = await people({ status: async () => ({ node: 'kg', beings: [], background: [] }) });
+    expect(await (await P.asMaria('GET', 'status')).json()).toEqual({
+      node: 'kg', version: '0.2.0', you: { name: 'Maria', role: 'guest' }, beings: [{ handle: 'e', emoji: '🐶', name: 'E' }], operator: { name: 'An' },
+    });
+    expect(await (await P.asOp('GET', 'status')).json()).toEqual({ node: 'kg', beings: [], background: [], you: { name: 'An', role: 'operator' } });
+  });
+
+  it('a guest gets 403 on /app/node/*, /app/notes, /app/conversations and a door', async () => {
+    const notesDir = await mkdtemp(join(tmpdir(), 'egpt-app-notes-'));
+    live.push(() => rm(notesDir, { recursive: true, force: true }));
+    const P = await people({ notesDir });
+    for (const [m, p, body] of [['GET', 'node/work'], ['GET', 'node/heartbeats'], ['POST', 'node/heartbeats/b1/run'], ['GET', 'notes'],
+      ['PUT', 'notes/abcdefgh', { body: 'x', base_rev: 0 }], ['GET', 'conversations?being=e'], ['POST', 'chats', { being: 'e', conversation: 'whatsapp/!g' }]]) {
+      const r = await P.asMaria(m, p, body);
+      expect([r.status, await r.json()], `${m} ${p}`).toEqual([403, { error: 'operator devices only' }]);
+    }
+    expect(P.chats).toEqual([]);
+  });
+
+  it('contacts: a guest\'s are the operator (<name>@<node>) and the beings that take it; the operator\'s, every being and every paired guest', async () => {
+    const P = await people();
+    expect(await (await P.asMaria('GET', 'contacts')).json()).toEqual([
+      { kind: 'person', id: 'an@kg', name: 'An', node: 'kg' }, { kind: 'being', id: 'e', name: 'E', emoji: '🐶', node: 'kg' }]);
+    expect(await (await P.asOp('GET', 'contacts')).json()).toEqual([
+      { kind: 'being', id: 'e', name: 'E', emoji: '🐶', node: 'kg' }, { kind: 'being', id: 'wren', name: 'Wren', emoji: '🐦', node: 'kg' },
+      { kind: 'person', id: 'guest:maria', name: 'Maria', node: 'kg' }]);
+    expect((await P.asMaria('POST', 'contacts')).status).toBe(405);
+  });
+
+  it('a guest chats with a being that takes it in a chat of its own: its line enters unauthorized as guest:<key>, under its name', async () => {
+    const P = await people();
+    expect((await P.asMaria('POST', 'chats', { being: 'wren' })).status).toBe(404);
+    const c = await (await P.asMaria('POST', 'chats', { being: 'e' })).json();
+    expect(c).toEqual({ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶' });
+    expect(P.chats).toEqual([{ chatId: 'app:g.maria.egpt', chatName: 'e.maria', being: 'egpt' }]);
+    const { message } = await (await P.asMaria('POST', 'chats/app%3Ag.maria.egpt/messages', { text: 'hola' })).json();
+    expect(message).toMatchObject({ from: 'guest:maria', name: 'Maria', text: 'hola' });
+    await vi.waitFor(() => expect(P.got).toHaveLength(1));
+    expect(P.got[0]).toMatchObject({ text: 'hola', from: { chatId: 'app:g.maria.egpt', chatName: 'e.maria', network: 'app', userId: 'guest:maria', senderName: 'Maria', authorized: false, isSender: false, replyToBot: true, replyToBeing: 'egpt' } });
+    expect(P.got[0].from.lineMode).toBeUndefined();
+    expect(P.b.getChatName('app:g.maria.egpt')).toBe('e.maria');
+  });
+
+  it('each sees its own chats alone: the guest\'s chat is not the operator\'s, the operator\'s not the guest\'s; nor their events or files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-guest-files-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'secreto.txt'), 'x');
+    const P = await people({ folderOf: async () => root });
+    await P.asOp('POST', 'chats', { being: 'e' });
+    await P.asMaria('POST', 'chats', { being: 'e' });
+    expect((await (await P.asOp('GET', 'chats')).json()).map((c) => c.id)).toEqual(['app:egpt']);
+    expect((await (await P.asMaria('GET', 'chats')).json()).map((c) => c.id)).toEqual(['app:g.maria.egpt']);
+    for (const [who, id] of [[P.asOp, 'app%3Ag.maria.egpt'], [P.asMaria, 'app%3Aegpt']]) {
+      for (const [m, p, body] of [['GET', `chats/${id}/messages`], ['POST', `chats/${id}/messages`, { text: 'x' }], ['GET', `chats/${id}/events`]]) {
+        expect((await who(m, p, body)).status, `${m} ${p}`).toBe(404);
+      }
+    }
+    const sent = await P.b.sendMedia('app:egpt', join(root, 'secreto.txt'));
+    const fileId = (await (await P.asOp('GET', 'chats/app%3Aegpt/messages')).json()).messages.find((m) => m.id === sent.messageId).file.id;
+    expect((await P.asOp('GET', `files/${fileId}`)).status).toBe(200);
+    expect((await P.asMaria('GET', `files/${fileId}`)).status).toBe(404);
+    const ours = P.stream(P.op), theirs = P.stream(P.maria);
+    await ours.until((_, s) => s.status === 200);
+    await theirs.until((_, s) => s.status === 200);
+    await settle();
+    await P.b.send('para el operador', { chatId: 'app:egpt' });
+    await P.b.send('para Maria', { chatId: 'app:g.maria.egpt' });
+    await ours.until((ev) => ev.length === 1);
+    await theirs.until((ev) => ev.length === 1);
+    await settle();
+    expect(ours.events.map((e) => [e.chat.id, e.message.text])).toEqual([['app:egpt', 'para el operador']]);
+    expect(theirs.events).toEqual([expect.objectContaining({ chat: { id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶' }, message: expect.objectContaining({ from: 'e', text: 'para Maria' }) })]);
+    expect((await (await P.asMaria('GET', 'work')).json())).toEqual([]);
+    await ours.close();
+    await theirs.close();
+  });
+
+  it('a DM: the operator opens it by the guest\'s contact id, the guest by the operator\'s; each line reaches the other\'s /app/events, never its own', async () => {
+    const P = await people();
+    const fromOp = await (await P.asOp('POST', 'chats', { person: 'guest:maria' })).json();
+    expect(fromOp).toEqual({ id: 'app:dm.maria', title: 'Maria', being: null, emoji: '', kind: 'dm', person: { id: 'guest:maria', name: 'Maria' } });
+    const fromMaria = await (await P.asMaria('POST', 'chats', { person: 'an@kg' })).json();
+    expect(fromMaria).toEqual({ id: 'app:dm.maria', title: 'An', being: null, emoji: '', kind: 'dm', person: { id: 'an@kg', name: 'An' } });
+    expect(P.chats).toEqual([{ chatId: 'app:dm.maria', chatName: 'dm.maria', being: null }, { chatId: 'app:dm.maria', chatName: 'dm.maria', being: null }]);
+    expect(await (await P.asOp('GET', 'chats')).json()).toEqual([{ ...fromOp, last_ts: 0, conversation: null }]);
+    expect(await (await P.asMaria('GET', 'chats')).json()).toEqual([{ ...fromMaria, last_ts: 0, conversation: null }]);
+    const ours = P.stream(P.op), theirs = P.stream(P.maria);
+    await ours.until((_, s) => s.status === 200);
+    await theirs.until((_, s) => s.status === 200);
+    await settle();
+    await P.asOp('POST', 'chats/app%3Adm.maria/messages', { text: 'hola Maria' });
+    await theirs.until((ev) => ev.length === 1);
+    expect(theirs.events[0]).toMatchObject({ chat: fromMaria, message: { from: 'operator', name: 'An', text: 'hola Maria', done: true } });
+    await P.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'hola An' });
+    await ours.until((ev) => ev.length === 1);
+    expect(ours.events[0]).toMatchObject({ chat: fromOp, message: { from: 'guest:maria', name: 'Maria', text: 'hola An' } });
+    await settle();
+    expect([ours.events.length, theirs.events.length]).toEqual([1, 1]);
+    await vi.waitFor(() => expect(P.got).toHaveLength(2));
+    const line = { chatId: 'app:dm.maria', chatName: 'dm.maria', network: 'app', replyToBot: false, replyToBeing: null, lineMode: 'mention-direct' };
+    expect(P.got[0]).toMatchObject({ text: 'hola Maria', from: { ...line, userId: 'operator', senderName: 'An', authorized: true } });
+    expect(P.got[1]).toMatchObject({ text: 'hola An', from: { ...line, userId: 'guest:maria', senderName: 'Maria', authorized: false } });
+    const resumed = sse(`${P.base}events?since=0`, { Authorization: `Bearer ${P.maria}` });
+    await resumed.until((ev) => ev.length === 1);
+    await settle();
+    expect(resumed.events.map((e) => e.message.text)).toEqual(['hola Maria']);
+    for (const s of [ours, theirs, resumed]) await s.close();
+  });
+
+  it('a DM with no such person: 404 — an id no paired guest has, the operator naming itself, a guest naming another guest', async () => {
+    const P = await people();
+    await P.pairGuest('Juan');
+    for (const [who, person] of [[P.asOp, 'guest:pedro'], [P.asOp, 'an@kg'], [P.asMaria, 'guest:juan'], [P.asMaria, 'an@do']]) {
+      const r = await who('POST', 'chats', { person });
+      expect([r.status, await r.json()], person).toEqual([404, { error: 'no such person on this node' }]);
+    }
+  });
+
+  it('a guest never sees another guest\'s DM or chats: not listed, 404, not on its /app/events', async () => {
+    const P = await people();
+    const juan = await P.pairGuest('Juan'), asJuan = P.as(juan);
+    expect(await (await asJuan('GET', 'contacts')).json()).toEqual([{ kind: 'person', id: 'an@kg', name: 'An', node: 'kg' }]);
+    await P.asMaria('POST', 'chats', { being: 'e' });
+    await P.asOp('POST', 'chats', { person: 'guest:maria' });
+    const theirs = P.stream(juan, '?since=0');
+    await theirs.until((_, s) => s.status === 200);
+    await P.asOp('POST', 'chats/app%3Adm.maria/messages', { text: 'solo para Maria' });
+    await P.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'gracias' });
+    await P.b.send('hola Maria', { chatId: 'app:g.maria.egpt' });
+    expect(await (await asJuan('GET', 'chats')).json()).toEqual([]);
+    for (const id of ['app%3Adm.maria', 'app%3Ag.maria.egpt']) {
+      expect((await asJuan('GET', `chats/${id}/messages`)).status).toBe(404);
+      expect((await asJuan('POST', `chats/${id}/messages`, { text: 'x' })).status).toBe(404);
+    }
+    const own = await (await asJuan('POST', 'chats', { person: 'an@kg' })).json();
+    expect(own.id).toBe('app:dm.juan');
+    await settle();
+    expect(theirs.events).toEqual([]);
+    expect((await (await P.asOp('GET', 'chats')).json()).map((c) => c.id).sort()).toEqual(['app:dm.juan', 'app:dm.maria']);
+    await theirs.close();
+  });
+
+  it('a guest\'s lines are held to limbs.app.rate (a chatbox\'s rate block); the operator\'s are not', async () => {
+    const P = await people({ rate: { messages: 2, minutes: 10 } });
+    await P.asMaria('POST', 'chats', { being: 'e' });
+    for (const text of ['uno', 'dos']) expect((await P.asMaria('POST', 'chats/app%3Ag.maria.egpt/messages', { text })).status).toBe(200);
+    const r = await P.asMaria('POST', 'chats/app%3Ag.maria.egpt/messages', { text: 'tres' });
+    expect(r.status).toBe(429);
+    const j = await r.json();
+    expect(j).toEqual({ error: 'too many messages', retry_after_s: expect.any(Number) });
+    expect(j.retry_after_s).toBeGreaterThan(590);
+    expect(r.headers.get('retry-after')).toBe(String(j.retry_after_s));
+    await P.asOp('POST', 'chats', { being: 'e' });
+    for (let i = 0; i < 4; i++) expect((await P.asOp('POST', 'chats/app%3Aegpt/messages', { text: `op ${i}` })).status).toBe(200);
+    expect(P.got.map((g) => g.text)).not.toContain('tres');
   });
 });

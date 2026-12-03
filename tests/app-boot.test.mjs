@@ -2,7 +2,8 @@
 // (it wakes a being an owner-only node keeps from strangers, and its /<handle> pair is a command), an app chat is
 // a conversation under conversations/app/ seeded with its being, the reply leaves through the one sender over
 // SSE, and /app/status is assembled from what the spine knows. v0.7: /app/node/work from the background registry and
-// /app/node/heartbeats from the heartbeat loader, their chats named from the registry of contacts.
+// /app/node/heartbeats from the heartbeat loader, their chats named from the registry of contacts. v1.0: a guest reaches
+// only a being that names it ('*' does not), in a conversation held to its folder; a DM is a conversation under app/.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 
 const _HOME = vi.hoisted(() => {
@@ -98,10 +99,29 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
   });
   const pairWith = async (code) => { const r = await call('POST', 'pair', { code, device: 'Pixel 8' }); token = (await r.json()).token; return r; };
   const messages = async (id) => (await (await call('GET', `chats/${id}/messages?since=0`)).json()).messages;
-  return { node, io, turns, lines, base, call, pairWith, messages, token: () => token, state: () => convState };
+  return { node, io, turns, lines, base, call, pairWith, messages, token: () => token, setToken: (t) => { token = t; }, state: () => convState };
 }
 
 const settled = (msgs) => msgs.find((m) => m.from === 'e' && m.done && /respuesta a/.test(m.text));
+// Every `data:` event of an SSE response, as it arrives.
+function sse(href, headers) {
+  const ac = new AbortController(), events = [];
+  (async () => {
+    const res = await fetch(href, { signal: ac.signal, headers });
+    const dec = new TextDecoder();
+    let buf = '';
+    for await (const chunk of res.body) {
+      buf += dec.decode(chunk, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const data = buf.slice(0, i).split('\n').find((l) => l.startsWith('data: '));
+        buf = buf.slice(i + 2);
+        if (data) events.push(JSON.parse(data.slice(6)));
+      }
+    }
+  })().catch(() => {});
+  return { events, close: () => ac.abort() };
+}
 
 describe('limbs.app on a node with no Beeper', () => {
   it('boots with the app as its only limb; a paired device chats with a being as the operator', async () => {
@@ -198,6 +218,7 @@ describe('limbs.app on a node with no Beeper', () => {
       beings: [{ handle: 'e', emoji: '🐶', name: 'E' }, { handle: 'wren', emoji: '🐦', name: 'Wren' }],
       background: [],
       health: { spine: 'ok' },
+      you: { name: 'operator', role: 'operator' },
     });
     n.node.stop();
   });
@@ -566,24 +587,6 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
     return { session, release: () => release(), entered, injected };
   }
   // Every data event of an SSE stream, as it arrives.
-  function sse(href, headers) {
-    const ac = new AbortController(), events = [];
-    (async () => {
-      const res = await fetch(href, { signal: ac.signal, headers });
-      const dec = new TextDecoder();
-      let buf = '';
-      for await (const chunk of res.body) {
-        buf += dec.decode(chunk, { stream: true });
-        let i;
-        while ((i = buf.indexOf('\n\n')) >= 0) {
-          const data = buf.slice(0, i).split('\n').find((l) => l.startsWith('data: '));
-          buf = buf.slice(i + 2);
-          if (data) events.push(JSON.parse(data.slice(6)));
-        }
-      }
-    })().catch(() => {});
-    return { events, close: () => ac.abort() };
-  }
   // What a message showed, frame by frame: its reactions, '' for none.
   const shownOn = (events, id) => events.filter((e) => e.id === id).map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
   const squash = (xs) => xs.filter((x, i) => x !== xs[i - 1]);
@@ -654,6 +657,85 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
     expect(all.events[0].message.text).toMatch(/^respuesta a .*: hola$/);
     chat.close();
     all.close();
+    n.node.stop();
+  });
+});
+
+describe('guests and DMs (v1.0) through a real boot', () => {
+  // E takes Maria by name; Wren takes '*', which is anyone but a guest.
+  const GUESTED = { egpt: { ...AGENTS.egpt, conversation_defaults: { allowed_users: ['guest:maria'] } }, wren: { ...AGENTS.wren, conversation_defaults: { allowed_users: ['*'] } } };
+  const BACKSTOP = { timeout: 15_000 };
+  async function withGuest() {
+    const n = await bootApp({ app: { operator_name: 'An' }, cfg: { agents: GUESTED } });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    const op = n.token();
+    await n.pairWith(n.node.appDevices.issue(null, { guest: 'Maria' }).code);
+    const maria = n.token();
+    const as = (t) => (m, p, b) => { n.setToken(t); return n.call(m, p, b); };
+    return { ...n, op, maria, asOp: as(op), asMaria: as(maria) };
+  }
+  const said = async (n, chatId, from) => (await n.messages(chatId)).filter((m) => m.from === from && m.done);
+
+  it("REPRODUCE: a being with '*' is neither offered to a guest nor answers it; one naming guest:maria does, its conversation reader + sandboxed", async () => {
+    const n = await withGuest();
+    expect(await (await n.asMaria('GET', 'status')).json()).toEqual({
+      node: 'kg', version: expect.any(String), you: { name: 'Maria', role: 'guest' }, beings: [{ handle: 'e', emoji: '🐶', name: 'E' }], operator: { name: 'An' },
+    });
+    expect((await n.asMaria('POST', 'chats', { being: 'wren' })).status).toBe(404);
+    expect(await (await n.asMaria('POST', 'chats', { being: 'e' })).json()).toEqual({ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶' });
+    const entry = getContact(n.state(), 'app', 'app:g.maria.egpt')?.entry;
+    expect(entry.agents).toEqual({ egpt: { default: true, mode: 'on', access_level: 'reader', sandboxed: true } });
+    expect(entry.public_commands).toEqual([]);
+    await n.asMaria('POST', 'chats/app:g.maria.egpt/messages', { text: '@wren hola' });
+    await vi.waitFor(async () => expect(await said(n, 'app:g.maria.egpt', 'e')).toHaveLength(1), BACKSTOP);
+    expect(await said(n, 'app:g.maria.egpt', 'wren')).toEqual([]);
+    expect(n.turns).toHaveLength(1);
+    expect(n.turns[0].cwd).toBe(join(_HOME, 'conversations', 'app', 'e.maria'));
+    expect(n.io.files.get(join(n.turns[0].cwd, 'transcript.md'))).toMatch(/^Maria@\[e\.maria\]\.app \(\d\d:\d\d\) #\S+: @wren hola$/m);
+    // a guest's /<handle> command is no command: no pairing code, no device list
+    await n.asMaria('POST', 'chats/app:g.maria.egpt/messages', { text: '/e pair guest Juan' });
+    await vi.waitFor(async () => expect(await said(n, 'app:g.maria.egpt', 'e')).toHaveLength(2), BACKSTOP);
+    expect((await n.messages('app:g.maria.egpt')).some((m) => /pairing code/.test(m.text))).toBe(false);
+    expect(n.node.appDevices.list().map((d) => d.device)).toEqual(['pixel', 'guest:maria']);
+    expect((await (await n.asOp('GET', 'chats')).json())).toEqual([]);
+    n.node.stop();
+  });
+
+  it('a DM: conversations/app/dm.maria, An@ and Maria@[dm.maria].app in its transcript, each line on the other\'s /app/events; a being only when named at the start and admitted', async () => {
+    const n = await withGuest();
+    const dm = await (await n.asOp('POST', 'chats', { person: 'guest:maria' })).json();
+    expect(dm).toEqual({ id: 'app:dm.maria', title: 'Maria', being: null, emoji: '', kind: 'dm', person: { id: 'guest:maria', name: 'Maria' } });
+    const held = { access_level: 'reader', sandboxed: true };
+    expect(getContact(n.state(), 'app', 'app:dm.maria')?.entry.agents).toEqual({ egpt: held, wren: held });
+    const toMaria = sse(`${n.base}events`, { Authorization: `Bearer ${n.maria}` });
+    const toOp = sse(`${n.base}events`, { Authorization: `Bearer ${n.op}` });
+    await new Promise((r) => setTimeout(r, 100));
+    await n.asOp('POST', 'chats/app%3Adm.maria/messages', { text: 'hola Maria' });
+    await vi.waitFor(() => expect(toMaria.events.map((e) => e.message.text)).toEqual(['hola Maria']), BACKSTOP);
+    await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'hola An' });
+    await vi.waitFor(() => expect(toOp.events.map((e) => e.message.text)).toEqual(['hola An']), BACKSTOP);
+    expect(toMaria.events[0]).toMatchObject({ chat: { id: 'app:dm.maria', title: 'An', kind: 'dm', person: { id: 'an@kg', name: 'An' } }, message: { from: 'operator', name: 'An' } });
+    expect(toOp.events[0]).toMatchObject({ chat: { id: 'app:dm.maria', title: 'Maria', kind: 'dm', person: { id: 'guest:maria', name: 'Maria' } }, message: { from: 'guest:maria', name: 'Maria' } });
+    const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'dm.maria', 'transcript.md')) ?? '';
+    await vi.waitFor(() => {
+      expect(transcript()).toMatch(/^An@\[dm\.maria\]\.app \(\d\d:\d\d\) #\S+: hola Maria$/m);
+      expect(transcript()).toMatch(/^Maria@\[dm\.maria\]\.app \(\d\d:\d\d\) #\S+: hola An$/m);
+    }, BACKSTOP);
+    expect(n.turns).toEqual([]);
+    await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: '@wren ¿estás?' });
+    await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'y tú, @e?' });
+    await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: '@e ¿estás?' });
+    await vi.waitFor(async () => expect(await said(n, 'app:dm.maria', 'e')).toHaveLength(1), BACKSTOP);
+    expect(n.turns).toHaveLength(1);
+    expect(n.turns[0].cwd).toBe(join(_HOME, 'conversations', 'app', 'dm.maria'));
+    expect(n.turns[0].m).toMatch(/¿estás\?$/);
+    expect(await said(n, 'app:dm.maria', 'wren')).toEqual([]);
+    await vi.waitFor(() => {
+      expect(toOp.events.filter((e) => e.message.from === 'e')).toHaveLength(1);
+      expect(toMaria.events.filter((e) => e.message.from === 'e')).toHaveLength(1);
+    }, BACKSTOP);
+    toMaria.close();
+    toOp.close();
     n.node.stop();
   });
 });

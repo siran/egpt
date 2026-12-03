@@ -13,15 +13,17 @@ function draw(s) {
   const health = Object.entries(s.health ?? {});
   const beings = s.beings ?? [], background = s.background ?? [];
   return [
-    card('Node', facts([['Name', s.node], ['Version', s.version], ['Head', s.head], ['Uptime', Number.isFinite(s.uptime_s) ? uptime(s.uptime_s) : null], ['App', appVersion()]])),
-    card('Health', h('div', { class: 'chips' }, health.map(([k, v]) => h('span', { class: `chip ${v === 'ok' ? 'ok' : 'bad'}` }, `${k}: ${v}`)))),
+    card('Node', facts([['Name', s.node], ['Version', s.version], ['Head', s.head], ['Uptime', Number.isFinite(s.uptime_s) ? uptime(s.uptime_s) : null], ['App', appVersion()],
+      ['You', s.you ? `${s.you.name ?? '?'} (${s.you.role})` : null], ['Operator', s.operator?.name]])),
+    // a guest's status (v1.0) has no health or background work
+    s.health && card('Health', h('div', { class: 'chips' }, health.map(([k, v]) => h('span', { class: `chip ${v === 'ok' ? 'ok' : 'bad'}` }, `${k}: ${v}`)))),
     card(`Beings (${beings.length})`, beings.map((b) => h('div', { class: 'row flat' },
       h('span', { class: 'avatar' }, b.emoji || '•'),
       h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))))),
-    card('Background work', background.length
+    s.background && card('Background work', background.length
       ? background.map((t) => h('div', { class: 'row flat' }, h('span', { class: 'grow' }, h('span', { class: 'title' }, t.title || '(untitled)'), h('span', { class: 'sub' }, t.being)), h('span', { class: 'time' }, `${t.minutes} min`)))
       : h('p', { class: 'muted' }, 'Nothing running.')),
-  ];
+  ].filter(Boolean);
 }
 
 export function statusView() {

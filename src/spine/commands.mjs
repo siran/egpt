@@ -1083,7 +1083,7 @@ export function createCommands({
     const secretMatch = /^\/secret\b[ \t]*(.*)$/i.exec(line);
     if (secretMatch) return await secretCmd(ev, secretMatch[1].trim());
 
-    // /pair [device], /devices [revoke <device>] — the app limb's pairing (app-devices.mjs). Operator-only.
+    // /pair [device], /pair guest <name>, /devices [revoke <device>] — the app limb's pairing (app-devices.mjs). Operator-only.
     const pairMatch = /^\/pair\b[ \t]*(.*)$/i.exec(line);
     if (pairMatch) return await pairCmd(ev, pairMatch[1].trim());
     const devicesMatch = /^\/devices\b[ \t]*(.*)$/i.exec(line);
@@ -4352,12 +4352,19 @@ export function createCommands({
   }
 
   // /pair [device] — a one-time 8-digit code the app trades for its token (POST /app/pair); the token never shows here.
+  // /pair guest <name> — the code of a guest's device (API v1.0): that person, never under the operator's name.
   async function pairCmd(ev, rest) {
     if (!isOperator(ev)) { await send?.(ev.chatId, '/pair is operator-only'); return 'not operator'; }
     if (!appDevices) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
-    const { code, until } = appDevices.issue(rest);
-    const url = appPublicUrl(cfg().limbs?.app);
-    await send?.(ev.chatId, `pairing code${rest ? ` for "${rest}"` : ''}: ${code}\nvalid once, until ${new Date(until).toISOString().slice(11, 16)} UTC (10 minutes)\nnode URL: ${url || '(limbs.app.public_url is not set)'}`);
+    const app = cfg().limbs?.app;
+    const guest = /^guest\b[ \t]*(.*)$/i.exec(rest)?.[1].trim();
+    const operatorName = String(app?.operator_name ?? '').trim() || 'operator';
+    const issued = guest == null ? appDevices.issue(rest) : guest && guest.toLowerCase() !== operatorName.toLowerCase() ? appDevices.issue(null, { guest }) : null;
+    if (!issued) { await send?.(ev.chatId, `usage: ${hintOf('pair guest <name>', ev)} — the person's name (letters or digits), not the operator's`); return 'usage'; }
+    const { code, until } = issued;
+    const who = issued.guest ? ` for guest ${issued.name} (${issued.guest}, role guest)` : rest ? ` for "${rest}"` : '';
+    const reach = issued.guest ? `\nit reaches a being whose allowed_users names ${issued.guest} or guest:*` : '';
+    await send?.(ev.chatId, `pairing code${who}: ${code}\nvalid once, until ${new Date(until).toISOString().slice(11, 16)} UTC (10 minutes)\nnode URL: ${appPublicUrl(app) || '(limbs.app.public_url is not set)'}${reach}`);
     return 'code';
   }
   // /devices — the paired devices; /devices revoke <device> — its token stops working at once.
@@ -4375,7 +4382,7 @@ export function createCommands({
     const at = (iso) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
     const list = appDevices.list();
     await send?.(ev.chatId, list.length
-      ? `paired devices:\n${list.map((d) => `· ${d.device} — paired ${at(d.created)}, last seen ${at(d.last_seen)}`).join('\n')}`
+      ? `paired devices:\n${list.map((d) => `· ${d.device} — ${d.role}${d.person ? ` ${d.person}` : ''}, paired ${at(d.created)}, last seen ${at(d.last_seen)}`).join('\n')}`
       : `no paired devices — ${hintOf('pair [device]', ev)}`);
   }
 
