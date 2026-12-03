@@ -2610,7 +2610,8 @@ ${more}`, 'utf8');
       operatorName: appBlock.operator_name,
       onLog: alog,
     }, { start: startAppBridge });
-    return sendGuard.wrap({ ...port, owns: isAppChatId });
+    // beingAccount: the app shows the being itself, so a reaction there is the being's (the emoji train, the steer ack).
+    return sendGuard.wrap({ ...port, owns: isAppChatId, beingAccount: true });
   })();
   // limbs.app.front_door: the limb's HTTPS door, a Caddy the spine keeps running. Not awaited: a first start fetches it.
   const frontDoorCfg = appPort ? frontDoorOf(appBlock) : null;

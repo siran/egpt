@@ -296,6 +296,73 @@ describe('chats', () => {
   });
 });
 
+describe('reactions: the port\'s react, unreact and ownReactions (the emoji train, the steer ack)', () => {
+  const quiet = () => new Promise((r) => setTimeout(r, 150));
+
+  it('one per sender (the chat\'s being), replaced on change; a removal takes off only that one; each change the message again over SSE, not edited', async () => {
+    const { call, pair, base, b } = await limb({}, { viaPort: true });
+    const token = await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e' })).json();
+    const { message: mine } = await (await call('POST', `chats/${id}/messages`, { text: 'hola' })).json();
+    const stream = sse(`${base}chats/${id}/events?since=0`, { Authorization: `Bearer ${token}` });
+    await stream.until((ev) => ev.length === 1);
+    expect(await b.ownReactions(id, mine.id)).toEqual([]);
+    expect(await b.react(id, mine.id, '👾')).toBe(true);
+    expect(await b.react(id, mine.id, '🤔')).toBe(true);
+    expect(await b.react(id, mine.id, '🤔')).toBe(true);
+    expect(await b.ownReactions(id, mine.id)).toEqual(['🤔']);
+    expect(await b.unreact(id, mine.id, '👾')).toBe(true);
+    expect(await b.unreact(id, mine.id, '🤔')).toBe(true);
+    await stream.until((ev) => ev.length === 4);
+    await quiet();
+    expect(stream.events.map((m) => m.reactions)).toEqual([undefined, [{ emoji: '👾', by: 'e' }], [{ emoji: '🤔', by: 'e' }], []]);
+    expect(stream.events.every((m) => m.id === mine.id && m.text === 'hola' && m.edited === false)).toBe(true);
+    expect(stream.events.map((m) => m.seq)).toEqual([...stream.events.map((m) => m.seq)].sort((x, y) => x - y));
+    expect(await b.ownReactions(id, mine.id)).toEqual([]);
+    expect(await b.react(id, 'nope', '👍')).toBe(false);
+    expect(await b.react('app:nobody', mine.id, '👍')).toBe(false);
+    expect(await b.ownReactions(id, 'nope')).toBeNull();
+    await stream.close();
+  });
+
+  it('kept in the message log: a restart reads them back', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'egpt-app-limb-react-'));
+    const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
+    try {
+      const token = devices.pair({ code: devices.issue('p').code }).token;
+      const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+      const start = async () => { const port = await freeSafeHttpPort(); return { b: await startAppBridge({ port, stateDir: dir, devices, beingOf }), url: `http://127.0.0.1:${port}/app/` }; };
+      const one = await start();
+      await fetch(`${one.url}chats`, { method: 'POST', headers: auth, body: JSON.stringify({ being: 'wren' }) });
+      const { message } = await (await fetch(`${one.url}chats/app:wren/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text: 'antes' }) })).json();
+      expect(one.b.sendReaction('app:wren', message.id, '👍')).toBe(true);
+      await one.b.stop();
+      const two = await start();
+      expect((await (await fetch(`${two.url}chats/app:wren/messages`, { headers: auth })).json()).messages).toEqual([expect.objectContaining({ id: message.id, text: 'antes', reactions: [{ emoji: '👍', by: 'wren' }] })]);
+      expect(two.b.ownReactions('app:wren', message.id)).toEqual(['👍']);
+      await two.b.stop();
+    } finally { await devices.flush(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('no /app/events notification: not on the operator\'s line, not on a being\'s settled message', async () => {
+    const L = await limb({}, { viaPort: true });
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const { message: mine } = await (await L.call('POST', 'chats/app%3Aegpt/messages', { text: 'hola' })).json();
+    const stream = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((_, s) => s.status === 200);
+    await L.b.send('app:egpt', 'respuesta', { persona: 'egpt' });
+    await stream.until((ev) => ev.length === 1);
+    const said = stream.events[0].message;
+    await L.b.react('app:egpt', mine.id, '👍');
+    await L.b.react('app:egpt', said.id, '❤️');
+    await L.b.unreact('app:egpt', said.id, '❤️');
+    await quiet();
+    expect(stream.events.map((e) => e.message.text)).toEqual(['respuesta']);
+    await stream.close();
+  });
+});
+
 describe('revoke', () => {
   it('ends the device\'s open streams; its token is refused from then on', async () => {
     const { call, pair, base, devices } = await limb();

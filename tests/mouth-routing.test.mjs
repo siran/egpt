@@ -1121,7 +1121,7 @@ describe('the steer ack rides the same mouth the reply does', () => {
     expect(notes.filter((l) => /no mouth account on this node/.test(l))).toHaveLength(2);
   });
 
-  // A chat a limb with no reactions owns (the app, a chatbox, the console: boot's reactsAsBeing false), kg 2026-12-02.
+  // A chat a limb with no reactions owns (a chatbox, the console: boot's reactsAsBeing false), kg 2026-12-02.
   it('a limb\'s chat with no reactions: the steer lands, nothing is placed, and nothing is said about a mouth', async () => {
     const bridge = { ...fakeBridge(), reactsAsBeing: () => false };
     const notes = [];

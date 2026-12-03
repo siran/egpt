@@ -6,6 +6,7 @@
 // An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
 // the picker to choose it again.
 // Text selected in a bubble shows Quote (quote.js); a bubble held without a selection offers Quote message and Copy.
+// A message's reactions (the emoji train, the steer ack) are chips at its bubble's corner, redrawn as each edit comes.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -126,12 +127,15 @@ export function chatView(chatId) {
 
   function fill(el, m) {
     const mine = m.from === 'operator';
+    const reacted = !!m.reactions?.length;
     el.classList.toggle('streaming', m.done === false);
+    el.classList.toggle('reacted', reacted);
     const bubble = h('div', { class: 'bubble' },
       m.file ? fileView(m.file, () => fill(el, m)) : null,
       m.text ? h('div', { class: 'md', html: renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
-      el === footAt ? foot : null);
+      el === footAt ? foot : null,
+      reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: 'reaction', title: r.by }, r.emoji))) : null);
     holdable(bubble, m);
     el.replaceChildren(...(mine ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
   }
