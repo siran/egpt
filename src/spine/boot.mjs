@@ -2608,6 +2608,7 @@ ${more}`, 'utf8');
         },
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
+      notesDir: join(EGPT_HOME, 'notes'),
       operatorName: appBlock.operator_name,
       onLog: alog,
     }, { start: startAppBridge });

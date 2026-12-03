@@ -4,15 +4,17 @@
 // v0.4: the web UI's session cookie (auth, CSRF, revoke) and its files (confined, typed, ETag, CSP).
 // v0.5: the device-wide notification stream, GET /app/events. v0.6: background-work statuses as kind: "work", GET /app/work.
 // v0.7: the node's work and heartbeats, /app/node/*, an operator device's alone; {node_work} events on ?node_work=1 alone;
-// a failed upload.
+// a failed upload. v0.9: update channels; the operator's notes, /app/notes (files under notes/), {notes_changed} on ?notes=1.
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES, EVENTS_MAX } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
+import { MAX_NOTE_BYTES } from '../src/bridges/app-notes.mjs';
+import * as YAML from 'yaml';
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { createSender } from '../src/spine/sender.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
@@ -678,6 +680,43 @@ describe('files (v0.2)', () => {
     expect((await L.call('GET', 'update')).status).toBe(404);
     // no longer offered: its id is not served
     expect((await L.call('GET', `files/${u.file_id}`)).status).toBe(404);
+  });
+
+  it('GET /app/update?channel=: {stable, candidate} each served by its own file_id; flat latest.json is stable; no channel: stable', async () => {
+    const apk = await mkdtemp(join(tmpdir(), 'egpt-app-apk-'));
+    live.push(() => rm(apk, { recursive: true, force: true }));
+    const L = await filesLimb({ apkDir: apk });
+    const stable = randomBytes(1000), candidate = randomBytes(2000);
+    await writeFile(join(apk, 'egpt-android-0.6.0.apk'), stable);
+    await writeFile(join(apk, 'egpt-android-0.7.0.apk'), candidate);
+    const get = async (q = '') => { const r = await L.call('GET', `update${q}`); return [r.status, await r.json()]; };
+    // the flat shape: stable alone
+    await writeFile(join(apk, 'latest.json'), JSON.stringify({ versionName: '0.6.0', versionCode: 60, file: 'egpt-android-0.6.0.apk' }));
+    const [s0, flat] = await get();
+    expect([s0, flat]).toEqual([200, { versionName: '0.6.0', versionCode: 60, size: 1000, file_id: expect.any(String) }]);
+    expect(await get('?channel=stable')).toEqual([200, flat]);
+    expect((await get('?channel=candidate'))[0]).toBe(404);
+    // channels
+    await writeFile(join(apk, 'latest.json'), JSON.stringify({
+      stable: { versionName: '0.6.0', versionCode: 60, file: 'egpt-android-0.6.0.apk' },
+      candidate: { versionName: '0.7.0', versionCode: 70, file: 'egpt-android-0.7.0.apk' },
+    }));
+    expect(await get()).toEqual([200, flat]);
+    expect(await get('?channel=stable')).toEqual([200, flat]);
+    const [s1, cand] = await get('?channel=candidate');
+    expect([s1, cand]).toEqual([200, { versionName: '0.7.0', versionCode: 70, size: 2000, file_id: expect.any(String) }]);
+    expect(cand.file_id).not.toBe(flat.file_id);
+    for (const [u, bytes] of [[flat, stable], [cand, candidate]]) expect(Buffer.from(await (await L.call('GET', `files/${u.file_id}`)).arrayBuffer())).toEqual(bytes);
+    expect((await get('?channel=beta'))[0]).toBe(400);
+    // a channel absent, or broken, is a 404 for it alone
+    await writeFile(join(apk, 'latest.json'), JSON.stringify({ candidate: { versionName: '0.7.0', versionCode: 70, file: 'egpt-android-0.7.0.apk' } }));
+    expect((await get())[0]).toBe(404);
+    expect(await get('?channel=candidate')).toEqual([200, cand]);
+    expect((await L.call('GET', `files/${flat.file_id}`)).status).toBe(404);
+    await writeFile(join(apk, 'latest.json'), JSON.stringify({ stable: { versionName: '0.6.0', versionCode: 60, file: 'egpt-android-0.6.0.apk' }, candidate: { versionName: '0.7.0', file: '../x.apk' } }));
+    expect(await get()).toEqual([200, flat]);
+    expect((await get('?channel=candidate'))[0]).toBe(404);
+    expect((await L.call('GET', `files/${cand.file_id}`)).status).toBe(404);
   });
 });
 
@@ -1467,5 +1506,257 @@ describe('device events: the log', () => {
       `events: pixel opened (cursor ${top}, resume no)`,
       expect.stringMatching(/^events: pixel closed after \d+s, 0 sent$/),
     ]));
+  });
+});
+
+describe('notes (v0.9): markdown files on the node, an operator device\'s alone', () => {
+  const DAY = 86_400_000;
+  async function notesLimb(extra = {}) {
+    const notesDir = await mkdtemp(join(tmpdir(), 'egpt-app-notes-'));
+    live.push(() => rm(notesDir, { recursive: true, force: true }));
+    const L = await limb({ notesDir, ...extra });
+    const token = await L.pair('pixel');
+    const answer = async (r) => [r.status, await r.json()];
+    return {
+      ...L, notesDir, token,
+      fileOf: (id) => join(notesDir, `${id}.md`),
+      list: async (since = 0) => (await L.call('GET', `notes?since=${since}`)).json(),
+      put: async (id, body) => answer(await L.call('PUT', `notes/${id}`, body)),
+      del: async (id, body) => answer(await L.call('DELETE', `notes/${id}`, body)),
+    };
+  }
+  // A note file as another node (or the operator) leaves it: frontmatter + body, its mtime `mtime`.
+  async function place(path, fm, body, mtime) {
+    await writeFile(path, `---\n${Object.entries(fm).map(([k, v]) => `${k}: ${typeof v === 'string' ? JSON.stringify(v) : v}`).join('\n')}\n---\n${body}`);
+    if (mtime != null) await utimes(path, new Date(mtime), new Date(mtime));
+  }
+  const frontOf = async (path) => YAML.parse((await readFile(path, 'utf8')).split('\n---\n')[0].slice(4));
+
+  it('CRUD: PUT creates and updates, DELETE leaves a tombstone (body kept), PUT on it revives; each a plain file, mtime = updated', async () => {
+    const N = await notesLimb();
+    const [s1, { note: one }] = await N.put('note-0001', { body: '# Compras\n\nleche, pan', base_rev: 0 });
+    expect(s1).toBe(200);
+    expect(one).toEqual({ id: 'note-0001', created: expect.any(Number), updated: one.created, rev: 1, deleted: false, title: 'Compras', body: '# Compras\n\nleche, pan' });
+    const text = await readFile(N.fileOf('note-0001'), 'utf8');
+    expect(text).toBe(`---\nid: note-0001\ncreated: ${one.created}\nupdated: ${one.updated}\nrev: 1\ndeleted: false\ndevice: pixel\n---\n# Compras\n\nleche, pan`);
+    expect(Math.round((await stat(N.fileOf('note-0001'))).mtimeMs)).toBe(one.updated);
+    const [, { note: two }] = await N.put('note-0001', { body: '# Compras\n\nleche', base_rev: 1 });
+    expect(two).toMatchObject({ id: 'note-0001', created: one.created, rev: 2, deleted: false, body: '# Compras\n\nleche' });
+    expect(two.updated).toBeGreaterThan(one.updated);
+    const [s3, { note: gone }] = await N.del('note-0001', { base_rev: 2 });
+    expect([s3, gone]).toEqual([200, { ...two, updated: expect.any(Number), rev: 3, deleted: true }]);
+    expect(await frontOf(N.fileOf('note-0001'))).toMatchObject({ rev: 3, deleted: true, device: 'pixel' });
+    expect((await N.del('note-0001', { base_rev: 3 }))[1]).toEqual({ note: gone });   // again: the same tombstone
+    const { notes, now } = await N.list();
+    expect(notes).toEqual([gone]);
+    expect(now).toBeGreaterThanOrEqual(gone.updated);
+    expect((await N.put('note-0001', { body: 'de vuelta', base_rev: 3 }))[1].note).toMatchObject({ rev: 4, deleted: false, title: 'de vuelta' });
+    expect((await N.del('nonexistent-1', { base_rev: 0 }))[0]).toBe(404);
+    expect(await readdir(N.notesDir)).toEqual(['note-0001.md']);
+  });
+
+  it('outbox {node, chat, sent_ts} rides in the frontmatter; a PUT without it keeps it, outbox: null drops it', async () => {
+    const N = await notesLimb();
+    const outbox = { node: 'kg', chat: 'app:egpt', sent_ts: null };
+    expect((await N.put('outbox-01', { body: 'para e', base_rev: 0, outbox }))[1].note.outbox).toEqual(outbox);
+    expect(await frontOf(N.fileOf('outbox-01'))).toMatchObject({ outbox });
+    const sent = { ...outbox, sent_ts: 1234 };
+    expect((await N.put('outbox-01', { body: 'para e', base_rev: 1, outbox: sent }))[1].note.outbox).toEqual(sent);
+    expect((await N.put('outbox-01', { body: 'para e, otra vez', base_rev: 2 }))[1].note.outbox).toEqual(sent);
+    const [, { note }] = await N.put('outbox-01', { body: 'ya no', base_rev: 3, outbox: null });
+    expect(note).not.toHaveProperty('outbox');
+    expect(await frontOf(N.fileOf('outbox-01'))).not.toHaveProperty('outbox');
+  });
+
+  it('GET ?since=<now>: only what this node took in after it, a replica with an older `updated` too, as written', async () => {
+    const N = await notesLimb();
+    await N.put('note-aaaa', { body: 'a', base_rev: 0 });
+    const first = await N.list();
+    expect(first.notes.map((n) => n.id)).toEqual(['note-aaaa']);
+    expect((await N.list(first.now)).notes).toEqual([]);
+    await N.put('note-bbbb', { body: 'b', base_rev: 0 });
+    const second = await N.list(first.now);
+    expect(second.notes.map((n) => n.id)).toEqual(['note-bbbb']);
+    expect(second.now).toBeGreaterThan(first.now);
+    // peer-sync lands another node's newer rev of note-aaaa, edited there before our last GET (mtime kept by tar)
+    const old = first.now - 60_000;
+    await place(N.fileOf('note-aaaa'), { id: 'note-aaaa', created: old - 1000, updated: old, rev: 4, deleted: false, device: 'tablet' }, 'a, desde nu', old);
+    const third = await N.list(second.now);
+    expect(third.notes).toEqual([{ id: 'note-aaaa', created: old - 1000, updated: old, rev: 4, deleted: false, title: 'a, desde nu', body: 'a, desde nu' }]);
+    expect(await frontOf(N.fileOf('note-aaaa'))).toMatchObject({ rev: 4, updated: old, device: 'tablet' });   // not rewritten
+    expect((await N.list(third.now)).notes).toEqual([]);
+  });
+
+  it('since survives a restart: a replica that landed while the node was down reaches the device; the rest does not repeat', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'egpt-app-state-'));
+    live.push(() => rm(stateDir, { recursive: true, force: true }));
+    const N = await notesLimb({ stateDir });
+    await N.put('note-aaaa', { body: 'a', base_rev: 0 });
+    await N.put('note-bbbb', { body: 'b', base_rev: 0 });
+    const { now } = await N.list();
+    await N.b.stop();
+    const old = now - 60_000;
+    await place(N.fileOf('note-bbbb'), { id: 'note-bbbb', created: old, updated: old, rev: 2, deleted: false, device: 'tablet' }, 'b, desde nu', old);
+    const M = await notesLimb({ stateDir, notesDir: N.notesDir });
+    expect((await M.list(now)).notes.map((n) => [n.id, n.rev, n.body])).toEqual([['note-bbbb', 2, 'b, desde nu']]);
+  });
+
+  it('base_rev not the note\'s rev: the incoming is kept as <id>-conflict-<device>-<ts>, conflict: true; the note stays; a retry of the same body is no conflict', async () => {
+    const N = await notesLimb();
+    await N.put('shared-01', { body: 'v1', base_rev: 0 });
+    await N.put('shared-01', { body: 'v2 desde el teléfono', base_rev: 1 });
+    expect((await N.put('shared-01', { body: 'v2 desde el teléfono', base_rev: 1 }))[1]).toEqual({ note: expect.objectContaining({ id: 'shared-01', rev: 2 }) });
+    N.setToken(await N.pair('Pixel 8a'));
+    const [status, r] = await N.put('shared-01', { body: 'v2 desde la tablet', base_rev: 1 });
+    expect(status).toBe(200);
+    expect(r.conflict).toBe(true);
+    expect(r.note).toMatchObject({ id: expect.stringMatching(/^shared-01-conflict-Pixel-8a-\d{13}$/), rev: 1, deleted: false, body: 'v2 desde la tablet' });
+    expect(r.note.id).toBe(`shared-01-conflict-Pixel-8a-${r.note.created}`);
+    const { notes } = await N.list();
+    expect(notes.map((n) => [n.id, n.rev, n.body]).sort()).toEqual([[r.note.id, 1, 'v2 desde la tablet'], ['shared-01', 2, 'v2 desde el teléfono']].sort());
+    expect(await frontOf(N.fileOf(r.note.id))).toMatchObject({ id: r.note.id, device: 'Pixel 8a', rev: 1 });
+    // a new note the node already holds (base_rev 0): a conflict too; a 64-char id keeps its copy at 64
+    expect((await N.put('shared-01', { body: 'otra', base_rev: 0 }))[1].conflict).toBe(true);
+    const long = 'x'.repeat(64);
+    await N.put(long, { body: 'uno', base_rev: 0 });
+    const [, c] = await N.put(long, { body: 'dos', base_rev: 0 });
+    expect(c.note.id).toMatch(/^x+-conflict-Pixel-8a-\d{13}$/);
+    expect(c.note.id).toHaveLength(64);
+    // DELETE on a rev it did not see: nothing deleted
+    expect((await N.del('shared-01', { base_rev: 1 }))[1]).toEqual({ note: expect.objectContaining({ id: 'shared-01', rev: 2, deleted: false }), conflict: true });
+    expect(await frontOf(N.fileOf('shared-01'))).toMatchObject({ rev: 2, deleted: false });
+  });
+
+  it('a tombstone is purged past 30 days, on load and on a read; a younger one stays', async () => {
+    const notesDir = await mkdtemp(join(tmpdir(), 'egpt-app-notes-'));
+    live.push(() => rm(notesDir, { recursive: true, force: true }));
+    const t = Date.now();
+    await place(join(notesDir, 'old-tomb.md'), { id: 'old-tomb', created: t - 40 * DAY, updated: t - 31 * DAY, rev: 3, deleted: true, device: 'pixel' }, 'x', t - 31 * DAY);
+    await place(join(notesDir, 'new-tomb.md'), { id: 'new-tomb', created: t - 40 * DAY, updated: t - 29 * DAY, rev: 3, deleted: true, device: 'pixel' }, 'y', t - 29 * DAY);
+    let clock = t;
+    const N = await notesLimb({ notesDir, now: () => clock });
+    expect(await readdir(notesDir)).toEqual(['new-tomb.md']);
+    expect(N.lines).toContain('notes: old-tomb: tombstone purged');
+    expect((await N.list()).notes.map((n) => [n.id, n.deleted, n.body])).toEqual([['new-tomb', true, 'y']]);
+    clock = t + 2 * DAY;
+    expect((await N.list()).notes).toEqual([]);
+    expect(await readdir(notesDir)).toEqual([]);
+  });
+
+  it('a file edited by hand (no rev bump), or made by hand, is noticed on the next read: next rev, updated now, device hand, written back', async () => {
+    const N = await notesLimb();
+    const [, { note }] = await N.put('hand-0001', { body: 'antes', base_rev: 0 });
+    const { now } = await N.list();
+    // the operator's editor: same frontmatter, new body, an extra key of their own
+    const text = await readFile(N.fileOf('hand-0001'), 'utf8');
+    await writeFile(N.fileOf('hand-0001'), text.replace('device: pixel\n', 'device: pixel\ntags: [casa]\n').replace(/antes$/, 'después, a mano'));
+    const { notes } = await N.list(now);
+    expect(notes).toEqual([{ ...note, rev: 2, updated: expect.any(Number), title: 'después, a mano', body: 'después, a mano' }]);
+    expect(notes[0].updated).toBeGreaterThan(now);
+    const fm = await frontOf(N.fileOf('hand-0001'));
+    expect(fm).toMatchObject({ id: 'hand-0001', rev: 2, device: 'hand', tags: ['casa'], updated: notes[0].updated });
+    expect(N.lines).toContain('notes: hand-0001.md changed by hand — rev 2');
+    // a file the node has never seen, its mtime past its updated (first sight: no record of it)
+    const t = Date.now();
+    await place(N.fileOf('hand-0002'), { id: 'hand-0002', created: t - 5000, updated: t - 5000, rev: 7, deleted: false, device: 'pixel' }, 'tocada', t);
+    // a plain markdown file, no frontmatter at all
+    await writeFile(N.fileOf('hand-0003'), '# Ideas\n\n- una');
+    // frontmatter that is no YAML: kept, in the body, under a fresh one
+    await writeFile(N.fileOf('hand-0004'), '---\nid: [roto\n---\ncuerpo');
+    const later = await N.list(notes[0].updated);
+    expect(later.notes.map((n) => [n.id, n.rev, n.title, n.body]).sort()).toEqual([
+      ['hand-0002', 8, 'tocada', 'tocada'], ['hand-0003', 1, 'Ideas', '# Ideas\n\n- una'], ['hand-0004', 1, '---', '---\nid: [roto\n---\ncuerpo'],
+    ]);
+    expect(await frontOf(N.fileOf('hand-0003'))).toMatchObject({ id: 'hand-0003', rev: 1, deleted: false, device: 'hand' });
+    expect((await readFile(N.fileOf('hand-0003'), 'utf8')).endsWith('\n---\n# Ideas\n\n- una')).toBe(true);
+    // then it is quiet: nothing new, nothing rewritten
+    expect((await N.list(later.now)).notes).toEqual([]);
+    // a PUT on the version it has not seen yet is a conflict, not an overwrite of the hand edit
+    await writeFile(N.fileOf('hand-0003'), (await readFile(N.fileOf('hand-0003'), 'utf8')).replace('- una', '- una\n- dos'));
+    expect((await N.put('hand-0003', { body: 'desde el teléfono', base_rev: 1 }))[1].conflict).toBe(true);
+    expect((await N.list(later.now)).notes.find((n) => n.id === 'hand-0003')).toMatchObject({ rev: 2, body: '# Ideas\n\n- una\n- dos' });
+  });
+
+  it('confinement: an id is 8-64 of [A-Za-z0-9_-] (else 400, nothing written); only <id>.md files are notes; size and shape refused', async () => {
+    const N = await notesLimb();
+    for (const id of ['short', 'x'.repeat(65), '..%2F..%2Fescaped', '%2E%2E%2Fescaped1', 'abc.defgh', 'abcdefgh%00', encodeURIComponent('abc defgh')]) {
+      expect((await N.put(id, { body: 'x', base_rev: 0 }))[0], id).toBe(400);
+      expect((await N.del(id, { base_rev: 0 }))[0], id).toBe(400);
+    }
+    expect((await N.put('abcdefgh/more', { body: 'x', base_rev: 0 }))[0]).toBe(404);
+    expect(await readdir(N.notesDir)).toEqual([]);
+    expect((await readdir(join(N.notesDir, '..'))).filter((f) => /escaped|abcdefgh/.test(f))).toEqual([]);
+    // other files in notes/: peer-sync's conflict copies, temp files, other names: not notes
+    for (const f of ['abcdefgh.conflict-261203101010-abc123.md', 'abcdefgh.md.1234.tmp', 'short.md', 'abcdefgh.txt']) await writeFile(join(N.notesDir, f), '# x');
+    await mkdir(join(N.notesDir, 'folder-01.md'));
+    expect((await N.list()).notes).toEqual([]);
+    // body and shape
+    expect((await N.put('abcdefgh', { body: 'x'.repeat(MAX_NOTE_BYTES + 1), base_rev: 0 }))).toEqual([413, { error: 'note too large', max_bytes: MAX_NOTE_BYTES }]);
+    expect((await N.put('abcdefgh', { body: 'ñ'.repeat(MAX_NOTE_BYTES / 2 + 1), base_rev: 0 }))[0]).toBe(413);   // bytes, not characters
+    expect((await N.put('abcdefgh', { body: 'x'.repeat(MAX_NOTE_BYTES), base_rev: 0 }))[0]).toBe(200);
+    for (const bad of [{ base_rev: 0 }, { body: 7, base_rev: 0 }, { body: 'x', base_rev: -1 }, { body: 'x', base_rev: '1' }, { body: 'x', base_rev: 0, outbox: { node: 'kg' } }]) {
+      expect((await N.put('abcdefgh', bad))[0], JSON.stringify(bad)).toBe(400);
+    }
+    expect((await N.call('PUT', 'notes/abcdefgh', undefined, { 'Content-Type': 'text/plain' })).status).toBe(415);
+    for (const [m, p] of [['POST', 'notes'], ['DELETE', 'notes'], ['GET', 'notes/abcdefgh'], ['POST', 'notes/abcdefgh']]) expect((await N.call(m, p)).status, `${m} ${p}`).toBe(405);
+  });
+
+  it('operator devices only: another role gets 403 on every /app/notes route and no notes_changed; no token 401; no notes dir 404', async () => {
+    const N = await notesLimb();
+    const guest = await N.pair('tablet');
+    const roleOf = N.devices.roleOf;
+    N.devices.roleOf = (d) => (d === 'tablet' ? 'guest' : roleOf(d));
+    for (const [m, p, body] of [['GET', 'notes'], ['PUT', 'notes/abcdefgh', { body: 'x', base_rev: 0 }], ['DELETE', 'notes/abcdefgh', { base_rev: 0 }], ['GET', 'notes/nope/x']]) {
+      const r = await N.call(m, p, body);
+      expect([r.status, await r.json()], `${m} ${p}`).toEqual([403, { error: 'operator devices only' }]);
+    }
+    expect(await readdir(N.notesDir)).toEqual([]);
+    const theirs = sse(`${N.base}events?notes=1`, { Authorization: `Bearer ${guest}` });
+    await theirs.until((_, s) => s.status === 200);
+    await new Promise((r) => setTimeout(r, 50));
+    N.setToken(N.token);
+    await N.put('abcdefgh', { body: 'x', base_rev: 0 });
+    await N.call('POST', 'chats', { being: 'e' });
+    await N.b.send('hola', { chatId: 'app:egpt' });
+    await theirs.until((ev) => ev.length === 1);
+    expect(Object.keys(theirs.events[0]).sort()).toEqual(['chat', 'cursor', 'message']);
+    await theirs.close();
+    N.setToken(null);
+    expect((await N.call('GET', 'notes')).status).toBe(401);
+    const bare = await limb();
+    await bare.pair();
+    expect((await bare.call('GET', 'notes')).status).toBe(404);
+  });
+
+  it('/app/events?notes=1: {notes_changed: now}, no id, on a change through /app/notes and on a hand edit a read notices; without the flag: none', async () => {
+    const N = await notesLimb();
+    const auth = { Authorization: `Bearer ${N.token}` };
+    await N.call('POST', 'chats', { being: 'e' });
+    const flagged = sse(`${N.base}events?notes=1`, auth);
+    const plain = sse(`${N.base}events`, auth);
+    await flagged.until((_, s) => s.status === 200);
+    await plain.until((_, s) => s.status === 200);
+    await new Promise((r) => setTimeout(r, 50));
+    const { now: before } = await N.list();
+    await N.put('evnt-0001', { body: 'uno', base_rev: 0 });
+    await flagged.until((ev) => ev.length === 1);
+    expect(Object.keys(flagged.events[0])).toEqual(['notes_changed']);
+    expect(flagged.events[0].notes_changed).toBeGreaterThan(before);
+    expect(flagged.ids).toEqual([null]);
+    const { now } = await N.list();
+    expect(now).toBeGreaterThan(flagged.events[0].notes_changed);
+    await N.del('evnt-0001', { base_rev: 1 });
+    await flagged.until((ev) => ev.length === 2);
+    await writeFile(N.fileOf('evnt-0002'), 'a mano');
+    expect((await N.list(now)).notes.map((n) => n.id).sort()).toEqual(['evnt-0001', 'evnt-0002']);
+    await flagged.until((ev) => ev.length === 3);
+    await N.b.send('hola', { chatId: 'app:egpt' });
+    await flagged.until((ev) => ev.length === 4);
+    await plain.until((ev) => ev.length === 1);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(flagged.events.map((e) => (e.notes_changed ? 'notes' : e.message.text))).toEqual(['notes', 'notes', 'notes', 'hola']);
+    expect(plain.events.map((e) => Object.keys(e).sort().join())).toEqual(['chat,cursor,message']);
+    await flagged.close();
+    await plain.close();
   });
 });
