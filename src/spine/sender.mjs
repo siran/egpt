@@ -323,7 +323,7 @@ export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onLog 
       async react(msgId, emoji, keyOf, what = 'react', { remove = false, temporary = false, wait = null, here = false } = {}) {
         // NO MOUTH ON THIS NODE — one account, the operator's (operator 2026-10-18): a reaction from
         // it is his own, so none is placed (taking one off still works: a stale 🎧 from before).
-        // The /react limb says it as a quoted line instead. A limb's chat with no reactions (app, chatbox, console): quietly.
+        // The /react limb says it as a quoted line instead. A limb's chat with no reactions (chatbox, console): quietly.
         if (!out.reacts() && !remove) { if (out.bridge?.reactsAsBeing?.(chatId) == null) onLog(`${what} ${being}/${chatId}: no mouth account on this node — no ${emoji} placed`); return false; }
         if (here) return remove ? out.bridge.unreact?.(chatId, msgId, emoji) : out.bridge.react?.(chatId, msgId, emoji);
         const says = out.route();

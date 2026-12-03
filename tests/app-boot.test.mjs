@@ -548,3 +548,107 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     n.node.stop();
   });
 });
+
+describe('reactions in an app chat through a real boot: the emoji train and the steer ack, as on Beeper', () => {
+  // A turn held open until `release()`; a line handed into it is taken by the model at once (the CLI's replay).
+  function heldBrain() {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const injected = [];
+    const session = (turns) => () => ({
+      sessionId: 'sess-1',
+      async turn(m) { turns.push({ m }); await gate; return { text: `respuesta a ${m.split('\n').at(-1)}`, sessionId: 'sess-1' }; },
+      inject(m) { injected.push(m); return { ack: Promise.resolve({ ok: true }) }; },
+      close() {},
+    });
+    return { session, release: () => release(), injected };
+  }
+  // Every data event of an SSE stream, as it arrives.
+  function sse(href, headers) {
+    const ac = new AbortController(), events = [];
+    (async () => {
+      const res = await fetch(href, { signal: ac.signal, headers });
+      const dec = new TextDecoder();
+      let buf = '';
+      for await (const chunk of res.body) {
+        buf += dec.decode(chunk, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const data = buf.slice(0, i).split('\n').find((l) => l.startsWith('data: '));
+          buf = buf.slice(i + 2);
+          if (data) events.push(JSON.parse(data.slice(6)));
+        }
+      }
+    })().catch(() => {});
+    return { events, close: () => ac.abort() };
+  }
+  // What a message showed, frame by frame: its reactions, '' for none.
+  const shownOn = (events, id) => events.filter((e) => e.id === id).map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
+  const squash = (xs) => xs.filter((x, i) => x !== xs[i - 1]);
+  const FRAMES = { dispatch: { thinking_frames: ['🤔', '🤓'], thinking_frame_ms: 30 } };
+  const TWO_BEEPER = { beeper: { primary: { account: 'a@example.com', token: 'T1' }, secondary: { account: 'b@example.com', token: 'T2' } } };
+  const fakeBeeper = async () => ({ async send() { return { ok: true }; }, isAlive: () => true, stop() {} });
+  const TOPOLOGIES = [['with no Beeper', {}], ['beside two Beeper connections', { cfg: TWO_BEEPER, startBridge: fakeBeeper }]];
+
+  for (const [where, more] of TOPOLOGIES) {
+    it(`REPRODUCE (${where}): the operator's line carries the train while the turn runs — 👾, 🤔, its frames — and it is off once the reply settles`, async () => {
+      const b = heldBrain();
+      const n = await bootApp({ session: b.session, ...more, cfg: { ...FRAMES, ...more.cfg } });
+      await n.pairWith(n.node.appDevices.issue('pixel').code);
+      await n.call('POST', 'chats', { being: 'e' });
+      const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+      const { message: mine } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
+      await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), { timeout: 5000 });
+      expect(squash(shownOn(chat.events, mine.id)).slice(0, 4)).toEqual(['', '👾e', '🤔e', '🤓e']);
+      expect(n.turns).toHaveLength(1);
+      b.release();
+      await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
+      await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), { timeout: 5000 });
+      const own = (await n.messages('app:egpt')).find((m) => m.id === mine.id);
+      expect(own.reactions).toEqual([]);
+      expect(own.edited).toBe(false);
+      chat.close();
+      n.node.stop();
+    });
+  }
+
+  it('REPRODUCE: a line steered into the live turn gets ✍️, then 👍 once the model took it; no turn of its own', async () => {
+    const b = heldBrain();
+    const n = await bootApp({ session: b.session, cfg: FRAMES });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'chats', { being: 'e' });
+    const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+    const { message: first } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
+    await vi.waitFor(() => expect(shownOn(chat.events, first.id)).toContain('🤔e'), { timeout: 5000 });
+    const { message: more } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'y también esto' })).json();
+    await vi.waitFor(() => expect(shownOn(chat.events, more.id).at(-1)).toBe('👍e'), { timeout: 5000 });
+    expect(squash(shownOn(chat.events, more.id))).toEqual(['', '✍️e', '👍e']);
+    expect(b.injected).toEqual([expect.stringContaining('y también esto')]);
+    b.release();
+    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
+    expect(n.turns).toHaveLength(1);
+    expect((await n.messages('app:egpt')).find((m) => m.id === more.id).reactions).toEqual([{ emoji: '👍', by: 'e' }]);
+    chat.close();
+    n.node.stop();
+  });
+
+  it('REPRODUCE: /app/events says the settled reply once; the train on the line is no notification', async () => {
+    const b = heldBrain();
+    const n = await bootApp({ session: b.session, cfg: FRAMES });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'chats', { being: 'e' });
+    const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+    const all = sse(`${n.base}events`, { Authorization: `Bearer ${n.token()}` });
+    const { message: mine } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
+    await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), { timeout: 5000 });
+    b.release();
+    await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), { timeout: 5000 });
+    await vi.waitFor(() => expect(all.events).toHaveLength(1), { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(all.events.map((e) => [e.chat.id, e.message.from])).toEqual([['app:egpt', 'e']]);
+    expect(all.events[0].message.text).toMatch(/^respuesta a .*: hola$/);
+    chat.close();
+    all.close();
+    n.node.stop();
+  });
+});

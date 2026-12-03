@@ -132,6 +132,13 @@ button { font: inherit; color: inherit; }
 .tag { padding: 0 6px; border-radius: 6px; background: var(--code); }
 .streaming .dots { animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { opacity: 0.2; } }
+.msg.reacted { padding-bottom: 12px; }
+.msg.reacted .bubble { position: relative; }
+.reactions { position: absolute; bottom: -13px; right: 8px; display: flex; gap: 2px; }
+.msg.theirs .reactions { right: auto; left: 8px; }
+.reaction { padding: 0 5px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); font-size: 0.8rem; line-height: 1.5; animation: pop 0.2s ease-out; }
+@keyframes pop { from { transform: scale(0.4); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .reaction { animation: none; } }
 
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }

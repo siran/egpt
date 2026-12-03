@@ -11,8 +11,8 @@
 //   POST /app/chats {being}                          → {id, title, being, emoji}: get-or-create
 //   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation}: get-or-create that door
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
-//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?}]}
-//   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled
+//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?}]}
+//   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled, reacted to
 //   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
 //                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
@@ -39,6 +39,8 @@
 // its save failed (or a restart cut it).
 // kind: "work" (v0.6), a background-work status, with work: {state: running|done|ended, items: [{title, state, minutes}]};
 // its event says work_done: true once an item of it finished.
+// reactions: [{emoji, by}] (by: a being's handle), once a message has had one ([] when taken off): the emoji train and
+// the steer ack, placed as on Beeper — one per sender, replaced on change. A change is no /app/events notification.
 import { readdir, readFile, stat, mkdir, unlink, open } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -167,6 +169,7 @@ export async function startAppBridge({
       ...(m.note ? { note: true } : {}),
       ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null, ...(m.file.failed ? { failed: true } : {}) } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
+      ...(m.reactions ? { reactions: m.reactions.map((r) => ({ emoji: r.emoji, by: handleOf(r.by) })) } : {}),
     };
   };
   const newFileId = () => randomBytes(16).toString('base64url');
@@ -483,6 +486,19 @@ export async function startAppBridge({
     return { file: { id: newFileId(), name: basename(f.abs), size: f.size, mime: mimeOf(f.abs), path: f.rel } };
   }
 
+  // The port's react/unreact/ownReactions: the chat's being is the sender. Each change is the message again, as an edit.
+  const messageOf = (chatId, msgId) => { const chat = chatOf(chatId); const m = chat?.log.find((x) => x.id === String(msgId)); return m ? { chat, m } : null; };
+  function setReaction(chatId, msgId, emoji, on) {
+    const at = messageOf(chatId, msgId), key = String(emoji ?? '');
+    if (!at || !key) return false;
+    const { chat, m } = at;
+    const was = m.reactions?.find((r) => r.by === chat.being)?.emoji;
+    if (on ? was === key : was !== key) return true;
+    m.reactions = [...(m.reactions ?? []).filter((r) => r.by !== chat.being), ...(on ? [{ emoji: key, by: chat.being }] : [])];
+    panels.changed(chat, m);
+    return true;
+  }
+
   // POST ui/session by bearer: the device's cookie. GET ui/ and ui/<file>: app-ui/'s files, revalidated each time (ETag).
   async function ui(req, res, device, byBearer, name, deeper) {
     if (name === 'session' && !deeper) {
@@ -613,6 +629,9 @@ export async function startAppBridge({
     bare: true,          // …nor a stamp or signature layers: the app shows the being itself
     ...panels.outbound(chatOf, 'no such app chat', { fileOf }),
     getChatName: (chatId) => { const c = chatOf(chatId); return !c ? null : c.door ? (c.title ?? null) : titleOf(c.being); },
+    sendReaction: (chatId, msgId, emoji) => setReaction(chatId, msgId, emoji, true),
+    removeReaction: (chatId, msgId, emoji) => setReaction(chatId, msgId, emoji, false),
+    ownReactions: (chatId, msgId) => { const at = messageOf(chatId, msgId); return at ? (at.m.reactions ?? []).filter((r) => r.by === at.chat.being).map((r) => r.emoji) : null; },
     isAlive: () => alive() && !stopped,
     // Settles once the message logs are written.
     stop: () => {
