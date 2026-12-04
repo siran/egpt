@@ -52,11 +52,17 @@ export const ASK_SPINE_ENV = 'EGPT_ASK_SPINE';
 export const CDP_MODULE_ENV = 'EGPT_CDP';
 export const NATIVE_WS_ENV = 'EGPT_NATIVE_WEBSOCKET';
 
+// THE PHONE (app API v1.1): `phone <cap>` asks the operator's phone through the app limb (src/bridges/app-phone.mjs).
+// It alone may carry `args`, a JSON object; its answer carries `data`. Unanswered, it expires after PHONE_REQUEST_MS.
+export const PHONE_CAPS = ['battery', 'location', 'notifications', 'ping'];
+export const PHONE_REQUEST_MS = 60_000;
+const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
 /** THE REQUEST. `ask` + `action`, plus the one optional `site` (browser login only, module
- * header); omitted when empty, so every other request is byte-identical to before. */
-export function askFrame({ ask, action, site } = {}) {
+ * header) or `args` (phone only); omitted when empty, so every other request is byte-identical to before. */
+export function askFrame({ ask, action, site, args } = {}) {
   const s = String(site ?? '');
-  return JSON.stringify({ ask: String(ask ?? ''), action: String(action ?? ''), ...(s ? { site: s } : {}) });
+  return JSON.stringify({ ask: String(ask ?? ''), action: String(action ?? ''), ...(s ? { site: s } : {}), ...(args !== undefined ? { args } : {}) });
 }
 
 /**
@@ -67,13 +73,15 @@ export function askFrame({ ask, action, site } = {}) {
  * @param {boolean} [r.alreadyRunning]  it was already answering; nothing was launched
  * @param {string}  [r.reason]          on refusal/failure: bad-request | unknown | launch-failed
  * @param {string}  [r.detail]          a human line; never parsed
+ * @param {*}       [r.data]            a phone answer's JSON
  */
-export function askResultFrame({ ok, launched = false, alreadyRunning = false, reason = '', detail = '' }) {
+export function askResultFrame({ ok, launched = false, alreadyRunning = false, reason = '', detail = '', data }) {
   const f = { ask: 'result', ok: !!ok };
   if (launched) f.launched = true;
   if (alreadyRunning) f.alreadyRunning = true;
   if (reason) f.reason = String(reason);
   if (detail) f.detail = String(detail);
+  if (data !== undefined) f.data = data;
   return JSON.stringify(f);
 }
 
@@ -94,15 +102,18 @@ export function parseAskFrame(raw) {
         alreadyRunning: j.alreadyRunning === true,
         reason: j.reason ? String(j.reason) : '',
         detail: j.detail ? String(j.detail) : '',
+        ...(j.data !== undefined ? { data: j.data } : {}),
       };
     }
     // `site` is a recognized field (browser login's target), so it is NOT reported as `extra`; the
     // link honors it only for login and refuses it on every other request (src/spine/being-link.mjs).
+    // So is `args` when it is a JSON object (phone's), and likewise honored for phone alone.
     return {
       ask: j.ask,
       action: typeof j.action === 'string' ? j.action : '',
       ...(typeof j.site === 'string' && j.site ? { site: j.site } : {}),
-      extra: Object.keys(j).filter((k) => k !== 'ask' && k !== 'action' && k !== 'site'),
+      ...(isMap(j.args) ? { args: j.args } : {}),
+      extra: Object.keys(j).filter((k) => k !== 'ask' && k !== 'action' && k !== 'site' && !(k === 'args' && isMap(j.args))),
     };
   } catch { /* not JSON → not a being frame */ }
   return null;

@@ -1235,6 +1235,15 @@ export const CONFIG_SCHEMA = {
                     (transcripts, the being's prompt, accumulated context), as on WhatsApp ("An").
                     Display only: the API's from stays "operator", and so does the identity
                     (userId) the operator is authorized by.
+        phone       optional: { beings: [] } (API v1.1, the phone as a limb, phase 1). An operator device's
+                    POST /app/phone/notifications enters each new notification (by key and ts) in the
+                    conversation app:phone (conversations/app/phone/, no being on until conversations.yaml
+                    puts one there) as "📱 <app_label>@[phone].app (HH:MM): <title> — <text>". beings: the
+                    beings (key or handle) that may run: node "$EGPT_ASK_SPINE" phone
+                    <battery|location|notifications|ping> [json-args], asked of the operator device whose
+                    /app/events?phone=1 opened last (60 s to answer); notifications is the node's own copy
+                    (the last 200, {"n": 1-200}, default 20). Default: none. Live. Each ask, refused or
+                    answered, is a line of <EGPT_HOME>/state/phone-audit.jsonl (being, cap, ts, ok; no data).
         public_url  optional: the URL /<handle> pair names. Default with front_door: https://<domain>
                     (:<port> when not 443); else unset.
         front_door  optional, no default: { caddy: { domain, port: 443, email: null, bin: null } }, the

@@ -2,6 +2,7 @@
 //
 //     node "$EGPT_ASK_SPINE" browser start
 //     node "$EGPT_ASK_SPINE" browser login [site]
+//     node "$EGPT_ASK_SPINE" phone <battery|location|notifications|ping> [json-args]   (prints the JSON answer)
 //
 // The vocabulary is `browser start` (carries NOTHING: the spine decides what is launched, on which
 // port, with which profile) and `browser login` (operator 2026-10-12: a being triggers the SAME
@@ -24,12 +25,14 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseAuthFrame, responseFrame } from '../shell/auth.mjs';
-import { BEING_PATH, SPINE_PORT_ENV, BEING_TOKEN_ENV, NATIVE_WS_ENV, askFrame, parseAskFrame } from '../shell/being.mjs';
+import { BEING_PATH, SPINE_PORT_ENV, BEING_TOKEN_ENV, NATIVE_WS_ENV, PHONE_CAPS, PHONE_REQUEST_MS, askFrame, parseAskFrame } from '../shell/being.mjs';
 
-const USAGE = 'usage: node "$EGPT_ASK_SPINE" browser start | node "$EGPT_ASK_SPINE" browser login [site]';
+const USAGE = `usage: node "$EGPT_ASK_SPINE" browser start | node "$EGPT_ASK_SPINE" browser login [site] | node "$EGPT_ASK_SPINE" phone <${PHONE_CAPS.join('|')}> [json-args]`;
 // The spine waits up to 20 s for a cold Chrome to bind its CDP port (commands.mjs), so the client
 // waits a good deal longer than that before it calls the spine silent.
 const ANSWER_TIMEOUT_MS = 60_000;
+// A phone request expires at the spine after PHONE_REQUEST_MS; its timeout answer comes before this.
+const PHONE_ANSWER_MS = PHONE_REQUEST_MS + 15_000;
 
 /**
  * Ask the spine, once. Never throws; resolves { code, line } — the exit code and the one line.
@@ -39,14 +42,16 @@ const ANSWER_TIMEOUT_MS = 60_000;
  * @param {typeof globalThis.WebSocket} [o.WebSocket]  INJECTION SEAM — default: the built-in, or `ws` when EGPT_NATIVE_WEBSOCKET=0
  * @param {number} [o.timeoutMs]
  */
-export function askSpine({ argv = [], env = {}, WebSocket, timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+export function askSpine({ argv = [], env = {}, WebSocket, timeoutMs } = {}) {
   const fail = (line) => Promise.resolve({ code: 1, line: `ask-spine: ${line}` });
   const [ask = '', action = '', ...rest] = argv;
+  if (ask === 'phone') return askPhone({ action, rest, env, WebSocket, timeoutMs: timeoutMs ?? PHONE_ANSWER_MS });
+  timeoutMs ??= ANSWER_TIMEOUT_MS;
   // The requests, spelled exactly. Anything else is refused HERE rather than sent: the spine would
   // refuse it too, and a being should learn the vocabulary without a round trip. `browser login`
   // may carry the one site the being is stuck on (the same parameter /login takes); start carries
   // nothing.
-  if (ask !== 'browser') return fail(`the spine serves browser requests — ${USAGE}`);
+  if (ask !== 'browser') return fail(`the spine serves browser and phone requests — ${USAGE}`);
   let site = '';
   if (action === 'start') { if (rest.length) return fail(`browser start takes no arguments — ${USAGE}`); }
   else if (action === 'login') { if (rest.length > 1) return fail(`browser login takes at most a site — ${USAGE}`); site = rest[0] || ''; }
@@ -66,10 +71,27 @@ export function askSpine({ argv = [], env = {}, WebSocket, timeoutMs = ANSWER_TI
   });
 }
 
+// `phone <cap> [json-args]`: the answer's JSON on one line, exit 0; else exit 1 with why.
+function askPhone({ action, rest, env, WebSocket, timeoutMs }) {
+  const fail = (line) => Promise.resolve({ code: 1, line: `ask-spine: ${line}` });
+  if (!PHONE_CAPS.includes(action) || rest.length > 1) return fail(`the spine serves phone ${PHONE_CAPS.join('|')} [json-args] — ${USAGE}`);
+  let args;
+  if (rest.length) {
+    try { args = JSON.parse(rest[0]); } catch { args = null; }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return fail(`phone ${action}: json-args must be a JSON object, e.g. '{"n": 10}'`);
+  }
+  return dialSpine({ env, ask: 'phone', action, args, WebSocket, timeoutMs }).then(({ ws, result: r, line }) => {
+    ws?.close();
+    if (!r) return { code: 1, line: `ask-spine: ${line}` };
+    if (r.ok) return { code: 0, line: JSON.stringify(r.data ?? null) };
+    return { code: 1, line: `ask-spine: phone ${action} — ${r.reason || 'failed'}: ${r.detail || ''}` };
+  });
+}
+
 // THE DIAL, shared with cdp.mjs's createLinkTransport: one request, resolved { ws, result } at an ok
 // answer — the socket left open, so a `browser cdp` answer is a tunnel from then on — else
 // { line, result? }. Never throws.
-export async function dialSpine({ env, ask, action, site = '', WebSocket, timeoutMs = ANSWER_TIMEOUT_MS }) {
+export async function dialSpine({ env, ask, action, site = '', args, WebSocket, timeoutMs = ANSWER_TIMEOUT_MS }) {
   const fail = (line) => Promise.resolve({ line });
   const secret = String(env[BEING_TOKEN_ENV] ?? '').trim();
   const port = Number(env[SPINE_PORT_ENV]);
@@ -108,7 +130,7 @@ export async function dialSpine({ env, ask, action, site = '', WebSocket, timeou
         // The answer and the request go out together: the limb reads them in order, and a request
         // it receives before trusting this connection is dropped, never replayed.
         ws.send(responseFrame(secret, auth.nonce));
-        ws.send(askFrame({ ask, action, site }));
+        ws.send(askFrame({ ask, action, site, args }));
         return;
       }
       const r = parseAskFrame(data);

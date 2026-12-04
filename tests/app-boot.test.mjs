@@ -739,3 +739,41 @@ describe('guests and DMs (v1.0) through a real boot', () => {
     n.node.stop();
   });
 });
+
+describe('the phone (v1.1) through a real boot', () => {
+  const BACKSTOP = { timeout: 15_000 };
+  const N = { key: '0|com.whatsapp|1|ana|1', app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola, ¿vienes?', ts: Date.now() - 60_000, category: 'msg' };
+
+  it('the mirror: conversations/app/phone, no being on, its lines 📱 <app_label>@[phone].app with no id; no turn; the text in the transcript alone', async () => {
+    const n = await bootApp();
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    expect((await n.call('POST', 'phone/notifications', [N, { ...N, key: 'k2', app: 'com.google.android.gm', app_label: 'Gmail', title: 'Factura', text: null }])).status).toBe(204);
+    const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'phone', 'transcript.md')) ?? '';
+    await vi.waitFor(() => {
+      expect(transcript()).toMatch(/^📱 WhatsApp@\[phone\]\.app \(\d\d:\d\d\): Ana — hola, ¿vienes\?$/m);
+      expect(transcript()).toMatch(/^📱 Gmail@\[phone\]\.app \(\d\d:\d\d\): Factura$/m);
+    }, BACKSTOP);
+    const entry = getContact(n.state(), 'app', 'app:phone');
+    expect(entry.slug).toBe('phone');
+    expect(Object.keys(entry.entry.agents ?? {})).toEqual([]);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(n.turns).toEqual([]);
+    expect(n.lines.join('\n')).not.toMatch(/vienes|Factura/);
+    expect(await (await n.call('GET', 'chats')).json()).toEqual([]);
+    n.node.stop();
+  });
+
+  it('limbs.app.phone.beings (by handle or key) may ask; another being is refused; each ask a line of state/phone-audit.jsonl', async () => {
+    const n = await bootApp({ app: { phone: { beings: ['e'] } } });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    await n.call('POST', 'phone/notifications', [N]);
+    const got = await n.node.appPhone.ask({ being: 'egpt', cap: 'notifications', args: { n: 5 } });
+    expect(got).toEqual({ ok: true, data: [{ app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola, ¿vienes?', ts: N.ts, category: 'msg' }] });
+    expect(await n.node.appPhone.ask({ being: 'wren', cap: 'battery', args: {} })).toEqual({ ok: false, reason: 'not-allowed', detail: 'wren is not in limbs.app.phone.beings' });
+    expect(await n.node.appPhone.ask({ being: 'egpt', cap: 'battery', args: {} })).toMatchObject({ ok: false, reason: 'no-phone' });
+    await n.node.appPhone.flush();
+    const audit = (await fs.readFile(join(_HOME, 'state', 'phone-audit.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    expect(audit.map(({ being, cap, ok, error }) => [being, cap, ok, error ?? null])).toEqual([['egpt', 'notifications', true, null], ['wren', 'battery', false, 'not-allowed'], ['egpt', 'battery', false, 'no-phone']]);
+    n.node.stop();
+  });
+});
