@@ -29,7 +29,7 @@ import { WebSocket as WsPackage, WebSocketServer } from 'ws';
 import { createShellPort } from '../src/bridges/shell-port.mjs';
 import { responseFrame, authMac, macMatches } from '../src/shell/auth.mjs';
 import { MOUTH_PATH } from '../src/shell/mouth.mjs';
-import { BEING_PATH, isBeingDial, askFrame, askResultFrame, parseAskFrame, SPINE_PORT_ENV, BEING_TOKEN_ENV, ASK_SPINE_ENV, CDP_MODULE_ENV, NATIVE_WS_ENV } from '../src/shell/being.mjs';
+import { BEING_PATH, isBeingDial, askFrame, askResultFrame, parseAskFrame, SPINE_PORT_ENV, BEING_TOKEN_ENV, ASK_SPINE_ENV, CDP_MODULE_ENV, NATIVE_WS_ENV, PHONE_CAPS } from '../src/shell/being.mjs';
 import { createBeingLink, askSpineClientPath, readRemoteBeings } from '../src/spine/being-link.mjs';
 import { createLoginLimb } from '../src/spine/login.mjs';
 import { createSandboxCliSession } from '../src/sandbox-cli-session.mjs';
@@ -865,5 +865,82 @@ describe('ask-spine: browser login over a real in-process spine', () => {
     expect(r.code).toBe(1);
     expect(r.line).toMatch(/browser login takes at most a site/);
     expect(dialled).toBe(0);
+  });
+});
+
+// THE PHONE (app API v1.1): `phone <cap> [json-args]` — the one request that carries `args`, answered with `data`.
+describe('phone <cap> [json-args]: the wire, the link, the client', () => {
+  it('the wire: args (a JSON object) rides a request, data an answer; args that is not an object is an extra field', () => {
+    expect(JSON.parse(askFrame({ ask: 'phone', action: 'notifications', args: { n: 5 } }))).toEqual({ ask: 'phone', action: 'notifications', args: { n: 5 } });
+    expect(parseAskFrame(askFrame({ ask: 'phone', action: 'notifications', args: { n: 5 } }))).toEqual({ ask: 'phone', action: 'notifications', args: { n: 5 }, extra: [] });
+    expect(askFrame({ ask: 'browser', action: 'start' })).toBe('{"ask":"browser","action":"start"}');
+    for (const args of [['x'], 'x', 3, null]) expect(parseAskFrame(JSON.stringify({ ask: 'phone', action: 'ping', args })).extra).toEqual(['args']);
+    expect(parseAskFrame(askResultFrame({ ok: true, data: { level: 80 } }))).toMatchObject({ ok: true, data: { level: 80 } });
+    expect(parseAskFrame(askResultFrame({ ok: true, data: null })).data).toBe(null);
+    expect('data' in parseAskFrame(askResultFrame({ ok: true, detail: 'up' }))).toBe(false);
+  });
+
+  it('the link: each cap goes to the phone with the being and its args; the audit line says answered, never the data', async () => {
+    const logs = [], asked = [];
+    const link = createBeingLink({ port: 1, startBrowser: async () => ({ ok: true }), onLog: (m) => logs.push(m), phone: async (who, cap, args) => { asked.push({ who, cap, args }); return { ok: true, data: { lat: 10.48, lon: -66.9 } }; } });
+    for (const cap of PHONE_CAPS) {
+      expect(await link.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'phone', action: cap, ...(cap === 'notifications' ? { args: { n: 3 } } : {}) }))), cap).toEqual({ ok: true, data: { lat: 10.48, lon: -66.9 }, phone: cap });
+    }
+    expect(asked.map((a) => [a.who.being, a.cap, a.args])).toEqual([['e', 'battery', {}], ['e', 'location', {}], ['e', 'notifications', { n: 3 }], ['e', 'ping', {}]]);
+    expect(logs).toEqual(PHONE_CAPS.map((cap) => `e (room/acim) asked phone ${cap} → answered`));
+    expect(logs.join('\n')).not.toMatch(/10\.48|66\.9/);
+  });
+
+  it('the link: the phone\'s refusal is the answer; an unknown cap is unknown; args on any other request is refused; no phone wired: said so', async () => {
+    const logs = [];
+    let starts = 0;
+    const link = createBeingLink({ port: 1, startBrowser: async () => { starts++; return { ok: true }; }, onLog: (m) => logs.push(m), phone: async () => ({ ok: false, reason: 'not-allowed', detail: 'e is not in limbs.app.phone.beings' }) });
+    expect(await link.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'phone', action: 'battery' })))).toEqual({ ok: false, reason: 'not-allowed', detail: 'e is not in limbs.app.phone.beings', phone: 'battery' });
+    expect(logs.at(-1)).toBe('e (room/acim) asked phone battery → not-allowed — e is not in limbs.app.phone.beings');
+    for (const action of ['sms', 'call', '', 'constructor']) expect(await link.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'phone', action }))), action).toMatchObject({ ok: false, reason: 'unknown' });
+    const r = await link.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'browser', action: 'start', args: { profile: 'C:/x' } })));
+    expect(r).toMatchObject({ ok: false, reason: 'bad-request', detail: expect.stringMatching(/takes no arguments.*"args"/) });
+    expect(starts).toBe(0);
+    expect(logs.join('\n')).not.toContain('C:/x');
+    const bare = createBeingLink({ port: 1, startBrowser: async () => ({ ok: true }) });
+    expect(await bare.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'phone', action: 'ping' })))).toEqual({ ok: false, reason: 'unknown', detail: 'the phone is not wired on this node (limbs.app)' });
+  });
+
+  describe('the client, against a real in-process spine', () => {
+    async function spine(phone) {
+      const link = createBeingLink({ port: 0, startBrowser: async () => ({ ok: true }), phone });
+      const port = createShellPort({ port: 0, token: SHELL_TOKEN, reapPort: () => 0, onBeing: link, onLog: () => {} });
+      const wss = port.start();
+      await new Promise((r) => wss.once('listening', r));
+      const m = link.forBeing(E_IN_ACIM).mint();
+      const env = Object.fromEntries(m.env.map((e) => [e.slice(0, e.indexOf('=')), e.slice(e.indexOf('=') + 1)]));
+      env[SPINE_PORT_ENV] = String(wss.address().port);
+      return { port, env };
+    }
+
+    it('answered: exit 0, the JSON answer is the line; json-args reach the phone', async () => {
+      let seen = null;
+      const { port, env } = await spine(async (who, cap, args) => { seen = { cap, args }; return { ok: true, data: [{ app: 'com.whatsapp', title: 'Ana' }] }; });
+      expect(await askSpine({ argv: ['phone', 'notifications', '{"n": 1}'], env })).toEqual({ code: 0, line: '[{"app":"com.whatsapp","title":"Ana"}]' });
+      expect(seen).toEqual({ cap: 'notifications', args: { n: 1 } });
+      port.stop();
+    });
+
+    it('refused or failed: exit 1 with the reason and detail', async () => {
+      const { port, env } = await spine(async () => ({ ok: false, reason: 'no-phone', detail: 'no phone is connected' }));
+      expect(await askSpine({ argv: ['phone', 'battery'], env })).toEqual({ code: 1, line: 'ask-spine: phone battery — no-phone: no phone is connected' });
+      port.stop();
+    });
+
+    it('an unknown cap, args that are not a JSON object, or more words: refused before a dial', async () => {
+      let dialled = 0;
+      class NeverDial { constructor() { dialled++; } }
+      for (const argv of [['phone'], ['phone', 'sms'], ['phone', 'battery', 'x'], ['phone', 'battery', '[1]'], ['phone', 'battery', 'null'], ['phone', 'battery', '{}', '{}']]) {
+        const r = await askSpine({ argv, env: { [BEING_TOKEN_ENV]: 'x', [SPINE_PORT_ENV]: '1' }, WebSocket: NeverDial });
+        expect(r.code, argv.join(' ')).toBe(1);
+        expect(r.line).toMatch(/^ask-spine: (the spine serves phone battery\|location\|notifications\|ping|phone battery: json-args must be a JSON object)/);
+      }
+      expect(dialled).toBe(0);
+    });
   });
 });

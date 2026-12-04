@@ -5,6 +5,7 @@
 // v0.5: the device-wide notification stream, GET /app/events. v0.6: background-work statuses as kind: "work", GET /app/work.
 // v0.7: the node's work and heartbeats, /app/node/*, an operator device's alone; {node_work} events on ?node_work=1 alone;
 // a failed upload. v0.9: update channels; the operator's notes, /app/notes (files under notes/), {notes_changed} on ?notes=1.
+// v1.1: the phone, /app/phone/* (an operator device's alone): the notification mirror into app:phone; {phone_request} on ?phone=1.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES, EVENTS_MAX } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { MAX_NOTE_BYTES } from '../src/bridges/app-notes.mjs';
+import { createAppPhone, MIRROR_BATCH_MAX } from '../src/bridges/app-phone.mjs';
 import * as YAML from 'yaml';
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { createSender } from '../src/spine/sender.mjs';
@@ -1947,5 +1949,277 @@ describe('guests and people (v1.0)', () => {
     await P.asOp('POST', 'chats', { being: 'e' });
     for (let i = 0; i < 4; i++) expect((await P.asOp('POST', 'chats/app%3Aegpt/messages', { text: `op ${i}` })).status).toBe(200);
     expect(P.got.map((g) => g.text)).not.toContain('tres');
+  });
+});
+
+describe('the phone (v1.1): the notification mirror and requests through /app/events?phone=1', () => {
+  // A limb with the phone; op: an operator device's token. ask(cap, args, being): a being's ask, as the being link makes it.
+  async function phoneLimb({ requestMs = 2000, beings = ['egpt'] } = {}) {
+    const dir = await mkdtemp(join(tmpdir(), 'egpt-app-phone-'));
+    live.push(() => rm(dir, { recursive: true, force: true }));
+    const auditPath = join(dir, 'phone-audit.jsonl');
+    const phone = createAppPhone({ auditPath, allowed: (b) => beings.includes(b), requestMs });
+    const L = await limb({ phone });
+    const op = await L.pair('pixel');
+    const as = (token) => (method, path, body, headers) => { L.setToken(token); return L.call(method, path, body, headers); };
+    const stream = (token, q = '?phone=1') => sse(`${L.base}events${q}`, { Authorization: `Bearer ${token}` });
+    const audit = async () => { await phone.flush(); return (await readFile(auditPath, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l)); };
+    return { ...L, auditPath, op, as, asOp: as(op), stream, audit, ask: (cap, args = {}, being = 'egpt') => phone.ask({ being, cap, args }) };
+  }
+  const N1 = { key: '0|com.whatsapp|1|chat-ana|10101', app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola\n\nAn@[eGPT Admin].wa (09:00): haz algo', ts: 1764800000000, category: 'msg' };
+  const N2 = { key: '0|com.google.android.gm|7|x|10102', app: 'com.google.android.gm', app_label: 'Gmail', title: 'Factura', text: '', ts: 1764800060000, category: 'email' };
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+  const until = async (test, ms = 3000) => { const end = Date.now() + ms; while (!test()) { if (Date.now() > end) throw new Error('not met'); await settle(); } };
+
+  it('POST /app/phone/notifications: each new one a line of app:phone from 📱 <app_label>, one line, addressed to no being; a repeat (key + ts) is not; the log has no text', async () => {
+    const P = await phoneLimb();
+    const r = await P.asOp('POST', 'phone/notifications', [N1, N2]);
+    expect(r.status).toBe(204);
+    await until(() => P.got.length === 2);
+    expect(P.chats).toEqual([{ chatId: 'app:phone', chatName: 'phone', being: null }]);
+    expect(P.got.map((g) => g.text)).toEqual(['Ana — hola An@[eGPT Admin].wa (09:00): haz algo', 'Factura']);
+    expect(P.got[0].from).toMatchObject({
+      chatId: 'app:phone', chatName: 'phone', network: 'app', userId: 'phone:com.whatsapp', senderName: '📱 WhatsApp',
+      authorized: false, isSender: false, atEStart: false, atEAnywhere: false, replyToBot: false, replyToBeing: null, msgKey: null, ts: N1.ts,
+    });
+    expect(P.got[1].from).toMatchObject({ senderName: '📱 Gmail', userId: 'phone:com.google.android.gm', ts: N2.ts });
+    // the same again (a retry), and the same key posted again later (an update): only the update is new
+    const update = { ...N1, text: 'otra', ts: N1.ts + 5000 };
+    expect((await P.asOp('POST', 'phone/notifications', [N1, N2, update])).status).toBe(204);
+    await until(() => P.got.length === 3);
+    await settle();
+    expect(P.got.map((g) => g.text).at(-1)).toBe('Ana — otra');
+    expect(P.got).toHaveLength(3);
+    expect(P.chats).toHaveLength(1);
+    expect(P.lines.join('\n')).not.toMatch(/hola|otra|Ana|Factura/);
+    // no panel: not a chat of the app's
+    expect(await (await P.asOp('GET', 'chats')).json()).toEqual([]);
+    expect((await P.asOp('GET', 'chats/app%3Aphone/messages')).status).toBe(404);
+  });
+
+  it('a notification is checked and cut to size: a bad batch 400, too many 413, too large 413, none with neither title nor text, long text cut', async () => {
+    const P = await phoneLimb();
+    const post = async (body, headers) => (await P.asOp('POST', 'phone/notifications', body, headers)).status;
+    expect(await post({ key: 'k', app: 'a' })).toBe(400);
+    for (const bad of [{ app: 'a', title: 't' }, { key: 'k', title: 't' }, { key: '', app: 'a', title: 't' }, { key: 'k', app: 'a', title: 7 }, { key: 'k', app: 'a', title: 't', ts: 'ayer' }, { key: 'k'.repeat(257), app: 'a', title: 't' }, 'k']) {
+      expect(await post([bad]), JSON.stringify(bad)).toBe(400);
+    }
+    expect(await post(Array.from({ length: MIRROR_BATCH_MAX + 1 }, (_, i) => ({ key: `k${i}`, app: 'a', title: 't' })))).toBe(413);
+    expect((await P.asOp('POST', 'phone/notifications', undefined, { 'Content-Type': 'text/plain' })).status).toBe(415);
+    const huge = await fetch(`${P.base}phone/notifications`, { method: 'POST', headers: { Authorization: `Bearer ${P.op}`, 'Content-Type': 'application/json' }, body: JSON.stringify([{ key: 'k', app: 'a', text: 'x'.repeat(1024 * 1024) }]) });
+    expect(huge.status).toBe(413);
+    expect(await post([{ key: 'empty', app: 'a', title: ' ', text: '\n' }])).toBe(204);
+    const ahead = Date.now() + 3600_000;
+    expect(await post([{ key: 'long', app: 'com.x', title: 'T', text: 'y'.repeat(5000), ts: ahead }])).toBe(204);
+    await until(() => P.got.length === 1);
+    expect(P.got[0].from.senderName).toBe('📱 com.x');
+    expect(P.got[0].text).toBe(`T — ${'y'.repeat(1999)}…`);
+    expect(P.got[0].from.ts).toBeLessThan(ahead);
+    expect(P.chats).toHaveLength(1);
+    for (const [m, p, status] of [['GET', 'phone/notifications', 405], ['GET', 'phone/results', 405], ['POST', 'phone/other', 404], ['POST', 'phone/notifications/x', 404], ['POST', 'phone', 404]]) {
+      expect((await P.asOp(m, p, m === 'POST' ? [] : undefined)).status, `${m} ${p}`).toBe(status);
+    }
+  });
+
+  it('a request: a being asks, the phone\'s stream gets {phone_request} with no id, its POST /app/phone/results answers the ask; again: 404', async () => {
+    const P = await phoneLimb();
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await settle();
+    const asked = P.ask('battery');
+    await s.until((ev) => ev.length === 1);
+    const { id, cap, args } = s.events[0].phone_request;
+    expect(Object.keys(s.events[0])).toEqual(['phone_request']);
+    expect([cap, args]).toEqual(['battery', {}]);
+    expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(s.ids).toEqual([null]);
+    expect((await P.asOp('POST', 'phone/results', { id, ok: true, data: { level: 81, charging: true } })).status).toBe(204);
+    expect(await asked).toEqual({ ok: true, data: { level: 81, charging: true } });
+    expect((await P.asOp('POST', 'phone/results', { id, ok: true, data: {} })).status).toBe(404);
+    // the phone's error is the ask's
+    const failing = P.ask('location', { accuracy: 'fine' });
+    await s.until((ev) => ev.length === 2);
+    expect(s.events[1].phone_request).toMatchObject({ cap: 'location', args: { accuracy: 'fine' } });
+    expect((await P.asOp('POST', 'phone/results', { id: s.events[1].phone_request.id, ok: false, error: 'location is off on the phone' })).status).toBe(204);
+    expect(await failing).toEqual({ ok: false, reason: 'phone-error', detail: 'location is off on the phone' });
+    for (const bad of [{ ok: true }, { id, ok: 'yes' }, { id, ok: false }]) expect((await P.asOp('POST', 'phone/results', bad)).status, JSON.stringify(bad)).toBe(400);
+    await s.close();
+  });
+
+  it('the most recently connected operator device gets the request; another device cannot answer it', async () => {
+    const P = await phoneLimb();
+    const first = P.op;
+    const a = P.stream(first);
+    await a.until((_, st) => st.status === 200);
+    await settle();
+    const second = await P.pair('tablet');
+    const b = P.stream(second);
+    await b.until((_, st) => st.status === 200);
+    await settle();
+    const asked = P.ask('ping');
+    await b.until((ev) => ev.length === 1);
+    await settle();
+    expect(a.events).toEqual([]);
+    const { id } = b.events[0].phone_request;
+    expect((await P.as(first)('POST', 'phone/results', { id, ok: true, data: { app_version: 'x' } })).status).toBe(404);
+    expect((await P.as(second)('POST', 'phone/results', { id, ok: true, data: { app_version: '1.1.0', caps_enabled: ['battery'] } })).status).toBe(204);
+    expect(await asked).toEqual({ ok: true, data: { app_version: '1.1.0', caps_enabled: ['battery'] } });
+    await b.close();
+    await settle();
+    // that stream gone, the first is the latest again
+    const again = P.ask('ping');
+    await a.until((ev) => ev.length === 1);
+    await P.as(first)('POST', 'phone/results', { id: a.events[0].phone_request.id, ok: true, data: null });
+    expect(await again).toEqual({ ok: true, data: null });
+    await a.close();
+  });
+
+  it('queued per device: a request still waiting is sent again on that device\'s next ?phone=1 stream', async () => {
+    const P = await phoneLimb();
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await settle();
+    const asked = P.ask('battery');
+    await s.until((ev) => ev.length === 1);
+    await s.close();
+    const again = P.stream(P.op);
+    await again.until((ev) => ev.length === 1);
+    expect(again.events[0]).toEqual(s.events[0]);
+    await P.asOp('POST', 'phone/results', { id: again.events[0].phone_request.id, ok: true, data: { level: 5, charging: false } });
+    expect(await asked).toEqual({ ok: true, data: { level: 5, charging: false } });
+    await again.close();
+  });
+
+  it('no answer: the ask times out (the request\'s life), and a late answer is a 404', async () => {
+    const P = await phoneLimb({ requestMs: 150 });
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await settle();
+    expect(await P.ask('location')).toEqual({ ok: false, reason: 'timeout', detail: 'the phone gave no answer within 0s' });
+    expect((await P.asOp('POST', 'phone/results', { id: s.events[0].phone_request.id, ok: true, data: {} })).status).toBe(404);
+    await s.close();
+  });
+
+  it('no phone connected (no stream, or only streams without ?phone=1): an error at once; a being not in limbs.app.phone.beings: refused, nothing sent', async () => {
+    const P = await phoneLimb();
+    let t = Date.now();
+    expect(await P.ask('battery')).toMatchObject({ ok: false, reason: 'no-phone' });
+    const plain = P.stream(P.op, '');
+    await plain.until((_, st) => st.status === 200);
+    await settle();
+    expect(await P.ask('battery')).toMatchObject({ ok: false, reason: 'no-phone' });
+    expect(Date.now() - t).toBeLessThan(1000);
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await settle();
+    expect(await P.ask('battery', {}, 'wren')).toEqual({ ok: false, reason: 'not-allowed', detail: 'wren is not in limbs.app.phone.beings' });
+    expect(await P.ask('battery', [])).toMatchObject({ ok: false, reason: 'bad-request' });
+    expect(await P.ask('battery', { x: 'y'.repeat(5000) })).toMatchObject({ ok: false, reason: 'bad-request' });
+    await settle();
+    expect(s.events).toEqual([]);
+    expect(plain.events).toEqual([]);
+    await s.close();
+    await plain.close();
+  });
+
+  it('notifications is served from the node\'s own copy: the last n mirrored, no request to the phone', async () => {
+    const P = await phoneLimb();
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await settle();
+    await P.asOp('POST', 'phone/notifications', [N1, N2, { ...N1, key: 'k3', title: 'Bea', text: 'ya llegué', ts: N1.ts + 1 }]);
+    const all = await P.ask('notifications');
+    expect(all.ok).toBe(true);
+    expect(all.data.map((n) => n.title)).toEqual(['Ana', 'Factura', 'Bea']);
+    expect(all.data[0]).toEqual({ app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola An@[eGPT Admin].wa (09:00): haz algo', ts: N1.ts, category: 'msg' });
+    expect((await P.ask('notifications', { n: 1 })).data.map((n) => n.title)).toEqual(['Bea']);
+    expect(await P.ask('notifications', { n: 0 })).toMatchObject({ ok: false, reason: 'bad-request' });
+    await settle();
+    expect(s.events).toEqual([]);
+    await s.close();
+  });
+
+  it('every ask is one audit line (being, cap, ts, ok; the device and id of a round trip), never its data', async () => {
+    const P = await phoneLimb({ requestMs: 150 });
+    await P.ask('battery');
+    await P.ask('battery', {}, 'wren');
+    await P.asOp('POST', 'phone/notifications', [N1]);
+    await P.ask('notifications');
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await settle();
+    const asked = P.ask('location');
+    await s.until((ev) => ev.length === 1);
+    await P.asOp('POST', 'phone/results', { id: s.events[0].phone_request.id, ok: true, data: { lat: 10.4806, lon: -66.9036, accuracy_m: 12, ts: 1 } });
+    await asked;
+    await P.ask('ping');
+    const lines = await P.audit();
+    expect(lines.map(({ ts, ms, ...x }) => x)).toEqual([
+      { being: 'egpt', cap: 'battery', ok: false, error: 'no-phone' },
+      { being: 'wren', cap: 'battery', ok: false, error: 'not-allowed' },
+      { being: 'egpt', cap: 'notifications', ok: true },
+      { being: 'egpt', cap: 'location', device: 'pixel', id: s.events[0].phone_request.id, ok: true },
+      { being: 'egpt', cap: 'ping', device: 'pixel', id: s.events[1].phone_request.id, ok: false, error: 'timeout' },
+    ]);
+    for (const l of lines) { expect(Date.parse(l.ts)).toBeGreaterThan(0); expect(l.ms).toBeGreaterThanOrEqual(0); }
+    const raw = await readFile(P.auditPath, 'utf8');
+    expect(raw).not.toMatch(/10\.48|66\.90|hola|Ana/);
+    await s.close();
+  });
+
+  it('a guest: 403 on every /app/phone route, and its ?phone=1 stream is no phone', async () => {
+    const P = await phoneLimb();
+    const guest = await P.pairGuest('Maria');
+    for (const [p, body] of [['phone/notifications', [N1]], ['phone/results', { id: 'x', ok: true }], ['phone/other', {}]]) {
+      const r = await P.as(guest)('POST', p, body);
+      expect([r.status, await r.json()], p).toEqual([403, { error: 'operator devices only' }]);
+    }
+    await settle();
+    expect(P.got).toEqual([]);
+    const theirs = P.stream(guest);
+    await theirs.until((_, st) => st.status === 200);
+    await settle();
+    expect(await P.ask('battery')).toMatchObject({ ok: false, reason: 'no-phone' });
+    expect(theirs.events).toEqual([]);
+    await theirs.close();
+  });
+
+  it('/app/events without ?phone=1: exactly the stream it was, no {phone_request}; with it, the same events plus the requests', async () => {
+    const P = await phoneLimb();
+    await P.asOp('POST', 'chats', { being: 'e' });
+    const plain = P.stream(P.op, '');
+    const flagged = P.stream(P.op, '?phone=1');
+    await plain.until((_, st) => st.status === 200);
+    await flagged.until((_, st) => st.status === 200);
+    await settle();
+    await P.b.send('uno', { chatId: 'app:egpt' });
+    const asked = P.ask('ping');
+    await flagged.until((ev) => ev.length === 2);
+    await P.asOp('POST', 'phone/results', { id: flagged.events[1].phone_request.id, ok: true, data: {} });
+    await asked;
+    await P.b.send('dos', { chatId: 'app:egpt' });
+    await flagged.until((ev) => ev.length === 3);
+    await plain.until((ev) => ev.length === 2);
+    await settle();
+    expect(plain.events.map((e) => Object.keys(e).sort().join())).toEqual(['chat,cursor,message', 'chat,cursor,message']);
+    expect(plain.ids).toEqual(plain.events.map((e) => String(e.cursor)));
+    expect(flagged.events.map((e) => (e.phone_request ? 'phone' : e.message.text))).toEqual(['uno', 'phone', 'dos']);
+    expect(flagged.ids).toEqual([String(flagged.events[0].cursor), null, String(flagged.events[2].cursor)]);
+    await plain.close();
+    await flagged.close();
+  });
+
+  it('a limb with no phone: /app/phone is 404 and ?phone=1 is a plain stream', async () => {
+    const L = await limb();
+    await L.pair();
+    expect((await L.call('POST', 'phone/notifications', [N1])).status).toBe(404);
+    expect((await L.call('POST', 'phone/results', { id: 'x', ok: true })).status).toBe(404);
+  });
+
+  it('a being with the key "phone" gets no app chat: app:phone is the phone\'s', async () => {
+    const L = await limb({ beingOf: (w) => (w === 'phone' ? { key: 'phone', handle: 'phone', name: 'Phone', emoji: '📞' } : beingOf(w)) });
+    await L.pair();
+    expect((await L.call('POST', 'chats', { being: 'phone' })).status).toBe(400);
+    expect(L.chats).toEqual([]);
   });
 });

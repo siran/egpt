@@ -25,6 +25,7 @@ import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
+import { createAppPhone } from '../bridges/app-phone.mjs';
 import { shellTokenFrom } from '../shell/auth.mjs';
 import { readSecret, SHELL_TOKEN_FILE } from '../secrets.mjs';
 // THE MOUTH LINK (operator 2026-09-05): the peer spine holding the OTHER Beeper account, the
@@ -2566,6 +2567,13 @@ ${more}`, 'utf8');
     return { ...b, chat, being: appHandle(being) };
   };
   let appWorkChanged = () => {};
+  // The operator's phone (API v1.1): its notifications enter app:phone; a being in limbs.app.phone.beings (live config, by key
+  // or handle) may ask it through the being link.
+  const appPhoneKey = (w) => appBeingOf(w)?.key ?? String(w ?? '').toLowerCase();
+  const appPhone = appDevices ? createAppPhone({
+    auditPath: join(EGPT_HOME, 'state', 'phone-audit.jsonl'), now, log: (m) => alog(`phone: ${m}`),
+    allowed: (being) => { const list = getConfig().limbs?.app?.phone?.beings; return Array.isArray(list) && list.some((w) => appPhoneKey(w) === appPhoneKey(being)); },
+  }) : null;
   const appPort = appDevices && await (async () => {
     const port = await createBeeperBridgePort({
       ...sharedBridgeOpts,
@@ -2620,6 +2628,7 @@ ${more}`, 'utf8');
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),
+      phone: appPhone,
       operatorName: appBlock.operator_name,
       rate: appBlock.rate,
       onLog: alog,
@@ -3130,6 +3139,7 @@ ${more}`, 'utf8');
     resolveConfig: configResolver.configFor,   // privileged_browser, per conversation
     nativeWebSocket: cfg.shell?.being_native_websocket !== false,
     remotes: () => readRemoteBeings(getConfig()),   // remote_beings: beings on other nodes, over ssh
+    phone: appPhone && ((who, cap, args) => appPhone.ask({ being: who.being, cap, args })),   // phone <cap>: limbs.app.phone.beings
     onLog: (m) => log.line?.(`[being] ${m}`),
   });
 
@@ -4750,7 +4760,7 @@ ${more}`, 'utf8');
     spine, bridge, shellPort, pool, peerNodes,           // shellPort: the second LIMB — exposed so its regulation is assertable, like bridge's
     telegramPort,                                        // null unless limbs.telegram is wired
     httpPort,                                            // null unless limbs.http is wired
-    appPort, appDevices,                                 // null unless limbs.app is wired
+    appPort, appDevices, appPhone,                       // null unless limbs.app is wired
     get cfg() { return cfg; },                           // the LIVE config (swapped by applyConfig)
     peerMouth,                                           // null on a node with no peer_spine — exposed for the same reason: "absent means absent" is assertable
     noticeToAdmin,                                       // the notice compaction says (log_to_group, else admin_channel) — exposed so it is assertable without a cooling timer

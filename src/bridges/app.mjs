@@ -45,6 +45,11 @@
 //                                                    (id <name>@<node>), then the beings that take it
 //   POST /app/chats {person: <contact id>}           → {id, title, being: null, emoji: '', kind: 'dm', person: {id, name}}: the DM
 //                                                    operator ↔ guest, app:dm.<guest key>
+//   POST /app/phone/notifications [{key, app, app_label, title, text, ts, category}] → 204 (v1.1, app-phone.mjs): each new one
+//                                                    (key + ts) a line of app:phone, `📱 <app_label>@[phone].app (HH:MM): <title> — <text>`
+//   POST /app/phone/results {id, ok, data | error}   → 204; 404: no such request of this device waiting
+//                                                    /app/phone is an operator device's alone, else 403; /app/events?phone=1 gives
+//                                                    it {phone_request: {id, cap, args}}, no id, when a being asks its phone
 // Guests (v1.0, a device paired by /pair guest <name>): status is {node, version, you, beings: those that take it, operator};
 // its chats are its own (app:g.<guest key>.<being key>, a being that takes it) and its DM; 403 on /app/node/*, /app/notes,
 // /app/conversations and doors; another chat: 404. Its lines enter authorized: false, sender guest:<key>, its name as typed,
@@ -76,6 +81,7 @@ import { json, readBody, sinceOf, openStream, startServer, createRetries, create
 import { SESSION_MS, GUEST_PREFIX, guestKey } from './app-devices.mjs';
 import { HTTP_DEFAULTS } from './http.mjs';
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf } from './app-notes.mjs';
+import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID } from './app-phone.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
@@ -92,6 +98,8 @@ const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BEAT_ACTIONS = ['pause', 'resume', 'run'];
 const CHANNELS = ['stable', 'candidate'];
 const MAX_CHARS = 20_000;
+const MIRROR_BYTES = 1024 * 1024;
+const RESULT_BYTES = 64 * 1024;
 const MESSAGES_DIR = 'app-messages';
 const OPERATOR = 'operator';
 const COOKIE = 'egpt_app';
@@ -104,8 +112,9 @@ const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
 
-// A chat's key → { being (its key, null in a DM), door?, guest? (guest:<key>), dm? }; null: no app chat's.
+// A chat's key → { being (its key, null in a DM or app:phone), door?, guest? (guest:<key>), dm?, phone? }; null: no app chat's.
 const chatKind = (key) => {
+  if (key === PHONE_KEY) return { being: null, phone: true };
   if (KEY_RE.test(key)) return { being: key };
   if (DOOR_RE.test(key)) return { being: key.split('.')[0], door: true };
   const g = GUEST_RE.exec(key);
@@ -185,6 +194,7 @@ export async function startAppBridge({
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused } }
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   notesDir = null,            // EGPT_HOME/notes: the operator's notes (app-notes.mjs); null: /app/notes 404
+  phone = null,               // createAppPhone (app-phone.mjs): the operator's phone (v1.1); null: /app/phone 404
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
   uiDir = UI_DIR,             // the web UI's files
@@ -376,7 +386,7 @@ export async function startAppBridge({
     const b = beingOf(String(body.being ?? '').trim());
     const guest = who.role !== 'operator';
     if (!b || (guest && !(await reachable(who)).some((x) => x.key === b.key))) return json(res, 404, { error: 'no such being on this node' });
-    if (!KEY_RE.test(b.key)) return json(res, 400, { error: `being '${b.key}' cannot have an app chat` });
+    if (!KEY_RE.test(b.key) || b.key === PHONE_KEY) return json(res, 400, { error: `being '${b.key}' cannot have an app chat` });
     if (body.conversation != null) return guest ? json(res, 403, { error: 'operator devices only' }) : newDoor(res, b, String(body.conversation));
     const chat = await ensureChat(guest ? guestChatKey(who.id, b.key) : b.key);
     return json(res, 200, cardFor(chat, null, who));
@@ -667,14 +677,15 @@ export async function startAppBridge({
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
     const op = operatorOnly(device);
     const after = resume ? sinceOf(req, url) : top, opened = now();
-    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1' };
+    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', phone: op && !!phone && url.searchParams.get('phone') === '1' };
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
-    log(`events: ${device} opened (cursor ${after}, resume ${resume ? 'yes' : 'no'})`);
+    log(`events: ${device} opened (cursor ${after}, resume ${resume ? 'yes' : 'no'}${s.phone ? ', phone' : ''})`);
     res.on('close', () => {
       open = false;
       feeds.delete(s);
+      s.unphone?.();
       log(`events: ${device} closed after ${Math.round((now() - opened) / 1000)}s, ${s.sent} sent`);
     });
     inFeed(async () => {
@@ -683,7 +694,10 @@ export async function startAppBridge({
       const cards = new Map();
       for (const { chat } of missed) if (!cards.has(chat)) cards.set(chat, await cardOf(chat, who));
       for (const { chat, m } of missed) if (cards.get(chat)) feed(s, m.settled, cards.get(chat), view(m, chat));
-      if (open && !res.writableEnded) feeds.add(s);
+      if (!open || res.writableEnded) return;
+      feeds.add(s);
+      // A phone request (v1.1): in the one queue, with no id, like {node_work}.
+      if (s.phone) s.unphone = phone.connect(device, (r) => inFeed(() => { if (feeds.has(s)) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ phone_request: r })}\n\n`); } }));
     });
   }
 
@@ -723,6 +737,43 @@ export async function startAppBridge({
     return json(res, 200, await notes.put(id, { body: body.body, base, outbox: body.outbox === undefined ? undefined : outboxOf(body.outbox) }, device));
   }
 
+  // /app/phone (v1.1): the phone's notifications, entered in app:phone in the order they came; its answers to requests.
+  // serve() lets only an operator device in. A notification's text reaches the transcript alone, never the log.
+  const phoneChat = { chatId: PHONE_CHAT_ID };
+  let phoneReady = null;
+  const phoneLine = (n) => ({
+    chatId: PHONE_CHAT_ID, chatName: PHONE_KEY, chatType: 'private', network: 'app',
+    userId: `${PHONE_KEY}:${n.app}`, senderName: `📱 ${n.app_label}`, firstName: `📱 ${n.app_label}`,
+    isSender: false, authorized: false, atEStart: false, atEAnywhere: false, replyToBot: false, replyToBeing: null,
+    isReaction: false, isTranscriptFromVoice: false, msgKey: null, msgTs: n.ts, ts: n.ts,
+  });
+  async function phoneCall(req, res, device, what, more) {
+    if (!phone || more || !['notifications', 'results'].includes(what)) return json(res, 404, { error: 'not found' });
+    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+    const done = () => { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); };
+    if (what === 'results') {
+      const body = await bodyOf(req, res, RESULT_BYTES, { max_bytes: RESULT_BYTES });
+      if (!body) return;
+      if (typeof body.id !== 'string' || typeof body.ok !== 'boolean' || (!body.ok && typeof body.error !== 'string')) return json(res, 400, { error: '{id, ok: true, data} or {id, ok: false, error}' });
+      if (!phone.result(device, body)) return json(res, 404, { error: 'no such request waiting for this device (answered or expired)' });
+      log(`phone: ${device} answered ${body.id} (${body.ok ? 'ok' : 'error'})`);
+      return done();
+    }
+    const body = await bodyOf(req, res, MIRROR_BYTES, { max_bytes: MIRROR_BYTES });
+    if (!body) return;
+    const got = mirrorItemsOf(body, now());
+    if (got.error) return json(res, got.status, { error: got.error });
+    const fresh = phone.mirror(got.items);
+    log(`phone: ${device} mirrored ${fresh.length} new of ${body.length} notification(s)`);
+    if (fresh.length) {
+      inOrder(phoneChat, async () => {
+        await (phoneReady ??= onChat({ chatId: PHONE_CHAT_ID, chatName: PHONE_KEY, being: null }).catch((e) => { phoneReady = null; throw e; }));
+        for (const n of fresh) deliver([n.title, n.text].filter(Boolean).join(' — '), phoneLine(n));
+      });
+    }
+    return done();
+  }
+
   async function serve(req, res) {
     const url = new URL(req.url, 'http://app');
     if (!url.pathname.startsWith('/app/')) return json(res, 404, { error: 'not found' });
@@ -738,6 +789,7 @@ export async function startAppBridge({
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action != null) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await statusOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'contacts' && id == null) return route === 'GET contacts' ? json(res, 200, await contactsOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res, url.searchParams.get('channel') ?? 'stable') : json(res, 405, { error: 'method not allowed' });
