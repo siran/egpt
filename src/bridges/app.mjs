@@ -50,6 +50,13 @@
 //   POST /app/phone/results {id, ok, data | error}   → 204; 404: no such request of this device waiting
 //                                                    /app/phone is an operator device's alone, else 403; /app/events?phone=1 gives
 //                                                    it {phone_request: {id, cap, args}}, no id, when a being asks its phone
+//   GET  /app/folder?conversation=<id>&path=<rel>&sort=newest → {conversation, title, path, entries: [{name, type: dir|file,
+//                                                    size, mtime, id?, mime?}]} (v1.2): a folder of a conversation (an app chat,
+//                                                    a door, or one of /app/conversations), dirs first, then by name or newest
+//                                                    first; no dot-entry or secret-looking name; a file's id: GET /app/files/<id>;
+//                                                    title: <node>.<chat>.<being> (kg.an.e), display only
+//   GET  /app/folder/file?conversation=<id>&path=<rel> → its bytes, as /app/files/<id> (?view=1 too); /app/folder is an
+//                                                    operator device's alone, else 403
 // Guests (v1.0, a device paired by /pair guest <name>): status is {node, version, you, beings: those that take it, operator};
 // its chats are its own (app:g.<guest key>.<being key>, a being that takes it) and its DM; 403 on /app/node/*, /app/notes,
 // /app/conversations and doors; another chat: 404. Its lines enter authorized: false, sender guest:<key>, its name as typed,
@@ -65,10 +72,10 @@
 // its event says work_done: true once an item of it finished.
 // reactions: [{emoji, by}] (by: a being's handle), once a message has had one ([] when taken off): the emoji train and
 // the steer ack, placed as on Beeper — one per sender, replaced on change. A change is no /app/events notification.
-import { readdir, readFile, stat, mkdir, unlink, open } from 'node:fs/promises';
+import { readdir, readFile, stat, mkdir, unlink, open, realpath } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { join, basename, extname, relative, isAbsolute } from 'node:path';
+import { join, basename, extname, relative, isAbsolute, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
@@ -111,6 +118,9 @@ const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: dat
 const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
+// A conversation folder's dot-entries and secret-looking names: never listed, never served.
+const HIDDEN_RE = /^\.|\.(?:pem|key)$|^id_|token|secret|^credentials/i;
+const FOLDER_IDS_MAX = 10_000;
 
 // A chat's key → { being (its key, null in a DM or app:phone), door?, guest? (guest:<key>), dm?, phone? }; null: no app chat's.
 const chatKind = (key) => {
@@ -147,6 +157,20 @@ async function inDir(dir, path) {
   if (!f.ok) return { why: f.reason };
   const st = await stat(f.path).catch(() => null);
   return st?.isFile() ? { abs: f.path, rel: relative(dir, f.path), size: st.size, mtimeMs: st.mtimeMs } : { why: `${basename(f.path)} is not a file` };
+}
+
+// `path` in a conversation's folder ('' or '.': the folder itself), as inDir confines it, through no hidden name either as
+// written or where its links lead: { abs, rel (with '/'), st } or { why }.
+async function inFolder(dir, path) {
+  const p = String(path ?? '');
+  const f = p === '' || p === '.' ? { ok: true, path: dir } : confinedFile(dir, p);
+  if (!f.ok) return { why: f.reason };
+  const [real, realDir] = await Promise.all([realpath(f.path), realpath(dir)]).catch(() => []);
+  const st = real ? await stat(real).catch(() => null) : null;
+  if (!st) return { why: `"${p}" not found` };
+  const rel = relative(dir, f.path);
+  if ([rel, relative(realDir, real)].some((r) => r.split(sep).some((n) => HIDDEN_RE.test(n)))) return { why: `"${p}" names a hidden entry — refused` };
+  return { abs: f.path, rel: rel.split(sep).join('/'), st };
 }
 
 // The first `n` bytes of a file.
@@ -190,6 +214,7 @@ export async function startAppBridge({
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title } now, or null: its alias is gone
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
+  conversationFolder = async () => null,   // (a conversation of /app/conversations) → { dir, title }, or null
   nodeWork = null,            // { list: async () → [item], onChange: (fn(item)) }: the node's background work (v0.7)
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused } }
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
@@ -215,6 +240,11 @@ export async function startAppBridge({
   // a DM's `dm.<guest key>`; else the being's.
   const nameOf = (chat, door) => (door ? `${handleOf(chat.being)}.${door.title}`
     : chat.dm ? `dm.${keyOfGuest(chat.guest)}` : chat.guest ? `${handleOf(chat.being)}.${keyOfGuest(chat.guest)}` : titleOf(chat.being));
+  // A conversation's folder as the operator names it: <node>.<chat>.<being> (kg.an.e), lowercased, spaces folded; no single
+  // being: <node>.<chat>. A being's own chat's chat is app.
+  const dotted = (...parts) => [node().name, ...parts].filter(Boolean).map((p) => String(p).trim().toLowerCase().replace(/\s+/g, '-')).join('.');
+  const folderTitle = (chat, door) => (door ? dotted(door.title, handleOf(chat.being))
+    : chat.dm ? dotted('dm', keyOfGuest(chat.guest)) : dotted(chat.guest ? keyOfGuest(chat.guest) : 'app', handleOf(chat.being)));
   const operator = String(operatorName ?? '').trim() || OPERATOR;
   const operatorId = () => `${guestKey(operator) || OPERATOR}@${node().name ?? ''}`.toLowerCase();
   const guestName = (id) => devices.guests?.().find((g) => g.id === id)?.name ?? keyOfGuest(id);
@@ -568,7 +598,8 @@ export async function startAppBridge({
     return { message: view(m, chat) };
   }
 
-  // A message's file, in the folder of a chat `who` sees; else the offered APK. { abs, size, name, mime } or null.
+  // A message's file, in the folder of a chat `who` sees; a file an operator's folder listing named; else the offered APK.
+  // { abs, size, name, mime } or null.
   async function fileById(id, who) {
     for (const chat of chats.values()) {
       const file = sees(who, chat) ? chat.log.find((m) => m.file?.id === id)?.file : null;
@@ -577,6 +608,11 @@ export async function startAppBridge({
       if (f.why) { log(`file ${id}: ${f.why}`); return null; }
       return { ...f, name: file.name, mime: file.mime };
     }
+    const listed = who.role === 'operator' ? folderFiles.get(id) : null;
+    if (listed) {
+      const at = await folderAt(listed.conversation, listed.path, who);
+      return at.f?.st.isFile() ? folderFileOf(at.f) : null;
+    }
     for (const channel of CHANNELS) {
       const u = await offered(channel);
       if (u?.file_id === id) return u;
@@ -584,14 +620,69 @@ export async function startAppBridge({
     return null;
   }
 
-  // ?view=1 on an HTML file: inline, as UTF-8 unless its first 1024 bytes declare a charset. Any other: an attachment.
   async function sendFile(id, res, view, who) {
     const f = FILE_ID_RE.test(id) ? await fileById(id, who) : null;
     if (!f) return json(res, 404, { error: 'no such file' });
+    return serveFile(f, res, view, `file ${id}`);
+  }
+
+  // ?view=1 on an HTML file: inline, as UTF-8 unless its first 1024 bytes declare a charset. Any other: an attachment.
+  async function serveFile(f, res, view, what) {
     const html = view && (/\.html?$/i.test(f.name) || /^text\/html\b/i.test(f.mime));
     const type = html ? (/<meta[^>]+charset/i.test((await head(f.abs, 1024)).toString('latin1')) ? 'text/html' : 'text/html; charset=utf-8') : f.mime;
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name, html ? 'inline' : 'attachment'), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': html ? VIEW_CSP : FILE_CSP });
-    await pipeline(createReadStream(f.abs), res).catch((e) => { if (e?.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(`file ${id}: ${e?.message ?? e}`); });
+    await pipeline(createReadStream(f.abs), res).catch((e) => { if (e?.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(`${what}: ${e?.message ?? e}`); });
+  }
+
+  // A conversation's folder (v1.2), by its id: an app chat or door `who` sees, or a conversation of /app/conversations
+  // (the host's). { id, dir, title } or null.
+  async function folderFor(id, who) {
+    if (!isAppChatId(id)) {
+      const c = await conversationFolder(id);
+      return c?.dir ? { id, dir: c.dir, title: dotted(c.title) } : null;
+    }
+    const chat = chatOf(id);
+    const door = chat && sees(who, chat) ? await doorNow(chat) : null;
+    if (!chat || !sees(who, chat) || (chat.door && !door)) return null;
+    const dir = await folderOf(id);
+    return dir ? { id, dir, title: folderTitle(chat, door) } : null;
+  }
+  // A path in a conversation's folder: { conv, f (inFolder's) } or { error }.
+  async function folderAt(id, path, who) {
+    const conv = id ? await folderFor(id, who) : null;
+    if (!conv) return { error: 'no such conversation' };
+    const f = await inFolder(conv.dir, path);
+    if (f.why) { log(`folder ${id}: ${f.why}`); return { error: 'no such file or folder in this conversation' }; }
+    return { conv, f };
+  }
+  const folderFileOf = (f) => ({ abs: f.abs, size: f.st.size, name: basename(f.abs), mime: mimeOf(f.abs) });
+  // A listed file's id, fixed by its conversation and path: GET /app/files/<id> serves it (the app's own download).
+  const folderFiles = new Map();   // id → { conversation, path }, the last FOLDER_IDS_MAX listed
+  function folderFileId(conversation, path) {
+    const id = createHash('sha256').update(`${conversation}\n${path}`).digest('base64url').slice(0, 22);
+    folderFiles.delete(id);
+    folderFiles.set(id, { conversation, path });
+    if (folderFiles.size > FOLDER_IDS_MAX) folderFiles.delete(folderFiles.keys().next().value);
+    return id;
+  }
+
+  // /app/folder (v1.2): a directory's entries, or a file's bytes. serve() lets only an operator device in.
+  async function folderCall(req, res, url, who, what, more) {
+    if (more || (what && what !== 'file')) return json(res, 404, { error: 'not found' });
+    if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+    const at = await folderAt(url.searchParams.get('conversation'), url.searchParams.get('path'), who);
+    if (at.error) return json(res, 404, { error: at.error });
+    const { conv, f } = at;
+    if (what === 'file') return f.st.isFile() ? serveFile(folderFileOf(f), res, url.searchParams.get('view') === '1', `folder ${conv.id}`) : json(res, 400, { error: 'not a file' });
+    if (!f.st.isDirectory()) return json(res, 400, { error: 'not a folder' });
+    const names = (await readdir(f.abs)).filter((n) => !HIDDEN_RE.test(n));
+    const found = await Promise.all(names.map(async (name) => [name, await inFolder(conv.dir, f.rel ? `${f.rel}/${name}` : name)]));
+    const entries = found.filter(([, e]) => e.st?.isFile() || e.st?.isDirectory()).map(([name, { rel, st }]) => (st.isDirectory()
+      ? { name, type: 'dir', size: null, mtime: Math.round(st.mtimeMs) }
+      : { name, type: 'file', size: st.size, mtime: Math.round(st.mtimeMs), id: folderFileId(conv.id, rel), mime: mimeOf(name) }));
+    const newest = url.searchParams.get('sort') === 'newest';
+    entries.sort((a, b) => (a.type === b.type ? 0 : a.type === 'dir' ? -1 : 1) || (newest ? b.mtime - a.mtime : 0) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    return json(res, 200, { conversation: conv.id, title: conv.title, path: f.rel, entries });
   }
 
   // A channel of apk_dir/latest.json, {versionName, versionCode, file} (flat: stable; or under stable / candidate): the APK
@@ -790,6 +881,7 @@ export async function startAppBridge({
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await statusOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'contacts' && id == null) return route === 'GET contacts' ? json(res, 200, await contactsOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res, url.searchParams.get('channel') ?? 'stable') : json(res, 405, { error: 'method not allowed' });

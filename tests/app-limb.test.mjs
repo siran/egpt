@@ -1037,7 +1037,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'markdown.js', 'quote.js', 'reader.js', 'status.js', 'viewer.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'quote.js', 'reader.js', 'status.js', 'viewer.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -2221,5 +2221,139 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     await L.pair();
     expect((await L.call('POST', 'chats', { being: 'phone' })).status).toBe(400);
     expect(L.chats).toEqual([]);
+  });
+});
+
+describe('a conversation\'s folder (v1.2): /app/folder, an operator device\'s alone', () => {
+  // E's own chat's folder: two directories, files, and the names never shown (dot-entries, secret-looking ones); a door into
+  // whatsapp/grp@g.us ("Familia") whose folder is another; the host's conversations by id.
+  async function folderLimb() {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-folder-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const own = join(root, 'app', 'egpt'), shared = join(root, 'whatsapp', 'familia');
+    await mkdir(join(own, 'desktop', 'dojo-1202'), { recursive: true });
+    await mkdir(join(own, 'media'), { recursive: true });
+    await mkdir(join(shared, 'files'), { recursive: true });
+    await writeFile(join(own, 'notas.md'), '# hola');
+    await writeFile(join(own, 'Informe 10.pdf'), '%PDF');
+    await writeFile(join(own, 'informe 9.html'), '<p>señal</p>');
+    await writeFile(join(own, 'desktop', 'dojo-1202', 'homework.jpg'), 'jpg');
+    await writeFile(join(shared, 'files', 'lista.txt'), 'pan');
+    for (const d of ['.ssh', '.ssh-old', '.claude', '.git']) { await mkdir(join(own, d)); await writeFile(join(own, d, 'x.txt'), 'no'); }
+    for (const f of ['.env', 'id_rsa', 'id_ed25519.pub', 'server.pem', 'tls.KEY', 'api-token.txt', 'my_secret.md', 'credentials.json']) await writeFile(join(own, f), 'no');
+    await writeFile(join(root, 'outside.txt'), 'no');
+    await mkdir(join(root, 'out'));
+    await writeFile(join(root, 'out', 'x.txt'), 'no');
+    await symlink(join(root, 'out'), join(own, 'escape'), 'junction');
+    await symlink(join(own, '.ssh'), join(own, 'keys'), 'junction');
+    const doors = new Map();
+    const at = { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' };
+    const L = await limb({
+      conversations: async (being) => (being === 'egpt' ? [at] : []),
+      onDoor: async (d) => { doors.set(d.chatId, at); return at; },
+      doorOf: async (chatId) => doors.get(chatId) ?? null,
+      folderOf: async (chatId) => (chatId === 'app:egpt' ? own : doors.has(chatId) ? shared : null),
+      conversationFolder: async (c) => (c === 'whatsapp/grp@g.us' ? { dir: shared, title: 'Familia Pérez' } : null),
+    });
+    const op = await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const door = (await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json()).id;
+    const list = async (conversation, path, more = '') => L.call('GET', `folder?conversation=${encodeURIComponent(conversation)}${path == null ? '' : `&path=${encodeURIComponent(path)}`}${more}`);
+    const file = async (conversation, path, more = '') => L.call('GET', `folder/file?conversation=${encodeURIComponent(conversation)}&path=${encodeURIComponent(path)}${more}`);
+    return { ...L, root, own, shared, doors, door, op, list, file };
+  }
+  const T0 = new Date('2026-12-01T10:00:00Z');
+
+  it('a listing: dirs first, then by name (numeric); each file its size, time, type and an id /app/files serves; titled kg.app.e', async () => {
+    const F = await folderLimb();
+    await utimes(join(F.own, 'notas.md'), T0, T0);
+    const r = await F.list('app:egpt');
+    expect(r.status).toBe(200);
+    const j = await r.json();
+    expect(j).toMatchObject({ conversation: 'app:egpt', title: 'kg.app.e', path: '' });
+    expect(j.entries.map((e) => [e.name, e.type])).toEqual([['desktop', 'dir'], ['media', 'dir'], ['informe 9.html', 'file'], ['Informe 10.pdf', 'file'], ['notas.md', 'file']]);
+    expect(j.entries[0]).toEqual({ name: 'desktop', type: 'dir', size: null, mtime: expect.any(Number) });
+    const md = j.entries.find((e) => e.name === 'notas.md');
+    expect(md).toEqual({ name: 'notas.md', type: 'file', size: 6, mtime: T0.getTime(), id: expect.stringMatching(/^[\w-]{22}$/), mime: 'text/markdown' });
+    expect((await (await F.list('app:egpt')).json()).entries.find((e) => e.name === 'notas.md').id).toBe(md.id);   // fixed by its path
+    const got = await F.call('GET', `files/${md.id}`);
+    expect(got.status).toBe(200);
+    expect(await got.text()).toBe('# hola');
+    const sub = await (await F.list('app:egpt', 'desktop/dojo-1202')).json();
+    expect(sub).toMatchObject({ path: 'desktop/dojo-1202', entries: [{ name: 'homework.jpg', type: 'file', size: 3, mime: 'image/jpeg' }] });
+    expect((await F.list('app:egpt', './desktop/')).status).toBe(200);
+  });
+
+  it('?sort=newest: dirs first still, each newest first', async () => {
+    const F = await folderLimb();
+    const t = (n) => new Date(T0.getTime() + n * 60_000);
+    for (const [name, n] of [['notas.md', 3], ['Informe 10.pdf', 1], ['informe 9.html', 2], ['desktop', 1], ['media', 2]]) await utimes(join(F.own, name), t(n), t(n));
+    const j = await (await F.list('app:egpt', '', '&sort=newest')).json();
+    expect(j.entries.map((e) => e.name)).toEqual(['media', 'desktop', 'notas.md', 'informe 9.html', 'Informe 10.pdf']);
+  });
+
+  it('confined: ../, an absolute path, a junction out, a junction into a hidden dir; dot-entries and secret-looking names neither listed nor served', async () => {
+    const F = await folderLimb();
+    const names = (await (await F.list('app:egpt')).json()).entries.map((e) => e.name);
+    for (const n of ['.ssh', '.ssh-old', '.claude', '.git', '.env', 'id_rsa', 'id_ed25519.pub', 'server.pem', 'tls.KEY', 'api-token.txt', 'my_secret.md', 'credentials.json', 'escape', 'keys']) expect(names).not.toContain(n);
+    for (const p of ['..', '../outside.txt', 'desktop/../../outside.txt', join(F.root, 'outside.txt'), F.root, 'escape', 'escape/x.txt', 'keys', 'keys/x.txt',
+      '.ssh', '.ssh/x.txt', 'desktop/../.ssh/x.txt', '.claude', '.git/x.txt', '.env', 'id_rsa', 'server.pem', 'api-token.txt', 'my_secret.md', 'credentials.json', 'nope.txt']) {
+      const a = await F.list('app:egpt', p), b = await F.file('app:egpt', p);
+      expect([p, a.status, b.status]).toEqual([p, 404, 404]);
+      expect(JSON.stringify(await a.json())).not.toContain(F.root);
+    }
+    expect(F.lines).toContain('folder app:egpt: "../outside.txt" escapes the conversation dir — rejected (fail-closed)');
+    expect(F.lines).toContain('folder app:egpt: ".ssh/x.txt" names a hidden entry — refused');
+  });
+
+  it('a file: its bytes as /app/files serves them (attachment, nosniff, sandboxed); ?view=1 an HTML one inline for the reader; a folder is no file', async () => {
+    const F = await folderLimb();
+    const r = await F.file('app:egpt', 'Informe 10.pdf');
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toBe('application/pdf');
+    expect(r.headers.get('content-length')).toBe('4');
+    expect(r.headers.get('content-disposition')).toBe('attachment; filename="Informe 10.pdf"; filename*=UTF-8\'\'Informe%2010.pdf');
+    expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(r.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(await r.text()).toBe('%PDF');
+    const view = await F.file('app:egpt', 'informe 9.html', '&view=1');
+    expect(view.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(view.headers.get('content-disposition')).toMatch(/^inline; /);
+    expect(view.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'");
+    expect((await F.file('app:egpt', 'informe 9.html')).headers.get('content-disposition')).toMatch(/^attachment; /);
+    expect((await F.file('app:egpt', 'desktop/dojo-1202/homework.jpg')).headers.get('content-type')).toBe('image/jpeg');
+    expect((await F.file('app:egpt', 'desktop')).status).toBe(400);
+    expect((await F.file('app:egpt', '')).status).toBe(400);
+    expect((await F.list('app:egpt', 'notas.md')).status).toBe(400);
+  });
+
+  it('a door is its conversation\'s folder, named <node>.<chat>.<being>; the conversation by its own id too, with no being; an alias gone, or none: 404', async () => {
+    const F = await folderLimb();
+    const d = await (await F.list(F.door)).json();
+    expect(d).toMatchObject({ conversation: F.door, title: 'kg.familia.e', entries: [{ name: 'files', type: 'dir' }] });
+    expect(await (await F.file(F.door, 'files/lista.txt')).text()).toBe('pan');
+    const c = await (await F.list('whatsapp/grp@g.us', 'files')).json();
+    expect(c).toMatchObject({ conversation: 'whatsapp/grp@g.us', title: 'kg.familia-pérez', path: 'files', entries: [{ name: 'lista.txt', size: 3 }] });
+    expect(await (await F.call('GET', `files/${c.entries[0].id}`)).text()).toBe('pan');
+    for (const id of ['whatsapp/other@g.us', 'app:wren', 'app:nobody', '']) expect((await F.list(id)).status).toBe(404);
+    expect((await F.call('GET', 'folder')).status).toBe(404);
+    F.doors.clear();
+    expect((await F.list(F.door)).status).toBe(404);
+  });
+
+  it('a guest\'s device: 403 on the listing, the file, and a listed file\'s id; none: 401; only GET; no other path', async () => {
+    const F = await folderLimb();
+    const id = (await (await F.list('app:egpt')).json()).entries.find((e) => e.name === 'notas.md').id;
+    expect((await F.call('POST', 'folder?conversation=app%3Aegpt', {})).status).toBe(405);
+    for (const p of ['folder/x', 'folder/file/x']) expect((await F.call('GET', `${p}?conversation=app%3Aegpt`)).status).toBe(404);
+    await F.pairGuest('Maria');
+    for (const p of ['folder?conversation=app%3Aegpt', 'folder/file?conversation=app%3Aegpt&path=notas.md']) {
+      const r = await F.call('GET', p);
+      expect(r.status).toBe(403);
+      expect(await r.json()).toEqual({ error: 'operator devices only' });
+    }
+    expect((await F.call('GET', `files/${id}`)).status).toBe(404);
+    F.setToken(null);
+    expect((await F.call('GET', 'folder?conversation=app%3Aegpt')).status).toBe(401);
   });
 });

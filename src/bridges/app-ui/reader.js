@@ -1,7 +1,8 @@
 // reader.js — a chat's file read in the app (#/view/<chat id>/<file id>): markdown as an article, text in a <pre>, HTML
 // in a frame sandboxed with nothing allowed (no script, no same-origin), from GET /app/files/<id>?view=1. Under it, notes:
 // each a message to the same chat, its first line "📄 <file> › <section>"; a passage selected in the text can be quoted.
-import { api, request, sendText, newId, chatPath, fileUrl, openInApp } from './api.js';
+// reader(): the same for a file of a conversation's folder (folder.js), an image shown as it is.
+import { api, request, sendText, newId, chatPath, openInApp, BASE } from './api.js';
 import { h, header, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { composer } from './composer.js';
@@ -47,9 +48,25 @@ function headingOf(article, node) {
 }
 
 export function readerView(chatId, fileId) {
-  let f = known.get(fileId) ?? null, gone = false, pre = null, content = null, queue = Promise.resolve();
+  return reader({
+    chatId, where: `${encodeURIComponent(chatId)}/${encodeURIComponent(fileId)}`, back: `#/chat/${encodeURIComponent(chatId)}`,
+    file: known.get(fileId) ?? null, path: `files/${encodeURIComponent(fileId)}`, missing: 'This file is not in this chat.',
+    lookup: async () => {
+      const { messages } = await api(`${chatPath(chatId)}/messages?since=0`);
+      const f = messages.find((m) => m.file?.id === fileId)?.file ?? null;
+      if (f) remember(f);
+      return f;
+    },
+  });
+}
+
+// src: { chatId: where its notes go, where: their drafts' key, back, file: its { id, name, size, mime } if known, else
+// lookup() → it or null; path: its bytes under /app/, missing: said when there is no such file, named?: f → its 📄 name }.
+export function reader({ chatId, where, back, file, lookup, path, missing, named = (x) => x.name }) {
+  let f = file, gone = false, pre = null, content = null, queue = Promise.resolve();
+  const url = BASE + path;
   const titleEl = h('span', { class: 'grow' }, f?.name ?? '…');
-  const download = (cls) => h('a', { class: cls, href: fileUrl(fileId), download: f?.name ?? true, onclick: (e) => openInApp(e, f) }, 'Download');
+  const download = (cls) => h('a', { class: cls, href: url, download: f?.name ?? true, onclick: (e) => openInApp(e, f) }, 'Download');
   const dl = download('btn');
   const wrap = h('button', { type: 'button', class: 'btn', onclick: () => { wrap.textContent = pre.classList.toggle('nowrap') ? 'Wrap' : 'No wrap'; } }, 'No wrap');
   dl.hidden = !f;
@@ -66,7 +83,6 @@ export function readerView(chatId, fileId) {
   });
 
   // The note's first line names the file, and the section of the last passage quoted (× drops it), kept with the draft.
-  const where = `${encodeURIComponent(chatId)}/${encodeURIComponent(fileId)}`;
   const refText = h('span', { class: 'grow' });
   const drop = h('button', { type: 'button', class: 'x', 'aria-label': 'Without the section', onclick: () => setSection(null) }, '×');
   const notes = h('div', { class: 'notes' });
@@ -74,7 +90,7 @@ export function readerView(chatId, fileId) {
   const atKey = `egpt-note-at:${where}`;
   let section = null;
   try { section = localStorage.getItem(atKey); } catch (e) { showError(e); }
-  const ref = () => `📄 ${f?.name ?? ''}${section ? ` › ${section}` : ''}`;
+  const ref = () => `📄 ${f ? named(f) : ''}${section ? ` › ${section}` : ''}`;
   const drawRef = () => { refText.textContent = ref(); drop.hidden = !section; box.el.hidden = !f; };
   function setSection(s) {
     section = s || null;
@@ -83,32 +99,29 @@ export function readerView(chatId, fileId) {
   }
   drawRef();
 
-  const el = h('section', { class: 'view' }, header(titleEl, { back: `#/chat/${encodeURIComponent(chatId)}`, actions: [wrap, dl, ownWindow] }),
+  const el = h('section', { class: 'view' }, header(titleEl, { back, actions: [wrap, dl, ownWindow] }),
     h('div', { class: 'reader-pane' }, body, quoter.button), box.el);
   const say = (text) => body.replaceChildren(h('div', { class: 'empty' }, h('p', {}, text), f ? download('btn primary') : null));
   const tooLarge = (n) => say(`Too large to preview (${size(n)}; up to ${size(PREVIEW_MAX)}). Download it to open it.`);
 
   (async () => {
     try {
-      if (!f) {
-        const { messages } = await api(`${chatPath(chatId)}/messages?since=0`);
-        f = messages.find((m) => m.file?.id === fileId)?.file ?? null;
-        if (f) remember(f);
-      }
+      if (!f) f = await lookup();
       if (gone) return;
-      if (!f) { titleEl.textContent = 'File'; return say('This file is not in this chat.'); }
+      if (!f) { titleEl.textContent = 'File'; return say(missing); }
       titleEl.textContent = f.name;
       dl.setAttribute('download', f.name);
       dl.hidden = false;
       drawRef();
+      if (/^image\//.test(f.mime ?? '')) return body.replaceChildren(h('img', { class: 'readimg', src: url, alt: f.name }));
       const kind = readable(f);
       if (!kind) return say(`No preview for ${f.name}.`);
       if (f.size > PREVIEW_MAX) return tooLarge(f.size);
       if (kind === 'html') {
         body.classList.add('framed');
-        return body.replaceChildren(h('iframe', { sandbox: true, src: `${fileUrl(fileId)}?view=1`, title: f.name, referrerpolicy: 'no-referrer' }));
+        return body.replaceChildren(h('iframe', { sandbox: true, src: `${url}${url.includes('?') ? '&' : '?'}view=1`, title: f.name, referrerpolicy: 'no-referrer' }));
       }
-      const r = await request(`files/${encodeURIComponent(fileId)}`);
+      const r = await request(path);
       const declared = Number(r.headers.get('content-length'));
       if (declared > PREVIEW_MAX) { r.body?.cancel().catch(() => {}); return tooLarge(declared); }
       const bytes = new Uint8Array(await r.arrayBuffer());

@@ -53,6 +53,7 @@ button { font: inherit; color: inherit; }
 .bar .actions { display: flex; gap: 6px; }
 .icon { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; border: 0; background: none; border-radius: 50%; font-size: 1.3rem; text-decoration: none; color: var(--text); cursor: pointer; }
 .icon.back { font-size: 1.9rem; line-height: 1; }
+.icon[hidden] { display: none; }
 .btn { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--text); text-decoration: none; font-size: 0.9rem; cursor: pointer; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .btn[hidden] { display: none; }
@@ -160,6 +161,8 @@ button { font: inherit; color: inherit; }
 .reader { background: var(--panel); }
 .reader.framed { display: flex; overflow: hidden; }
 .reader iframe { flex: 1; width: 100%; border: 0; color-scheme: light; background: #fff; }
+.readimg { display: block; max-width: 100%; margin: 0 auto; }
+.crumbs { padding: 6px 16px; background: var(--panel); border-bottom: 1px solid var(--border); color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
 .doc { max-width: 46rem; margin: 0 auto; padding: 16px 18px 48px; line-height: 1.6; overflow-wrap: break-word; }
 .doc p, .doc ul, .doc ol, .doc blockquote, .doc pre, .doc table { margin: 0 0 1em; }
 .doc li > ul, .doc li > ol { margin: 0.2em 0; }
