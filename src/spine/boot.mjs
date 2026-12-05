@@ -2628,13 +2628,15 @@ ${more}`, 'utf8');
       doorOf: appDoorNow,
       transcripts: { read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; } },
       // A door's line or file: posted in its chat as the operator — /send's own path (commands sendToOriginal: the primary
-      // connection's send, unsigned), so it comes back through the ear as any line of the chat.
+      // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
+      // typed it there (operator 2026-12-04).
       doorSend: async ({ chatId, text, file }) => {
         const at = appDoorOf(await _loadState(), chatId);
         const why = at ? appDoorReadOnly(at) : 'no such door';
         if (why) throw new Error(why);
         const on = postBridgeFor('primary');
-        const r = file ? await on.sendMedia(at.to, file, { caption: text || null, skipSignature: true }) : await on.send(at.to, text, { skipSignature: true });
+        const opts = { skipSignature: true, own: false };
+        const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
         if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
         return { id: (await r.confirmedId) ?? null };
       },

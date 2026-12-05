@@ -419,17 +419,17 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     close() {},
   });
   // Option B (operator 2026-12-04): each Beeper connection's bridge by its token (P: primary, the operator's own; S: secondary,
-  // the mouth). A send answers with the id the chat gives it, as beeper.mjs's confirmedId; remembers: it keeps that id as its
-  // own, as beeper.mjs's _sentIds does (wasSentByUs).
-  function beepers({ remembers = false } = {}) {
+  // the mouth). A send answers with the id the chat gives it and keeps that id as its own (wasSentByUs), as beeper.mjs's
+  // confirmedId and _sentIds — but not a send with own: false (an app door's line).
+  function beepers() {
     const spies = {};
     const start = async (opts) => {
       const spy = spies[opts.beeperToken] = { onIncoming: opts.onIncoming, onMedia: opts.onMedia, sent: [], media: [], streams: [], ids: new Set() };
       let n = 0;
-      const id = () => { const i = `${opts.beeperToken}${++n}`; if (remembers) spy.ids.add(i); return Promise.resolve(i); };
+      const id = (o) => { const i = `${opts.beeperToken}${++n}`; if (o?.own !== false) spy.ids.add(i); return Promise.resolve(i); };
       return {
-        async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return { ok: true, confirmedId: id() }; },
-        async sendMedia(chatId, path, o) { spy.media.push({ chatId, name: basename(path), bytes: await fs.readFile(path), caption: o?.caption ?? null }); return { ok: true, confirmedId: id() }; },
+        async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return { ok: true, confirmedId: id(o) }; },
+        async sendMedia(chatId, path, o) { spy.media.push({ chatId, name: basename(path), bytes: await fs.readFile(path), caption: o?.caption ?? null }); return { ok: true, confirmedId: id(o) }; },
         wasSentByUs: (chatId, msgId) => spy.ids.has(String(msgId)),
         startStreamMessage(init, o) { const h = { chatId: o?.chatId, finals: [], update() {}, async finish(t) { this.finals.push(t); this.delivered = true; } }; spy.streams.push(h); return h; },
         isAlive: () => true, stop() {},
@@ -437,8 +437,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     };
     return { spies, start };
   }
-  async function bootDoors({ agents = AGENTS, remembers = false, networks = null } = {}) {
-    const { spies, start } = beepers({ remembers });
+  async function bootDoors({ agents = AGENTS, networks = null } = {}) {
+    const { spies, start } = beepers();
     const n = await bootApp({ state: seeded(), session: threadBrain, startBridge: start, app: { operator_name: 'An' },
       cfg: { agents, beeper: { primary: { account: 'you@example.com', token: 'P', ...(networks ? { networks } : {}) }, secondary: { account: 'rodz@example.com', token: 'S' } } } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
@@ -556,17 +556,37 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     n.node.stop();
   });
 
-  // PENDING RULING (stop rule, 2026-12-04): beeper.mjs keeps every send's confirmed id as its own (_sentIds), /send's
-  // unsigned post's too, so the ear's copy of a door line is this node's output coming back: recorded, and only a being
-  // named at its start answers it. Passes once a door's post is not kept as the node's own.
-  it.fails('REPRODUCE (pending ruling): through a bridge that keeps the ids of its sends, a door line still reaches the beings on in the group', async () => {
-    const n = await bootDoors({ remembers: true });
+  // REPRODUCE (the stop rule, ruled 2026-12-04): beeper.mjs kept every send's confirmed id as its own, so the ear's copy of a
+  // door line was this node's output coming back — recorded, and only a being named at its start answered it. A door's
+  // post is own: false: the bridge does not keep its id, and the line is the operator's, as if he had typed it there.
+  it('a door line is not one of the bridge\'s own sends: its id is not kept, and the ear\'s copy reaches the beings on in the group as the operator\'s line', async () => {
+    const n = await bootDoors();
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola desde la app' });
-    try {
-      await n.spies.P.onIncoming('hola desde la app', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
-      await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 2000 });
-    } finally { n.node.stop(); }
+    expect(n.spies.P.ids.has('P1')).toBe(false);
+    await n.spies.P.onIncoming('hola desde la app', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    n.node.stop();
+  });
+
+  it('a door line is answered once: one turn per being on in the group; their replies coming back through the ear (this node\'s own posts) wake nobody, and the door shows each once', async () => {
+    const n = await bootDoors();
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola a todos' });
+    await n.spies.P.onIncoming('hola a todos', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    const replies = [...n.spies.P.streams, ...n.spies.S.streams].filter((s) => s.chatId === GROUP && s.finals.length);
+    expect(replies).toHaveLength(2);
+    for (const [i, s] of replies.entries()) {   // each as the chat got it, signed by this node, back on the ear
+      expect(hasNodeSignature(s.finals.at(-1))).toBe(true);
+      await n.spies.P.onIncoming(s.finals.at(-1), { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'rodz-1', senderName: 'Rodz', authorized: false, msgKey: `r${i}` });
+    }
+    await new Promise((res) => setTimeout(res, 300));
+    expect(n.turns.map((t) => t.sessionId).sort()).toEqual(['thread-familia', 'thread-wren']);
+    expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([{ text: 'hola a todos', chatId: GROUP }]);
+    const msgs = await n.messages(encodeURIComponent(door.id));
+    expect(msgs.map((m) => m.from).sort()).toEqual(['e', 'operator', 'wren']);
+    n.node.stop();
   });
 
   it('a file in a door is posted in the group as the operator (its own name, the caption, unsigned) and kept nowhere; back through the ear, saved there as any media, the door shows it from the record; a being\'s /media in the group shows as its file', async () => {

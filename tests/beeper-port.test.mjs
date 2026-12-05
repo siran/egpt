@@ -26,7 +26,7 @@ function fakeStart() {
       async sendAndGetId(text, o) { const id = `id-${spy.statusPosts.length + 1}`; spy.statusPosts.push({ text, chatId: o?.chatId }); return id; },
       editMessage(chatId, msgId, text) { spy.statusEdits.push({ chatId, msgId, text }); },
       deleteMessage(chatId, msgId) { spy.statusDeletes.push({ chatId, msgId }); },
-      sendMedia(chatId, filePath, o) { spy.media.push({ chatId, filePath, caption: o?.caption ?? null }); return true; },
+      sendMedia(chatId, filePath, o) { spy.media.push({ chatId, filePath, caption: o?.caption ?? null, ...(o?.own === false ? { own: false } : {}) }); return true; },
       isAlive: () => spy.alive,
       stop: () => { spy.stopped = true; },
     };
@@ -505,6 +505,19 @@ describe('beeper-port adapter — layered signatures (bridge + agent wrap)', () 
     expect(hasNodeSignature(spy.sent[0].text)).toBe(false); // …and no invisible node-tag chars
     expect(spy.sent[1].text).toMatch(/🏰/);                 // the normal send still carries the visible close
     expect(hasNodeSignature(spy.sent[1].text)).toBe(true);  // …and the invisible node tag
+  });
+
+  // own: false (operator 2026-12-04, an app door's line) reaches real.send / real.sendMedia, where beeper.mjs leaves its id
+  // unkept; every other send carries no `own` at all.
+  it('send and sendMedia forward own: false to the real bridge; a send without it carries none', async () => {
+    const { start, spy } = fakeStart();
+    const port = await createBeeperBridgePort({}, { start });
+    await port.send('!room', 'hola', { skipSignature: true, own: false });
+    await port.send('!room', 'hola', { skipSignature: true });
+    await port.sendMedia('!room', '/tmp/a.png', { caption: 'mira', skipSignature: true, own: false });
+    expect(spy.sent.map((s) => s.opts.own)).toEqual([false, undefined]);
+    expect(spy.sent[1].opts).not.toHaveProperty('own');
+    expect(spy.media).toEqual([{ chatId: '!room', filePath: '/tmp/a.png', caption: 'mira', own: false }]);
   });
 
   it('forwards bridge_* + transcription_* through to startBeeperBridge (the 👂 echo layers are applied there)', async () => {

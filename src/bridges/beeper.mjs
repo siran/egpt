@@ -1419,7 +1419,9 @@ export async function startBeeperBridge(opts = {}) {
   // match on. Returns the raw POST response + a promise of the confirmed id (null if
   // it could not be confirmed). The in-flight gate is armed BEFORE the POST so the WS
   // echo — which can beat the HTTP response — is held by dispatch until we know.
-  async function postAndConfirm(chatID, body, matchText, { matchFileName = null } = {}) {
+  // own: false (operator 2026-12-04, an app door's line): the id still resolves, but is not kept as this node's own, so
+  // the ear takes the message as the operator's, exactly as if he had typed it on the network.
+  async function postAndConfirm(chatID, body, matchText, { matchFileName = null, own = true } = {}) {
     const settle = _armSend(chatID);
     const hasMatch = !!matchText || !!matchFileName;
     try {
@@ -1432,7 +1434,7 @@ export async function startBeeperBridge(opts = {}) {
       if (!hasMatch) { settle(null); return { r, confirmedId: Promise.resolve(null) }; }
       const confirmedId = resolveSentMessageId(chatID, matchText ? String(matchText) : null, { afterId: floor, matchFileName }).then(
         (id) => {
-          if (id) rememberSent(id, chatID);
+          if (id && own) rememberSent(id, chatID);
           // LOUD on a miss (never a silent hole, and never a text guess): with no
           // confirmed id this message is invisible to wasSentByUs — its echo can
           // re-enter dispatch, and a reply to it won't read as replyToBot.
@@ -1451,7 +1453,7 @@ export async function startBeeperBridge(opts = {}) {
   const noteSendFailure = (chat, why) => { _sendFailures.set(shortChatId(chat), why); _capMap(_sendFailures, 500); };
   // chatID may be a room id, an exact chat title, or a deterministic slug —
   // one resolution chokepoint so config/outbox entries never need raw ids.
-  async function sendMessage(chatIdOrName, text, { replyToMessageID } = {}) {
+  async function sendMessage(chatIdOrName, text, { replyToMessageID, own = true } = {}) {
     const chatID = await resolveChatId(chatIdOrName);
     if (!chatID || !text) {
       onLog(`beeper: send DROPPED — chat=${JSON.stringify(chatIdOrName)} resolved=${chatID} textLen=${(text || '').length}`);
@@ -1467,7 +1469,7 @@ export async function startBeeperBridge(opts = {}) {
       // every mention-carrying message would log SEND ID UNCONFIRMED.
       const body = { text: await rosterNamesAsMentions(text, chatID) };
       if (replyToMessageID) body.replyToMessageID = String(replyToMessageID);
-      const { r, confirmedId } = await postAndConfirm(chatID, body, body.text);
+      const { r, confirmedId } = await postAndConfirm(chatID, body, body.text, { own });
       _sendFailures.delete(chatID);
       return { ok: true, chatId: chatID, pendingMessageID: r?.pendingMessageID, confirmedId };
     } catch (e) { onLog(`beeper: send failed [${chatID}] — ${e?.message ?? e}`); noteSendFailure(chatID, e?.message ?? String(e)); return null; }
@@ -1627,7 +1629,7 @@ export async function startBeeperBridge(opts = {}) {
     const t = await res.text();
     return t ? JSON.parse(t) : null;
   }
-  async function sendMedia(chatIDOrName, filePath, { caption = null, replyTo = null } = {}) {
+  async function sendMedia(chatIDOrName, filePath, { caption = null, replyTo = null, own = true } = {}) {
     const chatID = await resolveChatId(chatIDOrName);
     if (!chatID || !filePath) {
       onLog(`beeper: media DROPPED — chat=${JSON.stringify(chatIDOrName)} resolved=${chatID} file=${JSON.stringify(filePath)}`);
@@ -1652,14 +1654,14 @@ export async function startBeeperBridge(opts = {}) {
       // ALWAYS resolves and rememberSent always runs; without it, a captionless
       // send's own WS echo re-enters dispatch as a genuine new incoming message (a
       // live self-reply loop, observed 2026-08-10).
-      const { r, confirmedId } = await postAndConfirm(chatID, body, captionText, { matchFileName: caption ? null : up.fileName });
+      const { r, confirmedId } = await postAndConfirm(chatID, body, captionText, { matchFileName: caption ? null : up.fileName, own });
       onLog(`beeper: media sent [${chatID}] ${basename(filePath)} (${up.mimeType || 'unknown'})`);
       // BASELINE OWN-VOICE KEY (operator 2026-10-13). An audio send re-enters with a different id
       // and no node frame; its BYTES are identical, so record this file's bytes key into _sentIds
       // (chat-qualified, exactly as the id path). The incoming voice gate matches it ONLY on a
       // single-account install — the two-account echo is dropped by SOURCE before whisper. (The old
       // cross-bridge audio fan is gone; SOURCE owns the split.)
-      if (mimeTypeFor(filePath).startsWith('audio/')) {
+      if (own && mimeTypeFor(filePath).startsWith('audio/')) {
         try { rememberSent(sha256Hex(await readFile(filePath)), chatID); }
         catch (e) { onLog(`beeper: could not key own voice send for echo suppression [${chatID}/${filePath}] — ${e?.message ?? e}`); }
       }
@@ -2520,8 +2522,8 @@ export async function startBeeperBridge(opts = {}) {
     // start). The one deterministic answer to "is the bridge finished starting up?" — see
     // the fetch above.
     startupReady: _startupReady,
-    async send(text, { chatId, chatName, replyToMessageID = null } = {}) {
-      return await sendMessage(chatId ?? chatName, text, { replyToMessageID });
+    async send(text, { chatId, chatName, replyToMessageID = null, own = true } = {}) {
+      return await sendMessage(chatId ?? chatName, text, { replyToMessageID, own });
     },
     // Post a message and resolve its CONFIRMED Beeper message id (polls the
     // message list — same path startStreamMessage uses). Returns null on failure.
