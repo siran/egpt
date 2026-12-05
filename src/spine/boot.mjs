@@ -2615,6 +2615,12 @@ ${more}`, 'utf8');
         const slug = await contacts.resolve(surface, chatId);
         return slug ? slugDir(surface, slug) : null;
       },
+      // A conversation as /app/conversations names it, <surface>/<chat id>: its folder and name, if the registry has it.
+      conversationFolder: async (conversation) => {
+        const at = String(conversation).indexOf('/');
+        const c = at > 0 ? getContact(await _loadState(), conversation.slice(0, at), conversation.slice(at + 1)) : null;
+        return c?.slug ? { dir: slugDir(c.surface, c.slug), title: c.entry.pushedName || c.slug } : null;
+      },
       nodeWork: {
         list: async () => { const state = await _loadState(); return (background?.work() ?? []).map((x) => appWorkItem(state, x)); },
         onChange: (fn) => { appWorkChanged = fn; },

@@ -1,10 +1,12 @@
 // app.js — the app's Chats and Status tabs, served by the node (app.mjs, GET /app/ui/). Routes by hash:
 // #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/view/<chat id>/<file id>
 // a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/work/<chat id>
-// that chat's work queue
+// that chat's work queue · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
+// in the reader
 import { chatsView, newChatView } from './chats.js';
 import { chatView } from './chat.js';
 import { readerView } from './reader.js';
+import { folderView, folderFileView } from './folder.js';
 import { statusView } from './status.js';
 import { workView, nodeWorkView, heartbeatsView } from './work.js';
 import { clearError, showError } from './dom.js';
@@ -15,6 +17,8 @@ const routes = [
   [/^#\/work$/, () => nodeWorkView()],
   [/^#\/heartbeats$/, () => heartbeatsView()],
   [/^#\/view\/([^/]+)\/([^/]+)$/, (m) => readerView(decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
+  [/^#\/folder\/([^/]+)(?:\/([^/]+))?$/, (m) => folderView(decodeURIComponent(m[1]), decodeURIComponent(m[2] ?? ''))],
+  [/^#\/file\/([^/]+)\/([^/]+)$/, (m) => folderFileView(decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   [/^#\/new\/(.+)$/, (m) => newChatView(decodeURIComponent(m[1]))],
   [/^#\/new$/, () => newChatView(null)],
   [/^#\/status$/, () => statusView()],

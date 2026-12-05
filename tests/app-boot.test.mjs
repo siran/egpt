@@ -568,6 +568,23 @@ describe('doors (v0.3) through a real boot: an app chat that is an alias of a co
     expect(n.spy.streams).toEqual([]);
     n.node.stop();
   });
+
+  it('GET /app/folder (v1.2): a door lists the conversation\'s own folder as kg.familia.e; the conversation by its id as kg.familia; an unknown one 404', async () => {
+    const n = await bootDoors();
+    const { id } = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const folder = folderOf('whatsapp', GROUP, n.state());
+    await fs.mkdir(join(folder, 'desktop'), { recursive: true });
+    await fs.writeFile(join(folder, 'desktop', 'tarea.md'), '# tarea');
+    const list = async (conversation, path = '') => n.call('GET', `folder?conversation=${encodeURIComponent(conversation)}&path=${encodeURIComponent(path)}`);
+    const door = await (await list(id, 'desktop')).json();
+    expect(door).toMatchObject({ conversation: id, title: 'kg.familia.e', path: 'desktop', entries: [{ name: 'tarea.md', type: 'file', size: 7 }] });
+    const own = await (await list(`whatsapp/${GROUP}`, 'desktop')).json();
+    expect(own).toMatchObject({ title: 'kg.familia', entries: door.entries.map(({ id: _, ...e }) => e) });
+    expect(await (await n.call('GET', `files/${own.entries[0].id}`)).text()).toBe('# tarea');
+    expect((await list('whatsapp/!nadie:beeper.com')).status).toBe(404);
+    expect((await list('../whatsapp/x')).status).toBe(404);
+    n.node.stop();
+  });
 });
 
 describe('reactions in an app chat through a real boot: the emoji train and the steer ack, as on Beeper', () => {

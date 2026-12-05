@@ -7,6 +7,7 @@
 // the picker to choose it again.
 // Text selected in a bubble shows Quote (quote.js); a bubble held without a selection offers Quote message and Copy.
 // A message's reactions (the emoji train, the steer ack) are chips at its bubble's corner, redrawn as each edit comes.
+// 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -15,6 +16,7 @@ import { composer } from './composer.js';
 import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
 import { MARK, chatWork, minutesOf, settled } from './work.js';
+import { folderHref, pathLinks } from './folder.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const PRESS_MS = 500;           // a bubble held this long offers Quote message / Copy
@@ -31,6 +33,7 @@ export function chatView(chatId) {
   const titleEl = h('span', { class: 'grow' }, '…');
   const avatarEl = h('span', { class: 'avatar sm' });
   const badge = h('a', { class: 'btn badge', href: `#/work/${encodeURIComponent(chatId)}` });
+  const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': 'Folder', title: 'Folder', hidden: true }, '📁');
   const list = h('div', { class: 'messages' });
   const pendingBox = h('div', {});
   const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
@@ -46,7 +49,7 @@ export function chatView(chatId) {
   const menu = h('div', { class: 'pressmenu', hidden: true });
   const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, '↓ new');
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, menu);
-  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/', actions: [badge] }), pane, box.el);
+  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/', actions: [folder, badge] }), pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve();
@@ -57,7 +60,7 @@ export function chatView(chatId) {
   const thumbs = new Map();  // a staged image → its object URL
   const uploaded = new Map();   // file id of an upload this view made → what was sent ({ file, text }), for a failed save
   const resent = new Set();     // file ids sent again
-  let viewer = null;
+  let viewer = null, links = null;   // links: the chat's folder paths (pathLinks), an operator's
   const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   const setTop = (v) => { scroller.scrollTop = v; auto = scroller.scrollTop; stick = atBottom(); if (stick) pill.hidden = true; };
   const toBottom = () => setTop(scroller.scrollHeight);
@@ -149,12 +152,15 @@ export function chatView(chatId) {
     el.classList.toggle('reacted', reacted);
     const bubble = h('div', { class: 'bubble' },
       m.file ? fileView(m.file, () => fill(el, m)) : null,
-      m.text ? h('div', { class: 'md', html: renderMarkdown(m.text) }) : null,
+      m.text ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: 'reaction', title: r.by }, r.emoji))) : null);
     holdable(bubble, m);
     el.replaceChildren(...(own ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
+    if (links && !own && m.text && m.done !== false) {
+      links.look(m.text).then((more) => { const at = shown.get(m.id); if (more && !gone && at?.el === el) fill(el, at.m); });
+    }
   }
 
   // ⚙️ n running, or what finished (✓ done) for JUST_MS; else nothing. Redrawn every 30 s while shown: minutes, expiry.
@@ -339,14 +345,15 @@ export function chatView(chatId) {
     try { const v = sessionStorage.getItem(scrollKey); sessionStorage.removeItem(scrollKey); return v == null ? null : Number(v); } catch (e) { showError(e); return null; }
   }
   function keepScroll() {
-    try { if (!stick && /^#\/view\//.test(location.hash)) sessionStorage.setItem(scrollKey, String(scroller.scrollTop)); } catch (e) { showError(e); }
+    try { if (!stick && /^#\/(?:view|folder|file)\//.test(location.hash)) sessionStorage.setItem(scrollKey, String(scroller.scrollTop)); } catch (e) { showError(e); }
   }
 
   (async () => {
     try {
-      const [chats, first] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`)]);
+      const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
       if (gone) return;
       chat = chats.find((c) => c.id === chatId) ?? chat;
+      if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links = pathLinks(chatId); }
       titleEl.textContent = chat.title ?? chatId;
       avatarEl.textContent = chat.emoji || '•';
       drawBadge();
