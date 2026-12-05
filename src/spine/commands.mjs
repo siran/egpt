@@ -450,6 +450,7 @@ export function createCommands({
   beeperUpdate = null,                   // /update beeper (src/tools/beeper-update.mjs createBeeperUpdate); null → not wired here
   secretLink = null,                     // /secret: the secrets page's link and confirm (http-secrets.mjs createSecretLink); null → not wired here
   appDevices = null,                     // /pair, /devices: the app limb's paired devices (app-devices.mjs createAppDevices); null → not wired here
+  notesPeers = null,                     // /peers: the nodes this one syncs notes with (notes-peers.mjs createNotesPeers); null → not wired here
   migrate = null,                        // /migrate: (args) => { exitCode, out, … } — boot wires daemon-runtime's runMigrationsChild (THE child-process helper the upgrade runs the runner through); null → not wired here
   send: rawSend,                         // (chatId, text) -> deliver a plain system reply
   msgAsk = null,                         // /msg in a BEING's line: ({ ev, being, term, text, replyTo }) → { error } | { asked | sent, name } — boot's ask (the operator's yes first, msg_approval); null → delivered at once
@@ -1088,6 +1089,9 @@ export function createCommands({
     if (pairMatch) return await pairCmd(ev, pairMatch[1].trim());
     const devicesMatch = /^\/devices\b[ \t]*(.*)$/i.exec(line);
     if (devicesMatch) return await devicesCmd(ev, devicesMatch[1].trim());
+    // /peers [add <url> <code> | remove <name>] — the nodes this one syncs the operator's notes with (notes-peers.mjs). Operator-only.
+    const peersMatch = /^\/peers\b[ \t]*(.*)$/i.exec(line);
+    if (peersMatch) return await peersCmd(ev, peersMatch[1].trim());
 
     // /split — /<handle> split [<name>] spins a side-group backed by a NEW, DIVERGING conversation (its
     // beings' threads are copied); /send — reply /send to a message in a side group to relay it back to
@@ -4390,6 +4394,33 @@ export function createCommands({
     await send?.(ev.chatId, list.length
       ? `paired devices:\n${list.map((d) => `· ${d.device} — ${d.role}${d.person ? ` ${d.person}` : ''}, paired ${at(d.created)}, last seen ${at(d.last_seen)}`).join('\n')}`
       : `no paired devices — ${hintOf('pair [device]', ev)}`);
+  }
+
+  // /peers — the peers, each with its last sync and last error; add <url> <code>: the code (that node's /pair <this node>)
+  // traded there, its token kept in secrets; remove <name>: no more syncing with it.
+  async function peersCmd(ev, rest) {
+    if (!isOperator(ev)) { await send?.(ev.chatId, '/peers is operator-only'); return 'not operator'; }
+    if (!notesPeers) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
+    const [verb, ...args] = rest.split(/\s+/).filter(Boolean);
+    const usage = `usage: ${hintOf('peers', ev)} · ${hintOf('peers add <url> <code>', ev)} · ${hintOf('peers remove <name>', ev)}`;
+    if (verb?.toLowerCase() === 'add' && args.length === 2) {
+      try {
+        const { peer } = await notesPeers.add(args[0], args[1]);
+        await send?.(ev.chatId, `peer ${peer.name} added (${peer.url}): notes sync with it from here`);
+        return 'added';
+      } catch (e) { await send?.(ev.chatId, `peers: ${e?.message ?? e}`); return 'refused'; }
+    }
+    if (verb?.toLowerCase() === 'remove' && args.length === 1) {
+      const name = await notesPeers.remove(args[0]);
+      await send?.(ev.chatId, name ? `peer ${name} removed (its token here is gone; on ${name}, ${hintOf('devices revoke <this node>', ev)} ends it there)` : `no peer "${args[0]}"`);
+      return name ? 'removed' : 'no such peer';
+    }
+    if (verb) { await send?.(ev.chatId, usage); return 'usage'; }
+    const at = (ms) => (ms ? `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never');
+    const list = notesPeers.list();
+    await send?.(ev.chatId, list.length
+      ? `notes peers:\n${list.map((p) => `· ${p.name} — ${p.url}, ${p.status}, last sync ${at(p.last_sync)}${p.last_error ? `, last error: ${p.last_error}` : ''}`).join('\n')}`
+      : `no notes peers — ${usage}`);
   }
 
   // /migrate — shells out to the node's own runner with --dry-run (the list), --approve or --decline
