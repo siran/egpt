@@ -162,3 +162,30 @@ describe('the one-account "👌 (E)" line comes back as own output and wakes nob
     expect(s.recorded).toEqual(['text']);
   });
 });
+
+// The app's own reaction (app.mjs react): the same shape, the same gate. On the operator's own line it is no
+// reply to a being (replyToBot false); on a being's post it is, so the 2026-11-01 rule above records it only.
+describe("the app's reaction (isReaction, network app) takes the chat's mode like a text", () => {
+  const app = { ...base, chatId: 'app:egpt', network: 'app', chatType: 'private', userId: 'operator', msgKey: 'm1', isReaction: true };
+  const mine = { body: 'reacted 👍 to #m1 "hola"', from: { ...app, replyToBot: false, replyToBeing: null } };
+  const theirs = { body: 'reacted 👍 to #m1 "listo"', from: { ...app, replyToBot: true, replyToBeing: 'egpt' } };
+
+  it('on: the reaction goes to the beings and wakes them (the model may stay silent)', async () => {
+    const s = build('on'); await s.bridge.emit(mine);
+    expect(s.brain.calls.map((c) => `${c.being}/${c.kind}`).sort()).toEqual(['egpt/reaction', 'wren/reaction']);
+  });
+
+  it('accum: it lands in the record and wakes no one', async () => {
+    const s = build('accum'); await s.bridge.emit(mine);
+    expect(s.brain.calls).toEqual([]);
+    expect(s.recorded).toEqual(['reaction']);
+  });
+
+  it("on a being's post: recorded only, in on and in accum (the bot-post rule)", async () => {
+    for (const mode of ['on', 'accum']) {
+      const s = build(mode); await s.bridge.emit(theirs);
+      expect(s.brain.calls, mode).toEqual([]);
+      expect(s.recorded, mode).toEqual(['reaction']);
+    }
+  });
+});

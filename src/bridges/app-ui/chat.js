@@ -6,7 +6,8 @@
 // An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
 // the picker to choose it again.
 // Text selected in a bubble shows Quote (quote.js); a bubble held without a selection offers Quote message and Copy.
-// A message's reactions (the emoji train, the steer ack) are chips at its bubble's corner, redrawn as each edit comes.
+// A message's reactions (the emoji train, the steer ack, yours) are chips at its bubble's corner, redrawn as each edit comes;
+// a bubble held offers a quick row of reactions (👍 👎 ❓ ❤️ 😂 🙏 and any other), yours again takes it off.
 // 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
 // Audio (a voice note) plays inline, one <audio> per file kept across redraws; one ending starts the next below if audio.
 // A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
@@ -139,19 +140,28 @@ export function chatView(chatId) {
   const stopPress = () => { clearTimeout(pressing); pressing = null; };
   const closeMenu = () => { menu.hidden = true; document.removeEventListener('pointerdown', outside); };
   function outside(e) { if (!menu.contains(e.target)) closeMenu(); }
+  // Reactions (not in a door): your own again takes it off; one per person, so another replaces it.
+  const QUICK = ['👍', '👎', '❓', '❤️', '😂', '🙏'];
+  const mineOn = (m) => (m.reactions ?? []).filter((r) => mine({ from: r.by })).map((r) => r.emoji);
+  const reactTo = (m, emoji, on) => api(`${chatPath(chatId)}/messages/${encodeURIComponent(m.id)}/reactions`, { method: 'POST', body: { emoji, on } }).then((r) => upsert(r.message)).catch(showError);
   function offer(m) {
     if (document.getSelection()?.toString().trim()) return;
     swallow = true;
     const act = (f) => () => { closeMenu(); f(); };
+    const own = mineOn(m);
+    const pick = (e) => act(() => reactTo(m, e, !own.includes(e)));
+    const other = h('input', { class: 'emojiin', placeholder: 'emoji', maxlength: 16, 'aria-label': 'Other emoji',
+      onkeydown: (e) => { if (e.key === 'Enter' && other.value.trim()) pick(other.value.trim())(); } });
     menu.replaceChildren(
-      h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
-      h('button', { type: 'button', onclick: act(() => (navigator.clipboard ? navigator.clipboard.writeText(m.text).catch(showError) : showError(new Error('Copy is not available here')))) }, 'Copy'));
+      ...(chat.conversation ? [] : [h('div', { class: 'reactrow' }, ...QUICK.map((e) => h('button', { type: 'button', class: own.includes(e) ? 'on' : '', onclick: pick(e) }, e)), other)]),
+      ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
+        h('button', { type: 'button', onclick: act(() => (navigator.clipboard ? navigator.clipboard.writeText(m.text).catch(showError) : showError(new Error('Copy is not available here')))) }, 'Copy')] : []));
     menu.hidden = false;
     document.addEventListener('pointerdown', outside);
   }
   scroller.addEventListener('scroll', stopPress);
   function holdable(bubble, m) {
-    if (!m.text) return;
+    if (!m.text && chat.conversation) return;
     let at = null;
     bubble.addEventListener('pointerdown', (e) => {
       swallow = false;
@@ -179,7 +189,7 @@ export function chatView(chatId) {
       m.text && (!m.transcript || opened.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
       el === footAt ? foot : null,
-      reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: 'reaction', title: r.by }, r.emoji))) : null);
+      reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mine({ from: r.by }) ? ' mine' : ''}`, title: r.by, ...(mine({ from: r.by }) && !chat.conversation ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
     holdable(bubble, m);
     el.replaceChildren(...(own ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? (person ? person.slice(0, 1).toUpperCase() : chat.emoji)) || '•')]), bubble);
     if (links && !own && m.text && m.done !== false) {

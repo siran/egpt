@@ -29,6 +29,8 @@
 //                                                    without the flag the stream is v0.5/v0.6's alone (installed apps read every event so)
 //   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer. In a door: once
 //                                                    posted in the chat (502: not posted; 403 {read_only: true}: a door that cannot)
+//   POST /app/chats/<id>/messages/<msgId>/reactions {emoji, on?} → {message}: the person's reaction (on: false takes it off; 400 in
+//                                                    a door); a new one is a human reaction to the spine, as on Beeper
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
@@ -80,7 +82,7 @@
 // its save failed (or a restart cut it).
 // kind: "work" (v0.6), a background-work status, with work: {state: running|done|ended, items: [{title, state, minutes}]};
 // its event says work_done: true once an item of it finished.
-// reactions: [{emoji, by}] (by: a being's handle), once a message has had one ([] when taken off): the emoji train and
+// reactions: [{emoji, by}] (by: a being's handle, "operator", or a guest's id), once a message has had one ([] when taken off): the emoji train and
 // the steer ack, placed as on Beeper — one per sender, replaced on change; in a door, as the spine places them in its chat
 // (onReacted), and the chat's recorded ones. A change is no /app/events notification.
 // transcript: true — the text is its audio file's transcription (a voice note in a door).
@@ -102,6 +104,7 @@ import { HTTP_DEFAULTS } from './http.mjs';
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf } from './app-notes.mjs';
 import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID } from './app-phone.mjs';
 import { createDoorMirror } from './app-door.mjs';
+import { reactionAction } from '../dispatch-line.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
@@ -545,6 +548,31 @@ export async function startAppBridge({
     return json(res, 200, await reply);
   }
 
+  // A person's reaction to a message of the chat: on the panel (one per person, replaced on change), and a new one reaches
+  // the spine as a human reaction does on Beeper (reactionAction, isReaction: the chat's mode decides). Taking it off is
+  // the panel's alone. A door's: not yet (its real chat's reaction is the operator's own send path).
+  async function react(chat, door, who, req, res, msgId) {
+    if (door) return json(res, 400, { error: 'a door takes no reactions yet' });
+    const body = await bodyOf(req, res, 1024);
+    if (!body) return;
+    const emoji = typeof body.emoji === 'string' ? body.emoji.trim() : '';
+    if (!emoji || emoji.length > 32 || !/[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(emoji) || typeof (body.on ?? true) !== 'boolean') return json(res, 400, { error: '{emoji: one emoji, on?: boolean}' });
+    const m = chat.log.find((x) => x.id === msgId);
+    if (!m || m.kind === 'work') return json(res, 404, { error: 'unknown message' });
+    const on = body.on ?? true;
+    const fresh = on && m.reactions?.find((r) => r.by === who.id)?.emoji !== emoji;
+    const wait = fresh ? guestWait(who, now()) : 0;
+    if (wait) return tooMany(res, wait);
+    setReaction(chat.chatId, m.id, emoji, on, who.id);
+    if (fresh) {
+      const ofBeing = !chat.dm && m.from === 'being';
+      const from = { ...lineOf(chat, who, '', m), isReaction: true, replyToBot: ofBeing, replyToBeing: ofBeing ? (m.being ?? chat.being) : null, msgKey: m.id, msgTs: now() };
+      log(`reaction [${chat.chatId}] ${emoji} → #${m.id}`);
+      inOrder(chat, () => { deliver(reactionAction({ emoji, targetId: m.id, snippet: m.text }), from); });
+    }
+    return json(res, 200, { message: view(m, chat) });
+  }
+
   const answer = async (res, reply) => {
     try { return json(res, 200, await reply); }
     catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message, ...e.more }); }
@@ -793,13 +821,14 @@ export async function startAppBridge({
 
   // The port's react/unreact/ownReactions: the chat's being is the sender. Each change is the message again, as an edit.
   const messageOf = (chatId, msgId) => { const chat = chatOf(chatId); const m = chat?.log.find((x) => x.id === String(msgId)); return m ? { chat, m } : null; };
-  function setReaction(chatId, msgId, emoji, on) {
+  function setReaction(chatId, msgId, emoji, on, sender = null) {
     const at = messageOf(chatId, msgId), key = String(emoji ?? '');
     if (!at || !key) return false;
     const { chat, m } = at;
-    const was = m.reactions?.find((r) => r.by === chat.being)?.emoji;
+    const by = sender ?? chat.being;
+    const was = m.reactions?.find((r) => r.by === by)?.emoji;
     if (on ? was === key : was !== key) return true;
-    m.reactions = [...(m.reactions ?? []).filter((r) => r.by !== chat.being), ...(on ? [{ emoji: key, by: chat.being }] : [])];
+    m.reactions = [...(m.reactions ?? []).filter((r) => r.by !== by), ...(on ? [{ emoji: key, by }] : [])];
     panels.changed(chat, m);
     return true;
   }
@@ -995,7 +1024,8 @@ export async function startAppBridge({
       const b = beingOf(String(url.searchParams.get('being') ?? '').trim());
       return b ? json(res, 200, await conversations(b.key)) : json(res, 404, { error: 'no such being on this node' });
     }
-    if (what !== 'chats' || more.length) return json(res, 404, { error: 'not found' });
+    const reacting = action === 'messages' && more.length === 2 && more[1] === 'reactions';
+    if (what !== 'chats' || (more.length && !reacting)) return json(res, 404, { error: 'not found' });
     if (id == null || id === '') {
       if (route === 'GET chats') return listChats(res, who);
       if (route === 'POST chats') return newChat(req, res, who);
@@ -1007,6 +1037,10 @@ export async function startAppBridge({
     const door = chat && sees(who, chat) && await doorNow(chat);
     if (!chat || !sees(who, chat) || (chat.door && !door)) return json(res, 404, { error: 'unknown chat' });
     if (chat.door) await chat.mirroring;
+    if (reacting) {
+      if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+      try { return react(chat, door, who, req, res, decodeURIComponent(more[0])); } catch { return json(res, 404, { error: 'unknown message' }); }
+    }
     const call = `${req.method} ${action}`;
     if (call === 'POST messages') return post(chat, door, who, device, req, res);
     if (call === 'GET messages') return json(res, 200, panels.since(chat, sinceOf(req, url)));

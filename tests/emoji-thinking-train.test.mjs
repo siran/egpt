@@ -2,7 +2,7 @@
 // bubble; a human line that starts or queues a turn gets 👾 at arrival, 🤔 when its turn starts, and the
 // mark comes off when the turn ends, whatever the outcome. The reply posts whole at finish; a tool use or
 // the first text that is not a polite silence takes the mark off and opens the bubble (2026-11-04). A '…' posts
-// nothing unless the being was addressed directly. Steers keep ✍️/👍. `bubble` is the old behaviour.
+// nothing, addressed or not (2026-12-04). Steers keep ✍️/👍. `bubble` is the old behaviour.
 import { describe, it, expect } from 'vitest';
 import { createRouter } from '../src/spine/router.mjs';
 import { createGating } from '../src/spine/gating.mjs';
@@ -367,16 +367,36 @@ describe('emoji train: polite silence', () => {
   });
 
   for (const [mode, body, extra] of [['on', '@e hola'], ['on', 'e hola'], ['on', 'y eso?', { replyToBeing: 'egpt' }], ['mention', '@e hola'], ['accum', '@e hola']]) {
-    it(`REPRODUCE: addressed (${mode}, "${body}"${extra ? ', a reply to its post' : ''}) — the '…' is posted as a message`, async () => {
+    it(`REPRODUCE: addressed (${mode}, "${body}"${extra ? ', a reply to its post' : ''}) — the '…' is posted nowhere (operator 2026-12-04)`, async () => {
       const b = build({ mode, work: answers('…') });
       const m = msg(body, extra);
       await b.bridge.emit(m);
       await flush();
-      expect(b.posts()).toEqual([['!g', '…']]);
+      expect(b.posts()).toEqual([]);
       expect(b.bubbles()).toEqual([]);
       expect(b.marks(m.msgId)).toEqual(TRAIN);
     });
   }
+
+  it("a react-only turn and a silent turn leave no message, bubble or ✓ (operator 2026-12-04)", async () => {
+    for (const text of ['…', '/react #m 👍']) {
+      const b = build({ mode: 'on', work: async (_, ev) => ({ text: text.replace('#m', `#${ev.msgId}`) }) });
+      const m = msg('@e hola');
+      await b.bridge.emit(m);
+      await flush();
+      expect(b.posts(), text).toEqual([]);
+      expect(b.bridge.streams, text).toEqual([]);
+    }
+  });
+
+  it('a failed and an empty turn still resolve visibly with the no-reply marker', async () => {
+    const replies = [{ text: '', failed: true, failReason: 'is_error' }, { text: '' }];
+    const b = build({ mode: 'on', work: async () => replies.shift() });
+    await b.bridge.emit(msg('@e hola'));
+    await b.bridge.emit(msg('@e otra vez'));
+    await flush();
+    expect(b.posts().map(([, t]) => t.startsWith('⚠️ the turn failed'))).toEqual([true, true]);
+  });
 
   it("auto: a '…' is the operator's silence — nothing is posted", async () => {
     const b = build({ mode: 'auto', work: answers('…') });
@@ -647,9 +667,11 @@ describe('gating.decide — emoji, addressed', () => {
     await gating('on', { thinking_train: 'bubble' }).decide('egpt', ev, {}, { reacts: no });  // bubble: not asked
     expect(asked).toEqual(['no']);
   });
-  it("surfaces: an addressed '…' surfaces with the emoji train, except in auto and a quiet turn", async () => {
+  it("surfaces: a '…' never surfaces with the emoji train, addressed or not (operator 2026-12-04)", async () => {
     const g = gating('on');
-    expect(g.surfaces({ mode: 'on', mayReply: true, emoji: true, addressed: true }, '…')).toBe(true);
+    expect(g.surfaces({ mode: 'on', mayReply: true, emoji: true, addressed: true }, '…')).toBe(false);
+    expect(g.surfaces({ mode: 'mention', mayReply: true, emoji: true, addressed: true }, '…')).toBe(false);
+    expect(g.surfaces({ mode: 'mention', mayReply: true, emoji: true, addressed: true }, '')).toBe(true);   // an empty turn stays visible
     expect(g.surfaces({ mode: 'on', mayReply: true, emoji: true }, '…')).toBe(false);
     expect(g.surfaces({ mode: 'on', mayReply: true, addressed: true }, '…')).toBe(false);
     expect(g.surfaces({ mode: 'auto', mayReply: true, emoji: true, addressed: true }, '…')).toBe(false);

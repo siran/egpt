@@ -124,16 +124,15 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
   // POST-brain surfacing: the reply surfaces when mayReply held AND it isn't an
   // 'on'-mode '...' silence (E free to post but declining to add noise — recorded,
   // not surfaced). Every other mode is already fully decided by mayReply.
-  // With the emoji train a silence to a human who addressed the being is posted (operator 2026-11-03),
-  // except in auto (the operator's own silence).
+  // With the emoji train a silence is never posted, addressed or not (operator 2026-12-04, reversing 2026-11-03):
+  // the reaction train on the line already showed the turn ran.
   // A FAILED turn always surfaces, in every mode (operator 2026-11-04: "if there's a failure it has to be loud"):
   // the engine's flag, or no text at all. Only a '…' is a silence.
   function surfaces(decision, replyText, { failed = false } = {}) {
     if (!decision?.mayReply) return false;
     if (failed || !String(replyText ?? '').trim()) return true;
-    if (decision.emoji && decision.addressed && decision.mode !== 'auto' && !decision.quiet) return true;
     // 'auto' gates like 'on' — its free-post silence ('…') is likewise recorded, not surfaced. So is a quiet turn's, in any mode.
-    return !((decision.mode === 'on' || decision.mode === 'auto' || decision.quiet) && isSilenceReply(replyText));
+    return !((decision.mode === 'on' || decision.mode === 'auto' || decision.quiet || decision.emoji) && isSilenceReply(replyText));
   }
 
   return { decide, surfaces };

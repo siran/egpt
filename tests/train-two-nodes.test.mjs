@@ -161,7 +161,7 @@ describe('two nodes, one account: no stale glyph once both turns end', () => {
   });
 });
 
-describe('one node (lock): 👾 → 🤔 → frames → off; an addressed silence shows "…"', () => {
+describe('one node (lock): 👾 → 🤔 → frames → off; an addressed silence posts nothing', () => {
   for (const [where, opts] of [['a group', {}], ['a 1:1', { chatType: 'private' }], ["a group on the being's own account (a bot)", { own: true }]]) {
     it(`${where}: an unaddressed 'on' line gets 👾 → 🤔, off at the end`, async () => {
       const acct = account(), g = gate();
@@ -192,7 +192,7 @@ describe('one node (lock): 👾 → 🤔 → frames → off; an addressed silenc
       for (let i = 0; i < 5; i++) await flush();
       expect(acct.log).toEqual(['kg+👾', 'kg+🤔', 'kg+🤓', 'kg+👀', 'kg-👀']);
       expect(acct.shown()).toEqual([]);
-      expect(kg.bridge.posts).toEqual(['…']);
+      expect(kg.bridge.posts).toEqual([]);                 // an addressed silence posts nothing either (2026-12-04)
     });
   }
 
