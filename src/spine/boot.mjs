@@ -394,6 +394,10 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
   // once is the difference between an operator finding out and an operator reading it per reply.
   const toldAboutIdentity = new Set();
   const homeOf = new Map();   // the mouth's room id -> the chat route() was asked about
+  // A chat's standing answer (its room, or no room) is said when it first comes or changes, not on every send: the train
+  // routes each frame (kg 2026-12-04: 226 lines in 7 min).
+  const said = new Map();     // short chat id -> the last such line
+  const once = (short, line) => { if (said.get(short) !== line) { said.set(short, line); onLog(line); } };
 
   // THE LOCAL TRANSLATION, whole. Returns the mouth's OWN room for this chat, or null — and null
   // always means "the connection holding the chat says this reply", which is what the caller then
@@ -411,7 +415,7 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
     let aliasInfo = null;
     if (mouthRoomFor) { try { aliasInfo = await mouthRoomFor(short); } catch (e) { onLog(`could not read the stored mouth room for ${short} — deriving it live: ${e?.message ?? e}`); } }
     if (aliasInfo?.mouthChat) {
-      onLog(`${short} is ${shortChatId(aliasInfo.mouthChat)} on '${here.name}' — the mouth says this reply, in its STORED room`);
+      once(short, `${short} is ${shortChatId(aliasInfo.mouthChat)} on '${here.name}' — the mouth says this reply, in its STORED room`);
       return { connection: here.name, home: here.home, bridge: here.bridge, chatId: aliasInfo.mouthChat };
     }
     // WHO THE MOUTH IS, MEASURED, not declared: the phone identity its install reports for itself
@@ -437,7 +441,7 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
       if (present === true) break;
     }
     if (present !== true) {
-      onLog(`'${here.name}' is not a member of ${short}${present == null ? ' (its roster could not be read, which is treated the same way)' : ''} — there is no room on that account to translate to, so '${here.home}' says this reply`);
+      once(short, `'${here.name}' is not a member of ${short}${present == null ? ' (its roster could not be read, which is treated the same way)' : ''} — there is no room on that account to translate to, so '${here.home}' says this reply`);
       return null;
     }
     let raw = null;
@@ -512,7 +516,7 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
     // alias that lacked it) so the next reply — and every one after a restart — takes the STORED path
     // above instead of re-deriving. The write is best-effort and no-ops when unchanged.
     if (aliasInfo?.isAlias && rememberMouthRoom) { try { await rememberMouthRoom(short, found.chatId); } catch (e) { onLog(`could not persist the mouth room for ${short}: ${e?.message ?? e}`); } }
-    onLog(`${short} on '${here.home}' is ${shortChatId(found.chatId)} on '${here.name}' — the mouth says this reply, in its own room`);
+    once(short, `${short} on '${here.home}' is ${shortChatId(found.chatId)} on '${here.name}' — the mouth says this reply, in its own room`);
     return { connection: here.name, home: here.home, bridge: here.bridge, chatId: found.chatId };
   };
 
