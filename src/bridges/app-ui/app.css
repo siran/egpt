@@ -93,6 +93,7 @@ button { font: inherit; color: inherit; }
 .row .sub, .sub { display: block; color: var(--muted); font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .time { color: var(--muted); font-size: 0.8rem; flex: none; }
 .row.own .title { color: var(--accent); }
+.row .title.dot { opacity: 0.6; }
 .empty { padding: 40px 16px; text-align: center; color: var(--muted); }
 .section { display: flex; flex-direction: column; gap: 8px; padding: 16px 16px 8px; color: var(--muted); font-size: 0.85rem; border-bottom: 1px solid var(--border); }
 .search { font: inherit; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }

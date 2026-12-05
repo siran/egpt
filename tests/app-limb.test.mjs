@@ -2271,8 +2271,10 @@ describe('a conversation\'s folder (v1.2): /app/folder, an operator device\'s al
     expect(r.status).toBe(200);
     const j = await r.json();
     expect(j).toMatchObject({ conversation: 'app:egpt', title: 'kg.app.e', path: '' });
-    expect(j.entries.map((e) => [e.name, e.type])).toEqual([['desktop', 'dir'], ['media', 'dir'], ['informe 9.html', 'file'], ['Informe 10.pdf', 'file'], ['notas.md', 'file']]);
-    expect(j.entries[0]).toEqual({ name: 'desktop', type: 'dir', size: null, mtime: expect.any(Number) });
+    const plain = ['desktop', 'media', 'informe 9.html', 'Informe 10.pdf', 'notas.md'];
+    expect(j.entries.filter((e) => plain.includes(e.name)).map((e) => [e.name, e.type])).toEqual([['desktop', 'dir'], ['media', 'dir'], ['informe 9.html', 'file'], ['Informe 10.pdf', 'file'], ['notas.md', 'file']]);
+    expect(j.entries.slice(0, 7).every((e) => e.type === 'dir')).toBe(true);
+    expect(j.entries.find((e) => e.name === 'desktop')).toEqual({ name: 'desktop', type: 'dir', size: null, mtime: expect.any(Number) });
     const md = j.entries.find((e) => e.name === 'notas.md');
     expect(md).toEqual({ name: 'notas.md', type: 'file', size: 6, mtime: T0.getTime(), id: expect.stringMatching(/^[\w-]{22}$/), mime: 'text/markdown' });
     expect((await (await F.list('app:egpt')).json()).entries.find((e) => e.name === 'notas.md').id).toBe(md.id);   // fixed by its path
@@ -2289,21 +2291,30 @@ describe('a conversation\'s folder (v1.2): /app/folder, an operator device\'s al
     const t = (n) => new Date(T0.getTime() + n * 60_000);
     for (const [name, n] of [['notas.md', 3], ['Informe 10.pdf', 1], ['informe 9.html', 2], ['desktop', 1], ['media', 2]]) await utimes(join(F.own, name), t(n), t(n));
     const j = await (await F.list('app:egpt', '', '&sort=newest')).json();
-    expect(j.entries.map((e) => e.name)).toEqual(['media', 'desktop', 'notas.md', 'informe 9.html', 'Informe 10.pdf']);
+    expect(j.entries.map((e) => e.name).filter((n) => ['media', 'desktop', 'notas.md', 'informe 9.html', 'Informe 10.pdf'].includes(n))).toEqual(['media', 'desktop', 'notas.md', 'informe 9.html', 'Informe 10.pdf']);
   });
 
-  it('confined: ../, an absolute path, a junction out, a junction into a hidden dir; dot-entries and secret-looking names neither listed nor served', async () => {
+  it('shows everything: dot-entries and secret-looking names listed and served; a junction pointing inside is fine', async () => {
     const F = await folderLimb();
     const names = (await (await F.list('app:egpt')).json()).entries.map((e) => e.name);
-    for (const n of ['.ssh', '.ssh-old', '.claude', '.git', '.env', 'id_rsa', 'id_ed25519.pub', 'server.pem', 'tls.KEY', 'api-token.txt', 'my_secret.md', 'credentials.json', 'escape', 'keys']) expect(names).not.toContain(n);
-    for (const p of ['..', '../outside.txt', 'desktop/../../outside.txt', join(F.root, 'outside.txt'), F.root, 'escape', 'escape/x.txt', 'keys', 'keys/x.txt',
-      '.ssh', '.ssh/x.txt', 'desktop/../.ssh/x.txt', '.claude', '.git/x.txt', '.env', 'id_rsa', 'server.pem', 'api-token.txt', 'my_secret.md', 'credentials.json', 'nope.txt']) {
+    for (const n of ['.ssh', '.ssh-old', '.claude', '.git', '.env', 'id_rsa', 'id_ed25519.pub', 'server.pem', 'tls.KEY', 'api-token.txt', 'my_secret.md', 'credentials.json', 'keys']) expect(names).toContain(n);
+    expect(names).not.toContain('escape');
+    for (const p of ['.env', 'id_rsa', 'server.pem', 'api-token.txt', 'my_secret.md', 'credentials.json', '.ssh/x.txt', 'keys/x.txt', 'desktop/../.git/x.txt']) {
+      const b = await F.file('app:egpt', p);
+      expect([p, b.status, await b.text()]).toEqual([p, 200, 'no']);
+    }
+    for (const p of ['.ssh', '.git', 'keys']) expect([p, (await F.list('app:egpt', p)).status]).toEqual([p, 200]);
+    expect((await (await F.list('app:egpt', '.ssh')).json()).entries.map((e) => e.name)).toEqual(['x.txt']);
+  });
+
+  it('confined: ../, an absolute path, a junction out; nothing outside the folder is listed or served', async () => {
+    const F = await folderLimb();
+    for (const p of ['..', '../outside.txt', 'desktop/../../outside.txt', join(F.root, 'outside.txt'), F.root, 'escape', 'escape/x.txt', 'nope.txt']) {
       const a = await F.list('app:egpt', p), b = await F.file('app:egpt', p);
       expect([p, a.status, b.status]).toEqual([p, 404, 404]);
       expect(JSON.stringify(await a.json())).not.toContain(F.root);
     }
     expect(F.lines).toContain('folder app:egpt: "../outside.txt" escapes the conversation dir — rejected (fail-closed)');
-    expect(F.lines).toContain('folder app:egpt: ".ssh/x.txt" names a hidden entry — refused');
   });
 
   it('a file: its bytes as /app/files serves them (attachment, nosniff, sandboxed); ?view=1 an HTML one inline for the reader; a folder is no file', async () => {

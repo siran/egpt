@@ -59,6 +59,22 @@ describe('/<handle> pair', () => {
     expect(b.sent[0].text).toMatch(/node URL: https:\/\/nu\.example\.org:8443$/m);
   });
 
+  it('revoke all: every device, guests too, named; says so when none, and when it is the typing device', async () => {
+    const { run, sent, devices } = await harness();
+    await run('/e devices revoke all');
+    expect(sent.at(-1).text).toBe('no paired devices');
+    const a = devices.pair({ code: devices.issue('pixel').code });
+    const g = devices.pair({ code: devices.issue(null, { guest: 'Maria' }).code });
+    await run('/e devices revoke all');
+    expect(sent.at(-1).text).toBe('revoked 2: pixel, guest:maria');
+    expect(devices.auth(a.token)).toBeNull();
+    expect(devices.auth(g.token)).toBeNull();
+    expect(devices.list()).toEqual([]);
+    devices.pair({ code: devices.issue('tablet').code });
+    await run('/e devices revoke all', { authorized: true, appDevice: 'Tablet' });
+    expect(sent.at(-1).text).toBe('revoked 1: tablet — including this device (Tablet); it must pair again');
+  });
+
   it('is not a command for someone who is not the operator', async () => {
     const { run, sent } = await harness();
     expect(await run('/e pair', { authorized: false, isSender: false })).toBe(false);

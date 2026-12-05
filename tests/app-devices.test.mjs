@@ -186,6 +186,23 @@ describe('web UI sessions', () => {
     expect(JSON.parse(await readFile(path, 'utf8')).sessions.map((s) => s.sha256)).not.toContain(createHash('sha256').update(one).digest('hex'));
   });
 
+  it('revokeAll ends every device and its sessions, guests too, and fires onRevoke for each', async () => {
+    const { d, path } = await store();
+    const seen = [];
+    d.onRevoke((n) => seen.push(n));
+    expect(d.revokeAll()).toEqual([]);
+    const a = d.pair({ code: d.issue('pixel').code });
+    d.pair({ code: d.issue(null, { guest: 'Maria' }).code });
+    const p = d.openSession('pixel');
+    expect(d.revokeAll()).toEqual(['pixel', 'guest:maria']);
+    expect(seen).toEqual(['pixel', 'guest:maria']);
+    expect(d.auth(a.token)).toBeNull();
+    expect(d.session(p)).toBeNull();
+    expect(d.list()).toEqual([]);
+    await d.flush();
+    expect(JSON.parse(await readFile(path, 'utf8')).sessions).toEqual([]);
+  });
+
   it('a revoke ends the device\'s sessions, not another\'s, on disk too; so does pairing that name again', async () => {
     const { d, path, reopen } = await store();
     d.pair({ code: d.issue('pixel').code });

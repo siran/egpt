@@ -144,5 +144,14 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return true;
   }
 
-  return { load, issue, pair, auth, openSession, session, list, roleOf, personOf, guests, revoke, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
+  // Every paired device, guests included, as revoke does each: the names revoked.
+  function revokeAll() {
+    const names = devices.map((d) => d.device);
+    devices = [];
+    save();
+    for (const n of names) { gone(n); log(`device "${n}" revoked`); }
+    return names;
+  }
+
+  return { load, issue, pair, auth, openSession, session, list, roleOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
 }
