@@ -19,6 +19,7 @@ import { createAppPhone, MIRROR_BATCH_MAX } from '../src/bridges/app-phone.mjs';
 import * as YAML from 'yaml';
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { createSender } from '../src/spine/sender.mjs';
+import { reactionEmoji } from '../src/dispatch-line.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 
 const live = [];
@@ -2523,5 +2524,87 @@ describe('a conversation\'s folder (v1.2): /app/folder, an operator device\'s al
     expect((await F.call('GET', `files/${id}`)).status).toBe(404);
     F.setToken(null);
     expect((await F.call('GET', 'folder?conversation=app%3Aegpt')).status).toBe(401);
+  });
+});
+
+describe('a person\'s reaction, POST /app/chats/<id>/messages/<msgId>/reactions: a human reaction to the spine, as on Beeper', () => {
+  const quiet = () => new Promise((r) => setTimeout(r, 50));
+  const react = (L, id, msgId, body, headers) => L.call('POST', `chats/${encodeURIComponent(id)}/messages/${encodeURIComponent(msgId)}/reactions`, body, headers);
+  const messages = async (L, id) => (await (await L.call('GET', `chats/${encodeURIComponent(id)}/messages?since=0`)).json()).messages;
+
+  it('on a being\'s message: reactionAction on onIncoming, isReaction, replyToBot/replyToBeing as a reply to it; shown as the operator\'s; again with on: false takes it off, no delivery', async () => {
+    const L = await limb();
+    await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e' })).json();
+    await L.b.send('listo, ¿sigo?', { chatId: id });
+    const target = (await messages(L, id))[0];
+    const r = await react(L, id, target.id, { emoji: '👍', on: true });
+    expect(r.status).toBe(200);
+    expect((await r.json()).message.reactions).toEqual([{ emoji: '👍', by: 'operator' }]);
+    await quiet();
+    expect(L.got).toHaveLength(1);
+    expect(L.got[0].text).toBe(`reacted 👍 to #${target.id} "listo, ¿sigo?"`);
+    expect(L.got[0].from).toMatchObject({ chatId: 'app:egpt', isReaction: true, isSender: false, authorized: true, replyToBot: true, replyToBeing: 'egpt', msgKey: target.id, atEStart: false, atEAnywhere: false });
+    // the same again is no new reaction; another replaces it (one per person)
+    await react(L, id, target.id, { emoji: '👍' });
+    expect(L.got).toHaveLength(1);
+    expect((await (await react(L, id, target.id, { emoji: '❤️' })).json()).message.reactions).toEqual([{ emoji: '❤️', by: 'operator' }]);
+    await quiet();
+    expect(L.got.map((g) => reactionEmoji(g.text))).toEqual(['👍', '❤️']);
+    const off = await (await react(L, id, target.id, { emoji: '❤️', on: false })).json();
+    expect(off.message.reactions).toEqual([]);
+    await quiet();
+    expect(L.got).toHaveLength(2);
+  });
+
+  it('on the operator\'s own line it is no reply to the being (replyToBot false), as on WhatsApp', async () => {
+    const L = await limb();
+    await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e' })).json();
+    const { message } = await (await L.call('POST', `chats/${id}/messages`, { text: 'hola' })).json();
+    await react(L, id, message.id, { emoji: '🙏' });
+    await quiet();
+    expect(L.got.at(-1).from).toMatchObject({ isReaction: true, replyToBot: false, replyToBeing: null });
+  });
+
+  it('the cookie needs X-Egpt-App: 1; no auth 401; a bad emoji 400; an unknown message 404; GET 405', async () => {
+    const L = await limb();
+    const token = await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e' })).json();
+    const { message } = await (await L.call('POST', `chats/${id}/messages`, { text: 'hola' })).json();
+    const session = await L.call('POST', 'ui/session');
+    const cookie = session.headers.get('set-cookie').split(';')[0];
+    L.setToken(null);
+    expect((await react(L, id, message.id, { emoji: '👍' }, { cookie })).status).toBe(403);
+    expect((await react(L, id, message.id, { emoji: '👍' }, { cookie, 'X-Egpt-App': '1' })).status).toBe(200);
+    expect((await react(L, id, message.id, { emoji: '👍' })).status).toBe(401);
+    L.setToken(token);
+    for (const emoji of ['', 'hola', '+', undefined]) expect((await react(L, id, message.id, { emoji })).status, String(emoji)).toBe(400);
+    expect((await react(L, id, 'nope', { emoji: '👍' })).status).toBe(404);
+    expect((await L.call('GET', `chats/${id}/messages/${message.id}/reactions`)).status).toBe(405);
+  });
+
+  it('a guest reacts in its own chat and its DM (within the rate limit); not in another\'s; a being\'s own reactions stay output', async () => {
+    const L = await limb({ rate: { messages: 2, minutes: 1 } });
+    await L.pair();
+    const guest = await L.pairGuest('Maria');
+    const { id } = await (await L.call('POST', 'chats', { being: 'e' })).json();
+    expect(id).toBe('app:g.maria.egpt');
+    await L.b.send('hola Maria', { chatId: id });
+    const target = (await messages(L, id))[0];
+    const ok = await react(L, id, target.id, { emoji: '❓' });
+    expect([ok.status, (await ok.json()).message.reactions]).toEqual([200, [{ emoji: '❓', by: 'guest:maria' }]]);
+    await quiet();
+    expect(L.got[0].from).toMatchObject({ isReaction: true, authorized: false, userId: 'guest:maria', replyToBot: true, replyToBeing: 'egpt' });
+    // a being's /react through the port is not input
+    await L.b.sendReaction(id, target.id, '🤔');
+    await quiet();
+    expect(L.got).toHaveLength(1);
+    // the rate: a third in the window is refused
+    await react(L, id, target.id, { emoji: '👍' });
+    expect((await react(L, id, target.id, { emoji: '👎' })).status).toBe(429);
+    L.setToken(await L.pair('pixel'));
+    expect((await react(L, 'app:g.nobody.egpt', target.id, { emoji: '👍' })).status).toBe(404);
+    void guest;
   });
 });

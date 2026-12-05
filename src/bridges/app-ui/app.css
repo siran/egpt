@@ -223,3 +223,9 @@ button { font: inherit; color: inherit; }
 }
 .pressmenu button { padding: 8px 14px; border: 0; border-radius: 999px; background: none; color: var(--text); font-size: 0.95rem; cursor: pointer; }
 .pressmenu[hidden] { display: none; }
+.reactrow { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; }
+.pressmenu .reactrow button { padding: 6px 8px; font-size: 1.1rem; }
+.pressmenu .reactrow button.on { background: var(--panel); outline: 1px solid var(--border); }
+.emojiin { width: 4.5rem; padding: 6px 8px; border-radius: 999px; border: 1px solid var(--border); background: none; color: var(--text); }
+.reaction.mine { cursor: pointer; }
+.pressmenu { flex-wrap: wrap; justify-content: center; max-width: 94%; border-radius: 20px; }

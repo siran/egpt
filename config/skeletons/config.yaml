@@ -383,7 +383,7 @@ networks:
 #   bot_quiet: true                 # a turn another being/node's line triggered: no ⏳ train, posted once whole,
 #                                   # its '…' never shown (only logged). false = shown like a human's. Humans unaffected.
 #   thinking_train: emoji           # emoji: no ⏳ bubble; the line gets 👾 at arrival, 🤔 when its turn starts, off at the end.
-#                                   # A tool use takes it off and opens the ⏳ bubble with the text so far.
+#                                   # The bubble opens with the first words; a turn with none (a /react, a silence) leaves no message.
 #                                   # bubble: the ⏳ placeholder as before; also any chat no reaction can go on.
 #   thinking_frames: random         # the emoji train's started phase, one every thinking_frame_ms until the mark comes off:
 #                                   # random = 🤔, then any of Telegram's reaction set but the one showing; or a list, in order.

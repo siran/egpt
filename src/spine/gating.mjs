@@ -79,8 +79,7 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
   // is mentioned for ITS gate, not @e's); default to ev.mention for direct callers.
   // `side`: this one turn replies in the chat's side group (/side), whatever reply_in_side_group says.
   // `denied` is the router's allowed_users answer for this target (router.resolve): a denied
-  // sender is recorded but runs no turn, in any mode. So is a reaction to a bot's post — one this account
-  // sent, or any node signed (the bridge's replyToBot/replyToNode) (operator 2026-11-01).
+  // sender is recorded but runs no turn, in any mode. A human reaction to a being's post follows the mode (operator 2026-12-04, reversing 2026-11-01).
   // `bot`: the line is not a human's (the spine's isHumanTurn). With dispatch.bot_quiet (default on) its
   // turn is `quiet`: no ⏳ train, posted once whole, its '…' never shown, in any mode (operator 2026-10-31).
   // So is a human's 'on' line that does not address the being (operator 2026-11-02): `unaddressed`.
@@ -100,10 +99,11 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
     // conversation has them). The same modes and gates: it never opens what the conversation closes (off, mute).
     if (ev.lineMode && isAutoMode(ev.lineMode) && mode !== 'off' && mode !== 'mute') mode = ev.lineMode;
     const paused = !!(c.dispatch?.auto_paused ?? c.whatsapp?.auto_e_paused);
-    const allowed = replyAllowed(mode, mention ?? {});
-    const addressed = replyAllowed('mention', mention ?? {});
-    const onBotPost = ev.kind === 'reaction' && (!!ev.mention?.replyToBot || ev.replyToNode != null);
-    let mayReply = !denied && !onBotPost && mayEmitChat({ paused, mode, replyAllowed: allowed, isReaction: ev.kind === 'reaction' });
+    // A reaction is passive: it never addresses a being, whoever's post it is on (operator 2026-12-04).
+    const gate = ev.kind === 'reaction' ? {} : (mention ?? {});
+    const allowed = replyAllowed(mode, gate);
+    const addressed = replyAllowed('mention', gate);
+    let mayReply = !denied && mayEmitChat({ paused, mode, replyAllowed: allowed, isReaction: ev.kind === 'reaction' });
     // Not asked for a backlog read or the operator's own line in an auto chat: no reply follows either.
     let replyChatId = null;
     if (mayReply && sideGroupFor && !ev.backlog && !(mode === 'auto' && ev.isSender)) {
@@ -124,16 +124,15 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
   // POST-brain surfacing: the reply surfaces when mayReply held AND it isn't an
   // 'on'-mode '...' silence (E free to post but declining to add noise — recorded,
   // not surfaced). Every other mode is already fully decided by mayReply.
-  // With the emoji train a silence to a human who addressed the being is posted (operator 2026-11-03),
-  // except in auto (the operator's own silence).
+  // With the emoji train a silence is never posted, addressed or not (operator 2026-12-04, reversing 2026-11-03):
+  // the reaction train on the line already showed the turn ran.
   // A FAILED turn always surfaces, in every mode (operator 2026-11-04: "if there's a failure it has to be loud"):
   // the engine's flag, or no text at all. Only a '…' is a silence.
   function surfaces(decision, replyText, { failed = false } = {}) {
     if (!decision?.mayReply) return false;
     if (failed || !String(replyText ?? '').trim()) return true;
-    if (decision.emoji && decision.addressed && decision.mode !== 'auto' && !decision.quiet) return true;
     // 'auto' gates like 'on' — its free-post silence ('…') is likewise recorded, not surfaced. So is a quiet turn's, in any mode.
-    return !((decision.mode === 'on' || decision.mode === 'auto' || decision.quiet) && isSilenceReply(replyText));
+    return !((decision.mode === 'on' || decision.mode === 'auto' || decision.quiet || decision.emoji) && isSilenceReply(replyText));
   }
 
   return { decide, surfaces };

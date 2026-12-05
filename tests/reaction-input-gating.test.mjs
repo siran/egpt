@@ -58,7 +58,7 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
   });
 
   // contract 6.4
-  it('mention: a reply to the BEING\'s post wakes it; a reaction to that post is recorded only', async () => {
+  it('mention: a reply to the BEING\'s post wakes it; a reaction to that post is passive, recorded only', async () => {
     const { reaction, text } = await both('mention', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing));
     expect(text.brain.calls.map((c) => c.being)).toEqual(['egpt']);
     expect(reaction.brain.calls).toEqual([]);
@@ -73,8 +73,10 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
     expect(reaction.recorded).toEqual(['reaction']);
   });
 
-  it('accum: same gate as mention — a reaction wakes no one, on the being\'s post or anyone else\'s', async () => {
-    expect((await both('accum', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing))).reaction.brain.calls).toEqual([]);
+  it('accum: a reaction wakes no one, on the being\'s post or anyone else\'s; a text reply "+" to the post still wakes it', async () => {
+    const plus = await both('accum', reactionTo('🐶 e: listo', toBeing), textReply('+', toBeing));
+    expect(plus.reaction.brain.calls).toEqual([]);
+    expect(plus.text.brain.calls.map((c) => c.being)).toEqual(['egpt']);
     const { reaction, text } = await both('accum', reactionTo('hola'), textReply('👍'));
     expect(text.brain.calls).toEqual([]);
     expect(reaction.brain.calls).toEqual([]);
@@ -83,11 +85,14 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
 
   // The being's post was sent by THIS account (a one-account node, or the ear's own fallback). A
   // reaction's msgId is its TARGET, so "did we send it" said echo and swallowed the person's ❤️.
-  it("REPRODUCE: a reaction to a post THIS account sent is still a person's — recorded, not echo; a reply to it wakes", async () => {
+  it("REPRODUCE: a reaction to a post THIS account sent is still a person's — mention records it, a reply wakes; on wakes", async () => {
     const sent = ['m1'];
     const m = await both('mention', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing), { sent });
     expect(m.text.brain.calls.map((c) => c.being)).toEqual(['egpt']);
+    expect(m.reaction.brain.calls).toEqual([]);
     expect(m.reaction.recorded).toEqual(['reaction']);
+    const on = await both('on', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing), { sent });
+    expect(on.reaction.brain.calls.map((c) => c.being).sort()).toEqual(['egpt', 'wren']);
   });
 
   // contract 6.4
@@ -98,33 +103,6 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
     const off = build('off'); await off.bridge.emit(reactionTo('🐶 e: listo', toBeing));
     expect(off.brain.calls).toEqual([]);
     expect(off.recorded).toEqual([]);
-  });
-});
-
-describe('a person\'s reaction to a BOT\'s post invokes nobody (operator 2026-11-01)', () => {
-  it("REPRODUCE on: a human 👍 on E's post runs no turn, and is recorded", async () => {
-    const s = build('on');
-    await s.bridge.emit(reactionTo('🐶 E: listo', toBeing));
-    expect(s.brain.calls).toEqual([]);
-    expect(s.opens).toEqual([]);
-    expect(s.recorded).toEqual(['reaction']);
-  });
-
-  it('REPRODUCE on: one on a post this account sent (no frame read) likewise; one on another node\'s signed post stays as it was', async () => {
-    const mine = build('on');
-    await mine.bridge.emit(reactionTo('listo', { replyToBot: true }));
-    expect(mine.brain.calls).toEqual([]);
-    expect(mine.recorded).toEqual(['reaction']);
-    const peer = build('on');
-    await peer.bridge.emit(reactionTo('🐶 don: listo', { replyToNode: 'do' }));
-    expect(peer.brain.calls).toEqual([]);
-    expect(peer.recorded).toEqual(['reaction']);
-  });
-
-  it("regression lock on: a human 👍 on a human's message wakes every being on there, as today", async () => {
-    const s = build('on');
-    await s.bridge.emit(reactionTo('hola'));
-    expect(s.brain.calls.map((c) => `${c.being}/${c.kind}`).sort()).toEqual(['egpt/reaction', 'wren/reaction']);
   });
 });
 
@@ -160,5 +138,34 @@ describe('the one-account "👌 (E)" line comes back as own output and wakes nob
     expect(s.brain.calls).toEqual([]);
     expect(s.opens).toEqual([]);
     expect(s.recorded).toEqual(['text']);
+  });
+});
+
+// The app's own reaction (app.mjs react): the same shape, the same gate. On the operator's own line it is no
+// reply to a being (replyToBot false); on a being's post it is, and it is passive too, so only the mode decides (2026-12-04).
+describe("the app's reaction (isReaction, network app) takes the chat's mode like a text", () => {
+  const app = { ...base, chatId: 'app:egpt', network: 'app', chatType: 'private', userId: 'operator', msgKey: 'm1', isReaction: true };
+  const mine = { body: 'reacted 👍 to #m1 "hola"', from: { ...app, replyToBot: false, replyToBeing: null } };
+  const theirs = { body: 'reacted 👍 to #m1 "listo"', from: { ...app, replyToBot: true, replyToBeing: 'egpt' } };
+
+  it('on: the reaction goes to the beings and wakes them (the model may stay silent)', async () => {
+    const s = build('on'); await s.bridge.emit(mine);
+    expect(s.brain.calls.map((c) => `${c.being}/${c.kind}`).sort()).toEqual(['egpt/reaction', 'wren/reaction']);
+  });
+
+  it('accum: it lands in the record and wakes no one', async () => {
+    const s = build('accum'); await s.bridge.emit(mine);
+    expect(s.brain.calls).toEqual([]);
+    expect(s.recorded).toEqual(['reaction']);
+  });
+
+  it("on a being's post: on wakes every being; accum and mention record only (operator 2026-12-04)", async () => {
+    const on = build('on'); await on.bridge.emit(theirs);
+    expect(on.brain.calls.map((c) => `${c.being}/${c.kind}`).sort()).toEqual(['egpt/reaction', 'wren/reaction']);
+    const accum = build('accum'); await accum.bridge.emit(theirs);
+    expect(accum.brain.calls).toEqual([]);
+    expect(accum.recorded).toEqual(['reaction']);
+    const mention = build('mention'); await mention.bridge.emit(theirs);
+    expect(mention.brain.calls).toEqual([]);
   });
 });

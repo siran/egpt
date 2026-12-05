@@ -130,7 +130,7 @@ describe('a failed turn posts its one failure line, naming the failure', () => {
 });
 
 describe("a '…' is no failure (lock)", () => {
-  it("an unaddressed '…' posts nothing; an addressed one with the emoji train posts the '…'; its side group is never made", async () => {
+  it("an unaddressed '…' posts nothing; an addressed one with the emoji train posts nothing either; its side group is never made", async () => {
     const b = build({ work: async () => ({ text: '…' }) });
     const m = msg('qué calor hace hoy');
     await run(b, m);
@@ -139,7 +139,7 @@ describe("a '…' is no failure (lock)", () => {
     expect(b.made).toEqual([]);
     expect(b.marks(m.msgId)).toEqual(TRAIN);
     await run(b, msg('@e hola'));
-    expect(b.posts()).toEqual([['!g', '…']]);
+    expect(b.posts()).toEqual([]);
   });
 
   it("bubble: an unaddressed '…' posts nothing", async () => {

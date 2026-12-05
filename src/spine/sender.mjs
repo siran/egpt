@@ -483,7 +483,7 @@ export function createSender({ bridge, bridgeOf = null, bodyEmojiOf = () => null
     // `hideSilence`: an 'on' turn — a partial that may still be its '…' silence is never shown (operator 2026-10-18).
     open(chatId, opts = {}) {
       if (typeof chatId === 'function') return later(chatId, opts);
-      let { being = null, replyTo = null, replyIn = undefined, replyKey = null, queued = false, queuedAhead = 0, auto = false, ambient = false, hideSilence = false, origin = null, status = null, answers = [] } = opts;
+      let { being = null, replyTo = null, replyIn = undefined, replyKey = null, queued = false, queuedAhead = 0, auto = false, ambient = false, whole = false, hideSilence = false, origin = null, status = null, answers = [] } = opts;
       const { bridge: bridgeForThisBeing, route: peerRoute, keyOf } = outbound(being, chatId);
       // ROUTED-TARGET FALLBACK (never a silent drop): a send the sending account can't place on the
       // routed room (a super/alias room it isn't a member of → resolveChatId null → DROPPED) re-sends
@@ -712,7 +712,7 @@ export function createSender({ bridge, bridgeOf = null, bodyEmojiOf = () => null
         // for a placeholder that was never queued.
         activate() { activated = true; if (queued) push(THINKING); },
         // ambient: open the train now (the being started working, or a human steered in). No-op otherwise.
-        begin() { if (!ended) start(); },
+        begin() { if (!ended && !whole) start(); },   // whole (the emoji train): opens on its first text only
         // More lines this reply answers (a steered one the model took): on the reply's tag for a message not yet open, else on its message.
         answers(ids) { tag.answers = [...new Set([...(tag.answers ?? []), ...ids])]; stream?.answers?.(ids); },
         // absorb() runs UNCONDITIONALLY, before the push. `stream?.update?.(`${absorb(t)} …`)`
