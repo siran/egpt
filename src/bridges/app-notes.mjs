@@ -30,6 +30,14 @@ export const conflictId = (id, device, ts) => {
   const tail = `-conflict-${(String(device).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'device').slice(0, 16)}-${ts}`;
   return `${id.slice(0, 64 - tail.length)}${tail}`;
 };
+// Whether `copy` is a conflict copy of the note `id` (conflictId's shape).
+export const isCopyOf = (copy, id) => {
+  for (let p = copy.indexOf('-conflict-'); p > 0; p = copy.indexOf('-conflict-', p + 1)) {
+    const tail = copy.slice(p);
+    if (/^-conflict-[A-Za-z0-9_-]{1,16}-\d+$/.test(tail) && copy.slice(0, p) === id.slice(0, 64 - tail.length)) return true;
+  }
+  return false;
+};
 export const viewNote = (n) => ({ id: n.id, created: n.created, updated: n.updated, rev: n.rev, deleted: n.deleted, title: titleOf(n.body), body: n.body, ...(n.outbox ? { outbox: n.outbox } : {}) });
 
 // A file's text: { fm, body }; fm {} when it has no frontmatter, null when it is no YAML mapping.
@@ -46,6 +54,7 @@ const valid = (fm, id) => isMap(fm) && String(fm.id ?? '') === id && Number.isFi
 export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), log = () => {}, onChange = () => {} }) {
   const index = new Map();   // id → { rev, updated, sha, seen }: the version this node last held
   const cache = new Map();   // id → { mtimeMs, size, note }
+  const watchers = new Set();   // watch(fn): told of each change as onChange is
   let last = 0, dirty = false, changed = 0;
   const tick = () => (last = Math.max(last + 1, now()));
   const file = (id) => join(dir, `${id}.md`);
@@ -64,7 +73,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
       await writeFile(`${indexPath}.tmp`, JSON.stringify(Object.fromEntries(index)), 'utf8');
       await rename(`${indexPath}.tmp`, indexPath);
     }
-    if (changed) { const n = changed; changed = 0; onChange(n); }
+    if (changed) { const n = changed; changed = 0; onChange(n); for (const fn of watchers) fn(n); }
   }
   // One operation at a time; each ends with the index saved and a change told.
   let queue = Promise.resolve();
@@ -74,7 +83,8 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return p;
   };
 
-  async function save(n) {
+  // seen: by default its updated; a replica's (peer's times kept) is now.
+  async function save(n, seen = n.updated) {
     const fm = { id: n.id, created: n.created, updated: n.updated, rev: n.rev, deleted: n.deleted, device: n.device, ...(n.outbox ? { outbox: n.outbox } : {}), ...n.extra };
     const text = `---\n${YAML.stringify(fm)}---\n${n.body}`;
     const path = file(n.id), tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
@@ -86,7 +96,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     } catch (e) { await unlink(tmp).catch(() => {}); throw e; }
     const st = await lstat(path);
     cache.set(n.id, { mtimeMs: st.mtimeMs, size: st.size, note: n });
-    held(n, text, n.updated);
+    held(n, text, seen);
     return n;
   }
 
@@ -163,18 +173,24 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return { notes: notes.map(viewNote), now: tick() };
   });
 
-  // PUT: { body, base, outbox } (outbox: undefined keeps the note's, null drops it). On a rev other than base the
-  // incoming becomes a new note, <id>-conflict-<device>-<ts>: { note, conflict: true }; the same body again is no change.
-  const put = (id, { body, base, outbox }, device) => serial(async () => {
+  // PUT: { body, base, outbox } (outbox: undefined keeps the note's, null drops it). On a rev other than base the incoming
+  // becomes a new note, <id>-conflict-<device>-<ts>, unless a copy of id already holds it: { note, conflict: true }; the same
+  // body again is no change. replica: { created, updated, deleted? } of a peer node's version, kept; on a rev other than
+  // base nothing is written: { note (this one's), conflict: true }.
+  const put = (id, { body, base, outbox, replica = null }, device) => serial(async () => {
     const cur = await current(id), t = tick();
     if (!cur || cur.rev === base) {
+      const r = { created: replica?.created ?? cur?.created ?? t, updated: replica?.updated ?? t, deleted: replica?.deleted === true };
       const n = await save(cur
-        ? { ...cur, updated: t, rev: cur.rev + 1, deleted: false, device, outbox: outbox === undefined ? cur.outbox : outbox, body }
-        : { id, created: t, updated: t, rev: base + 1, deleted: false, device, outbox: outbox ?? null, body, extra: {} });
+        ? { ...cur, ...r, rev: cur.rev + 1, device, outbox: outbox === undefined ? cur.outbox : outbox, body }
+        : { id, ...r, rev: base + 1, device, outbox: outbox ?? null, body, extra: {} }, t);
       log(`${id}: rev ${n.rev} by ${device}`);
       return { note: viewNote(n) };
     }
+    if (replica) return { note: viewNote(cur), conflict: true };
     if (!cur.deleted && cur.body === body && (outbox === undefined || JSON.stringify(outbox) === JSON.stringify(cur.outbox))) return { note: viewNote(cur) };
+    const twin = (await scan()).find((n) => isCopyOf(n.id, id) && !n.deleted && n.body === body && JSON.stringify(n.outbox ?? null) === JSON.stringify(outbox ?? null));
+    if (twin) return { note: viewNote(twin), conflict: true };
     const copy = await save({ id: conflictId(id, device, t), created: t, updated: t, rev: 1, deleted: false, device, outbox: outbox ?? null, body, extra: {} });
     log(`${id}: ${device} wrote on rev ${base}, it is at ${cur.rev} — kept as ${copy.id}`);
     return { note: viewNote(copy), conflict: true };
@@ -191,5 +207,5 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return { note: viewNote(n) };
   });
 
-  return { load, list, put, remove };
+  return { load, list, put, remove, watch: (fn) => { watchers.add(fn); return () => watchers.delete(fn); } };
 }
