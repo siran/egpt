@@ -8,6 +8,7 @@
 // Text selected in a bubble shows Quote (quote.js); a bubble held without a selection offers Quote message and Copy.
 // A message's reactions (the emoji train, the steer ack) are chips at its bubble's corner, redrawn as each edit comes.
 // 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
+// Audio (a voice note) plays inline, one <audio> per file kept across redraws; one ending starts the next below if audio.
 // A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
@@ -24,6 +25,7 @@ const PRESS_MS = 500;           // a bubble held this long offers Quote message 
 const PRESS_SLOP = 10;          // px a finger may drift meanwhile
 const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
 const isImage = (mime) => /^image\//.test(mime ?? '');
+const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
 
 export function chatView(chatId) {
   let chat = { id: chatId, emoji: '' };
@@ -61,6 +63,8 @@ export function chatView(chatId) {
   const thumbs = new Map();  // a staged image → its object URL
   const uploaded = new Map();   // file id of an upload this view made → what was sent ({ file, text }), for a failed save
   const resent = new Set();     // file ids sent again
+  const audios = new Map();     // audio file id → its <audio>, reused by each redraw so playback goes on
+  const opened = new Set();     // message ids whose transcript is open
   let viewer = null, links = null;   // links: the chat's folder paths (pathLinks), an operator's
   const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   const setTop = (v) => { scroller.scrollTop = v; auto = scroller.scrollTop; stick = atBottom(); if (stick) pill.hidden = true; };
@@ -102,6 +106,7 @@ export function chatView(chatId) {
       return h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, isImage(f.mime) ? '🖼️' : '📄'),
         h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, 'processing…')));
     }
+    if (isAudio(f)) return h('div', { class: 'voice' }, player(f));
     if (isImage(f.mime)) {
       let tries = 0;
       const img = h('img', { src: href, alt: f.name, loading: 'lazy', onload: keep,
@@ -112,6 +117,20 @@ export function chatView(chatId) {
     return h('a', { class: 'filecard', ...card },
       h('span', { class: 'fileicon' }, '📄'),
       h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, `${size(f.size)} · ${f.mime}`)));
+  }
+
+  function player(f) {
+    let a = audios.get(f.id);
+    if (a) return a;
+    a = h('audio', { controls: true, preload: 'none', src: fileUrl(f.id) });
+    a.addEventListener('play', () => { for (const o of audios.values()) if (o !== a && !o.paused) o.pause(); });
+    a.addEventListener('ended', () => {
+      const ms = [...shown.values()].map((x) => x.m);
+      const next = ms[ms.findIndex((x) => x.file?.id === f.id) + 1]?.file;
+      if (next && next.ready !== false && !next.failed && isAudio(next)) player(next).play()?.catch(showError);
+    });
+    audios.set(f.id, a);
+    return a;
   }
 
   // Held on a bubble with no selection: Quote message (the whole text, clipped) and Copy. The tap that ends the hold is
@@ -155,7 +174,9 @@ export function chatView(chatId) {
     const bubble = h('div', { class: 'bubble' },
       person ? h('div', { class: 'who' }, person) : null,
       m.file ? fileView(m.file, () => fill(el, m)) : null,
-      m.text ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
+      m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(opened.has(m.id)),
+        onclick: () => { if (!opened.delete(m.id)) opened.add(m.id); fill(el, m); keep(); } }, opened.has(m.id) ? 'transcript ▾' : 'transcript ▸') : null,
+      m.text && (!m.transcript || opened.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: 'reaction', title: r.by }, r.emoji))) : null);
