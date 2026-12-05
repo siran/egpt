@@ -53,7 +53,7 @@
 //   GET  /app/folder?conversation=<id>&path=<rel>&sort=newest → {conversation, title, path, entries: [{name, type: dir|file,
 //                                                    size, mtime, id?, mime?}]} (v1.2): a folder of a conversation (an app chat,
 //                                                    a door, or one of /app/conversations), dirs first, then by name or newest
-//                                                    first; no dot-entry or secret-looking name; a file's id: GET /app/files/<id>;
+//                                                    first; dot-entries and all; a file's id: GET /app/files/<id>;
 //                                                    title: <node>.<chat>.<being> (kg.an.e), display only
 //   GET  /app/folder/file?conversation=<id>&path=<rel> → its bytes, as /app/files/<id> (?view=1 too); /app/folder is an
 //                                                    operator device's alone, else 403
@@ -118,8 +118,6 @@ const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: dat
 const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
-// A conversation folder's dot-entries and secret-looking names: never listed, never served.
-const HIDDEN_RE = /^\.|\.(?:pem|key)$|^id_|token|secret|^credentials/i;
 const FOLDER_IDS_MAX = 10_000;
 
 // A chat's key → { being (its key, null in a DM or app:phone), door?, guest? (guest:<key>), dm?, phone? }; null: no app chat's.
@@ -159,17 +157,15 @@ async function inDir(dir, path) {
   return st?.isFile() ? { abs: f.path, rel: relative(dir, f.path), size: st.size, mtimeMs: st.mtimeMs } : { why: `${basename(f.path)} is not a file` };
 }
 
-// `path` in a conversation's folder ('' or '.': the folder itself), as inDir confines it, through no hidden name either as
-// written or where its links lead: { abs, rel (with '/'), st } or { why }.
+// `path` in a conversation's folder ('' or '.': the folder itself), as inDir confines it, links followed: { abs, rel (with '/'), st } or { why }.
 async function inFolder(dir, path) {
   const p = String(path ?? '');
   const f = p === '' || p === '.' ? { ok: true, path: dir } : confinedFile(dir, p);
   if (!f.ok) return { why: f.reason };
-  const [real, realDir] = await Promise.all([realpath(f.path), realpath(dir)]).catch(() => []);
+  const real = await realpath(f.path).catch(() => null);
   const st = real ? await stat(real).catch(() => null) : null;
   if (!st) return { why: `"${p}" not found` };
   const rel = relative(dir, f.path);
-  if ([rel, relative(realDir, real)].some((r) => r.split(sep).some((n) => HIDDEN_RE.test(n)))) return { why: `"${p}" names a hidden entry — refused` };
   return { abs: f.path, rel: rel.split(sep).join('/'), st };
 }
 
@@ -249,7 +245,7 @@ export async function startAppBridge({
   const operatorId = () => `${guestKey(operator) || OPERATOR}@${node().name ?? ''}`.toLowerCase();
   const guestName = (id) => devices.guests?.().find((g) => g.id === id)?.name ?? keyOfGuest(id);
   // The person a device is: the operator, or a guest (id null: a guest device with no person, which sees nothing).
-  const whoOf = (device) => (devices.roleOf(device) === 'operator' ? { role: 'operator', id: OPERATOR, name: operator } : { role: 'guest', id: null, name: null, ...devices.personOf?.(device) });
+  const whoOf = (device) => (devices.roleOf(device) === 'operator' ? { role: 'operator', id: OPERATOR, name: operator, device } : { role: 'guest', id: null, name: null, ...devices.personOf?.(device) });
   const sees = (who, chat) => (who.role === 'operator' ? !chat.guest || !!chat.dm : who.id != null && chat.guest === who.id);
   const reachable = async (who) => (who.role === 'operator' ? beingsFor(null) : who.id ? beingsFor(who.id) : []);
   // A chat as a device lists it: a DM named for the other person.
@@ -354,7 +350,7 @@ export async function startAppBridge({
     const chatName = nameOf(chat, door);
     return {
       chatId: chat.chatId, chatName, chatType: 'private', network: door?.surface ?? 'app',
-      userId: who.id, senderName: who.name, firstName: who.name,
+      userId: who.id, appDevice: who.device, senderName: who.name, firstName: who.name,
       isSender: false, authorized: who.role === 'operator',
       atEStart: st.atEStart, atEAnywhere: st.atEAnywhere,
       replyToBot: !chat.dm, replyToBeing: chat.being, isReaction: false, isTranscriptFromVoice: false,
@@ -675,7 +671,7 @@ export async function startAppBridge({
     const { conv, f } = at;
     if (what === 'file') return f.st.isFile() ? serveFile(folderFileOf(f), res, url.searchParams.get('view') === '1', `folder ${conv.id}`) : json(res, 400, { error: 'not a file' });
     if (!f.st.isDirectory()) return json(res, 400, { error: 'not a folder' });
-    const names = (await readdir(f.abs)).filter((n) => !HIDDEN_RE.test(n));
+    const names = await readdir(f.abs);
     const found = await Promise.all(names.map(async (name) => [name, await inFolder(conv.dir, f.rel ? `${f.rel}/${name}` : name)]));
     const entries = found.filter(([, e]) => e.st?.isFile() || e.st?.isDirectory()).map(([name, { rel, st }]) => (st.isDirectory()
       ? { name, type: 'dir', size: null, mtime: Math.round(st.mtimeMs) }

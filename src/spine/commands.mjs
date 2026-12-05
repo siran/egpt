@@ -4367,12 +4367,18 @@ export function createCommands({
     await send?.(ev.chatId, `pairing code${who}: ${code}\nvalid once, until ${new Date(until).toISOString().slice(11, 16)} UTC (10 minutes)\nnode URL: ${appPublicUrl(app) || '(limbs.app.public_url is not set)'}${reach}`);
     return 'code';
   }
-  // /devices — the paired devices; /devices revoke <device> — its token stops working at once.
+  // /devices — the paired devices; /devices revoke <device> — its token stops working at once; revoke all — every device.
   async function devicesCmd(ev, rest) {
     if (!isOperator(ev)) { await send?.(ev.chatId, '/devices is operator-only'); return 'not operator'; }
     if (!appDevices) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
     const revoke = /^revoke\b[ \t]*(.*)$/i.exec(rest);
-    if (rest && !revoke?.[1].trim()) { await send?.(ev.chatId, `usage: ${hintOf('devices', ev)} · ${hintOf('devices revoke <device>', ev)}`); return; }
+    if (rest && !revoke?.[1].trim()) { await send?.(ev.chatId, `usage: ${hintOf('devices', ev)} · ${hintOf('devices revoke <device>|all', ev)}`); return; }
+    if (revoke && revoke[1].trim().toLowerCase() === 'all') {
+      const names = appDevices.revokeAll();
+      const own = ev.appDevice && names.some((n) => n.toLowerCase() === String(ev.appDevice).toLowerCase());
+      await send?.(ev.chatId, names.length ? `revoked ${names.length}: ${names.join(', ')}${own ? ` — including this device (${ev.appDevice}); it must pair again` : ''}` : 'no paired devices');
+      return names.length ? 'revoked all' : 'no devices';
+    }
     if (revoke) {
       const name = revoke[1].trim();
       const ok = appDevices.revoke(name);

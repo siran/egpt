@@ -83,7 +83,7 @@ export function folderView(conv, path = '') {
   function row(e) {
     const kids = [
       h('span', { class: 'avatar' }, e.type === 'dir' ? '📁' : isImage(e) ? '🖼️' : readable(e) ? '📄' : '📎'),
-      h('span', { class: 'grow' }, h('span', { class: 'title' }, e.name), h('span', { class: 'sub' }, e.type === 'dir' ? whenShort(e.mtime) : `${size(e.size)} · ${whenShort(e.mtime)}`)),
+      h('span', { class: 'grow' }, h('span', { class: e.name.startsWith('.') ? 'title dot' : 'title' }, e.name), h('span', { class: 'sub' }, e.type === 'dir' ? whenShort(e.mtime) : `${size(e.size)} · ${whenShort(e.mtime)}`)),
     ];
     if (e.type === 'dir') return h('a', { class: 'row', href: folderHref(conv, inDir(path, e.name)) }, ...kids);
     if (isImage(e)) return h('button', { type: 'button', class: 'row', onclick: () => viewImages(e) }, ...kids);
