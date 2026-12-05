@@ -14,7 +14,7 @@
 //   POST /app/chats {being}                          → {id, title, being, emoji}: get-or-create
 //   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation, read_only?}: get-or-create that door
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface}]: where the being is resident, newest first
-//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?}]}
+//   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?, transcript?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled, reacted to
 //   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
@@ -81,7 +81,9 @@
 // kind: "work" (v0.6), a background-work status, with work: {state: running|done|ended, items: [{title, state, minutes}]};
 // its event says work_done: true once an item of it finished.
 // reactions: [{emoji, by}] (by: a being's handle), once a message has had one ([] when taken off): the emoji train and
-// the steer ack, placed as on Beeper — one per sender, replaced on change. A change is no /app/events notification.
+// the steer ack, placed as on Beeper — one per sender, replaced on change; in a door, as the spine places them in its chat
+// (onReacted), and the chat's recorded ones. A change is no /app/events notification.
+// transcript: true — the text is its audio file's transcription (a voice note in a door).
 import { readdir, readFile, stat, mkdir, unlink, open, realpath, rm } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -125,7 +127,7 @@ const COOKIE_RE = /(?:^|;\s*)egpt_app=([^;\s]+)/;
 const UI_DIR = fileURLToPath(new URL('./app-ui/', import.meta.url));
 const UI_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const UI_TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png' };
-const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
@@ -221,6 +223,7 @@ export async function startAppBridge({
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title, transcript (its path), readOnly (why it takes no line, or null) } now, or null: its alias is gone
   transcripts = null,         // { read: async (path) → its text or null, onRecord: (fn({ path, entry } | { path, being, streaming })) }: the transcript service's
+  onReacted = null,           // (fn({ chatId, msgId, being, emoji, remove, account })): each reaction the spine places or takes off (sender.mjs makeOutbound)
   doorSend = null,            // async ({ chatId, text, file }) → { id }: a door's line (file: a path, text its caption) posted in its chat as the operator; throws
   timeZone = null,            // the transcript's clock (default_time_zone): a door's lines' times
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
@@ -278,7 +281,8 @@ export async function startAppBridge({
       ...(m.note ? { note: true } : {}),
       ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null, ...(m.file.failed ? { failed: true } : {}) } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
-      ...(m.reactions ? { reactions: m.reactions.map((r) => ({ emoji: r.emoji, by: handleOf(r.by) })) } : {}),
+      ...(m.transcript ? { transcript: true } : {}),
+      ...(m.reactions ? { reactions: [...new Map(m.reactions.map((r) => [`${r.emoji} ${r.by}`, { emoji: r.emoji, by: handleOf(r.by) }])).values()] } : {}),
     };
   };
   const newFileId = () => randomBytes(16).toString('base64url');
@@ -301,12 +305,13 @@ export async function startAppBridge({
   const doorNow = async (chat) => {
     if (!chat.door) return null;
     const door = await doorOf(chat.chatId);
-    if (door) { chat.title = nameOf(chat, door); chat.path = door.transcript ?? null; }
+    if (door) { chat.title = nameOf(chat, door); chat.path = door.transcript ?? null; chat.to = door.to ?? null; }
     return door;
   };
   // A door's panel: seeded from its conversation's transcript at start and when made, then each record of that file, in
   // order; its reads wait for them.
-  const mirror = createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), timeZone, now });
+  const mirror = createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), timeZone, now,
+    mediaNames: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; } });
   const inMirror = (chat, fn) => (chat.mirroring = (chat.mirroring ?? Promise.resolve()).then(fn).catch((e) => log(`${chat.chatId}: ${e?.message ?? e}`)));
   const openDoor = (chat) => inMirror(chat, async () => {
     const door = await doorNow(chat);
@@ -320,6 +325,7 @@ export async function startAppBridge({
       if (chat.door) inMirror(chat, () => (chat.path !== r.path ? null : r.entry != null ? mirror.entry(chat, r.entry) : mirror.stream(chat, r.being, r.streaming)));
     }
   });
+  onReacted?.((r) => { for (const chat of chats.values()) if (chat.door && chat.to === r.chatId) inMirror(chat, () => mirror.reacted(chat, r)); });
   const operatorOnly = (device) => devices.roleOf(device) === 'operator';
   const posted = createRetries();
   const streams = new Map();   // device → its open SSE responses: a revoke ends them

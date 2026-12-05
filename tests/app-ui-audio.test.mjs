@@ -1,0 +1,134 @@
+// app-ui-audio.test.mjs — audio in the web UI's chat (src/bridges/app-ui/chat.js), on a small fake DOM: an inline player kept
+// across redraws, the voice note's transcript toggle, chained playback.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+class El extends EventTarget {
+  constructor(tag) {
+    super();
+    this.paused = true;
+    Object.assign(this, { tagName: tag, kids: [], style: {}, value: '', hidden: false, className: '', textContent: '', innerHTML: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
+    const cls = () => new Set(this.className.split(' ').filter(Boolean));
+    const set = (s) => { this.className = [...s].join(' '); };
+    this.classList = {
+      add: (c) => { const s = cls(); s.add(c); set(s); },
+      remove: (c) => { const s = cls(); s.delete(c); set(s); },
+      toggle: (c, on) => { const s = cls(); const v = on ?? !s.has(c); if (v) s.add(c); else s.delete(c); set(s); return v; },
+      contains: (c) => cls().has(c),
+    };
+  }
+  setAttribute(k, v) { this[k] = v; }
+  append(...k) { for (const x of k) if (x instanceof El) { x.remove(); x.parentNode = this; } this.kids.push(...k); }
+  replaceChildren(...k) { for (const x of this.kids) if (x instanceof El) x.parentNode = null; this.kids = []; this.append(...k); }
+  remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); this.parentNode = null; }
+  focus() {}
+  play() { this.plays = (this.plays ?? 0) + 1; this.paused = false; this.dispatchEvent(new Event('play')); return Promise.resolve(); }
+  pause() { this.paused = true; }
+  getBoundingClientRect() { return { top: 0 }; }
+  all(p, out = []) {
+    for (const k of this.kids) if (k instanceof El) { if (p(k)) out.push(k); k.all(p, out); }
+    return out;
+  }
+  find(p) { return this.all(p)[0] ?? null; }
+  text() { return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
+}
+class FakeEventSource {
+  static CLOSED = 2;
+  constructor(url) { this.url = url; this.readyState = 0; if (url.startsWith('/app/chats/')) streams.push(this); }   // the chat's own; its work's: app-ui-work
+  close() { this.readyState = 2; }
+}
+
+const T = Date.UTC(2026, 11, 2, 14, 0, 0);
+const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
+const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+const line = (seq, from, text, more = {}) => ({ seq, id: String(seq), from, text, ts: T, edited: false, done: true, ...more });
+let routes, streams;
+
+beforeEach(() => {
+  vi.resetModules();
+  streams = [];
+  routes = {};
+  const ids = { error: new El('div'), disconnected: new El('button') };
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('location', { reload: vi.fn(), replace: vi.fn(), assign: vi.fn() });
+  vi.stubGlobal('fetch', vi.fn(async (url) => (url in routes ? json(routes[url]) : json({ error: 'not found' }, 404))));
+  vi.stubGlobal('EventSource', FakeEventSource);
+  vi.stubGlobal('requestAnimationFrame', (f) => f());
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+const DOOR = 'app:egpt.0123456789ab';
+const voice = (seq, more = {}) => line(seq, 'e', '', { file: { id: `f${seq}`, name: `v${seq}.ogg`, size: 10, mime: 'audio/ogg', ready: true }, ...more });
+async function open(messages, card = {}) {
+  routes['/app/chats'] = [{ id: DOOR, title: 'e.Familia', being: 'e', emoji: '🐶', conversation: 'whatsapp/grp@g.us', ...card }];
+  routes[`/app/chats/${encodeURIComponent(DOOR)}/messages?since=0`] = { seq: Math.max(0, ...messages.map((m) => m.seq)), messages };
+  routes['/app/node/work'] = [];
+  const { chatView } = await import('../src/bridges/app-ui/chat.js');
+  const v = chatView(DOOR);
+  await flush();
+  const rows = () => v.el.find((e) => e.className === 'messages').kids.filter((k) => k.classList?.contains('msg'));
+  const who = (row) => row.find((e) => e.className === 'who')?.text() ?? null;
+  const avatar = (row) => row.find((e) => e.className === 'avatar')?.text() ?? null;
+  const audio = (row) => row.find((e) => e.tagName === 'audio');
+  return { v, rows, audio, md: (row) => row.find((e) => e.className === 'md')?.innerHTML ?? null, toggle: (row) => row.find((e) => e.className === 'transcript') };
+}
+
+
+describe('audio in the chat', () => {
+  it('an audio file shows an inline player; another file keeps its card', async () => {
+    const { v, rows, audio } = await open([voice(1), line(2, 'e', '', { file: { id: 'f2', name: 'a.zip', size: 5, mime: 'application/zip', ready: true } })]);
+    const a = audio(rows()[0]);
+    expect([a.controls, a.preload, a.src]).toEqual(['', 'none', '/app/files/f1']);
+    expect(audio(rows()[1])).toBeNull();
+    expect(rows()[1].find((e) => e.className === 'filecard')).toBeTruthy();
+    v.dispose();
+  });
+
+  it('a voice note transcript is collapsed, opens on a tap, and both it and the player survive a redraw', async () => {
+    const { v, rows, audio, md, toggle } = await open([voice(1, { text: 'hola mundo', transcript: true })]);
+    const a = audio(rows()[0]);
+    expect(md(rows()[0])).toBeNull();
+    expect(toggle(rows()[0]).text()).toBe('transcript ▸');
+    toggle(rows()[0]).dispatchEvent(new Event('click'));
+    expect(md(rows()[0])).toContain('hola mundo');
+    expect(toggle(rows()[0]).text()).toBe('transcript ▾');
+    streams[0].onmessage({ data: JSON.stringify(voice(1, { seq: 2, text: 'hola mundo', transcript: true, reactions: [{ emoji: '👀', by: 'e' }] })) });
+    expect(audio(rows()[0])).toBe(a);
+    expect(md(rows()[0])).toContain('hola mundo');
+    toggle(rows()[0]).dispatchEvent(new Event('click'));
+    expect(md(rows()[0])).toBeNull();
+    expect(toggle(rows()[0]).text()).toBe('transcript ▸');
+    v.dispose();
+  });
+
+  it('a caption on an audio file without transcript is plain text', async () => {
+    const { v, rows, md, toggle } = await open([voice(1, { text: 'listen to this' })]);
+    expect(md(rows()[0])).toContain('listen to this');
+    expect(toggle(rows()[0])).toBeNull();
+    v.dispose();
+  });
+
+  it('an ended audio starts the next audio below; a text message stops the chain', async () => {
+    const { v, rows, audio } = await open([voice(1), voice(2), voice(3), line(4, 'e', 'text'), voice(5)]);
+    const [a1, a2, a3, , a5] = rows().map(audio);
+    a1.dispatchEvent(new Event('ended'));
+    expect([a2.plays, a3.plays]).toEqual([1, undefined]);
+    a2.dispatchEvent(new Event('ended'));
+    expect(a3.plays).toBe(1);
+    a3.dispatchEvent(new Event('ended'));
+    expect(a5.plays).toBeUndefined();
+    v.dispose();
+  });
+
+  it('playing one pauses another that was playing', async () => {
+    const { v, rows, audio } = await open([voice(1), voice(2)]);
+    const [a1, a2] = rows().map(audio);
+    a1.play();
+    a2.play();
+    expect([a1.paused, a2.paused]).toEqual([true, false]);
+    v.dispose();
+  });
+});

@@ -4,7 +4,7 @@
 // effect — move the on-disk slug dir old→new + write renames.log. In-memory io +
 // conv-state; no disk.
 import { describe, it, expect } from 'vitest';
-import { createContacts } from '../src/spine/contacts.mjs';
+import { createContacts, RENAME_RETRY_MS } from '../src/spine/contacts.mjs';
 import { emptyState, getContact, ensureContact, recordThread, conversationPathOf } from '../src/conversations-state.mjs';
 
 const SURFACE = 'whatsapp';
@@ -92,12 +92,12 @@ describe('contacts.resolve', () => {
     expect(appends).toHaveLength(0);   // ENOENT → no folder to log the rename into
   });
 
-  it('title change where io.rename throws EBUSY: entry stays on the OLD folder (slug + path), no renames.log; a later sighting retries', async () => {
+  it('title change where io.rename throws EBUSY: entry stays on the OLD folder (slug + path), no renames.log; a sighting RENAME_RETRY_MS later retries', async () => {
     let state = emptyState();
     const ens = ensureContact(state, SURFACE, CHAT, { pushedName: 'fam', slugHint: 'fam' });
     state = ens.state;
     const oldSlug = ens.slug;
-    let busy = true, writes = 0;
+    let busy = true, writes = 0, t = 0;
     const renames = [], appends = [];
     const io = {
       rename: async (from, to) => {
@@ -106,7 +106,7 @@ describe('contacts.resolve', () => {
       },
       appendFile: async (p, data) => { appends.push({ p, data }); },
     };
-    const contacts = createContacts({ loadState: async () => state, writeState: async (s) => { state = s; writes++; }, io });
+    const contacts = createContacts({ loadState: async () => state, writeState: async (s) => { state = s; writes++; }, io, now: () => t });
 
     expect(await contacts.resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe(oldSlug);
     const kept = getContact(state, SURFACE, CHAT).entry;
@@ -116,13 +116,14 @@ describe('contacts.resolve', () => {
     expect(appends).toHaveLength(0);
     expect(writes).toBe(1);
 
-    // still busy: retried, nothing new to write
+    // within RENAME_RETRY_MS: not tried again, nothing new to write
     expect(await contacts.resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe(oldSlug);
-    expect(renames).toHaveLength(2);
+    expect(renames).toHaveLength(1);
     expect(writes).toBe(1);
 
-    // unlocked: the retry moves folder + slug + path together, logged once
+    // unlocked, RENAME_RETRY_MS later: the retry moves folder + slug + path together, logged once
     busy = false;
+    t = RENAME_RETRY_MS;
     const newSlug = await contacts.resolve(SURFACE, CHAT, { chatName: 'crew' });
     expect(newSlug).toBe('crew');
     const moved = getContact(state, SURFACE, CHAT).entry;

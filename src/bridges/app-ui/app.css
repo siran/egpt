@@ -140,6 +140,8 @@ button { font: inherit; color: inherit; }
 @keyframes pulse { 50% { opacity: 0.2; } }
 .msg.reacted { padding-bottom: 12px; }
 .msg.reacted .bubble { position: relative; }
+.voice audio { display: block; width: 100%; min-width: 220px; max-width: 100%; }
+.transcript { margin-top: 2px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--code); color: var(--muted); font-size: 0.75rem; cursor: pointer; }
 .reactions { position: absolute; bottom: -13px; right: 8px; display: flex; gap: 2px; }
 .msg.theirs .reactions { right: auto; left: 8px; }
 .reaction { padding: 0 5px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); font-size: 0.8rem; line-height: 1.5; animation: pop 0.2s ease-out; }

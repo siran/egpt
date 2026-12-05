@@ -14,7 +14,7 @@ const _PRIVATE_HOME = vi.hoisted(() => {
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { rename as fsRename } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { createContacts } from '../src/spine/contacts.mjs';
+import { createContacts, RENAME_RETRY_MS } from '../src/spine/contacts.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { createMedia } from '../src/spine/media.mjs';
 import { emptyState, ensureContact, getContact, slugDir, conversationPathOf } from '../src/conversations-state.mjs';
@@ -27,6 +27,7 @@ const settle = () => new Promise((r) => setTimeout(r, 50));
 
 let state, oldSlug, busyCode;
 const logs = [];
+let clock = 0;   // the contacts' clock: a failed folder rename is tried again RENAME_RETRY_MS later
 function services() {
   const io = {
     rename: async (from, to) => {
@@ -34,7 +35,7 @@ function services() {
       return fsRename(from, to);
     },
   };
-  const contacts = createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io, onLog: (l) => logs.push(l) });
+  const contacts = createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io, onLog: (l) => logs.push(l), now: () => clock });
   return { contacts, transcript: createTranscript({ contacts }), media: createMedia({ contacts }) };
 }
 const ev = (body, chatName = NEW_NAME) => ({
@@ -58,7 +59,7 @@ afterAll(async () => {
 });
 
 describe('re-slug: conversation_path follows the folder that exists', () => {
-  it('EBUSY: entry keeps the old folder, writes land there, no stub folder; a later message retries and moves both together', async () => {
+  it('EBUSY: entry keeps the old folder, writes land there, no stub folder; a message RENAME_RETRY_MS later retries and moves both together', async () => {
     mkdirSync(slugDir(SURFACE, oldSlug), { recursive: true });
     writeFileSync(join(slugDir(SURFACE, oldSlug), 'transcript.md'), 'HISTORY\n\n');
     const { transcript, media } = services();
@@ -81,6 +82,7 @@ describe('re-slug: conversation_path follows the folder that exists', () => {
     expect(logs.some((l) => /failed/.test(l))).toBe(true);
 
     busyCode = null;
+    clock += RENAME_RETRY_MS;
     expect(await transcript.log(ev('retry'))).toBe(true);
     const moved = getContact(state, SURFACE, CHAT).entry;
     expect(moved.slug).not.toBe(oldSlug);

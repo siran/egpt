@@ -7,31 +7,46 @@
 //     then a message per /media file it sent
 //   - this node's own output coming back (its frame, rendered <node>, last): not shown — the being's own line is
 //   - `reacted <emoji> to #<id>`: on that message, one per sender; `edited #<id>`: its text now, edited
+//   - a voice note: its saved audio (media/…-audio-<id>.<ext>), its transcription (transcript: true) or why there is none
+//     on the same message once that line comes
 //   - a stream: one being message, written as it streams (partialProse), settled by that being's line
 //   - any other stage direction, a withheld reply, a stream block read back: not shown
+// …and the spine's own reactions as it places and takes them off (reacted), one per account, never recorded: the emoji
+// train, the steer ack. One placed on the holder's account comes back through the ear as the operator's: not shown so.
 // m.wid: the chat's own id of a message (its line's #<id>), which reactions and edits name.
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { transcriptEntries } from '../transcript-log.mjs';
 import { parseReplyActions, partialProse } from '../spine/reply-actions.mjs';
 import { stripInvisible } from '../invisible.mjs';
+import { VOICE_MARK, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from '../incoming-media.mjs';
+import { slugPart } from '../media-save.mjs';
 import { LOG_MAX } from './limb-panel.mjs';
 
 const SEED_ENTRIES = LOG_MAX * 3;   // a being's line is there twice (its own and its post coming back), and streams, stage directions
+const PLACED_MAX = 1000;            // the holder's-account marks remembered per door, to know their echoes
 const MEDIA_LINE = /^\((\w+)(?: (.+?))?\) \[saved: ([^\]\n]+)\]$/;
 const FRAME = /\s*<([^<>\s]+)>\s*$/;
 const REACTED = /^reacted (\S+) to #(\S+)/;
 const EDITED = /^edited #(\S+)\n/;
 const hash = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 16);
+const bare = (g) => String(g).replaceAll(String.fromCharCode(0xfe0f), '');   // U+FE0F: an emoji with or without it is one reaction
 
-// beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder.
-export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt, timeZone = null, now = () => Date.now() }) {
+// beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder;
+// mediaNames(chat): the names in its folder's media/.
+export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt, mediaNames = async () => [], timeZone = null, now = () => Date.now() }) {
   const keyOf = (label) => { const b = beingOf(label) ?? beingOf(label.toLowerCase()); return b && b.name === label ? b.key : null; };
   const isOperator = (name) => name.toLowerCase() === operator.toLowerCase();
   const unique = (chat, base) => { let id = base; for (let k = 2; chat.log.some((m) => m.id === id); k++) id = `${base}.${k}`; return id; };
   const fileOf = async (chat, path, name = null) => {
     const f = await fileAt(chat, path);
     return f.why ? null : { id: hash(`${chat.key}\n${f.rel}`), name: name || basename(f.abs), size: f.size, mime: mimeOf(f.abs), path: f.rel };
+  };
+  // A voice note's saved audio (media-save.mjs mediaFileName), or null: not saved yet.
+  const voiceOf = async (chat, id) => {
+    const end = new RegExp(`-(?:audio|voice)-${slugPart(id, 'x')}\\.\\w+$`);
+    const name = (await mediaNames(chat)).find((n) => end.test(n));
+    return name ? fileOf(chat, `media/${name}`) : null;
   };
 
   // A line as the messages it shows: [] for none.
@@ -50,21 +65,41 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
       }
       return out;
     }
+    const said = e.id && VOICE_MARK.exec(body);   // one line (before 2026-10-16): the note and its transcription
+    const voice = e.id && (said || VOICE_ARRIVAL_MARK.test(body.trim())) ? await voiceOf(chat, e.id) : null;
+    if (voice) return [{ ...personOf(e), text: said ? stripInvisible(body.slice(said[0].length)).trim() : '', ...(said ? { transcript: true } : {}), file: voice, ...at }];
     let media = null;
     const text = body.split('\n').filter((l) => { const f = !media && MEDIA_LINE.exec(l.trim()); if (f) media = f; return !f; }).join('\n').trim();
     const file = media ? await fileOf(chat, media[3], media[2]) : null;
     if (!text && !file) return [];
-    return [{ ...(isOperator(e.sender) ? { from: 'operator' } : { from: e.sender, name: e.sender }), text: stripInvisible(text), ...(file ? { file } : {}), ...at }];
+    return [{ ...personOf(e), text: stripInvisible(text), ...(file ? { file } : {}), ...at }];
+  }
+  const personOf = (e) => (isOperator(e.sender) ? { from: 'operator' } : { from: e.sender, name: e.sender });
+
+  // A voice note's second line (its transcription, or why there is none) on the note's message, find(#<id>), with its
+  // audio: { m, fresh: true } when the note is not shown (m is new). null: not such a line.
+  async function heard(chat, find, e) {
+    const said = VOICE_MARK.exec(e.body);
+    if (e.id || !e.replyTo || (!said && !VOICE_FAILED_MARK.test(e.body))) return null;
+    const was = find(e.replyTo);
+    const m = was ?? { ...personOf(e), ts: e.ts, wid: e.replyTo };
+    m.text = stripInvisible(said ? e.body.slice(said[0].length) : e.body).trim();
+    if (said) m.transcript = true; else delete m.transcript;
+    const file = m.file ?? await voiceOf(chat, e.replyTo);
+    if (file) m.file = file;
+    return { m, fresh: !was };
   }
 
-  // A reaction or an edit on the message find(#<id>) names: that message, changed; null.
-  function staged(find, e) {
+  // A reaction or an edit on the message find(#<id>) names: that message, changed; null. The echo of a mark this node
+  // placed on the holder's account (reacted) is not the operator's.
+  function staged(chat, find, e) {
     const r = REACTED.exec(e.body);
+    if (r && isOperator(e.sender) && chat.placed?.has(`${r[2]} ${bare(r[1])}`)) return null;
     const ed = !r && EDITED.exec(e.body);
     const m = r ? find(r[2]) : ed ? find(ed[1]) : null;
     if (!m) return null;
     const by = keyOf(e.sender) ?? e.sender;
-    if (r) { m.reactions = [...(m.reactions ?? []).filter((x) => x.by !== by), { emoji: r[1], by }]; return m; }
+    if (r) { m.reactions = [...(m.reactions ?? []).filter((x) => x.via || x.by !== by), { emoji: r[1], by }]; return m; }
     const plus = e.body.split('\n').find((l) => l.startsWith('    + '));
     if (plus == null) return null;
     m.text = plus.slice(6).trim();
@@ -81,14 +116,27 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     return (m.from === 'operator' && chat.log.findLast(sent)) || (m.wid ? finder(chat.log)(m.wid) : null);
   };
   const settle = (chat, s) => { s.done = true; s.settled ??= 0; panels.changed(chat, s); };
+  // A message's reactions with one of the spine's placed (its account's last replaced) or taken off.
+  const marked = (list, { being, emoji, remove, account }) => (remove
+    ? list.filter((x) => !(x.via === account && bare(x.emoji) === bare(emoji)))
+    : [...list.filter((x) => x.via !== account), { emoji, by: being, via: account }]);
+  const early = (chat, m) => {
+    const e = m.wid != null && chat.early?.get(m.wid);
+    if (!e) return;
+    chat.early.delete(m.wid);
+    m.reactions = [...(m.reactions ?? []), ...e];
+  };
 
   return {
     // The panel anew from the transcript's text: no notification for what it holds.
     async seed(chat, text) {
       const list = [];
       for (const e of transcriptEntries(text ?? '', { at: now(), timeZone, last: SEED_ENTRIES })) {
-        if (e.stage) staged(finder(list), e);
-        else if (!e.tag) list.push(...await messagesOf(chat, e));
+        if (e.stage) { staged(chat, finder(list), e); continue; }
+        if (e.tag) continue;
+        const h = await heard(chat, finder(list), e);
+        if (!h) list.push(...await messagesOf(chat, e));
+        else if (h.fresh) list.push(h.m);
       }
       chat.log.length = 0;
       chat.streams = new Map();
@@ -98,14 +146,17 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     async entry(chat, text) {
       const [e] = transcriptEntries(text, { at: now(), timeZone });
       if (!e) return;
-      if (e.stage) { const m = staged(finder(chat.log), e); if (m) panels.changed(chat, m); return; }
+      if (e.stage) { const m = staged(chat, finder(chat.log), e); if (m) panels.changed(chat, m); return; }
       const being = keyOf(e.sender);
+      const h = !e.tag && await heard(chat, finder(chat.log), e);
+      if (h) { if (h.fresh) add(chat, h.m); else panels.changed(chat, h.m); return; }
       if (!e.tag) {
         for (const m of await messagesOf(chat, e)) {
           const was = already(chat, m);
-          if (!was) { add(chat, m); continue; }
+          if (!was) { early(chat, m); add(chat, m); continue; }
           if (m.from === 'being') chat.streams.delete(m.being);
           Object.assign(was, { text: m.text, done: true, ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: m.file } : {}) });
+          early(chat, was);
           panels.changed(chat, was);
         }
       }
@@ -121,6 +172,26 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
       if (!m) { chat.streams.set(being, panels.append(chat, 'being', t, false, { being })); return; }
       m.text = t;
       panels.changed(chat, m);
+    },
+    // A reaction the spine placed or took off (makeOutbound onReacted) on the line #msgId: one per account, as on WhatsApp.
+    // A line not recorded yet (the train's 👾 goes on at its arrival) gets them when it is (early).
+    reacted(chat, r) {
+      const id = String(r.msgId);
+      if (r.account === 'here' && !r.remove) {
+        chat.placed ??= new Set();
+        chat.placed.add(`${id} ${bare(r.emoji)}`);
+        if (chat.placed.size > PLACED_MAX) chat.placed.delete(chat.placed.values().next().value);
+      }
+      const m = finder(chat.log)(id);
+      if (!m) {
+        chat.early ??= new Map();
+        chat.early.set(id, marked(chat.early.get(id) ?? [], r));
+        if (chat.early.size > PLACED_MAX) chat.early.delete(chat.early.keys().next().value);
+        return;
+      }
+      const was = m.reactions ?? [];
+      m.reactions = marked(was, r);
+      if (m.reactions.length !== was.length || !r.remove) panels.changed(chat, m);
     },
   };
 }

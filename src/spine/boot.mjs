@@ -394,6 +394,10 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
   // once is the difference between an operator finding out and an operator reading it per reply.
   const toldAboutIdentity = new Set();
   const homeOf = new Map();   // the mouth's room id -> the chat route() was asked about
+  // A chat's standing answer (its room, or no room) is said when it first comes or changes, not on every send: the train
+  // routes each frame (kg 2026-12-04: 226 lines in 7 min).
+  const said = new Map();     // short chat id -> the last such line
+  const once = (short, line) => { if (said.get(short) !== line) { said.set(short, line); onLog(line); } };
 
   // THE LOCAL TRANSLATION, whole. Returns the mouth's OWN room for this chat, or null — and null
   // always means "the connection holding the chat says this reply", which is what the caller then
@@ -411,7 +415,7 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
     let aliasInfo = null;
     if (mouthRoomFor) { try { aliasInfo = await mouthRoomFor(short); } catch (e) { onLog(`could not read the stored mouth room for ${short} — deriving it live: ${e?.message ?? e}`); } }
     if (aliasInfo?.mouthChat) {
-      onLog(`${short} is ${shortChatId(aliasInfo.mouthChat)} on '${here.name}' — the mouth says this reply, in its STORED room`);
+      once(short, `${short} is ${shortChatId(aliasInfo.mouthChat)} on '${here.name}' — the mouth says this reply, in its STORED room`);
       return { connection: here.name, home: here.home, bridge: here.bridge, chatId: aliasInfo.mouthChat };
     }
     // WHO THE MOUTH IS, MEASURED, not declared: the phone identity its install reports for itself
@@ -437,7 +441,7 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
       if (present === true) break;
     }
     if (present !== true) {
-      onLog(`'${here.name}' is not a member of ${short}${present == null ? ' (its roster could not be read, which is treated the same way)' : ''} — there is no room on that account to translate to, so '${here.home}' says this reply`);
+      once(short, `'${here.name}' is not a member of ${short}${present == null ? ' (its roster could not be read, which is treated the same way)' : ''} — there is no room on that account to translate to, so '${here.home}' says this reply`);
       return null;
     }
     let raw = null;
@@ -512,7 +516,7 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
     // alias that lacked it) so the next reply — and every one after a restart — takes the STORED path
     // above instead of re-deriving. The write is best-effort and no-ops when unchanged.
     if (aliasInfo?.isAlias && rememberMouthRoom) { try { await rememberMouthRoom(short, found.chatId); } catch (e) { onLog(`could not persist the mouth room for ${short}: ${e?.message ?? e}`); } }
-    onLog(`${short} on '${here.home}' is ${shortChatId(found.chatId)} on '${here.name}' — the mouth says this reply, in its own room`);
+    once(short, `${short} on '${here.home}' is ${shortChatId(found.chatId)} on '${here.name}' — the mouth says this reply, in its own room`);
     return { connection: here.name, home: here.home, bridge: here.bridge, chatId: found.chatId };
   };
 
@@ -2557,9 +2561,9 @@ ${more}`, 'utf8');
   };
   const appDoorNow = async (chatId) => {
     const at = appDoorOf(await _loadState(), chatId);
-    return at && { ...at, transcript: (await contacts.transcriptTarget(at.surface, at.to))?.path ?? null, readOnly: appDoorReadOnly(at) };
+    return at && { ...at, transcript: await contacts.transcriptPathOf(at.surface, at.to), readOnly: appDoorReadOnly(at) };
   };
-  let appRecorded = () => {};
+  let appRecorded = () => {}, appReacted = () => {};
   // What a door may open for a being: the conversations it is resident in (any, for a being pinned to one instance by
   // scope:, which its handle wakes anywhere) and not off, newest transcript first. Not the
   // app's own chats, the console's rooms, a pinned being's own conversation, or a /split (another thread in its parent's folder).
@@ -2633,6 +2637,7 @@ ${more}`, 'utf8');
       },
       doorOf: appDoorNow,
       transcripts: { read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; } },
+      onReacted: (fn) => { appReacted = fn; },   // the spine's marks and acks (turns, /react), on a door's lines
       // A door's line or file: posted in its chat as the operator — /send's own path (commands sendToOriginal: the primary
       // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
       // typed it there (operator 2026-12-04).
@@ -3721,7 +3726,7 @@ ${more}`, 'utf8');
   // Without it the ack went out on this account while the reply came out of the peer's.
   // shellAwareBridgeOf: its reactions route as rawBridgeOf's do, and it also knows the console's chats (reactsAsBeing).
   // The emoji train's frames, read live (dispatch.thinking_frames / thinking_frame_ms, 2026-11-04).
-  const turns = createTurns({ brain, bridge, bridgeOf: shellAwareBridgeOf, peerMouth, log, thinkingFrames: () => getConfig()?.dispatch?.thinking_frames ?? THINKING_FRAMES, thinkingFrameMs: () => getConfig()?.dispatch?.thinking_frame_ms ?? THINKING_FRAME_MS });
+  const turns = createTurns({ brain, bridge, bridgeOf: shellAwareBridgeOf, peerMouth, onReacted: (r) => appReacted(r), log, thinkingFrames: () => getConfig()?.dispatch?.thinking_frames ?? THINKING_FRAMES, thinkingFrameMs: () => getConfig()?.dispatch?.thinking_frame_ms ?? THINKING_FRAME_MS });
 
   // operator slash commands (Self DM / authorized) — lifecycle wired now; reuses
   // the same exit codes the daemon respawns on.
@@ -4029,7 +4034,7 @@ ${more}`, 'utf8');
     if (r == null) return { outcome: 'not-supported', detail: `this chat's bridge cannot change a group's ${a.what} (Telegram groups only)` };
     return r.ok ? { outcome: 'set' } : { outcome: 'failed', detail: r.reason };
   };
-  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, peerMouth, bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
+  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
 
   // Heartbeats are DECLARATIVE now (operator 2026-07-01): the loader collects
   // them from the node config.heartbeats block + every conversation/room entity's

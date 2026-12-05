@@ -2873,10 +2873,12 @@ describe('beeper bridge — E limbs + reply-to-E notification', () => {
   // resolves (the door's message is matched by it), but it is not kept as ours, so its echo enters as his, unmarked — the
   // spine takes it as a line he typed. Nothing else changes: the default send above still keeps its id.
   it('own: false — the confirmed id resolves, is not kept as ours, and the echo enters unmarked; a voice file\'s bytes neither', async () => {
-    const { bridge, incoming } = await startBridge({ nodeName: 'kg' });
+    const logs = [];
+    const { bridge, incoming } = await startBridge({ nodeName: 'kg', onLog: (m) => logs.push(m) });
     const r = await sendSettled(bridge, 'hola desde la app', { chatId: CHAT('chat-1'), own: false });
     expect(await r.confirmedId).toBe(fake.posts[0].confirmedID);
     expect(bridge.wasSentByUs(CHAT('chat-1'), fake.posts[0].confirmedID)).toBe(false);
+    expect(logs.filter((l) => l.includes('SEND ID UNCONFIRMED'))).toEqual([]);   // kg 22:51: said of every door line, which had its id
     fake.emit({ type: 'message.upserted', entries: [liveMsg({ id: fake.posts[0].confirmedID, text: 'hola desde la app' })] });
     await waitFor(() => incoming.some((i) => i.text === 'hola desde la app'));
     expect(incoming.find((i) => i.text === 'hola desde la app').from.fromNode ?? null).toBe(null);

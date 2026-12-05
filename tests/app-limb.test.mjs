@@ -738,11 +738,13 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     const convs = { egpt: [{ conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' }, { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram' }] };
     const paths = { 'whatsapp/grp@g.us': FAM, 'telegram/tg:7': TRABAJO };
     const doors = new Map(), asked = [], sent = [], files = new Map();
-    let recorded = () => {};
-    const now = (c) => ({ ...c, transcript: paths[c.conversation], readOnly: c.surface === 'telegram' ? 'a Telegram bot chat' : null });
+    let recorded = () => {}, reacted = () => {};
+    const now = (c) => ({ ...c, to: c.conversation.split('/')[1], transcript: paths[c.conversation], readOnly: c.surface === 'telegram' ? 'a Telegram bot chat' : null });
     return {
       doors, asked, sent, files,
       record: (r) => recorded(r),
+      react: (r) => reacted(r),
+      onReacted: (fn) => { reacted = fn; },
       say: (path, entry) => { files.set(path, `${files.get(path) ?? ''}${entry}\n\n`); recorded({ path, entry }); },
       conversations: async (being) => convs[being] ?? [],
       onDoor: async (d) => { asked.push(d); const at = (convs[d.being] ?? []).find((c) => c.conversation === d.conversation); if (at) doors.set(d.chatId, at); return at ? now(at) : null; },
@@ -948,6 +950,67 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     await vi.waitFor(async () => { m = (await said(L.call, id)).find((x) => x.id === message.id); expect(m.file.ready).toBe(true); });
     expect(m).toMatchObject({ text: 'la lista', file: { name: 'lista.txt', size: 3 } });
     expect(await (await L.call('GET', `files/${m.file.id}`)).text()).toBe('pan');
+  });
+
+  // REPRODUCE (kg 2026-12-04, the operator: "the emoji thinking train is not being shown"): the spine's marks and acks are
+  // placed on Beeper and never recorded, so a door that shows only the record never had them.
+  it("the spine's reactions on a door's line (onReacted): one per account, the last replaced, off when taken off; a line not recorded yet gets them when it is; the holder's mark coming back as the operator's is not shown as his", async () => {
+    const h = host();
+    h.files.set(FAM, 'Maria@[Familia].wa (09:00) #m1: buenos días\n\n');
+    const L = await limb(h);
+    await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const on = (o) => h.react({ chatId: 'grp@g.us', being: 'egpt', remove: false, ...o });
+    const chips = async (wid) => (await said(L.call, id)).find((m) => m.id === `w${wid}`)?.reactions?.map((r) => `${r.emoji}${r.by}`).join(' ') ?? null;
+    on({ msgId: 'm1', emoji: '👾', account: 'here' });
+    await vi.waitFor(async () => expect(await chips('m1')).toBe('👾e'));
+    h.say(FAM, '[ An@[Familia].wa (09:00): reacted 👾 to #m1 "buenos días" ]');   // its echo, recorded as his
+    on({ msgId: 'm1', emoji: '👾', account: 'secondary' });
+    on({ msgId: 'm1', emoji: '👾', account: 'here', remove: true });
+    await vi.waitFor(async () => expect(await chips('m1')).toBe('👾e'));
+    on({ msgId: 'm1', emoji: '🤔', account: 'secondary' });
+    await vi.waitFor(async () => expect(await chips('m1')).toBe('🤔e'));
+    on({ msgId: 'm1', emoji: '🤔', account: 'secondary', remove: true });
+    await vi.waitFor(async () => expect(await chips('m1')).toBe(''));
+    h.say(FAM, '[ An@[Familia].wa (09:01): reacted ❤️ to #m1 "buenos días" ]');   // his own
+    await vi.waitFor(async () => expect(await chips('m1')).toBe('❤️An'));
+    on({ msgId: 'm2', emoji: '✍️', account: 'secondary' });   // its line not recorded yet
+    on({ msgId: 'm2', emoji: '👍', account: 'secondary' });
+    on({ chatId: 'otro@g.us', msgId: 'm1', emoji: '🔥', account: 'secondary' });   // another chat's
+    h.say(FAM, 'An@[Familia].wa (09:02) #m2: y esto');
+    await vi.waitFor(async () => expect(await chips('m2')).toBe('👍e'));
+    expect(await chips('m1')).toBe('❤️An');
+  });
+
+  // REPRODUCE (the operator, 2026-12-04: "in Reencuentro I saw the transcript, not the audio"): a voice note is its arrival
+  // line and, later, its transcription answering it; the audio is in media/ under its id (media-save.mjs mediaFileName).
+  it('a voice note in a door: its saved audio, then its transcription on the same message (transcript: true); the audio served by its id; a door made later shows it the same', async () => {
+    const h = host();
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-voice-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const shared = join(root, 'whatsapp', 'familia');
+    await mkdir(join(shared, 'media'), { recursive: true });
+    await writeFile(join(shared, 'media', '20261203-205947-roger-audio-v1.ogg'), 'OggS voz');
+    const opts = { ...h, folderOf: async (chatId) => (h.doors.has(chatId) ? shared : null) };
+    const L = await limb(opts);
+    await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const roger = async () => (await said(L.call, id)).filter((x) => x.from === 'Roger');
+    h.say(FAM, 'Roger@[Familia].wa (12:52) #v1: (voice note, 35s — being transcribed…)');
+    await vi.waitFor(async () => expect((await roger())[0]?.file).toBeTruthy());
+    const [note] = await roger();
+    expect(note).toMatchObject({ id: 'wv1', name: 'Roger', text: '', file: { name: '20261203-205947-roger-audio-v1.ogg', mime: 'audio/ogg', ready: true } });
+    expect(note).not.toHaveProperty('transcript');
+    h.say(FAM, 'Roger@[Familia].wa (12:57): [re #v1] (voice transcription, 35s) Claro, eso fue lo que hizo.');
+    await vi.waitFor(async () => expect((await roger())[0].text).toBe('Claro, eso fue lo que hizo.'));
+    expect(await roger()).toEqual([expect.objectContaining({ id: 'wv1', transcript: true, file: note.file })]);
+    expect(await (await L.call('GET', `files/${note.file.id}`)).text()).toBe('OggS voz');
+
+    const L2 = await limb(opts);
+    await L2.pair();
+    const again = await (await L2.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const seeded = (await said(L2.call, again.id)).filter((x) => x.from === 'Roger');
+    expect(seeded).toEqual([expect.objectContaining({ text: 'Claro, eso fue lo que hizo.', transcript: true, file: expect.objectContaining({ mime: 'audio/ogg', ready: true }) })]);
   });
 });
 

@@ -511,9 +511,9 @@ export function confinedFile(convDir, path) {
 // wake = spine.wakeOnBackground, which carries the outcome back to the being as a turn.
 // onUndeliverable({ being, chatId, what, reason }) (2026-10-19): a limb that said nothing anywhere —
 // boot posts it to log_to_group, once (the sender's own hook, for the reply).
-export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, bodyEmojiOf = () => null, labelOf = () => null, resolveConvDir = async () => null, askAdvice = null, limbs = {}, actionsOf = () => null, handlesOf = () => null, wake = null, onUndeliverable = async () => {}, ffmpegCommand = null, transcode = transcodeToOpus, onLog = () => {} } = {}) {
+export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, onReacted = null, bodyEmojiOf = () => null, labelOf = () => null, resolveConvDir = async () => null, askAdvice = null, limbs = {}, actionsOf = () => null, handlesOf = () => null, wake = null, onUndeliverable = async () => {}, ffmpegCommand = null, transcode = transcodeToOpus, onLog = () => {} } = {}) {
   if (!bridge) throw new Error('createReplyActions: bridge is required');
-  const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onLog });
+  const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onReacted, onLog });
   const lost = async (out, ev, being, what, why = null) => {
     try { await onUndeliverable({ being, chatId: ev.chatId, what, reason: why ?? out.bridge.sendFailure?.(ev.chatId) ?? 'the send returned nothing' }); }
     catch (e) { onLog(`${what}: could not report the loss — ${e?.message ?? e}`); }

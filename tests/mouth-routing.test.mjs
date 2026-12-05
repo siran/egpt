@@ -2113,3 +2113,24 @@ describe('makePeerMouth.route — the persisted mouth room is preferred, and a c
     expect(remembered).toEqual([]);
   });
 });
+
+// REPRODUCE (kg 2026-12-04 22:50–22:56): the train routes each frame, and each route said the chat's room again — 226
+// "[mouth] … the mouth says this reply, in its own room" lines in 7 minutes for one chat.
+describe('makePeerMouth.route — a chat\'s room is said once, and again when its answer changes', () => {
+  const AN = '+15550000001', RODZ = '+15550000002', M1 = '+15551110001', M2 = '+15551110002';
+  const raw = { id: '!g:beeper.local', type: 'group', participants: { items: [{ id: 'self', isSelf: true }, { id: 'rodz', phoneNumber: RODZ }, { id: 'm1', phoneNumber: M1 }, { id: 'm2', phoneNumber: M2 }] } };
+  const mouthSide = { id: '!m:beeper.local', type: 'group', participants: { items: [{ id: 'self', isSelf: true }, { id: 'an', phoneNumber: AN }, { id: 'm1', phoneNumber: M1 }, { id: 'm2', phoneNumber: M2 }] } };
+  it('ten routes of one chat: one line; the mouth leaving: one line; back: one line', async () => {
+    let member = true;
+    const logs = [];
+    const ear = { async selfIdentities() { return [AN]; }, async chatHasParticipant(_c, id) { return member && id === RODZ; }, async chatRaw() { return raw; } };
+    const mouthBridge = { async selfIdentities() { return [RODZ]; }, async listChatsRaw() { return [mouthSide]; } };
+    const mouth = makePeerMouth({ peer: null, bridge: ear, localMouth: () => ({ name: 'secondary', home: 'primary', bridge: mouthBridge }), onLog: (m) => logs.push(m) });
+    for (let i = 0; i < 10; i++) expect(await mouth.route('!g:beeper.local')).toMatchObject({ chatId: 'm' });
+    member = false;
+    for (let i = 0; i < 3; i++) expect(await mouth.route('!g:beeper.local')).toBeNull();
+    member = true;
+    for (let i = 0; i < 3; i++) await mouth.route('!g:beeper.local');
+    expect(logs.map((l) => l.replace(/ — .*/, ''))).toEqual(["g on 'primary' is m on 'secondary'", "'secondary' is not a member of g", "g on 'primary' is m on 'secondary'"]);
+  });
+});

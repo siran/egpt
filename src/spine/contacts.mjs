@@ -17,8 +17,11 @@ import { followMemory } from '../claude-memory.mjs';
 import { rename as fsRename, appendFile as fsAppendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+// A folder rename that failed (EBUSY: a CLI holds the folder as its cwd) is not tried again for this long, per chat.
+export const RENAME_RETRY_MS = 5 * 60_000;
+
 // jsonlStoreRoot / claudeProjectsRoot: the CLI roots a renamed folder's memory follows in (tests point them at a fixture).
-export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false, jsonlStoreRoot = null, claudeProjectsRoot = null } = {}) {
+export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false, jsonlStoreRoot = null, claudeProjectsRoot = null, now = () => Date.now(), renameRetryMs = RENAME_RETRY_MS } = {}) {
   if (typeof loadState !== 'function' || typeof writeState !== 'function') {
     throw new Error('createContacts: loadState + writeState are required');
   }
@@ -35,6 +38,14 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
   const firstSeen = new Map();
   const statsFirstSeen = io.statsFirstSeen ?? ((surface, id, name) => chatFirstSeen(surface, id, { name, io }));
   const ctxOf = (surface, chatName, seed, chatId) => ({ pushedName: chatName, slugHint: chatName, seed, uniqueTitle: uniqueTitleOf(surface, chatId), firstSeenOf: (id) => firstSeen.get(`${surface}\0${id}`) });
+  // `${surface}\0${primary jid}` → { to, until }: its folder rename to `to` failed; until then the folder is kept, untried.
+  const renameHeld = new Map();
+  const held = (surface, ens) => { const h = renameHeld.get(`${surface}\0${ens.jid}`); return !!h && h.to === ens.renamedTo && now() < h.until; };
+  // The rename not taken: the entry and its forks stay on the old folder. { next, changed } against `state`.
+  const keepFolder = (state, ens, surface, chatId) => {
+    const next = reslug(ens.state, surface, ens.jid, ens.renamedTo, ens.renamedFrom);
+    return { next, changed: JSON.stringify(getContact(next, surface, chatId)?.entry) !== JSON.stringify(getContact(state, surface, chatId)?.entry) };
+  };
 
   /**
    * Resolve (and self-heal) the slug for a chat. ALWAYS calls ensureContact —
@@ -48,11 +59,14 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
   // A unique_title chatbox's title another chat already holds is refused, not suffixed (the template must name a unique claim).
   const refusal = (ens) => onLog(`chatbox: chat_title "${ens.refused.title}" is already ${ens.refused.holder}'s folder — the template must name a unique claim (e.g. {username}); ${ens.slug ? 'this chat keeps its folder' : 'this visitor is refused'}`);
   async function resolve(surface, chatId, { chatName, seed } = {}) {
-      // A known chat with nothing to change is a READ: answered without the node-wide lock.
+      // A known chat with nothing to change is a READ: answered without the node-wide lock. So is one whose only
+      // change is a folder rename held back (renameHeld).
       if (chatId) {
         try {
-          const seen = ensureContact(await loadState(), surface, current(surface, chatId), ctxOf(surface, chatName, seed, chatId));
+          const st = await loadState();
+          const seen = ensureContact(st, surface, current(surface, chatId), ctxOf(surface, chatName, seed, chatId));
           if (!seen.changed) { if (seen.refused) refusal(seen); return seen.slug ?? null; }
+          if (seen.renamedTo && held(surface, seen) && !keepFolder(st, seen, surface, current(surface, chatId)).changed) return seen.renamedFrom;
         } catch { /* the locked path below reports it */ }
       }
       // Serialize the whole load→mutate→write against the shared registry so two
@@ -83,9 +97,10 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
         let { state: next, changed, slug } = ens;
         if (ens.renamedFrom && ens.renamedTo) {
           const newDir = slugDir(surface, ens.renamedTo);
-          let failed = null;
-          try { await rename(slugDir(surface, ens.renamedFrom), newDir); } catch (e) { failed = e; }
+          let failed = held(surface, ens) ? { code: 'HELD' } : null;
+          if (!failed) { try { await rename(slugDir(surface, ens.renamedFrom), newDir); } catch (e) { failed = e; } }
           if (!failed) {
+            renameHeld.delete(`${surface}\0${ens.jid}`);
             onLog(`re-slugged "${ens.renamedFrom}" → "${ens.renamedTo}" (name changed)`);
             // appendRenameLog hard-codes the real fs, so append via the io seam to
             // stay in-memory-testable (operator: renames logged in the conv folder).
@@ -95,11 +110,13 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
             const threadIds = threadFolders(state).filter((t) => t.surface === surface && t.slug === ens.renamedFrom).map((t) => t.threadId);
             await followMemory({ fromCwd: slugDir(surface, ens.renamedFrom), toCwd: newDir, threadIds, jsonlStoreRoot, claudeProjectsRoot, io, onLog });
           } else if (failed.code !== 'ENOENT') {   // ENOENT = no folder yet → adopt the new name
-            // Folder didn't move → entry and its forks stay on it (slug + path); a later sighting retries.
-            onLog(`re-slug rename "${ens.renamedFrom}"→"${ens.renamedTo}" failed, kept old folder: ${failed.message ?? failed}`);
+            // Folder didn't move → entry and its forks stay on it (slug + path); a sighting after renameRetryMs retries.
+            if (failed.code !== 'HELD') {
+              renameHeld.set(`${surface}\0${ens.jid}`, { to: ens.renamedTo, until: now() + renameRetryMs });
+              onLog(`re-slug rename "${ens.renamedFrom}"→"${ens.renamedTo}" failed, kept old folder (tried again in ${Math.round(renameRetryMs / 60_000)} min): ${failed.message ?? failed}`);
+            }
             slug = ens.renamedFrom;
-            next = reslug(next, surface, ens.jid, ens.renamedTo, slug);
-            changed = JSON.stringify(getContact(next, surface, chatId)?.entry) !== JSON.stringify(getContact(state, surface, chatId)?.entry);
+            ({ next, changed } = keepFolder(state, ens, surface, chatId));
           }
           // Its config/rooms.yaml row (members, radio, heartbeats, …) is keyed by the slug too.
           if (slug === ens.renamedTo) {
@@ -138,6 +155,12 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     const room = Room.forChat(surface, slug);
     return { slug, room, path: room.transcriptPathFor(transcriptKeyOf(await loadState(), surface, chatId)) };
   }
+  // …its path as state has it now, never resolved: a read (no write, no folder rename) for a reader that polls (an app door).
+  async function transcriptPathOf(surface, chatId) {
+    const state = await loadState();
+    const slug = getContact(state, surface, current(surface, chatId))?.slug;
+    return slug ? Room.forChat(surface, slug).transcriptPathFor(transcriptKeyOf(state, surface, chatId)) : null;
+  }
   // aliasTargetOf non-null ⇒ a side-room ⇒ transcript-<key>.md, key = its stored title (else the
   // short chatId); a /split fork ⇒ its own key; a primary/standalone chat ⇒ null ⇒ transcript.md.
   const transcriptKeyOf = (state, surface, chatId) => (aliasTargetOf(state, surface, chatId)
@@ -162,5 +185,5 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     return [{ chatId, ...own }, ...others.map((id) => ({ chatId: id, slug: own.slug, room: own.room, path: own.room.transcriptPathFor(transcriptKeyOf(state, surface, id)) }))];
   }
 
-  return { resolve, transcriptTarget, accumTargets, moved: (surface, from, to) => movedTo.set(`${surface}\0${from}`, to) };
+  return { resolve, transcriptTarget, transcriptPathOf, accumTargets, moved: (surface, from, to) => movedTo.set(`${surface}\0${from}`, to) };
 }

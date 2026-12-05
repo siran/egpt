@@ -1434,7 +1434,7 @@ export async function startBeeperBridge(opts = {}) {
       if (!hasMatch) { settle(null); return { r, confirmedId: Promise.resolve(null) }; }
       const confirmedId = resolveSentMessageId(chatID, matchText ? String(matchText) : null, { afterId: floor, matchFileName }).then(
         (id) => {
-          if (id && own) rememberSent(id, chatID);
+          if (id) { if (own) rememberSent(id, chatID); }
           // LOUD on a miss (never a silent hole, and never a text guess): with no
           // confirmed id this message is invisible to wasSentByUs — its echo can
           // re-enter dispatch, and a reply to it won't read as replyToBot.

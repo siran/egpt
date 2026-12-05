@@ -3,7 +3,7 @@
 // Lookup is by chat id, so the suffix bought no safety, and firstSeen differs per node, so the same chat
 // got a different folder on each. A second chat id with a held title gets a suffix from its own id.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createContacts } from '../src/spine/contacts.mjs';
+import { createContacts, RENAME_RETRY_MS } from '../src/spine/contacts.mjs';
 import { renameRoomRow } from '../src/rooms-file.mjs';
 import { emptyState, ensureContact, getContact, recordThread, forkContact, conversationPathOf, fixedSlugFor, parse, serialize, recordMemberStat } from '../src/conversations-state.mjs';
 
@@ -230,12 +230,14 @@ describe('contacts.resolve moves the folder through the one rename path', () => 
   const OLD = `${TITLE}-2609201419`;
   function harness(seed) {
     let state = seed;
-    const h = { busy: false, moves: [], rows: [], get: () => state };
+    const h = { busy: false, moves: [], tries: 0, rows: [], logs: [], writes: 0, t: 0, get: () => state };
     h.contacts = createContacts({
       loadState: async () => state,
-      writeState: async (s) => { state = s; },
+      writeState: async (s) => { h.writes++; state = s; },
+      now: () => h.t,
+      onLog: (m) => h.logs.push(m),
       io: {
-        rename: async (from, to) => { if (h.busy) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); h.moves.push([from, to]); },
+        rename: async (from, to) => { h.tries++; if (h.busy) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); h.moves.push([from, to]); },
         appendFile: async () => {},
         renameRoomRow: async (from, to) => { h.rows.push([from, to]); return true; },
       },
@@ -257,7 +259,7 @@ describe('contacts.resolve moves the folder through the one rename path', () => 
     expect(h.get().contacts[WA][B].slug).toBe(TITLE);
   });
 
-  it('EBUSY keeps the old folder and row for the chat and its fork; the next sighting retries', async () => {
+  it('EBUSY keeps the old folder and row for the chat and its fork; a sighting after RENAME_RETRY_MS retries', async () => {
     const h = harness(seeded());
     h.busy = true;
     expect(await h.contacts.resolve(WA, A, { chatName: TITLE })).toBe(OLD);
@@ -266,9 +268,41 @@ describe('contacts.resolve moves the folder through the one rename path', () => 
     expect(h.get().contacts[WA][B].conversation_path).toBe(conversationPathOf(WA, OLD));
     expect(h.rows).toEqual([]);
     h.busy = false;
+    h.t = RENAME_RETRY_MS;
     expect(await h.contacts.resolve(WA, A, { chatName: TITLE })).toBe(TITLE);
     expect(h.get().contacts[WA][B].slug).toBe(TITLE);
     expect(h.rows).toHaveLength(1);
+  });
+
+  // REPRODUCE (kg 2026-12-04): "eGPT Rodz Lulu An" renamed "An", its folder a warm CLI's cwd: every resolve tried the
+  // rename again and logged it, 263 lines in 7 minutes.
+  it('EBUSY is tried once per RENAME_RETRY_MS, logged once; meanwhile a sighting is a read of the old folder', async () => {
+    const h = harness(seeded());
+    h.busy = true;
+    for (let i = 0; i < 20; i++) expect(await h.contacts.resolve(WA, A, { chatName: TITLE })).toBe(OLD);
+    expect([h.tries, h.writes, h.logs.filter((l) => l.includes('re-slug rename')).length]).toEqual([1, 0, 1]);
+    h.t = RENAME_RETRY_MS - 1;
+    await h.contacts.resolve(WA, A, { chatName: TITLE });
+    expect(h.tries).toBe(1);
+    h.t = RENAME_RETRY_MS;
+    expect(await h.contacts.resolve(WA, A, { chatName: TITLE })).toBe(OLD);
+    expect(h.tries).toBe(2);
+    expect(await h.contacts.resolve(WA, A, { chatName: 'Another name' })).toBe(OLD);   // a new title is tried at once
+    expect(h.tries).toBe(3);
+  });
+
+  it('transcriptPathOf reads where the transcript is now: no rename, no write', async () => {
+    const h = harness(seeded());   // OLD, titled TITLE: a resolve would move it
+    const old = await h.contacts.transcriptPathOf(WA, A);
+    expect(await h.contacts.transcriptPathOf(WA, 'nobody')).toBe(null);
+    expect([h.tries, h.writes]).toEqual([0, 0]);
+    h.busy = true;
+    expect((await h.contacts.transcriptTarget(WA, A)).path).toBe(old);
+    h.busy = false;
+    h.t = RENAME_RETRY_MS;
+    const moved = (await h.contacts.transcriptTarget(WA, A)).path;
+    expect(moved).not.toBe(old);
+    expect(await h.contacts.transcriptPathOf(WA, A)).toBe(moved);
   });
 });
 

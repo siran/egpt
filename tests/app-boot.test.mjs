@@ -20,6 +20,7 @@ import { APP_NOTE, startAppBridge } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { withMediaLines, savedEntry } from '../src/bridges/limb-intake.mjs';
 import { hasNodeSignature } from '../src/node-signature.mjs';
+import { crossAccountMsgKey } from '../src/bridges/beeper.mjs';
 
 let boot, emptyState, getContact, ensureContact, forkContact, getBeing, Room;
 beforeAll(async () => {
@@ -68,9 +69,9 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor, io: ioOf = (io) => io } = {}) {
   const port = await freeSafeHttpPort();
-  const io = memIo();
+  const io = ioOf(memIo());
   const turns = [], lines = [];
   const cfg = {
     node_name: 'kg', user_name: 'John',
@@ -422,10 +423,23 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
   // Option B (operator 2026-12-04): each Beeper connection's bridge by its token (P: primary, the operator's own; S: secondary,
   // the mouth). A send answers with the id the chat gives it and keeps that id as its own (wasSentByUs), as beeper.mjs's
   // confirmedId and _sentIds — but not a send with own: false (an app door's line).
-  function beepers() {
+  // `mouth`: the group as each account holds it (reply-follows-the-arrival.test.mjs's shape), so the secondary is the
+  // mouth there: An (P) and Rodz (S) with Maria and Pedro, each account its own room; S's copy of a line is in `copies`.
+  const AN = '+15550000001', RODZ = '+15550000002', MARIA = '+15551110001', PEDRO = '+15551110002';
+  const roster = (...xs) => ({ items: [{ id: 'self', isSelf: true }, ...xs.map(([id, phoneNumber]) => ({ id, phoneNumber }))] });
+  const worldOf = (token, spy) => (token === 'P' ? {
+    async selfIdentities() { return [AN]; },
+    async chatHasParticipant(_c, who) { return who === RODZ; },
+    async chatRaw(c) { return { id: c, type: 'group', participants: roster(['rodz', RODZ], ['maria', MARIA], ['pedro', PEDRO]) }; },
+  } : {
+    async selfIdentities() { return [RODZ]; },
+    async listChatsRaw() { return [{ id: '!familia-s:beeper.com', type: 'group', participants: roster(['an', AN], ['maria', MARIA], ['pedro', PEDRO]) }]; },
+    recentMessages: () => spy.copies,
+  });
+  function beepers({ mouth = false } = {}) {
     const spies = {};
     const start = async (opts) => {
-      const spy = spies[opts.beeperToken] = { onIncoming: opts.onIncoming, onMedia: opts.onMedia, sent: [], media: [], streams: [], ids: new Set() };
+      const spy = spies[opts.beeperToken] = { onIncoming: opts.onIncoming, onMedia: opts.onMedia, sent: [], media: [], streams: [], ids: new Set(), reactions: [], copies: [] };
       let n = 0;
       const id = (o) => { const i = `${opts.beeperToken}${++n}`; if (o?.own !== false) spy.ids.add(i); return Promise.resolve(i); };
       return {
@@ -433,15 +447,18 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
         async sendMedia(chatId, path, o) { spy.media.push({ chatId, name: basename(path), bytes: await fs.readFile(path), caption: o?.caption ?? null }); return { ok: true, confirmedId: id(o) }; },
         wasSentByUs: (chatId, msgId) => spy.ids.has(String(msgId)),
         startStreamMessage(init, o) { const h = { chatId: o?.chatId, finals: [], update() {}, async finish(t) { this.finals.push(t); this.delivered = true; } }; spy.streams.push(h); return h; },
+        async sendReaction(chatId, msgId, key) { spy.reactions.push(`+${key} ${chatId} #${msgId}`); return true; },
+        async removeReaction(chatId, msgId, key) { spy.reactions.push(`-${key} ${chatId} #${msgId}`); return true; },
+        ...(mouth ? worldOf(opts.beeperToken, spy) : {}),
         isAlive: () => true, stop() {},
       };
     };
     return { spies, start };
   }
-  async function bootDoors({ agents = AGENTS, networks = null } = {}) {
-    const { spies, start } = beepers();
-    const n = await bootApp({ state: seeded(), session: threadBrain, startBridge: start, app: { operator_name: 'An' },
-      cfg: { agents, beeper: { primary: { account: 'you@example.com', token: 'P', ...(networks ? { networks } : {}) }, secondary: { account: 'rodz@example.com', token: 'S' } } } });
+  async function bootDoors({ agents = AGENTS, networks = null, state = seeded(), io, session = threadBrain, mouth = false, cfg = {} } = {}) {
+    const { spies, start } = beepers({ mouth });
+    const n = await bootApp({ state, session, startBridge: start, app: { operator_name: 'An' }, io,
+      cfg: { agents, beeper: { primary: { account: 'you@example.com', token: 'P', ...(networks ? { networks } : {}) }, secondary: { account: 'rodz@example.com', token: 'S' } }, ...cfg } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     return { ...n, spies };
   }
@@ -587,6 +604,63 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([{ text: 'hola a todos', chatId: GROUP }]);
     const msgs = await n.messages(encodeURIComponent(door.id));
     expect(msgs.map((m) => m.from).sort()).toEqual(['e', 'operator', 'wren']);
+    n.node.stop();
+  });
+
+  // REPRODUCE (kg 2026-12-04 22:45–22:56): the group "eGPT Rodz Lulu An" renamed "An" could not move its folder (EBUSY, a
+  // warm CLI's cwd), so every resolve tried again and logged it. Each app request on a door resolved its transcript
+  // (doorOf → transcriptTarget): ~every 10 s with nobody talking, 263 lines in 7 min.
+  it('a door read N times and N lines recorded in its chat cost one folder-rename attempt, not one per request or record; the door sends nothing', async () => {
+    const st = seeded();
+    st.contacts.whatsapp[GROUP].pushedName = 'Familia Grande';   // renamed: its folder should follow, and cannot
+    const tried = [];
+    const busy = (io) => ({ ...io, async rename(from, to) {
+      if (basename(from) !== 'Familia') return io.rename(from, to);
+      tried.push([basename(from), basename(to)]);
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${from}'`), { code: 'EBUSY' });
+    } });
+    const n = await bootDoors({ state: st, io: busy });
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    for (let i = 0; i < 10; i++) { await n.messages(encodeURIComponent(door.id)); await n.call('GET', 'chats'); }
+    expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([]);
+    for (let i = 1; i <= 3; i++) {
+      await n.spies.P.onIncoming(`línea ${i}`, { chatId: GROUP, chatName: 'Familia Grande', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: `L${i}` });
+    }
+    await vi.waitFor(async () => expect((await n.messages(encodeURIComponent(door.id))).filter((m) => m.from === 'operator' && /^línea/.test(m.text))).toHaveLength(3), { timeout: 5000 });
+    for (let i = 0; i < 10; i++) await n.messages(encodeURIComponent(door.id));
+    expect(tried).toEqual([['Familia', 'Familia Grande']]);
+    expect(n.lines.filter((l) => l.includes('re-slug rename'))).toHaveLength(1);
+    expect(getContact(n.state(), 'whatsapp', GROUP).slug).toBe('Familia');
+    n.node.stop();
+  });
+
+  // REPRODUCE (kg 2026-12-04 22:54, the operator: "the emoji thinking train is not being shown"): the train goes on the
+  // line in the chat (👾 on the holder's account, then the mouth's own copy, its frames, off at the end) and was never in
+  // the record the door shows. Now each placement reaches the door's message as it lands, and nothing more is sent.
+  it('the train on a line of the group shows on that line in its door — 👾, 🤔, its frames — and is off once the reply is out; no send of its own', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const held = (turns) => (opts) => ({ sessionId: opts.sessionId ?? 's', async turn(m) { turns.push({ m }); await gate; return { text: 'listo', sessionId: this.sessionId }; }, close() {} });
+    const st = seeded();
+    st.contacts.whatsapp[GROUP].agents = { egpt: { mode: 'on', threadId: 'thread-familia' } };
+    const n = await bootDoors({ state: st, session: held, mouth: true, cfg: { dispatch: { thinking_frames: ['🤔', '🤓'], thinking_frame_ms: 30 } } });
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const events = sse(`${n.base}chats/${encodeURIComponent(door.id)}/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+    n.spies.S.copies.push({ id: 'S1', text: 'hola' });   // the mouth's copy of the line
+    const arrived = n.spies.P.onIncoming('hola', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'P1', msgHash: crossAccountMsgKey({ text: 'hola' }) });
+    const shown = () => events.events.filter((e) => e.id === 'wP1').map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
+    await vi.waitFor(() => expect(shown()).toContain('🤓e'), { timeout: 10_000 });
+    expect(n.spies.P.reactions.slice(0, 1)).toEqual([`+👾 ${GROUP} #P1`]);
+    expect(n.spies.S.reactions).toContain('+🤓 !familia-s:beeper.com #S1');   // the mouth's own copy
+    release();
+    await arrived;
+    await vi.waitFor(() => expect(shown().at(-1)).toBe(''), { timeout: 10_000 });
+    const squash = (xs) => xs.filter((x, i) => x !== xs[i - 1]);
+    expect(squash(shown().filter(Boolean)).slice(0, 3)).toEqual(['👾e', '🤔e', '🤓e']);
+    expect((await n.messages(encodeURIComponent(door.id))).find((m) => m.id === 'wP1').reactions).toEqual([]);
+    expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([]);
+    expect([...n.spies.P.streams, ...n.spies.S.streams].filter((s) => s.finals.length)).toHaveLength(1);
+    events.close();
     n.node.stop();
   });
 

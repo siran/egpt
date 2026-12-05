@@ -298,7 +298,9 @@ export const RETAINED_SEAM = '\n\n— ↓ reply —\n\n';
  * lives. A THUNK, so the no-mouth path never reads a message list. Shared by /react, /reply, /edit
  * and the voice attach.
  */
-export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onLog = () => {} } = {}) {
+// onReacted({ chatId, msgId, being, emoji, remove, account }): each reaction react() placed or took off, on the line's
+// own id; account: 'here' (the holder's) or the mouth's connection (an app door shows it, app-door.mjs).
+export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onReacted = null, onLog = () => {} } = {}) {
   return (being, chatId = null) => {
     const out = {
       bridge: bridgeOf ? (bridgeOf(being, chatId) ?? bridge) : bridge,
@@ -325,7 +327,12 @@ export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onLog 
         // it is his own, so none is placed (taking one off still works: a stale 🎧 from before).
         // The /react limb says it as a quoted line instead. A limb's chat with no reactions (chatbox, console): quietly.
         if (!out.reacts() && !remove) { if (out.bridge?.reactsAsBeing?.(chatId) == null) onLog(`${what} ${being}/${chatId}: no mouth account on this node — no ${emoji} placed`); return false; }
-        if (here) return remove ? out.bridge.unreact?.(chatId, msgId, emoji) : out.bridge.react?.(chatId, msgId, emoji);
+        const landed = (account) => (ok) => {
+          if (ok && onReacted) { try { onReacted({ chatId, msgId, being, emoji, remove, account }); } catch (e) { onLog(`${what} ${being}/${chatId}: onReacted — ${e?.message ?? e}`); } }
+          return ok;
+        };
+        const onHolder = async () => landed('here')(await (remove ? out.bridge.unreact?.(chatId, msgId, emoji) : out.bridge.react?.(chatId, msgId, emoji)));
+        if (here) return onHolder();
         const says = out.route();
         const mouthChat = says ? await says : null;
         // A being reacts ONLY through its mouth (operator 2026-10-18): where the mouth is a different
@@ -336,7 +343,7 @@ export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onLog 
           onLog(`${what} ${being}/${chatId}: the mouth has no room in this chat — no ${emoji} from either account`);
           return false;
         }
-        if (!mouthChat) return remove ? out.bridge.unreact?.(chatId, msgId, emoji) : out.bridge.react?.(chatId, msgId, emoji);
+        if (!mouthChat) return onHolder();
         // The mouth's own refusals are logged by name where they happen; this line says what it cost.
         const who = mouthChat.connection ? `'${mouthChat.connection}'` : 'the peer';
         // A TEMPORARY mark must come back off from the account that placed it, and a peer spine's link
@@ -353,7 +360,7 @@ export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onLog 
         if (remove) onLog(r?.ok ? `${what} ${being}/${chatId}: ${who} took the ${emoji} off its own copy (its chat ${r.chatId})` : `${what} ${being}/${chatId}: ${who} could not take the ${emoji} off its own copy (${r?.reason ?? 'no answer'}${r?.detail ? `: ${r.detail}` : ''})`);
         else if (r?.ok) onLog(`${what} ${being}/${chatId}: ${who} is saying this reply and placed the ${emoji} on its own copy (its chat ${r.chatId})`);
         else onLog(`${what} ${being}/${chatId}: ${who} is saying this reply but could not place the ${emoji} (${r?.reason ?? 'no answer'}${r?.detail ? `: ${r.detail}` : ''}) — no reaction from this account either, it is not the one answering`);
-        return r?.ok === true;
+        return landed(mouthChat.connection ?? 'peer')(r?.ok === true);
       },
       // The reactions the account react() would use shows on the message, its own only (the bridge's
       // ownReactions, 2026-11-25): their keys, or null when they cannot be read (no such read, a peer link).
