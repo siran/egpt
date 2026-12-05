@@ -51,7 +51,7 @@ function tsStamp(ts) {
        + `-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
 }
 
-function slugPart(s, fallback) {
+export function slugPart(s, fallback) {
   const v = String(s ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   return v || fallback;
 }

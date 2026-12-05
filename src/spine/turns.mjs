@@ -93,11 +93,12 @@ export const THINKING_FRAME_MS = 2000;
  *                     node, every test fake) ⇒ no mouth is ever consulted and this is
  *                     byte-identical to before.
  *        thinkingFrames / thinkingFrameMs — () => the train's frames ('random' or a list) / their interval (boot: config dispatch).
+ *        onReacted — makeOutbound's: each mark and ack as it lands or comes off (boot: an app door shows them).
  *        rng — the random frame's pick.
  */
-export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth = null, log = null, thinkingFrames = () => THINKING_FRAMES, thinkingFrameMs = () => THINKING_FRAME_MS, rng = Math.random, setTimeout: setTimeoutFn = (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: clearTimeoutFn = (t) => globalThis.clearTimeout(t) } = {}) {
+export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth = null, onReacted = null, log = null, thinkingFrames = () => THINKING_FRAMES, thinkingFrameMs = () => THINKING_FRAME_MS, rng = Math.random, setTimeout: setTimeoutFn = (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: clearTimeoutFn = (t) => globalThis.clearTimeout(t) } = {}) {
   const note = (s) => { try { log?.line?.(s); } catch {} };
-  const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onLog: note });
+  const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onReacted, onLog: note });
 
   const turnBy = makeSerialByKey();           // per-conversation turn FIFO (the §7 "one turn at a time per key")
   const trains = new Map();                    // convKey -> in-flight+queued turn count (drives the queued placeholder)
