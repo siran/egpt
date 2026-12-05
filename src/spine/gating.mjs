@@ -99,8 +99,10 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
     // conversation has them). The same modes and gates: it never opens what the conversation closes (off, mute).
     if (ev.lineMode && isAutoMode(ev.lineMode) && mode !== 'off' && mode !== 'mute') mode = ev.lineMode;
     const paused = !!(c.dispatch?.auto_paused ?? c.whatsapp?.auto_e_paused);
-    const allowed = replyAllowed(mode, mention ?? {});
-    const addressed = replyAllowed('mention', mention ?? {});
+    // A reaction is passive: it never addresses a being, whoever's post it is on (operator 2026-12-04).
+    const gate = ev.kind === 'reaction' ? {} : (mention ?? {});
+    const allowed = replyAllowed(mode, gate);
+    const addressed = replyAllowed('mention', gate);
     let mayReply = !denied && mayEmitChat({ paused, mode, replyAllowed: allowed, isReaction: ev.kind === 'reaction' });
     // Not asked for a backlog read or the operator's own line in an auto chat: no reply follows either.
     let replyChatId = null;
