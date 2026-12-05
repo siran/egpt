@@ -79,8 +79,7 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
   // is mentioned for ITS gate, not @e's); default to ev.mention for direct callers.
   // `side`: this one turn replies in the chat's side group (/side), whatever reply_in_side_group says.
   // `denied` is the router's allowed_users answer for this target (router.resolve): a denied
-  // sender is recorded but runs no turn, in any mode. So is a reaction to a bot's post — one this account
-  // sent, or any node signed (the bridge's replyToBot/replyToNode) (operator 2026-11-01).
+  // sender is recorded but runs no turn, in any mode. A human reaction to a being's post follows the mode (operator 2026-12-04, reversing 2026-11-01).
   // `bot`: the line is not a human's (the spine's isHumanTurn). With dispatch.bot_quiet (default on) its
   // turn is `quiet`: no ⏳ train, posted once whole, its '…' never shown, in any mode (operator 2026-10-31).
   // So is a human's 'on' line that does not address the being (operator 2026-11-02): `unaddressed`.
@@ -102,8 +101,7 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
     const paused = !!(c.dispatch?.auto_paused ?? c.whatsapp?.auto_e_paused);
     const allowed = replyAllowed(mode, mention ?? {});
     const addressed = replyAllowed('mention', mention ?? {});
-    const onBotPost = ev.kind === 'reaction' && (!!ev.mention?.replyToBot || ev.replyToNode != null);
-    let mayReply = !denied && !onBotPost && mayEmitChat({ paused, mode, replyAllowed: allowed, isReaction: ev.kind === 'reaction' });
+    let mayReply = !denied && mayEmitChat({ paused, mode, replyAllowed: allowed, isReaction: ev.kind === 'reaction' });
     // Not asked for a backlog read or the operator's own line in an auto chat: no reply follows either.
     let replyChatId = null;
     if (mayReply && sideGroupFor && !ev.backlog && !(mode === 'auto' && ev.isSender)) {

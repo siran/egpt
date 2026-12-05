@@ -58,11 +58,10 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
   });
 
   // contract 6.4
-  it('mention: a reply to the BEING\'s post wakes it; a reaction to that post is recorded only', async () => {
+  it('mention: a reaction to the BEING\'s post wakes it, as a reply to that post does', async () => {
     const { reaction, text } = await both('mention', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing));
     expect(text.brain.calls.map((c) => c.being)).toEqual(['egpt']);
-    expect(reaction.brain.calls).toEqual([]);
-    expect(reaction.recorded).toEqual(['reaction']);
+    expect(reaction.brain.calls.map((c) => c.being)).toEqual(['egpt']);
   });
 
   it('REPRODUCE mention: a handle inside the QUOTED snippet addresses nobody — a reply "👍" to it wakes nobody either', async () => {
@@ -73,8 +72,8 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
     expect(reaction.recorded).toEqual(['reaction']);
   });
 
-  it('accum: same gate as mention — a reaction wakes no one, on the being\'s post or anyone else\'s', async () => {
-    expect((await both('accum', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing))).reaction.brain.calls).toEqual([]);
+  it('accum: same gate as mention — the being\'s post wakes it, anyone else\'s does not', async () => {
+    expect((await both('accum', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing))).reaction.brain.calls.map((c) => c.being)).toEqual(['egpt']);
     const { reaction, text } = await both('accum', reactionTo('hola'), textReply('👍'));
     expect(text.brain.calls).toEqual([]);
     expect(reaction.brain.calls).toEqual([]);
@@ -83,11 +82,13 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
 
   // The being's post was sent by THIS account (a one-account node, or the ear's own fallback). A
   // reaction's msgId is its TARGET, so "did we send it" said echo and swallowed the person's ❤️.
-  it("REPRODUCE: a reaction to a post THIS account sent is still a person's — recorded, not echo; a reply to it wakes", async () => {
+  it("REPRODUCE: a reaction to a post THIS account sent is still a person's — mention wakes as a reply does; on wakes", async () => {
     const sent = ['m1'];
     const m = await both('mention', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing), { sent });
     expect(m.text.brain.calls.map((c) => c.being)).toEqual(['egpt']);
-    expect(m.reaction.recorded).toEqual(['reaction']);
+    expect(m.reaction.brain.calls.map((c) => c.being)).toEqual(['egpt']);
+    const on = await both('on', reactionTo('🐶 e: listo', toBeing), textReply('👍', toBeing), { sent });
+    expect(on.reaction.brain.calls.map((c) => c.being).sort()).toEqual(['egpt', 'wren']);
   });
 
   // contract 6.4
@@ -98,33 +99,6 @@ describe('a person\'s reaction gates like a text reply to the same message', () 
     const off = build('off'); await off.bridge.emit(reactionTo('🐶 e: listo', toBeing));
     expect(off.brain.calls).toEqual([]);
     expect(off.recorded).toEqual([]);
-  });
-});
-
-describe('a person\'s reaction to a BOT\'s post invokes nobody (operator 2026-11-01)', () => {
-  it("REPRODUCE on: a human 👍 on E's post runs no turn, and is recorded", async () => {
-    const s = build('on');
-    await s.bridge.emit(reactionTo('🐶 E: listo', toBeing));
-    expect(s.brain.calls).toEqual([]);
-    expect(s.opens).toEqual([]);
-    expect(s.recorded).toEqual(['reaction']);
-  });
-
-  it('REPRODUCE on: one on a post this account sent (no frame read) likewise; one on another node\'s signed post stays as it was', async () => {
-    const mine = build('on');
-    await mine.bridge.emit(reactionTo('listo', { replyToBot: true }));
-    expect(mine.brain.calls).toEqual([]);
-    expect(mine.recorded).toEqual(['reaction']);
-    const peer = build('on');
-    await peer.bridge.emit(reactionTo('🐶 don: listo', { replyToNode: 'do' }));
-    expect(peer.brain.calls).toEqual([]);
-    expect(peer.recorded).toEqual(['reaction']);
-  });
-
-  it("regression lock on: a human 👍 on a human's message wakes every being on there, as today", async () => {
-    const s = build('on');
-    await s.bridge.emit(reactionTo('hola'));
-    expect(s.brain.calls.map((c) => `${c.being}/${c.kind}`).sort()).toEqual(['egpt/reaction', 'wren/reaction']);
   });
 });
 
@@ -164,7 +138,7 @@ describe('the one-account "👌 (E)" line comes back as own output and wakes nob
 });
 
 // The app's own reaction (app.mjs react): the same shape, the same gate. On the operator's own line it is no
-// reply to a being (replyToBot false); on a being's post it is, so the 2026-11-01 rule above records it only.
+// reply to a being (replyToBot false); on a being's post it is, and it follows the mode too (2026-12-04).
 describe("the app's reaction (isReaction, network app) takes the chat's mode like a text", () => {
   const app = { ...base, chatId: 'app:egpt', network: 'app', chatType: 'private', userId: 'operator', msgKey: 'm1', isReaction: true };
   const mine = { body: 'reacted 👍 to #m1 "hola"', from: { ...app, replyToBot: false, replyToBeing: null } };
@@ -181,11 +155,10 @@ describe("the app's reaction (isReaction, network app) takes the chat's mode lik
     expect(s.recorded).toEqual(['reaction']);
   });
 
-  it("on a being's post: recorded only, in on and in accum (the bot-post rule)", async () => {
-    for (const mode of ['on', 'accum']) {
-      const s = build(mode); await s.bridge.emit(theirs);
-      expect(s.brain.calls, mode).toEqual([]);
-      expect(s.recorded, mode).toEqual(['reaction']);
-    }
+  it("on a being's post: on wakes every being; accum wakes only the being it answers, as a reply does (operator 2026-12-04)", async () => {
+    const on = build('on'); await on.bridge.emit(theirs);
+    expect(on.brain.calls.map((c) => `${c.being}/${c.kind}`).sort()).toEqual(['egpt/reaction', 'wren/reaction']);
+    const accum = build('accum'); await accum.bridge.emit(theirs);
+    expect(accum.brain.calls.map((c) => c.being)).toEqual(['egpt']);
   });
 });

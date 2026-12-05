@@ -198,11 +198,10 @@ describe('emoji train (the default): 👾 at arrival → 🤔 when the turn star
   });
 });
 
-// The first tool use, or the first text that is not a polite silence (operator 2026-11-04: "as soon as any
-// text is outputted from model we show it"). The bubble opens as an ambient bubble turn's does, with the text
-// so far; the 🤔 comes off; from then on it is a bubble turn.
-describe('emoji train: the first text or tool use opens the bubble and takes the mark off', () => {
-  const OFF_AT_ONCE = ['+👾', '-👾'];                   // a tool at once: off before the 🤔 lands, nothing placed after
+// The first text that is not a polite silence (operator 2026-11-04: "as soon as any text is outputted from model
+// we show it"). The bubble opens with the text so far; the 🤔 comes off; from then on it is a bubble turn. A tool use,
+// a long wait or a steer opens nothing: the train on the line is the liveness (operator 2026-12-04).
+describe('emoji train: the first text opens the bubble and takes the mark off; no words, no bubble', () => {
   it('REPRODUCE: the first text opens the bubble with it, 🤔 off; a later tool use opens nothing more; pulses edit it, the reply lands in it', async () => {
     let t = 1;
     const text = gate(), tool = gate(), g = gate();
@@ -287,51 +286,65 @@ describe('emoji train: the first text or tool use opens the bubble and takes the
     });
   }
 
-  it('REPRODUCE: a tool use before any text opens the ⏳ placeholder', async () => {
+  it('REPRODUCE: tool uses before any text open nothing; the reply posts whole when done', async () => {
     const g = gate();
-    const b = build({ mode: 'mention', work: async (onPartial) => { onPartial('', { tool: true }); await g.p; return { text: 'Listo.' }; } });
-    const m = msg('@e revisá esto');
-    const done = b.bridge.emit(m);
-    await until(() => b.bridge.streams.length);
-    expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
-    g.open();
-    await done;
-    await flush();
-    expect(b.bridge.streams[0].finals).toEqual(['Listo.']);
-    expect(b.posts()).toEqual([['!g', 'Listo.']]);
-    expect(b.marks(m.msgId)).toEqual(OFF_AT_ONCE);
-  });
-
-  it('a second tool use opens nothing more and takes nothing off twice', async () => {
-    const b = build({ mode: 'on', work: async (onPartial) => { onPartial('a', { tool: true }); onPartial('a b', { tool: true }); return { text: 'a b c' }; } });
-    const m = msg('@e revisá esto');
-    await b.bridge.emit(m);
-    await flush();
-    expect(b.bridge.streams).toHaveLength(1);
-    expect(b.posts()).toEqual([['!g', 'a b c']]);
-    expect(b.marks(m.msgId)).toEqual(OFF_AT_ONCE);
-  });
-
-  it("REPRODUCE: an unaddressed 'on' line that uses a tool opens too, then a '…' settles it as bubble's does", async () => {
-    const b = build({ mode: 'on', work: async (onPartial) => { onPartial('', { tool: true }); return { text: '…' }; } });
-    const m = msg('qué calor hace hoy');
-    await b.bridge.emit(m);
-    await flush();
-    expect(b.bridge.streams.map((s) => [s.init, s.finals])).toEqual([[THINKING, ['✓']]]);
-    expect(b.marks(m.msgId)).toEqual(OFF_AT_ONCE);
-  });
-
-  it('REPRODUCE: the thinking frames step until the bubble opens, then stop (2026-11-04)', async () => {
-    const tool = gate(), g = gate();
-    const b = build({ mode: 'on', frames: ['🤔', '🤓', '👀'], work: async (onPartial) => { await tool.p; onPartial('Mirando.', { tool: true }); await g.p; return { text: 'Mirando. Listo.' }; } });
+    const b = build({ mode: 'mention', work: async (onPartial) => { onPartial('', { tool: true }); onPartial('', { tool: true }); await g.p; return { text: 'Listo.' }; } });
     const m = msg('@e revisá esto');
     const done = b.bridge.emit(m);
     await until(() => b.brain.calls.length);
     await flush();
-    b.frameTimers.fire(); await flush();
-    b.frameTimers.fire(); await flush();
-    expect(b.marks(m.msgId)).toEqual(['+👾', '+🤔', '+🤓', '+👀']);
+    b.timers.fire(); await flush();
+    expect(b.bridge.streams).toEqual([]);
+    expect(b.marks(m.msgId)).toEqual(['+👾', '+🤔']);
+    g.open();
+    await done;
+    await flush();
+    expect(b.posts()).toEqual([['!g', 'Listo.']]);
+    expect(b.marks(m.msgId)).toEqual(TRAIN);
+  });
+
+  it('REPRODUCE: a tool-only turn ending in /react leaves no message; a long wait opens no bubble (2026-12-04)', async () => {
+    let t = 1;
+    const g = gate();
+    const m = msg('@e reaccioná');
+    const b = build({ mode: 'on', now: () => t, work: async (onPartial) => { onPartial('', { tool: true }); await g.p; return { text: `/react #${m.msgId} 👍` }; } });
+    const done = b.bridge.emit(m);
+    await until(() => b.brain.calls.length);
+    t += 15_000; b.timers.fire(); b.spine.tick(); await flush();
+    expect(b.bridge.streams).toEqual([]);
+    g.open();
+    await done;
+    await flush();
+    expect(b.posts()).toEqual([]);
+    expect(b.bridge.streams).toEqual([]);
+    expect(b.marks(m.msgId)).toEqual([...TRAIN, '+👍']);
+  });
+
+  it("REPRODUCE: an unaddressed 'on' line that uses a tool then answers '…' leaves no message", async () => {
+    const b = build({ mode: 'on', work: async (onPartial) => { onPartial('', { tool: true }); return { text: '…' }; } });
+    const m = msg('qué calor hace hoy');
+    await b.bridge.emit(m);
+    await flush();
+    expect(b.bridge.streams).toEqual([]);
+    expect(b.posts()).toEqual([]);
+    expect(b.marks(m.msgId)).toEqual(TRAIN);
+  });
+
+  it('REPRODUCE: the thinking frames keep stepping through tool uses until the first text opens the bubble', async () => {
+    const tool = gate(), text = gate(), g = gate();
+    const b = build({ mode: 'on', frames: ['🤔', '🤓', '👀'], work: async (onPartial) => { await tool.p; onPartial('', { tool: true }); await text.p; onPartial('Mirando.'); await g.p; return { text: 'Mirando. Listo.' }; } });
+    const m = msg('@e revisá esto');
+    const done = b.bridge.emit(m);
+    await until(() => b.brain.calls.length);
+    await flush();
     tool.open();
+    await flush(); await flush();
+    b.frameTimers.fire(); await flush();
+    b.frameTimers.fire(); await flush();
+    expect(b.bridge.streams).toEqual([]);
+    expect(b.marks(m.msgId)).toEqual(['+👾', '+🤔', '+🤓', '+👀']);
+    expect(b.frameTimers.size()).toBe(1);
+    text.open();
     await until(() => b.bridge.streams.length);
     await flush();
     expect(b.frameTimers.size()).toBe(0);
@@ -470,7 +483,7 @@ describe('emoji train: one per line, whichever beings answer it', () => {
     expect(b.posts()).toEqual([['!g', 'Sí.']]);
   });
 
-  it('REPRODUCE: one of them uses a tool — its bubble opens and the mark comes off once, for both', async () => {
+  it('REPRODUCE: one of them uses a tool — nothing opens, the mark stays until both end', async () => {
     const tool = gate(), wg = gate();
     const b = build({ mode: 'on', wren: true, frames: ['🤔', '🤓'], work: async (onPartial, ev, being) => {
       if (being === 'wren') { await wg.p; return { text: 'Sí.' }; }
@@ -481,10 +494,9 @@ describe('emoji train: one per line, whichever beings answer it', () => {
     await until(() => b.brain.calls.length === 2);
     await flush();
     tool.open();
-    await until(() => b.bridge.streams.length);
-    await flush();
-    expect(b.marks(m.msgId)).toEqual(['+👾', '+🤔', '-🤔']);
-    expect(b.frameTimers.size()).toBe(0);
+    await flush(); await flush();
+    expect(b.bubbles()).toEqual([]);
+    expect(b.marks(m.msgId)).toEqual(['+👾', '+🤔']);
     wg.open();
     await done;
     await flush();
@@ -618,6 +630,18 @@ describe('emoji train: every end takes the mark off', () => {
 });
 
 describe('dispatch.thinking_train: bubble — today exactly', () => {
+  it('the ⏳ opens at once and a silent turn settles it to ✓, as ever', async () => {
+    const g = gate();
+    const b = build({ mode: 'on', train: 'bubble', work: async (onPartial) => { onPartial('', { tool: true }); await g.p; return { text: '…' }; } });
+    const done = b.bridge.emit(msg('@e hola'));
+    await until(() => b.bridge.streams.length);
+    expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
+    g.open();
+    await done;
+    await flush();
+    expect(b.bridge.streams[0].finals).toEqual(['✓']);
+  });
+
   it('REPRODUCE (lock): an addressed line opens ⏳ and gets no mark; an unaddressed one gets dd2c11b7\'s ✍️', async () => {
     const b = build({ mode: 'on', train: 'bubble', work: answers('Hola.') });
     const addressed = msg('@e hola');

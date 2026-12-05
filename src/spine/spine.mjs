@@ -120,9 +120,8 @@ const AMBIENT_OPEN_MS = 10_000;
 // A turn that never opens its ⏳ and posts its reply whole at finish: a quiet one, and every one with
 // the emoji train (dispatch.thinking_train, operator 2026-11-03).
 const whole = (d) => !!(d.quiet || d.emoji);
-// …except an emoji turn's first tool use opens it, as an ambient bubble turn's does (operator 2026-11-04). A bot's line is
-// not opened by a bare tool use. Any turn's first real text opens it, under the final reply's gate (operator 2026-11-11).
-const opensOnTool = (d) => !!d.emoji && (!d.quiet || !!d.unaddressed);
+// Such a turn opens on its first real text only, under the final reply's gate (operator 2026-11-11): no tool use, timer
+// or steer opens it, the train on the line is the liveness (operator 2026-12-04, reversing 2026-11-04).
 // Text that is still only a polite silence, or the start of one ('.', '..'), opens nothing: a silence stays unseen.
 const silentSoFar = (t) => isSilenceReply(t) || isSilenceReply(`${String(t ?? '').trim()}...`);
 
@@ -1475,7 +1474,7 @@ export function createSpine({
     // ambient in any mode and never opens before it ends: no timer, tool use or partial opens it (operator 2026-10-31).
     // So is every turn with the emoji train (2026-11-03).
     const ambient = whole(d) || (d.mode === 'on' && !humanTurn(ev));
-    const out = sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, queued: ahead > 0, queuedAhead: ahead, auto: d.mode === 'auto', ambient, hideSilence: d.mode === 'on', origin: at ? null : ev.chatId, answers });
+    const out = sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, queued: ahead > 0, queuedAhead: ahead, auto: d.mode === 'auto', ambient, whole: !!d.emoji, hideSilence: d.mode === 'on', origin: at ? null : ev.chatId, answers });
     const marks = markOf(to, d, ev);
     return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, ambient, marks, answer }));
   }
@@ -1712,18 +1711,16 @@ export function createSpine({
       let streamed = '', working = false;
       const prose = (partial) => (actions?.partialProse ? actions.partialProse(partial, ev, { quotedId: replyTo, being: to }) : partial);
       const show = (partial) => out.update(prose(partial));
-      // The emoji train's first tool use or first text: the bubble, with the text so far, replaces the mark.
+      // The first text of a whole turn: the bubble, with the text so far, replaces the mark.
       const open = (partial) => {
         working = true;
         for (const m of marks) m.off(true);            // off for every turn on the line
         show(partial);
-        return out.begin?.();
       };
       const onPartial = (partial, use) => {
         if (use?.tool) {
           if (!whole(d)) return out.begin?.();         // the being used a tool: an ambient turn opens its train
-          if (working || !opensOnTool(d)) return;
-          return open(partial);
+          return;
         }
         const raw = typeof partial === 'string' ? partial : (partial?.text ?? '');
         transcript.logStream?.(ev, streamed, raw, { being: to });
