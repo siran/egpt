@@ -439,6 +439,49 @@ export function bodyForMessageId(text, msgId) {
   return editBody ?? entryBody;
 }
 
+// ── THE ENTRIES, READ BACK (operator 2026-12-04: an app door shows its chat as the transcript records it) ──────
+// Each entry's head read apart, by _ENTRY_HEAD's shape: { sender, id, replyTo, stage, tag, body, ts }. stage: a bracketed
+// stage direction (body: its action, the closing bracket off); tag: 'streaming' | 'withheld' (a `(streaming) ` or
+// `(not surfaced) ` body) or null; ts: epoch ms of its (HH:MM) on the day _datedEntries works out, in timeZone. A day
+// marker is no entry, nor a block no head reads (the older `[@being (HH:MM)]:` reply template).
+const _HEAD = new RegExp(String.raw`^(\[\s*)?(@?)([^@\n]+?)@\[[^\]]*\]\.\S+\s+${_TS}(?:\s+#([^\s:]+))?(?:\s+re\s+#\S+)?:[ \t]?`);
+const _TAGS = [['(streaming) ', 'streaming'], ['(not surfaced) ', 'withheld']];
+const _zoneFormats = new Map();
+function _zoneOffset(t, timeZone) {
+  if (!timeZone) return 0;
+  try {
+    if (!_zoneFormats.has(timeZone)) _zoneFormats.set(timeZone, new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }));
+    const p = Object.fromEntries(_zoneFormats.get(timeZone).formatToParts(t).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(t / 60_000) * 60_000;
+  } catch { return 0; }
+}
+const _epochOf = (day, minute, timeZone) => { const wall = day * 86_400_000 + minute * 60_000; return wall - _zoneOffset(wall - _zoneOffset(wall, timeZone), timeZone); };
+
+/**
+ * A transcript's entries, oldest first (the last `last` of them).
+ * @param {string} text  transcript.md, front matter included, or one entry as it was appended
+ * @param {{at?: number, timeZone?: string|null, last?: number}} opts  at, timeZone: as joinTranscripts takes them
+ */
+export function transcriptEntries(text, { at = Date.now(), timeZone = null, last = Infinity } = {}) {
+  const out = [];
+  for (const e of _datedEntries(text, { at, timeZone }).slice(-last)) {
+    const raw = e.blocks.join('\n\n');
+    const h = _HEAD.exec(raw);
+    if (!h) continue;
+    const stage = !!h[1];
+    let body = raw.slice(h[0].length);
+    if (stage) body = body.replace(/\s*\]\s*$/, '');
+    const ref = _REPLY_REF.exec(body);
+    if (ref) body = body.slice(ref[0].length);
+    const tag = _TAGS.find(([t]) => body.startsWith(t));
+    out.push({
+      sender: h[2] ? h[3].replace(/\.[^.\s]+$/, '') : h[3].trim(), id: h[4] ?? null, replyTo: ref?.[1] ?? null, stage,
+      tag: tag?.[1] ?? null, body: tag ? body.slice(tag[0].length) : body, ts: _epochOf(e.day, e.minute, timeZone),
+    });
+  }
+  return out;
+}
+
 /**
  * Append the quoted message to the prompt, LABELLED as the REFERENT — "esto" is that message,
  * and answering it instead of the prompt is the failure from the other direction. The label

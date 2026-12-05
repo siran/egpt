@@ -1,0 +1,95 @@
+// app-ui-door.test.mjs — a door in the web UI's chat (src/bridges/app-ui/chat.js, v1.3: the app as a client of the chat), on
+// a small fake DOM: a person's line says who said it; the operator's is his own; a door that takes no line says why in
+// place of the composer.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+class El extends EventTarget {
+  constructor(tag) {
+    super();
+    Object.assign(this, { tagName: tag, kids: [], style: {}, value: '', hidden: false, className: '', textContent: '', innerHTML: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
+    const cls = () => new Set(this.className.split(' ').filter(Boolean));
+    const set = (s) => { this.className = [...s].join(' '); };
+    this.classList = {
+      add: (c) => { const s = cls(); s.add(c); set(s); },
+      remove: (c) => { const s = cls(); s.delete(c); set(s); },
+      toggle: (c, on) => { const s = cls(); const v = on ?? !s.has(c); if (v) s.add(c); else s.delete(c); set(s); return v; },
+      contains: (c) => cls().has(c),
+    };
+  }
+  setAttribute(k, v) { this[k] = v; }
+  append(...k) { for (const x of k) if (x instanceof El) { x.remove(); x.parentNode = this; } this.kids.push(...k); }
+  replaceChildren(...k) { for (const x of this.kids) if (x instanceof El) x.parentNode = null; this.kids = []; this.append(...k); }
+  remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); this.parentNode = null; }
+  focus() {}
+  getBoundingClientRect() { return { top: 0 }; }
+  all(p, out = []) {
+    for (const k of this.kids) if (k instanceof El) { if (p(k)) out.push(k); k.all(p, out); }
+    return out;
+  }
+  find(p) { return this.all(p)[0] ?? null; }
+  text() { return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
+}
+class FakeEventSource {
+  static CLOSED = 2;
+  constructor(url) { this.url = url; this.readyState = 0; if (url.startsWith('/app/chats/')) streams.push(this); }   // the chat's own; its work's: app-ui-work
+  close() { this.readyState = 2; }
+}
+
+const T = Date.UTC(2026, 11, 2, 14, 0, 0);
+const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
+const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+const line = (seq, from, text, more = {}) => ({ seq, id: String(seq), from, text, ts: T, edited: false, done: true, ...more });
+let routes, streams;
+
+beforeEach(() => {
+  vi.resetModules();
+  streams = [];
+  routes = {};
+  const ids = { error: new El('div'), disconnected: new El('button') };
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('location', { reload: vi.fn(), replace: vi.fn(), assign: vi.fn() });
+  vi.stubGlobal('fetch', vi.fn(async (url) => (url in routes ? json(routes[url]) : json({ error: 'not found' }, 404))));
+  vi.stubGlobal('EventSource', FakeEventSource);
+  vi.stubGlobal('requestAnimationFrame', (f) => f());
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+const DOOR = 'app:egpt.0123456789ab';
+async function open(messages, card = {}) {
+  routes['/app/chats'] = [{ id: DOOR, title: 'e.Familia', being: 'e', emoji: '🐶', conversation: 'whatsapp/grp@g.us', ...card }];
+  routes[`/app/chats/${encodeURIComponent(DOOR)}/messages?since=0`] = { seq: Math.max(0, ...messages.map((m) => m.seq)), messages };
+  routes['/app/node/work'] = [];
+  const { chatView } = await import('../src/bridges/app-ui/chat.js');
+  const v = chatView(DOOR);
+  await flush();
+  const rows = () => v.el.find((e) => e.className === 'messages').kids.filter((k) => k.classList?.contains('msg'));
+  const who = (row) => row.find((e) => e.className === 'who')?.text() ?? null;
+  const avatar = (row) => row.find((e) => e.className === 'avatar')?.text() ?? null;
+  return { v, rows, who, avatar, composer: () => v.el.find((e) => e.className === 'composer') };
+}
+
+describe('a door in the chat', () => {
+  it('a person\'s line says who said it, an initial for its avatar; a being\'s, its emoji; the operator\'s is his own', async () => {
+    const { v, rows, who, avatar } = await open([line(1, 'Maria', 'buenos días', { name: 'Maria' }), line(2, 'e', 'hola Maria', { emoji: '🐶' }), line(3, 'operator', 'qué tal')]);
+    const [maria, e, mine] = rows();
+    expect([who(maria), avatar(maria)]).toEqual(['Maria', 'M']);
+    expect([who(e), avatar(e)]).toEqual([null, '🐶']);
+    expect(mine.classList.contains('mine')).toBe(true);
+    expect([who(mine), avatar(mine)]).toEqual([null, null]);
+    v.dispose();
+  });
+
+  it('a door that takes no line says why in place of the composer; one that does keeps it', async () => {
+    const ro = await open([], { read_only: 'a Telegram bot chat' });
+    expect(ro.composer().text()).toBe('Read-only: a Telegram bot chat');
+    expect(ro.composer().find((e) => e.tagName === 'textarea')).toBeNull();
+    ro.v.dispose();
+    const rw = await open([]);
+    expect(rw.composer().find((e) => e.tagName === 'textarea')).toBeTruthy();
+    rw.v.dispose();
+  });
+});

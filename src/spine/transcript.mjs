@@ -40,6 +40,9 @@ export function createTranscript({
   currentRoomOf = () => null,
   // (ev) => what the conversation this inbound would CREATE starts with ({ agents, … }; boot: the stranger rule), or null.
   seedOf = () => null,
+  // Each record as it lands (boot: the app's doors): { path, entry } — the entry as written, no front matter or day mark — or,
+  // for a being's own stream, { path, being (its label), streaming (the text so far) }. Never awaited; a throw is logged.
+  onRecord = () => {},
 } = {}) {
   if (typeof contacts?.resolve !== 'function') {
     throw new Error('createTranscript: contacts (createContacts) is required');
@@ -156,6 +159,7 @@ export function createTranscript({
   // which is exactly what keeps a same-day transcript byte-identical to what it was before
   // this existed, and what a restart costs is one unmarked midnight.
   const lastDay = new Map();
+  const record = (r) => { try { onRecord(r); } catch (e) { onLog(`onRecord ${r.path}: ${e?.message ?? e}`); } };
 
   // The boundary block to prepend to an entry, or ''. NEVER on a file that does not exist yet:
   // renderFrontMatter's `---` block must start at byte 0 or stripFrontMatter stops recognising
@@ -185,7 +189,7 @@ export function createTranscript({
   // (`🤝 don …`), and this node cannot honestly label them — the frames arrive as INBOUND
   // edits on a shared account, so ev.senderName is the account, not the being. An unlabelled
   // block is the honest form; nothing is invented.
-  async function appendStream(ev, inc, { being }) {
+  async function appendStream(ev, inc, { being, after = null }) {
     try {
       const t = await target(ev);
       if (!t) return false;
@@ -205,6 +209,7 @@ export function createTranscript({
         openBlocks.add(fpath);
       }
       await appendFile(fpath, head + inc, 'utf8');
+      if (being && after != null) record({ path: fpath, being: labelOf(being), streaming: after });
       return true;
     } catch (e) { onLog(`stream ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; }
   }
@@ -248,7 +253,7 @@ export function createTranscript({
       if (!ev?.chatId) return Promise.resolve(false);
       const bytes = streamRecord(before, after);
       if (!bytes) return Promise.resolve(false);
-      return onFile(ev, () => appendStream(ev, bytes, { being }));
+      return onFile(ev, () => appendStream(ev, bytes, { being, after }));
     },
 
     /**
@@ -286,6 +291,7 @@ export function createTranscript({
           name: ev.chatName, surface: t.surface, slug: t.slug, chatId: t.chatId,
         });
         await appendFile(fpath, dayMark(fpath, now()) + entry, 'utf8');
+        record({ path: fpath, entry: line });
         return true;
       } catch (e) { onLog(`limb ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; } });
     },
@@ -355,6 +361,7 @@ export function createTranscript({
           // so the boundary and the line under it must answer to the same clock — a backlog
           // replay is the case that makes the difference visible.
           await appendFile(fpath, dayMark(fpath, ev.ts) + entry, 'utf8');
+          record({ path: fpath, entry: String(ev.line ?? ev.body).trim() });
         } else {
           const text = typeof reply === 'string' ? reply : reply.text;
           const being = (typeof reply === 'object' && reply.being) || null;
@@ -364,8 +371,9 @@ export function createTranscript({
           // spine records the reply BEFORE delivering it (record-first is durability), so at
           // this point the surface has not assigned an id. Absent → the tag is omitted.
           const msgId = (typeof reply === 'object' ? reply.msgId : null) ?? null;
-          const entry = replyLine({ being: labelOf(being), body: text, surfaced, msgId, now: now(), timeZone, ...lineContext(ev) }) + '\n\n';
-          await appendFile(fpath, dayMark(fpath, now()) + entry, 'utf8');
+          const line = replyLine({ being: labelOf(being), body: text, surfaced, msgId, now: now(), timeZone, ...lineContext(ev) });
+          await appendFile(fpath, dayMark(fpath, now()) + line + '\n\n', 'utf8');
+          record({ path: fpath, entry: line });
         }
         return true;
       } catch (e) { onLog(`transcript ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; } });

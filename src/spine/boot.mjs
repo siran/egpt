@@ -2529,15 +2529,31 @@ ${more}`, 'utf8');
     return { key, handle, name: labelOf(key) || handle, emoji: bodyEmojiOf(key) };
   };
   // A DOOR (API v0.3): an app chat that is an alias of one of this node's conversations (a /join room's shape), held in
-  // that conversation's own bucket, so its lines (entering as that surface's) share its folder and being thread.
-  // A door's { surface, conversation, title } now, or null.
+  // that conversation's own bucket: its folder. Since v1.3 (operator 2026-12-04, option B) the app is a client of that chat:
+  // the door shows its transcript, and the operator's lines there are posted in it as his (doorSend, below).
+  // A door's { surface, to (the chat), conversation, title } now, or null.
   const appDoorOf = (state, chatId) => {
     for (const [surface, bucket] of Object.entries(state?.contacts ?? {})) {
       const to = bucket?.[chatId]?.aliasOf;
-      if (to && bucket[to]) return { surface, conversation: `${surface}/${to}`, title: bucket[to].pushedName || bucket[to].slug };
+      if (to && bucket[to]) return { surface, to, conversation: `${surface}/${to}`, title: bucket[to].pushedName || bucket[to].slug };
     }
     return null;
   };
+  // Why a door takes no line, or null. The operator posts through his own Beeper account (/send's path), so not into a chat
+  // a limb holds — a Telegram bot's chat (operator 2026-12-04: "telegram over beeper, avoid the telegram bot"; a Beeper
+  // Telegram chat carries no Telegram chat id to find it by), a chatbox's — nor where the ear does not hear what it posts.
+  const appDoorReadOnly = ({ surface, to }) => {
+    if (isTelegramChatId(to)) return 'a Telegram bot chat: Beeper\'s Telegram chats carry no Telegram chat id to match it by, so the app cannot post here as you';
+    if (isHttpChatId(to)) return 'a chatbox visitor\'s chat: no account of yours is in it';
+    const heard = endpointFor(inboundConnections[0] ?? null).networks;
+    if (heard && !heard.some((n) => surface.startsWith(n.toLowerCase()))) return `this node's Beeper does not listen to ${surface} (its connection's networks:), so what you post here would not come back`;
+    return null;
+  };
+  const appDoorNow = async (chatId) => {
+    const at = appDoorOf(await _loadState(), chatId);
+    return at && { ...at, transcript: (await contacts.transcriptTarget(at.surface, at.to))?.path ?? null, readOnly: appDoorReadOnly(at) };
+  };
+  let appRecorded = () => {};
   // What a door may open for a being: the conversations it is resident in (any, for a being pinned to one instance by
   // scope:, which its handle wakes anywhere) and not off, newest transcript first. Not the
   // app's own chats, the console's rooms, a pinned being's own conversation, or a /split (another thread in its parent's folder).
@@ -2607,9 +2623,24 @@ ${more}`, 'utf8');
           await _writeState(aliasContact(state, at.surface, chatId, to, { transcript: sanitizeSlug(`${appBeingOf(being).handle}.${at.title}`) }));
           alog(`door ${chatId}: an alias of ${conversation}`);
         });
-        return { surface: at.surface, conversation, title: at.title };
+        return appDoorNow(chatId);
       },
-      doorOf: async (chatId) => appDoorOf(await _loadState(), chatId),
+      doorOf: appDoorNow,
+      transcripts: { read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; } },
+      // A door's line or file: posted in its chat as the operator — /send's own path (commands sendToOriginal: the primary
+      // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
+      // typed it there (operator 2026-12-04).
+      doorSend: async ({ chatId, text, file }) => {
+        const at = appDoorOf(await _loadState(), chatId);
+        const why = at ? appDoorReadOnly(at) : 'no such door';
+        if (why) throw new Error(why);
+        const on = postBridgeFor('primary');
+        const opts = { skipSignature: true, own: false };
+        const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
+        if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
+        return { id: (await r.confirmedId) ?? null };
+      },
+      timeZone: transcriptTimeZone,
       folderOf: async (chatId) => {
         const surface = appDoorOf(await _loadState(), chatId)?.surface ?? 'app';
         const slug = await contacts.resolve(surface, chatId);
@@ -3446,6 +3477,7 @@ ${more}`, 'utf8');
     // down, which passes commands.currentRoomOf directly because by THAT point commands exists).
     transcript: createTranscript({ contacts, labelOf, timeZone: transcriptTimeZone, io, currentRoomOf: (surface) => commands.currentRoomOf(surface),
       seedOf: strangerSeedOf,
+      onRecord: (r) => appRecorded(r),   // the app's doors (limbs.app)
       onLog: (m) => log.line?.(`[transcript] ${m}`) }),
     // peerMouth (operator 2026-09-05): THE reply path, so THE place the mouth decision is made —
     // null on a node with no peer_spine, and the sender is then byte-identical to before.

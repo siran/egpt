@@ -8,6 +8,7 @@
 // Text selected in a bubble shows Quote (quote.js); a bubble held without a selection offers Quote message and Copy.
 // A message's reactions (the emoji train, the steer ack) are chips at its bubble's corner, redrawn as each edit comes.
 // 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
+// A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -147,17 +148,19 @@ export function chatView(chatId) {
 
   function fill(el, m) {
     const own = mine(m);
+    const person = chat.conversation && !own && m.name ? m.name : null;
     const reacted = !!m.reactions?.length;
     el.classList.toggle('streaming', m.done === false);
     el.classList.toggle('reacted', reacted);
     const bubble = h('div', { class: 'bubble' },
+      person ? h('div', { class: 'who' }, person) : null,
       m.file ? fileView(m.file, () => fill(el, m)) : null,
       m.text ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: 'reaction', title: r.by }, r.emoji))) : null);
     holdable(bubble, m);
-    el.replaceChildren(...(own ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? chat.emoji) || '•')]), bubble);
+    el.replaceChildren(...(own ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? (person ? person.slice(0, 1).toUpperCase() : chat.emoji)) || '•')]), bubble);
     if (links && !own && m.text && m.done !== false) {
       links.look(m.text).then((more) => { const at = shown.get(m.id); if (more && !gone && at?.el === el) fill(el, at.m); });
     }
@@ -356,6 +359,7 @@ export function chatView(chatId) {
       if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links = pathLinks(chatId); }
       titleEl.textContent = chat.title ?? chatId;
       avatarEl.textContent = chat.emoji || '•';
+      if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, `Read-only: ${chat.read_only}`));
       drawBadge();
       for (const m of first.messages) upsert(m);
       follow = null;

@@ -124,7 +124,8 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
       // non-streamed §7 fallback, a plain/auto post, a system line. Only the persona STAMP needs
       // a bodyEmoji/label; the node signature does not (a mesh envelope is the one exception).
       // `work`: a background status as data (sender.post), for a transport that keeps it apart (the app).
-      return real.send(wrapPersona(opts, text), { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null, ...(opts.work ? { work: opts.work } : {}), ...(opts.answers?.length ? { answers: opts.answers } : {}) });
+      // `own: false`: the operator's own line (an app door's), not kept as this node's output (beeper.mjs postAndConfirm).
+      return real.send(wrapPersona(opts, text), { chatId: chat, persona: opts.persona, replyToMessageID: opts.replyTo ?? null, ...(opts.work ? { work: opts.work } : {}), ...(opts.answers?.length ? { answers: opts.answers } : {}), ...(opts.own === false ? { own: false } : {}) });
     },
 
     // THE WRAP ITSELF, HANDED OUT (operator 2026-09-05, "if an receives 'e hi' if Rodz is present
@@ -267,7 +268,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // every other outbound (C13, 2026-07-26 — both used to stamp without wrapping).
     sendMedia(chat, filePath, opts = {}) {
       const caption = opts.caption != null ? wrapPersona(opts, opts.caption) : null;
-      return real.sendMedia?.(chat, filePath, { caption, persona: opts.persona, replyTo: opts.replyTo ?? null });
+      return real.sendMedia?.(chat, filePath, { caption, persona: opts.persona, replyTo: opts.replyTo ?? null, ...(opts.own === false ? { own: false } : {}) });
     },
     editOwn(chat, msgId, text, opts = {}) { return real.editMessage?.(chat, msgId, wrapPersona(opts, text)); },
     wasSentByUs(chat, msgId) { return real.wasSentByUs?.(chat, msgId); },

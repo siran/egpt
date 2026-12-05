@@ -2869,6 +2869,27 @@ describe('beeper bridge — E limbs + reply-to-E notification', () => {
     expect(bridge.wasSentByUs(CHAT('chat-1'), fake.posts[0].confirmedID)).toBe(true);
   });
 
+  // own: false (operator 2026-12-04, an app door's line): the operator's own line posted through this bridge. Its id still
+  // resolves (the door's message is matched by it), but it is not kept as ours, so its echo enters as his, unmarked — the
+  // spine takes it as a line he typed. Nothing else changes: the default send above still keeps its id.
+  it('own: false — the confirmed id resolves, is not kept as ours, and the echo enters unmarked; a voice file\'s bytes neither', async () => {
+    const { bridge, incoming } = await startBridge({ nodeName: 'kg' });
+    const r = await sendSettled(bridge, 'hola desde la app', { chatId: CHAT('chat-1'), own: false });
+    expect(await r.confirmedId).toBe(fake.posts[0].confirmedID);
+    expect(bridge.wasSentByUs(CHAT('chat-1'), fake.posts[0].confirmedID)).toBe(false);
+    fake.emit({ type: 'message.upserted', entries: [liveMsg({ id: fake.posts[0].confirmedID, text: 'hola desde la app' })] });
+    await waitFor(() => incoming.some((i) => i.text === 'hola desde la app'));
+    expect(incoming.find((i) => i.text === 'hola desde la app').from.fromNode ?? null).toBe(null);
+
+    const ogg = join(stateDir, 'nota-de-voz.ogg');
+    writeFileSync(ogg, 'operator-voice-bytes');
+    const media = await bridge.sendMedia(CHAT('chat-1'), ogg, { own: false });
+    const id = await media.confirmedId;
+    expect(id).toEqual(expect.any(String));
+    expect(bridge.wasSentByUs(CHAT('chat-1'), id)).toBe(false);
+    expect(bridge.wasSentByUs(CHAT('chat-1'), createHash('sha256').update('operator-voice-bytes').digest('hex'))).toBe(false);
+  });
+
   it('an inbound reply to a message WE sent → replyToBot true + ↩#id ref (operator: "reply to E isn\'t notified")', async () => {
     const { bridge, incoming } = await startBridge();
     await sendSettled(bridge, 'egpt here', { chatId: CHAT('chat-1') });
