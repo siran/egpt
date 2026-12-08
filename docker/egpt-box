@@ -5,7 +5,8 @@
 # spine user runs it through one sudoers line (docker/sudoers-egpt-box).
 #
 #   egpt-box -TargetFolder <conversation folder> [-SharePath JSON] [-SharePathReadOnly JSON]
-#            [-SetEnv JSON] [-ReadMounts JSON] -InnerBin <bin> -InnerArgs JSON
+#            [-SetEnv JSON] [-ReadMounts JSON] [-AsFolder <conversation folder>]
+#            -InnerBin <bin> -InnerArgs JSON
 #
 # The wall:
 #   - one uid per conversation folder (box-users.tsv in EGPT_HOME/state, never reused);
@@ -14,6 +15,11 @@
 #     folders, each at its own path; no nested user namespaces;
 #   - POSIX ACLs give that uid the granted folders (rw or r) and nothing else;
 #   - the command runs with no capabilities and no_new_privs, under tini as the namespace's pid 1.
+#   - -AsFolder <A>: the box takes on conversation A's identity (config box_as): it runs as A's uid with
+#     A's folder mounted read-write at its real path (~/as) and A's .ssh made usable (~/.ssh), while -TargetFolder
+#     (the cwd, the being's own room) is mounted as well and kept usable by ACL for both uids. Every
+#     -SharePath/-ReadMounts grant goes to A's uid. A's own box never mounts the target, so A gains
+#     nothing from that ACL; no other conversation is touched.
 import ctypes
 import errno
 import json
@@ -30,7 +36,7 @@ LINKS = ('bin', 'sbin', 'lib', 'lib32', 'lib64', 'libx32')
 DEVICES = ('null', 'zero', 'full', 'random', 'urandom', 'tty')
 PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 LISTS = ('-SharePath', '-SharePathReadOnly', '-SetEnv', '-ReadMounts', '-InnerArgs')
-FLAGS = ('-TargetFolder', '-InnerBin') + LISTS
+FLAGS = ('-TargetFolder', '-AsFolder', '-InnerBin') + LISTS
 ENV_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 MOUNT_NAME = re.compile(r'^[A-Za-z0-9_-]+$')
 BIN_NAME = re.compile(r'^[A-Za-z0-9._+-]+$')
@@ -89,6 +95,7 @@ def parse_args(argv):
         raise Refused(f'-InnerBin must be an absolute path or a bare name: {bin_!r}')
     return {
         'target': out['-TargetFolder'],
+        'as': out.get('-AsFolder'),
         'rw': out.get('-SharePath', []),
         'ro': out.get('-SharePathReadOnly', []),
         'env': env,
@@ -193,22 +200,34 @@ def has_user_acl(fd, uid, perm):
     return False
 
 
-def grant(fd, uid, invoker, writable):
-    """ACLs for the box (and default ACLs so later files stay shared); recursive the first time only."""
+def grant(fd, uid, invoker, writable, skip=()):
+    """ACLs for the box (and default ACLs so later files stay shared); recursive the first time only.
+    `skip` names top-level entries of a folder that are left alone (a borrowed folder's own .ssh)."""
     import stat
     import subprocess
     if has_user_acl(fd, uid, 6 if writable else 4):
         return
     perms = 'rwX' if writable else 'rX'
     spec = [f'u:{uid}:{perms}'] + ([f'u:{invoker}:rwX'] if writable else [])
+
+    def setfacl(args, cwd=None):
+        r = subprocess.run(['setfacl', *args], preexec_fn=cwd, pass_fds=(fd,), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if r.returncode:
+            raise Refused(f'setfacl failed: {r.stderr.strip()}')
+
     if stat.S_ISDIR(os.fstat(fd).st_mode):
         # -P with cwd on the pinned folder: the walk never follows a link out of it.
-        args, cwd = ['setfacl', '-R', '-P', '-m', ','.join(spec + [f'd:{e}' for e in spec]), '.'], (lambda: os.fchdir(fd))
+        full = ','.join(spec + [f'd:{e}' for e in spec])
+        here = lambda: os.fchdir(fd)
+        if not skip:
+            setfacl(['-R', '-P', '-m', full, '.'], here)
+            return
+        top = sorted(n for n in os.listdir(f'/proc/self/fd/{fd}') if n not in skip)
+        for i in range(0, len(top), 500):
+            setfacl(['-R', '-P', '-m', full, '--', *top[i:i + 500]], here)
+        setfacl(['-m', full, '.'], here)   # the folder last: its entry is what marks the grant done
     else:
-        args, cwd = ['setfacl', '-m', ','.join(spec), f'/proc/self/fd/{fd}'], None
-    r = subprocess.run(args, preexec_fn=cwd, pass_fds=(fd,), stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    if r.returncode:
-        raise Refused(f'setfacl failed: {r.stderr.strip()}')
+        setfacl(['-m', ','.join(spec), f'/proc/self/fd/{fd}'])
 
 
 def own_ssh_dir(tfd, uid):
@@ -406,7 +425,7 @@ def run_boxed(plan):
             env = {'PATH': PATH, 'HOME': plan['home'], 'USER': plan['user'], 'LOGNAME': plan['user'],
                    'SHELL': '/bin/bash', 'LANG': 'C.UTF-8', **dict(plan['env'])}
             uid = str(plan['uid'])
-            print(f'sandbox-logon-launcher: launch account={plan["user"]} uid={uid} cwd={plan["target"]} mounts={len(plan["binds"])}', file=sys.stderr, flush=True)
+            print(f'sandbox-logon-launcher: launch account={plan["user"]} uid={uid} cwd={plan["target"]} mounts={len(plan["binds"])}' + (f' as={plan["as"]}' if plan['as'] else ''), file=sys.stderr, flush=True)
             os.execve('/usr/bin/setpriv', ['setpriv', f'--reuid={uid}', f'--regid={uid}', '--clear-groups',
                                            '--inh-caps=-all', '--bounding-set=-all', '--no-new-privs', '--',
                                            '/usr/bin/tini', '--', plan['bin'], *plan['args']], env)
@@ -434,10 +453,24 @@ def plan_for(args, invoker):
     home = os.path.realpath(pw.pw_dir)
     egpt_home = posixpath.join(home, '.egpt')
     target, tfd = open_checked(args['target'], 'target', home, invoker)
-    uid = box_uid_for(target, egpt_home)
     binds = [(target, tfd, False)]
-    grant(tfd, uid, invoker, writable=True)
-    own_ssh_dir(tfd, uid)
+    if args['as']:
+        # Borrowed identity: A's uid, A's folder (rw, real path, its .ssh made the box's own), and the
+        # target kept usable for both uids. The target's .ssh is skipped: it stays its own uid's.
+        borrowed, bfd = open_checked(args['as'], 'target', home, invoker)
+        if borrowed == target:
+            raise Refused('-AsFolder is the target folder itself')
+        uid = box_uid_for(borrowed, egpt_home)
+        binds.insert(0, (borrowed, bfd, False))
+        grant(bfd, uid, invoker, writable=True)
+        own_ssh_dir(bfd, uid)
+        grant(tfd, box_uid_for(target, egpt_home), invoker, writable=True, skip=('.ssh',))
+        grant(tfd, uid, invoker, writable=True, skip=('.ssh',))
+    else:
+        borrowed = None
+        uid = box_uid_for(target, egpt_home)
+        grant(tfd, uid, invoker, writable=True)
+        own_ssh_dir(tfd, uid)
     for kind, paths in (('rw', args['rw']), ('ro', args['ro']), ('ro', [p for _, p in args['mounts']])):
         for p in paths:
             real, fd = open_checked(p, kind, home, invoker)
@@ -445,6 +478,9 @@ def plan_for(args, invoker):
             binds.append((real, fd, kind == 'ro'))
     checkout = posixpath.join(home, 'src', 'egpt')
     links = [('egpt', target)]
+    if borrowed and not any(name == 'as' for name, _ in args['mounts']):
+        links.append(('as', borrowed))
+        links.append(('.ssh', borrowed + '/.ssh'))   # plain `ssh` finds the borrowed keys
     if os.path.isdir(checkout):
         real, fd = open_checked(checkout, 'ro', home, invoker)
         binds.append((real, fd, True))
@@ -461,7 +497,7 @@ def plan_for(args, invoker):
         bin_ = real_bin
     return {'target': target, 'uid': uid, 'user': box_user(uid), 'home': f'/home/{box_user(uid)}',
             'invoker': invoker, 'invoker_name': pw.pw_name, 'invoker_home': home, 'binds': binds, 'links': links,
-            'env': args['env'], 'bin': bin_, 'args': args['args']}
+            'env': args['env'], 'bin': bin_, 'args': args['args'], 'as': borrowed}
 
 
 def main(argv):

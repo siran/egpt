@@ -2807,6 +2807,25 @@ export const CONFIG_SCHEMA = {
     needs a real filesystem ACE on the folder; that is what the share list
     above grants per turn, but the folder must still be reachable by the pool
     group at all (setup/SANDBOX.md).
+
+    BOX AS (conversations.yaml, per conversation; operator 2026-12-08). A
+    related grant that is NOT a path grant: agents.<being>.box_as, ONE
+    conversation folder path (the allowed_paths key forms). That sandboxed
+    being's box then runs with THAT conversation's identity for its whole
+    session - its uid, its folder mounted read-write at its real path, its own
+    allowed_paths grants and its .ssh - while the being's own conversation
+    (cwd, transcript, logs, media, thread store) stays its own and is mounted
+    in the same box:
+
+      agents:
+        ed: { box_as: /home/egpt/.egpt/conversations/telegram/team-room }
+
+    The path must be a registered conversation folder whose beings all run
+    boxed, and not the being's own; anything else is refused with a log line
+    and the being runs as itself. Linux only (ignored elsewhere). The box
+    launches through egpt-box -AsFolder; one line per launch goes to the
+    daemon log and log_to_group. There are no limits. The being reaches the
+    folder at ~/as, and ~/.ssh is that folder's .ssh. DEFAULT: unset - off.
   `,
 
   background_agents: `

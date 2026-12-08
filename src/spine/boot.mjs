@@ -54,6 +54,7 @@ import { reapPort } from '../tools/reap-port.mjs';
 // (tests/beeper-whoami.test.mjs): GET /v1/accounts with a candidate's OWN token. Imported, never
 // re-implemented — a second probe here would be a second thing to get wrong about what a 401 means.
 import { probe as probeBeeperEndpoint } from '../tools/beeper-whoami.mjs';
+import { entityOfFolder } from './box-as.mjs';
 import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS } from '../room-core.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
@@ -759,6 +760,27 @@ export function createHeartbeatBoxRunner({ loadState, sandboxedOf, getConfig, sp
       beingLink: beingLink?.forBeing({ being: name, surface, slug: ns.slice(surface.length + 1), boxed: true }),
     });
   };
+}
+
+// BOX AS'S TARGET (operator 2026-12-08, src/spine/box-as.mjs): the launch parameters of the conversation whose folder
+// a being's box_as names. The folder must BE a registered conversation folder whose resident beings all resolve boxed
+// (boxedConversationFor, the heartbeat rule); its grants are the union of those beings' own allowed_paths
+// (brain.boxGrantsOf - what a turn there hands the launcher), a writable grant winning over a read-only one. THROWS
+// with the reason, which is logged as the refusal.
+export async function boxAsTargetFor({ folder, loadState, brain, getConfig, onLog = () => {} }) {
+  const ns = entityOfFolder(folder, { conversationsRoot: CONVERSATIONS_ROOT, roomsRoot: ROOMS_ROOT, agentsRoot: AGENTS_ROOT });
+  if (!ns) throw new Error('that path is not a conversation folder of this node');
+  const state = await loadState();
+  const target = await boxedConversationFor(state, ns, (being, ev) => brain.sandboxed(being, ev));
+  const slug = ns.slice(target.surface.length + 1);
+  if (slugDir(target.surface, slug) !== folder) throw new Error('that path is not a conversation folder of this node');
+  const writable = new Set(), readOnly = new Set();
+  for (const being of residentsOf(getContact(state, target.surface, target.chatId)?.entry)) {
+    const g = await brain.boxGrantsOf(being, target);
+    for (const p of g.writable ?? []) writable.add(p);
+    for (const p of g.readOnly ?? []) readOnly.add(p);
+  }
+  return { folder, writable: [...writable], readOnly: [...readOnly].filter((p) => !writable.has(p)), readMounts: globalReadPathsOf(getConfig()?.global_read_paths, onLog) };
 }
 
 // Enumerate the entity folders: conversations/<surface>/<slug>/, rooms/<slug>/ and
@@ -3683,7 +3705,7 @@ ${more}`, 'utf8');
     try { return await logToGroup(line); }
     catch { return false; }
   };
-  const brain = createBrainPool({ pool, getConfig, contacts, loadState: _loadState, writeState: _writeState, brains, labelOf, afterTurn: afterEveryTurn, onAlert: alertOperator, noticeTo: noticeToAdmin, resolveConfig: configResolver.configFor, resolveScope: createIdentityScope({ resolveMembers: memberResolver, getConfig, onLog: (m) => log.line?.(`[scope] ${m}`) }), io, beingLink, onLog: (m) => log.line?.(`[brain] ${m}`) });
+  const brain = createBrainPool({ boxAsOf: (folder) => boxAsTargetFor({ folder, loadState: _loadState, brain, getConfig, onLog: (m) => log.line?.(`[box-as] ${m}`) }), onBoxAs: (line) => { log.line?.(`[box-as] ${line}`); try { Promise.resolve(logToGroup(line)).catch(() => {}); } catch { /* best effort */ } }, pool, getConfig, contacts, loadState: _loadState, writeState: _writeState, brains, labelOf, afterTurn: afterEveryTurn, onAlert: alertOperator, noticeTo: noticeToAdmin, resolveConfig: configResolver.configFor, resolveScope: createIdentityScope({ resolveMembers: memberResolver, getConfig, onLog: (m) => log.line?.(`[scope] ${m}`) }), io, beingLink, onLog: (m) => log.line?.(`[brain] ${m}`) });
 
   // ── THE AUTO-LOGIN LIMB (plan plans/2610082200-EGPT-LOGIN-PLAN.md, approach (2)) ──────────────
   // Driven over the SAME CDP driver (src/tools/cdp.mjs) /chrome, /tabs, the web-brains and bus.mjs

@@ -416,6 +416,13 @@ export function createSandboxCliSession(options = {}) {
   // PINNED ACCOUNTS). Windows only — the Linux box already gives each conversation folder its own uid.
   const pin = pinOf(options.sandboxPin, platform, onLog);
 
+  // BOX AS (operator 2026-12-08, src/spine/box-as.mjs): the conversation folder whose identity this box takes on
+  // (egpt-box -AsFolder). The spine decides it (config box_as, validated in brainpool); here it is only passed on.
+  // Linux only: elsewhere it is dropped with a line, so the launch is the being's own.
+  const asFolder = typeof options.sandboxAs === 'string' ? options.sandboxAs.trim() : '';
+  if (asFolder && platform !== 'linux') onLog?.(`box_as: ignored - Linux only (platform=${platform})`);
+  const boxAsFolder = platform === 'linux' ? asFolder : '';
+
   // THE BASH THE CLI'S OWN Bash TOOL WILL SPAWN — see GIT_BASH_ENV above for the measured defect
   // and for why msys64 is the first candidate. Windows only (Linux has /bin/bash), and ccode ONLY, exactly like CLAUDE_CONFIG_DIR:
   // CLAUDE_CODE_GIT_BASH_PATH is a Claude Code variable, so a codex/pi turn is untouched. Null
@@ -461,7 +468,8 @@ export function createSandboxCliSession(options = {}) {
     // options.cwd only for the (untested-in-practice) case spawnProc ran
     // with no cwd at all.
     const targetFolder = spawnOpts?.cwd ?? options.cwd;
-    const [cmd, argv, opts] = launchCommand(platform, { targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts, pin, bin, args }, boxLauncher, spawnOpts);
+    const [cmd, argv, opts] = launchCommand(platform, { targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts, pin, asFolder: boxAsFolder, bin, args }, boxLauncher, spawnOpts);
+    if (boxAsFolder) { try { options.onBoxAs?.(); } catch { /* the audit is best effort; the launch is already decided */ } }
     const proc = _spawn(cmd, argv, opts);
     if (onLog) tapLaunchLine(proc?.stderr, onLog);
     return proc;
@@ -496,9 +504,11 @@ export function createSandboxCliSession(options = {}) {
 // ORDER: the optional flags stay BEFORE -InnerBin and -InnerArgs comes last. Nothing binds
 // by position any more, so this is purely for readers — the argv reads in the same order
 // the launcher's param block declares.
-function launcherArgv({ targetFolder, sharePaths = [], sharePathsReadOnly = [], setEnv = [], readMounts = [], pin = null, bin, args }) {
+function launcherArgv({ targetFolder, sharePaths = [], sharePathsReadOnly = [], setEnv = [], readMounts = [], pin = null, asFolder = '', bin, args }) {
   return [
     '-TargetFolder', targetFolder,
+    // The borrowed identity (Linux box only): absent for every being that borrows none.
+    ...(asFolder ? ['-AsFolder', asFolder] : []),
     // WITH NO SHARE PATHS AND NO TOKEN both spreads are EMPTY and the launcher's own
     // defaults ('' = "no entries") apply. That is the common case and it must stay unchanged.
     ...(sharePaths.length ? ['-SharePath', JSON.stringify(sharePaths)] : []),
