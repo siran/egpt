@@ -54,8 +54,8 @@ const valid = (fm, id) => isMap(fm) && String(fm.id ?? '') === id && Number.isFi
 export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), log = () => {}, onChange = () => {} }) {
   const index = new Map();   // id → { rev, updated, sha, seen }: the version this node last held
   const cache = new Map();   // id → { mtimeMs, size, note }
-  const watchers = new Set();   // watch(fn): told of each change as onChange is
-  let last = 0, dirty = false, changed = 0;
+  const watchers = new Set();   // watch(fn): told of each change as onChange is, with the versions held since (each as list shows it)
+  let last = 0, dirty = false, changed = 0, heldNow = [];
   const tick = () => (last = Math.max(last + 1, now()));
   const file = (id) => join(dir, `${id}.md`);
   const held = (n, text, seen) => {
@@ -63,6 +63,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     index.set(n.id, { rev: n.rev, updated: n.updated, sha: sha(text), seen });
     dirty = true;
     changed = Math.max(changed, seen);
+    heldNow.push(viewNote(n));
   };
   const forget = (id) => { cache.delete(id); if (index.delete(id)) dirty = true; };
 
@@ -73,7 +74,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
       await writeFile(`${indexPath}.tmp`, JSON.stringify(Object.fromEntries(index)), 'utf8');
       await rename(`${indexPath}.tmp`, indexPath);
     }
-    if (changed) { const n = changed; changed = 0; onChange(n); for (const fn of watchers) fn(n); }
+    if (changed) { const n = changed, notes = heldNow; changed = 0; heldNow = []; onChange(n); for (const fn of watchers) fn(n, notes); }
   }
   // One operation at a time; each ends with the index saved and a change told.
   let queue = Promise.resolve();

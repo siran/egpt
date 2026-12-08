@@ -54,6 +54,19 @@ export function createNotesPeers({
 } = {}) {
   const peers = new Map();    // name → { name, url, token, since, pushed, entries: Map id → [rev, hash], status, last_sync, last_error, stream }
   let store = null, stopped = false, full = null, unwatch = null;
+  // id → Map(hash → [updated, rev here]): the versions (as `hashOf`, with the `updated` they carry, at the rev this node held them) this
+  // node has held, the last SEEN_MAX. A peer's note that is one of them, while the note here has moved on since (a higher rev),
+  // is an earlier version of what is here (the peer is behind), not a change made there meanwhile.
+  const seen = new Map();
+  const SEEN_MAX = 8;
+  const remember = (n) => {
+    const m = seen.get(n.id) ?? new Map();
+    m.delete(hashOf(n));
+    m.set(hashOf(n), [n.updated, n.rev]);
+    while (m.size > SEEN_MAX) m.delete(m.keys().next().value);
+    seen.set(n.id, m);
+  };
+  const behind = (r, l) => { const h = seen.get(r.id)?.get(hashOf(r)); return !!h && h[0] === r.updated && l.rev > h[1]; };
   const device = (P) => `peer:${P.name}`;
   const view = (P) => ({ name: P.name, url: P.url, status: P.status, last_sync: P.last_sync, last_error: P.last_error });
 
@@ -67,6 +80,7 @@ export function createNotesPeers({
     const doc = Object.fromEntries([...peers.values()].map((P) => [P.name, {
       since: P.since, pushed: P.pushed, status: P.status, last_sync: P.last_sync, last_error: P.last_error, entries: Object.fromEntries(P.entries),
     }]));
+    doc._seen = Object.fromEntries([...seen].map(([id, m]) => [id, Object.fromEntries(m)]));   // not a peer name (NAME_RE)
     await mkdir(dirname(statePath), { recursive: true });
     await writeFile(`${statePath}.tmp`, JSON.stringify(doc), 'utf8');
     await rename(`${statePath}.tmp`, statePath);
@@ -135,6 +149,7 @@ export function createNotesPeers({
       const lh = hashOf(l);
       if (same(lh, rh)) agree(r.id, r);
       else if (same(e?.[1], lh)) await take(r, l);
+      else if (!l.deleted && !r.deleted && behind(r, l)) await give(l, r.rev);   // the peer is at a version this node held before: behind, not edited
       else await settle(l, r);
     };
     const pulledIds = new Set();
@@ -149,6 +164,7 @@ export function createNotesPeers({
       if (pulledIds.has(n.id) || same(e?.[1], hashOf(n)) || (n.deleted && !e)) continue;
       await give(n, e?.[0] ?? 0);
     }
+    for (const n of local.values()) remember(n);
     const second = refused.filter(wellFormed);
     refused = [];
     for (const r of second) await decide(r);
@@ -245,7 +261,9 @@ export function createNotesPeers({
     for (const [name, p] of Object.entries(readPeers())) {
       if (NAME_RE.test(name) && peerBase(p?.url) && typeof p?.token === 'string') peers.set(name, fresh(name, peerBase(p.url), p.token, saved[name]));
     }
-    unwatch = store.watch(() => kick());
+    for (const [id, m] of Object.entries(saved._seen ?? {})) if (NOTE_ID_RE.test(id)) seen.set(id, new Map(Object.entries(m).filter(([, h]) => Array.isArray(h) && h.every(Number.isFinite))));
+    for (const n of (await store.list(0)).notes) remember(n);
+    unwatch = store.watch((_, notes = []) => { for (const n of notes) remember(n); kick(); });
     full = setInterval(() => { for (const name of peers.keys()) kick(name); }, fullMs);
     full.unref?.();
     for (const P of peers.values()) start(P);
