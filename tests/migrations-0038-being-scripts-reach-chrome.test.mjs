@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, sep } from 'node:path';
 import { plan, withInsert, INSERT, TEXT, CARD_LINES } from '../migrations/0038-being-scripts-reach-chrome-through-the-spine.mjs';
 import { runMigrations, listMigrations, MIGRATIONS_DIR } from '../setup/migrate.mjs';
 
@@ -173,7 +173,9 @@ describe('0038 does not walk git working copies, and skips what it cannot write'
     chmodSync(join(h, locked), 0o444);
     const p = await plan(ctxFor(h));
     expect(p.changes[0]).toBe('scripts: 5 to edit, 0 already carry the line, 5 skipped, 2 proposals (not .mjs, never edited)');
-    expect(p.changes).toContain(`skip      ${locked} - not writable by this user (EACCES)`);
+    // the migration reports forward-slash paths on every OS; a read-only file fails access(W_OK) with EPERM on Windows (the read-only attribute), EACCES elsewhere
+    const code = process.platform === 'win32' ? 'EPERM' : 'EACCES';
+    expect(p.changes).toContain(`skip      ${locked.split(sep).join('/')} - not writable by this user (${code})`);
     expect(p.changes).not.toContain(`  + ${locked}`);
     await p.apply();
     expect(read(h, locked)).toBe(LITERAL);
