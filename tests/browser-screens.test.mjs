@@ -446,6 +446,22 @@ describe('/<handle> browser — the idle timer closes a screen, `keep` holds it'
     expect(idleLines(w)).toHaveLength(1);
   });
 
+  it('chrome.close_idle_minutes kills the Chrome, link and screen after N idle min; `keep` holds it', async () => {
+    clock();
+    const w = build({ chrome: { close_idle_minutes: 10 } });
+    await w.run('!work', '/browser keep');
+    vi.advanceTimersByTime(60 * MIN);
+    expect(w.handles[0].child.killed).toBe(false);
+    await w.run('!work', '/browser close');
+    await w.run('!work', '/browser');
+    const n = w.handles.length;
+    vi.advanceTimersByTime(5 * MIN);
+    expect(w.handles[n - 1].child.killed).toBe(false);
+    vi.advanceTimersByTime(30 * MIN);
+    expect(w.handles[n - 1].child.killed).toBe(true);
+    expect(w.logs.some((l) => /closed idle group Chrome/.test(l))).toBe(true);
+  });
+
   it('a close that fails is loud: logged and said in the chat, not swallowed', async () => {
     clock();
     const w = build({ screenCloseThrows: 'EPERM' });

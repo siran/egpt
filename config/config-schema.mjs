@@ -3200,6 +3200,13 @@ export const CONFIG_SCHEMA = {
         this margin; below it, evict the idlest group Chrome and retry, else
         launch anyway with one log line — a browser is never denied (operator
         2026-10-24). NEVER gates or evicts the brain Chrome. Node-level.
+      close_idle_minutes
+        INT minutes (DEFAULT 0 = never). A group Chrome (any group, brain
+        included) unused for this many minutes is killed through the
+        same path as a memory eviction and logged ("closed idle group Chrome").
+        Unused = no CDP request or spine browser use (a being's tool, /tabs, /open...), no
+        input in its open screen link, and no "browser keep". Its profile stays
+        on disk; the next use relaunches it logged in. Frees RAM on a small node.
       idle_minutes
         INT minutes (DEFAULT 30), or "keep"; 0 and "keep" = never. A browser
         group's screen link (/<handle> browser) closes, with its VNC, after this
