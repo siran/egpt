@@ -32,10 +32,6 @@
 // Chrome and no other. A boxed being's tunnel is filtered (boxedCdpRefusal); an unboxed one runs as
 // `an` and is not, nor is a boxed one whose conversation sets `privileged_browser: true`.
 //
-// BOX SUDO (operator 2026-12-08): `box run <folder> -- <command>` borrows another conversation's box for one
-// command (src/spine/box-sudo.mjs decides: the asking being's box_sudo list, from THIS session's identity). Its
-// `args` are { folder, command }; the answer carries { code, output, truncated } as `data`.
-//
 // THE PHONE (app API v1.1): `phone <cap> [args]` goes to the app limb's phone (`phone`, boot: app-phone.mjs ask),
 // which decides who may (limbs.app.phone.beings) and audits each ask; `args` rides no other request.
 import { randomBytes as nodeRandomBytes, createHash } from 'node:crypto';
@@ -175,14 +171,13 @@ export function readRemoteBeings(cfg, { home = EGPT_HOME, read = (f) => readFile
  * @param {() => object[]} [opts.remotes] readRemoteBeings(live config) — standing secrets of beings on other nodes
  * @param {(who: object, cap: string, args: object) => Promise<object>} [opts.phone] the app limb's phone ask (app-phone.mjs): { ok, data } or { ok: false, reason, detail }; null: not wired
  * @param {(group: string) => boolean} [opts.uploadsOn] browsers.yaml uploads: for that group (default rooms-file.browserUploadsOn, read fresh per upload)
- * @param {(who: object, args: { folder: string, command: string }) => Promise<object>} [opts.boxRun] box-sudo.mjs's run: { ok, reason?, detail, data? }; null: not wired
  * @param {string} [opts.uploadStage]              where checked upload copies go; the being cannot write here
  * @param {string} [opts.clientPath]               the client script handed in ASK_SPINE_ENV (default askSpineClientPath()); being-cdp.mjs sits beside it
  * @param {boolean} [opts.nativeWebSocket]        config shell.being_native_websocket; false mints NATIVE_WS_ENV=0 (the client dials with ws)
  * @param {(m: string) => void} [opts.onLog]       the AUDIT line, one per request
  * @param {typeof nodeRandomBytes} [opts.randomBytes]
  */
-export function createBeingLink({ port, startBrowser, chromeClientFor = null, requestLogin = null, readGroups = readBrowserGroups, conversationOf = async (who) => chromeConversationOf({ slug: who.slug }, await readGroups()), resolveConfig = () => ({}), uploadsOn = browserUploadsOn, uploadStage = join(EGPT_HOME, 'state', 'uploads'), clientPath = askSpineClientPath(), nativeWebSocket = true, onLog = () => {}, randomBytes = nodeRandomBytes, remotes = () => [], phone = null, boxRun = null } = {}) {
+export function createBeingLink({ port, startBrowser, chromeClientFor = null, requestLogin = null, readGroups = readBrowserGroups, conversationOf = async (who) => chromeConversationOf({ slug: who.slug }, await readGroups()), resolveConfig = () => ({}), uploadsOn = browserUploadsOn, uploadStage = join(EGPT_HOME, 'state', 'uploads'), clientPath = askSpineClientPath(), nativeWebSocket = true, onLog = () => {}, randomBytes = nodeRandomBytes, remotes = () => [], phone = null } = {}) {
   const live = new Map();       // secret -> { being, surface, slug, boxed }
   const tunnels = new Map();    // who -> its open CDP tunnels, closed when its secret is revoked
   const muxes = new WeakMap();  // a group's CDP channel -> its mux
@@ -242,11 +237,6 @@ export function createBeingLink({ port, startBrowser, chromeClientFor = null, re
     phone: Object.fromEntries(PHONE_CAPS.map((cap) => [cap, async (who, _sink, _tag, frame) => (typeof phone === 'function'
       ? { ...(await phone(who, cap, frame?.args ?? {})), phone: cap }
       : { ok: false, reason: 'unknown', detail: 'the phone is not wired on this node (limbs.app)' })])),
-    box: {
-      run: async (who, _sink, _tag, frame) => (typeof boxRun === 'function'
-        ? { ...(await boxRun(who, { folder: frame?.args?.folder, command: frame?.args?.command })), box: 'run' }
-        : { ok: false, reason: 'unknown', detail: 'box sudo is not wired on this node' }),
-    },
   };
 
   // `secret`: re-registers one a live process already holds — a session the daemon kept across a
@@ -272,8 +262,6 @@ export function createBeingLink({ port, startBrowser, chromeClientFor = null, re
     if (r?.tunnel) return `tunnel — ${r.detail}`;
     if (typeof r?.login === 'string') return r.login;   // the limb's outcome token (logged-in | needs-2fa | …)
     if (r?.phone && r.ok) return 'answered';             // never its data
-    if (r?.box && r.data) return `${r.detail}${r.ok ? '' : ` (${r.reason})`}`;   // box-sudo.mjs audits the command itself; never its output
-    if (r?.box) return `${r.reason ?? 'failed'} — ${r.detail ?? ''}`;
     if (r?.ok) return r.launched ? `launched — ${r.detail ?? ''}` : `already running — ${r.detail ?? ''}`;
     return `${r?.reason ?? 'failed'} — ${r?.detail ?? ''}`;
   }
@@ -318,13 +306,13 @@ export function createBeingLink({ port, startBrowser, chromeClientFor = null, re
         return refuse('bad-request', `the spine takes no arguments — it alone decides what runs; this request also carried: ${frame.extra.map((k) => quoted(k)).join(', ')}`, what);
       }
       const run = Object.hasOwn(ASKS, frame.ask) && Object.hasOwn(ASKS[frame.ask], frame.action) ? ASKS[frame.ask][frame.action] : null;
-      if (!run) return refuse('unknown', `the spine serves browser start, browser cdp, browser login, box run and phone ${PHONE_CAPS.join('|')}, nothing else`, what);
+      if (!run) return refuse('unknown', `the spine serves browser start, browser cdp, browser login and phone ${PHONE_CAPS.join('|')}, nothing else`, what);
       // `site` is browser login's alone; carried on any other request it is an argument like any
       // other, and the spine decides what runs — so it is refused, never silently dropped.
       if (frame.site && !(frame.ask === 'browser' && frame.action === 'login')) {
         return refuse('bad-request', 'the spine takes no arguments for this request; it also carried: "site"', what);
       }
-      if (frame.args && frame.ask !== 'phone' && frame.ask !== 'box') return refuse('bad-request', 'the spine takes no arguments for this request; it also carried: "args"', what);
+      if (frame.args && frame.ask !== 'phone') return refuse('bad-request', 'the spine takes no arguments for this request; it also carried: "args"', what);
       let r;
       try { r = await run(who, sink, tag, frame); }
       catch (e) { r = { ok: false, reason: 'launch-failed', detail: String(e?.message ?? e) }; }
