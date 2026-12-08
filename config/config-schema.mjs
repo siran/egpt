@@ -2377,8 +2377,20 @@ export const CONFIG_SCHEMA = {
         are its group's; the bot must be an admin with "Change group info";
         the photo is a file in the conversation folder, checked like /media;
         outcome set | failed (+ Telegram's reason) | not-supported (not a
-        Telegram chat), returned to the being as a wake turn). Absent = none:
+        Telegram chat), returned to the being as a wake turn), ban (2026-12-08:
+        /ban #<id> [minutes] [reason] mutes the SENDER of that message in this
+        chat through the media-flood ban; /bans, /unban and state/bans.json
+        cover it; never an allowed user, a being, the mouth or this node's own
+        accounts; one line in log_to_group; no wake turn). Absent = none:
         the verb is refused and logged, never run.
+      silent
+        OPTIONAL Boolean (operator 2026-12-08). true = an INVISIBLE being (the
+        moderator): its turn shows nothing in the chat - no emoji train, no ⏳,
+        no ✓, no steer ack, no words, no failure line - and it wakes only on a
+        line from someone who is not an allowed user, a being, the mouth or
+        this node's own account (never a reaction). The only thing it can do is
+        a limb its actions list enables, and only /ban runs for it (reply,
+        react, media... are refused and logged). src/spine/gating.mjs decide.
       public
         OPTIONAL Boolean (operator 2026-10-15). true = a public-facing agent
         (edw-marketer): the person in its chat sees only its reply text - no
