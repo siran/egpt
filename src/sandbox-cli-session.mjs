@@ -580,14 +580,21 @@ function readMountEntriesOf(list) {
 // THROWS, before any spawn, where there is no box (boxUnavailable) and, on Windows, with no POSIX bash — the caller's run
 // then FAILS, loudly, and nothing runs anywhere else.
 const LOGON_CMDLINE_MAX = 1024;
-export function spawnBoxedCommand({ targetFolder, command, commandFile, readMounts, sandboxOauthToken, beingLink = null, spawn = nodeSpawn, setPriority, platform = process.platform, gitBashCandidates, boxLauncher = BOX_LAUNCHER, writeFile = writeFileSync, onLog = null } = {}) {
+//
+// BOX SUDO (operator 2026-12-08, src/spine/box-sudo.mjs) borrows this same launch for ANOTHER
+// conversation's box, through four additive options that leave a beat's argv byte-identical:
+// `sharePaths` / `sharePathsReadOnly` (the target's own allowed_paths grants), `login` (`bash -lc`
+// instead of `-c`), `inline` (never spill to commandFile) and `env` (the spawn env of the sudo
+// process; default: inherited, as a beat has always had it). No token and no being link ride it
+// unless the caller hands them.
+export function spawnBoxedCommand({ targetFolder, command, commandFile, readMounts, sharePaths = [], sharePathsReadOnly = [], login = false, inline = false, env, sandboxOauthToken, beingLink = null, spawn = nodeSpawn, setPriority, platform = process.platform, gitBashCandidates, boxLauncher = BOX_LAUNCHER, writeFile = writeFileSync, onLog = null } = {}) {
   const noBox = boxUnavailable(platform, boxLauncher);
   if (noBox) throw new Error(`refused — a command a being wrote runs in its box, and ${noBox}`);
   const win = platform === 'win32';
   const bash = win ? resolveSandboxGitBash(gitBashCandidates) : '/bin/bash';
   if (!bash) throw new Error(`refused — no POSIX bash for the box: none of ${GIT_BASH_CANDIDATES.join(', ')} exists`);
-  let args = ['-c', command];
-  if (bash.length + 2 * command.length + 8 > LOGON_CMDLINE_MAX) {
+  let args = [login ? '-lc' : '-c', command];
+  if (!inline && bash.length + 2 * command.length + 8 > LOGON_CMDLINE_MAX) {
     writeFile(join(targetFolder, commandFile), `${command}\n`, 'utf8');
     args = [commandFile.replaceAll('\\', '/')];
   }
@@ -598,7 +605,7 @@ export function spawnBoxedCommand({ targetFolder, command, commandFile, readMoun
     ...(win ? [`${GIT_BASH_ENV}=${bash}`, MSYS2_PATH_TYPE_ENTRY] : []),
     ...(link ? link.env : []),
   ];
-  const [cmd, argv, opts] = launchCommand(platform, { targetFolder, setEnv, readMounts: readMountEntriesOf(readMounts), bin: bash, args }, boxLauncher, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: targetFolder });
+  const [cmd, argv, opts] = launchCommand(platform, { targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts: readMountEntriesOf(readMounts), bin: bash, args }, boxLauncher, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: targetFolder, ...(env ? { env } : {}) });
   const proc = spawn(cmd, argv, opts);
   lowerChild(proc?.pid, { onLog, setPriority });
   if (link) { proc?.once?.('close', link.revoke); proc?.once?.('error', link.revoke); }

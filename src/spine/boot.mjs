@@ -96,6 +96,7 @@ import { createCommands, loginProfilePathOf } from './commands.mjs';
 import { createLoginLimb } from './login.mjs';
 import { readChromeCredential } from '../tools/chrome-creds.mjs';
 import { createBeingLink, readRemoteBeings } from './being-link.mjs';
+import { createBoxSudo, entityOfFolder } from './box-sudo.mjs';
 import { createReplyActions, confinedFile } from './reply-actions.mjs';
 import { createEmail } from './email.mjs';
 import { createBookLimb } from './book.mjs';
@@ -759,6 +760,27 @@ export function createHeartbeatBoxRunner({ loadState, sandboxedOf, getConfig, sp
       beingLink: beingLink?.forBeing({ being: name, surface, slug: ns.slice(surface.length + 1), boxed: true }),
     });
   };
+}
+
+// BOX SUDO'S TARGET (operator 2026-12-08, src/spine/box-sudo.mjs): the launch parameters of the conversation
+// whose folder a being's box_sudo entry names. The folder must BE a registered conversation folder whose
+// resident beings all resolve boxed (boxedConversationFor, the heartbeat rule); its grants are the union of
+// those beings' own allowed_paths (brain.boxGrantsOf — what a turn there hands the launcher), a writable
+// grant winning over a read-only one. THROWS with the reason, which becomes the refusal.
+export async function boxSudoTargetFor({ folder, loadState, brain, getConfig, onLog = () => {} }) {
+  const ns = entityOfFolder(folder, { conversationsRoot: CONVERSATIONS_ROOT, roomsRoot: ROOMS_ROOT, agentsRoot: AGENTS_ROOT });
+  if (!ns) throw new Error('that path is not a conversation folder of this node');
+  const state = await loadState();
+  const target = await boxedConversationFor(state, ns, (being, ev) => brain.sandboxed(being, ev));
+  const slug = ns.slice(target.surface.length + 1);
+  if (slugDir(target.surface, slug) !== folder) throw new Error('that path is not a conversation folder of this node');
+  const writable = new Set(), readOnly = new Set();
+  for (const being of residentsOf(getContact(state, target.surface, target.chatId)?.entry)) {
+    const g = await brain.boxGrantsOf(being, target);
+    for (const p of g.writable ?? []) writable.add(p);
+    for (const p of g.readOnly ?? []) readOnly.add(p);
+  }
+  return { folder, writable: [...writable], readOnly: [...readOnly].filter((p) => !writable.has(p)), readMounts: globalReadPathsOf(getConfig()?.global_read_paths, onLog) };
 }
 
 // Enumerate the entity folders: conversations/<surface>/<slug>/, rooms/<slug>/ and
@@ -3194,7 +3216,19 @@ ${more}`, 'utf8');
     nativeWebSocket: cfg.shell?.being_native_websocket !== false,
     remotes: () => readRemoteBeings(getConfig()),   // remote_beings: beings on other nodes, over ssh
     phone: appPhone && ((who, cap, args) => appPhone.ask({ being: who.being, cap, args })),   // phone <cap>: limbs.app.phone.beings
+    // box run <folder> -- <cmd>: the asking being's agents.<being>.box_sudo list decides (box-sudo.mjs). `brain` and
+    // `logToGroup` are built further down; both are read at call time, when no being can have dialled before boot ends.
+    boxRun: (who, a) => boxSudo.run(who, a),
     onLog: (m) => log.line?.(`[being] ${m}`),
+  });
+
+  const boxSudo = createBoxSudo({
+    boxSudoOf: async (who) => brain.boxSudoOf(who.being, { surface: who.surface, chatId: chatIdForEntity(await _loadState(), `${who.surface}/${who.slug}`)?.chatId ?? who.slug }),
+    targetOf: (folder) => boxSudoTargetFor({ folder, loadState: _loadState, brain, getConfig, onLog: (m) => log.line?.(`[box-sudo] ${m}`) }),
+    spawnBox: (o) => spawnBoxedCommand({ ...o, spawn: (c, a, op) => spawnFn(c, a, { ...op, detached: process.platform !== 'win32' }) }),   // own process group, so a timeout kills the tree
+    limitsOf: () => { const c = getConfig()?.box_sudo ?? {}; const pos = (n) => (Number(n) > 0 ? Number(n) : null); return { timeoutMs: pos(c.timeout_minutes) && pos(c.timeout_minutes) * 60000, maxParallel: pos(c.max_parallel) }; },
+    onLog: (m) => log.line?.(`[being] ${m}`),
+    notify: (line) => logToGroup(line),
   });
 
   const shellPort = sendGuard.wrap(createShellPort({
