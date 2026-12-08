@@ -2807,6 +2807,23 @@ export const CONFIG_SCHEMA = {
     needs a real filesystem ACE on the folder; that is what the share list
     above grants per turn, but the folder must still be reachable by the pool
     group at all (setup/SANDBOX.md).
+
+    BOX SUDO (conversations.yaml, per conversation; operator 2026-12-08). A
+    related grant that is NOT a path grant: agents.<being>.box_sudo, a list of
+    conversation folder paths (the same path forms as allowed_paths keys) whose
+    BOX that sandboxed being may borrow for one command at a time:
+
+      agents:
+        ed: { box_sudo: [ /home/egpt/.egpt/conversations/telegram/team-room ] }
+
+    The being runs \`node "$EGPT_ASK_SPINE" box run team-room -- <command>\` (the
+    folder's basename, or the full path; it must match an entry exactly). The
+    spine runs the command as THAT conversation's box - its uid, folder as cwd
+    and own allowed_paths - with no OAuth token and no being-link secret, no
+    stdin, 10 minutes at most, output capped at 64 KB, and the exit code comes
+    back. The two boxes keep separate access: the asking being never holds a
+    copy of the other's credentials. Linux sandboxed beings only. Every request
+    is logged, and one line goes to log_to_group. DEFAULT: unset - off.
   `,
 
   background_agents: `

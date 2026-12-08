@@ -56,10 +56,14 @@ export const NATIVE_WS_ENV = 'EGPT_NATIVE_WEBSOCKET';
 // It alone may carry `args`, a JSON object; its answer carries `data`. Unanswered, it expires after PHONE_REQUEST_MS.
 export const PHONE_CAPS = ['battery', 'location', 'notifications', 'ping'];
 export const PHONE_REQUEST_MS = 60_000;
+// BOX SUDO: `box run <folder> -- <command>` (src/spine/box-sudo.mjs). Its `args` are { folder, command }; its answer's
+// `data` is { code, output, truncated }. The spine kills the command at BOX_RUN_TIMEOUT_MS (box-sudo.mjs), so the
+// client waits a little longer than that for the answer.
+export const BOX_RUN_ANSWER_MS = 10 * 60_000 + 30_000;
 const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** THE REQUEST. `ask` + `action`, plus the one optional `site` (browser login only, module
- * header) or `args` (phone only); omitted when empty, so every other request is byte-identical to before. */
+ * header) or `args` (phone and box run only); omitted when empty, so every other request is byte-identical to before. */
 export function askFrame({ ask, action, site, args } = {}) {
   const s = String(site ?? '');
   return JSON.stringify({ ask: String(ask ?? ''), action: String(action ?? ''), ...(s ? { site: s } : {}), ...(args !== undefined ? { args } : {}) });
