@@ -22,13 +22,14 @@ async function node(name, { home = null, port = null, fullMs = 60_000 } = {}) {
   home ??= await mkdtemp(join(tmpdir(), `egpt-np-${name}-`));
   port ??= await freeSafeHttpPort();
   const url = `http://127.0.0.1:${port}`;
-  const net = { down: false, calls: [] };
+  const net = { down: false, gate: null, calls: [] };
   const lines = [];
   const devices = createAppDevices({ path: join(home, 'state', 'app-devices.json') });
   await devices.load();
-  const dial = (href, init = {}) => {
+  const dial = async (href, init = {}) => {
     const u = new URL(href);
     net.calls.push(`${init.method ?? 'GET'} :${u.port} ${u.pathname}`);
+    if (net.gate) await net.gate;   // a promise the test holds: every request waits on it
     return net.down ? Promise.reject(new TypeError('fetch failed')) : fetch(href, init);
   };
   const peers = createNotesPeers({ home, statePath: join(home, 'state', 'notes-peers.json'), devices, nodeName: () => name, publicUrl: () => url, fetch: dial, log: (m) => lines.push(m), soonMs: 30, fullMs });
@@ -236,6 +237,23 @@ describe('two nodes: A dials B', () => {
 });
 
 describe('three nodes', () => {
+  it('a peer that is merely behind (it holds a version this node held, a pass of this node still in flight) is not a conflict: no copy of the old version', async () => {
+    const KG = await node('kg'), NU = await node('nu'), EDW = await node('edw');
+    await link(KG, NU);
+    await link(KG, EDW);
+    await link(EDW, NU);
+    await settle(() => { for (const n of [KG, NU, EDW]) for (const p of n.peers.list()) expect(p.status).toBe('ok'); });
+    // edw's next pass with nu is held open: v1 reaches edw (pushed by kg) and nu, but edw has not agreed v1 with nu
+    let open; EDW.net.gate = new Promise((r) => { open = r; });
+    await KG.put('shared-01', 'v1');
+    await settle(async () => { for (const n of [NU, EDW]) expect(await n.view()).toEqual({ 'shared-01': 'v1' }); });
+    await settle(() => expect(EDW.net.calls.some((c) => c === `GET :${NU.port} /app/notes`)).toBe(true));
+    await EDW.put('shared-01', 'v2, desde edw');   // edited while that pass is in flight
+    EDW.net.gate = null; open();
+    await settle(async () => { for (const n of [KG, NU, EDW]) expect(await n.view()).toEqual({ 'shared-01': 'v2, desde edw' }); });
+    await sleep(400);
+    for (const n of [KG, NU, EDW]) expect(copies(await n.view())).toEqual([]);
+  });
   it('kg and edw both dial nu (only nu reachable): a note relays kg → nu → edw, a delete edw → nu → kg', async () => {
     const KG = await node('kg'), NU = await node('nu'), EDW = await node('edw');
     await link(KG, NU);
