@@ -17,14 +17,15 @@
 // THE LAUNCH is the one a boxed heartbeat command makes (sandbox-cli-session.mjs spawnBoxedCommand):
 // sudo -n egpt-box -TargetFolder <A's folder> [-SharePath/-SharePathReadOnly A's grants] [-ReadMounts]
 // -InnerBin /bin/bash -InnerArgs ["-lc", <command>]. NO -SetEnv at all: no Claude OAuth token and no
-// being-link secret (the box sets PATH/HOME/LANG itself), and no stdin. A timeout kills it; output
-// (stdout+stderr) is capped. Every request, allowed or refused, is audited through onLog and, when wired,
+// being-link secret (the box sets PATH/HOME/LANG itself), and no stdin. NO LIMITS BY DEFAULT (operator
+// 2026-12-08: "long running commands can be run"): no timeout and no output cap unless a caller passes
+// timeoutMs / outputCap. A spine restart still ends a command in flight (it is the spine's child). Every request, allowed or refused, is audited through onLog and, when wired,
 // one line to the log channel (notify).
 import { basename, resolve, relative, isAbsolute, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
-export const BOX_RUN_TIMEOUT_MS = 10 * 60_000;
-export const BOX_RUN_OUTPUT_CAP = 64 * 1024;
+export const BOX_RUN_TIMEOUT_MS = null;   // no limit (operator 2026-12-08)
+export const BOX_RUN_OUTPUT_CAP = null;   // no limit (operator 2026-12-08)
 export const BOX_RUN_COMMAND_MAX = 16 * 1024;
 const KILL_GRACE_MS = 5000;
 
@@ -80,8 +81,8 @@ const oneLine = (s, n) => JSON.stringify(String(s ?? '').slice(0, n));
  * @param {(line: string) => void} [o.onLog]
  * @param {(line: string) => any} [o.notify]  one line to the log channel (log_to_group), best effort
  * @param {string} [o.platform]
- * @param {number} [o.timeoutMs]
- * @param {number} [o.outputCap]
+ * @param {number|null} [o.timeoutMs]  null (default): the command runs as long as it runs
+ * @param {number|null} [o.outputCap]  null (default): all of its output comes back
  * @param {object} [o.env]   spawn env of the sudo process
  */
 export function createBoxSudo({ boxSudoOf, targetOf, spawnBox, onLog = () => {}, notify = null, platform = process.platform, timeoutMs = BOX_RUN_TIMEOUT_MS, outputCap = BOX_RUN_OUTPUT_CAP, env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' } } = {}) {
@@ -125,13 +126,15 @@ export function createBoxSudo({ boxSudoOf, targetOf, spawnBox, onLog = () => {},
   };
 }
 
-// stdout+stderr in arrival order, capped; the child is killed at the timeout. No stdin (the runner ends it).
+// stdout+stderr in arrival order, capped only when outputCap is set; the child is killed at the timeout only when
+// timeoutMs is set. No stdin (the runner ends it).
 function collect(proc, { timeoutMs, outputCap }) {
   return new Promise((resolveRun) => {
     let out = '', truncated = false, done = false, timedOut = false, timer = null;
     const decoders = [new StringDecoder('utf8'), new StringDecoder('utf8')];
     const take = (i) => (chunk) => {
       const text = typeof chunk === 'string' ? chunk : decoders[i].write(chunk);
+      if (outputCap == null) { out += text; return; }
       if (out.length >= outputCap) { if (text) truncated = true; return; }
       if (out.length + text.length > outputCap) { out += text.slice(0, outputCap - out.length); truncated = true; } else out += text;
     };
@@ -145,6 +148,7 @@ function collect(proc, { timeoutMs, outputCap }) {
     proc?.stderr?.on?.('data', take(1));
     proc?.once?.('error', (e) => { take(1)(`\n[spawn error: ${e?.message ?? e}]\n`); finish(1); });
     proc?.once?.('close', (code, signal) => finish(code ?? (signal ? 1 : 0)));
+    if (timeoutMs == null) return;
     timer = setTimeout(() => {
       timedOut = true;
       try { proc?.kill?.('SIGTERM'); } catch { /* gone */ }

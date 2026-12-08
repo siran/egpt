@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { createBoxSudo, matchBoxSudo, entityOfFolder, normalizeBoxPath, BOX_RUN_OUTPUT_CAP } from '../src/spine/box-sudo.mjs';
+import { createBoxSudo, matchBoxSudo, entityOfFolder, normalizeBoxPath, BOX_RUN_OUTPUT_CAP, BOX_RUN_TIMEOUT_MS } from '../src/spine/box-sudo.mjs';
 import { spawnBoxedCommand } from '../src/sandbox-cli-session.mjs';
 import { createBeingLink } from '../src/spine/being-link.mjs';
 import { askSpine, parseBoxRun } from '../src/tools/ask-spine.mjs';
@@ -112,15 +112,25 @@ describe('authorization', () => {
 });
 
 describe('output cap and timeout', () => {
-  it('caps the output and says so', async () => {
-    const big = 'x'.repeat(BOX_RUN_OUTPUT_CAP + 500);
-    const { sudo, logs } = make({ child: fakeChild({ chunks: [['stdout', big]] }) });
+  it('has no limits by default: all the output comes back, nothing is truncated', async () => {
+    expect(BOX_RUN_OUTPUT_CAP).toBeNull();
+    expect(BOX_RUN_TIMEOUT_MS).toBeNull();
+    const big = 'x'.repeat(256 * 1024);
+    const { sudo } = make({ child: fakeChild({ chunks: [['stdout', big]] }) });
     const r = await sudo.run(ASKER, { folder: 'team-room', command: 'yes' });
-    expect(r.data.output).toHaveLength(BOX_RUN_OUTPUT_CAP);
+    expect(r.data.output).toHaveLength(big.length);
+    expect(r.data.truncated).toBe(false);
+  });
+  it('caps the output when a cap is set, and says so', async () => {
+    const cap = 1024;
+    const big = 'x'.repeat(cap + 500);
+    const { sudo, logs } = make({ child: fakeChild({ chunks: [['stdout', big]] }), outputCap: cap });
+    const r = await sudo.run(ASKER, { folder: 'team-room', command: 'yes' });
+    expect(r.data.output).toHaveLength(cap);
     expect(r.data.truncated).toBe(true);
     expect(logs.at(-1)).toMatch(/truncated/);
   });
-  it('kills a command past the timeout', async () => {
+  it('kills a command past the timeout when one is set', async () => {
     const child = fakeChild({ hang: true });
     const { sudo } = make({ child, timeoutMs: 20 });
     const r = await sudo.run(ASKER, { folder: 'team-room', command: 'sleep 99' });
