@@ -445,12 +445,48 @@ describe('chrome.close_idle_minutes: an unused group Chrome is closed like an ev
     }
   });
 
-  it('never closes brain', async () => {
-    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 1, profile_dir: 'C:/x/brain' } });
+  it('closes brain too; the next tool call (chromeClientFor) relaunches it on the same profile', async () => {
+    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 5, profile_dir: 'C:/x/brain' } });
+    const r = await cmds.chromeClientFor(BRAIN);
+    tick(6);
+    expect(cmds.closeIdleChromes()).toEqual(['brain']);
+    expect(handles[0].child.killed).toBe(true);
+    const r2 = await cmds.chromeClientFor(BRAIN);
+    expect(handles).toHaveLength(2);
+    expect(r2.profileDir).toBe(r.profileDir);
+  });
+
+  it('a heartbeat with browser: true (startBrowser) relaunches a closed brain', async () => {
+    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 5, profile_dir: 'C:/x/brain' } });
     await cmds.chromeClientFor(BRAIN);
-    tick(60);
+    tick(6);
+    cmds.closeIdleChromes();
+    const r = await cmds.startBrowser(BRAIN);
+    expect(r).toMatchObject({ ok: true, launched: true });
+    expect(handles).toHaveLength(2);
+  });
+
+  it('any CDP request on the channel counts as use (a proxied call mid-turn)', async () => {
+    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 10, profile_dir: 'C:/x/brain' } });
+    const r = await cmds.chromeClientFor(BRAIN);
+    tick(8);
+    const ch = await r.client.channel();
+    ch.send({ id: 1, method: 'Target.getTargets' });
+    tick(8);
     expect(cmds.closeIdleChromes()).toEqual([]);
     expect(handles[0].child.killed).toBe(false);
+  });
+
+  it('brain with recent input on its open link is kept; stale input closes it', async () => {
+    let idle = MIN;
+    const screens = { available: () => true, ensure: async () => ({ display: ':100' }), close: () => true, idleMs: () => idle };
+    const tunnel = { isOpen: () => true, close: () => true };
+    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 10, profile_dir: 'C:/x/brain' } }, { browserScreens: screens, screenTunnel: tunnel });
+    await cmds.chromeClientFor(BRAIN);
+    tick(30); idle = 2 * MIN;
+    expect(cmds.closeIdleChromes()).toEqual([]);
+    tick(30); idle = 40 * MIN;
+    expect(cmds.closeIdleChromes()).toEqual(['brain']);
   });
 
   it('a screen link with recent input is in use; stale input closes', async () => {

@@ -1175,6 +1175,8 @@ export function createCommands({
 
   const track = (group, profileDir, { pid, channel }) => {
     const e = { group, channel, client: createCdpClient(createChannelTransport(channel)), pid, lastUsedAt: now(), busy: false };
+    const send = channel.send;   // any CDP request (a being's proxied call, a relay) is use
+    channel.send = (...a) => { e.lastUsedAt = now(); return send.apply(channel, a); };
     _groups.set(profileDir, e);
     idleCloseSweeping();
     return e;
@@ -1421,7 +1423,7 @@ export function createCommands({
       return now();
     }
   }
-  // chrome.close_idle_minutes: a group Chrome (not brain) with no use for N minutes is killed like an eviction; the profile stays,
+  // chrome.close_idle_minutes: a group Chrome (brain included; every consumer relaunches via ensureChrome) with no use for N minutes is killed like an eviction; the profile stays,
   // the next use relaunches it. In use = a link open with recent input, or `keep`; a being's browser call stamps lastUsedAt.
   const closeIdleMinutes = () => Math.max(0, Number(cfg()?.chrome?.close_idle_minutes) || 0);
   let _closeSweep = null;
@@ -1430,7 +1432,7 @@ export function createCommands({
     if (!mins) return [];
     const closed = [];
     for (const [dir, e] of [..._groups]) {
-      if (!chromeAlive(e) || e.busy || e.group === BRAIN_GROUP || _keep.has(e.group)) continue;
+      if (!chromeAlive(e) || e.busy || _keep.has(e.group)) continue;
       const linkOpen = hasScreens() && screenTunnel?.isOpen(e.group);
       if (now() - (linkOpen ? activityOf(e) : e.lastUsedAt) < mins * 60_000) continue;
       dropChrome(dir, e);

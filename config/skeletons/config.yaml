@@ -605,7 +605,7 @@ networks:
 #   launch_estimate_mb: 500    # per-Chrome memory cost floor for group-Chrome admission when none is running to measure
 #   memory_margin_mb: 1024     # free physical memory a group-Chrome launch must leave; below it the idlest group Chrome is evicted, else it launches anyway (logged; never denied)
 #   idle_minutes: 30           # a browser screen link closes after this many minutes with no browser use and no click/typing in it, viewers or not (the Chrome stays); 0 or keep = never. Per launch: /<handle> browser keep
-#   close_idle_minutes: 0      # close a group Chrome (shared and others, never brain) after this many minutes with no browser use, link input or keep; its profile stays and the next use relaunches it, still logged in. 0 = never
+#   close_idle_minutes: 0      # close a group Chrome (any group, brain included) after this many minutes with no browser use, link input or keep; its profile stays and the next use relaunches it, still logged in. 0 = never
 
 # --- Auto-login (opt-in) -----------------------------------------------------
 # /login <site> signs in on the brain Chrome using CHROME'S OWN saved password: the spine reads the
