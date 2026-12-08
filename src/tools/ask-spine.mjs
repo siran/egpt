@@ -142,7 +142,8 @@ export async function dialSpine({ env, ask, action, site = '', args, WebSocket, 
     };
     try { ws = new WebSocket(`ws://${where}${BEING_PATH}`); }
     catch (e) { done(`spine unreachable on ${where} — ${e?.message ?? e}`); return; }
-    timer = setTimeout(() => done(`the spine on ${where} gave no answer within ${Math.round(timeoutMs / 1000)}s`), timeoutMs);
+    // null: wait as long as it takes (box run, whose command has no time limit by default).
+    if (timeoutMs != null) timer = setTimeout(() => done(`the spine on ${where} gave no answer within ${Math.round(timeoutMs / 1000)}s`), timeoutMs);
     // The built-in's error event carries no detail; ws's does.
     const why = (e) => (e?.message ? ` — ${e.message}` : '');
     ws.addEventListener('open', () => { opened = true; });
