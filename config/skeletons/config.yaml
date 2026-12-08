@@ -318,6 +318,9 @@ agents:
 #   model: sonnet                 # sonnet | opus | haiku | inherit (inherit = the parent's model)
 #   effort: medium                # low | medium | high | xhigh | max
 #   (per being: agents.<name>.background_agents: { effort: high } overrides these, key by key)
+# box_sudo:                       # optional limits on box sudo runs; both unset = unlimited
+#   timeout_minutes: 30           # kill the command and its whole process tree after this
+#   max_parallel: 4               # refuse further runs while this many are running
 # global_read_paths:              # standing read-only mounts in every sandboxed being's home; re-run setup/provision-sandbox-account.ps1 after a change
 #   - repos: C:/Users/you/src     # mounted as ~/repos
 # outbox_targets:                 # where a room's outbox/ may drain; the room picks one by name (outbox_to:)

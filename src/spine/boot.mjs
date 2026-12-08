@@ -3225,7 +3225,8 @@ ${more}`, 'utf8');
   const boxSudo = createBoxSudo({
     boxSudoOf: async (who) => brain.boxSudoOf(who.being, { surface: who.surface, chatId: chatIdForEntity(await _loadState(), `${who.surface}/${who.slug}`)?.chatId ?? who.slug }),
     targetOf: (folder) => boxSudoTargetFor({ folder, loadState: _loadState, brain, getConfig, onLog: (m) => log.line?.(`[box-sudo] ${m}`) }),
-    spawnBox: (o) => spawnBoxedCommand({ ...o, spawn: spawnFn }),
+    spawnBox: (o) => spawnBoxedCommand({ ...o, spawn: (c, a, op) => spawnFn(c, a, { ...op, detached: process.platform !== 'win32' }) }),   // own process group, so a timeout kills the tree
+    limitsOf: () => { const c = getConfig()?.box_sudo ?? {}; const pos = (n) => (Number(n) > 0 ? Number(n) : null); return { timeoutMs: pos(c.timeout_minutes) && pos(c.timeout_minutes) * 60000, maxParallel: pos(c.max_parallel) }; },
     onLog: (m) => log.line?.(`[being] ${m}`),
     notify: (line) => logToGroup(line),
   });

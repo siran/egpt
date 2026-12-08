@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { createBoxSudo, matchBoxSudo, entityOfFolder, normalizeBoxPath, BOX_RUN_OUTPUT_CAP, BOX_RUN_TIMEOUT_MS } from '../src/spine/box-sudo.mjs';
+import { createBoxSudo, commandName, killBoxTree, matchBoxSudo, entityOfFolder, normalizeBoxPath, BOX_RUN_OUTPUT_CAP, BOX_RUN_TIMEOUT_MS } from '../src/spine/box-sudo.mjs';
 import { spawnBoxedCommand } from '../src/sandbox-cli-session.mjs';
 import { createBeingLink } from '../src/spine/being-link.mjs';
 import { askSpine, parseBoxRun } from '../src/tools/ask-spine.mjs';
@@ -77,7 +77,8 @@ describe('authorization', () => {
     expect(r).toMatchObject({ ok: true, data: { code: 0, output: 'hi\n', truncated: false } });
     expect(spawned).toHaveLength(1);
     expect(spawned[0].targetFolder).toBe(TARGET);
-    expect(logs.at(-1)).toMatch(/ed \(telegram\/side-room\).*team-room.*echo hi.*exit 0/);
+    expect(logs.at(-1)).toMatch(/ed \(telegram\/side-room\).*team-room.*"echo".*exit 0/);
+    expect(logs.at(-1)).not.toMatch(/echo hi/);
     expect(notes).toHaveLength(1);
   });
   it('carries a nonzero exit code', async () => {
@@ -136,6 +137,43 @@ describe('output cap and timeout', () => {
     const r = await sudo.run(ASKER, { folder: 'team-room', command: 'sleep 99' });
     expect(r).toMatchObject({ ok: false, reason: 'timeout' });
     expect(child.killed[0]).toBe('SIGTERM');
+  });
+});
+
+describe('logging, tree kill and limits', () => {
+  it('logs the command name only, never arguments', async () => {
+    expect(commandName('TOKEN=abc /opt/tools/trello.sh list --key s3cret')).toBe('trello.sh');
+    expect(commandName('  ls -la')).toBe('ls');
+    const { sudo, logs, notes } = make();
+    await sudo.run(ASKER, { folder: 'team-room', command: './bin/deploy --token s3cret' });
+    for (const l of [...logs, ...notes]) expect(l).not.toMatch(/s3cret|--token/);
+    expect(notes[0]).toMatch(/"deploy"/);
+  });
+  it('kills the whole tree: taskkill /T on Windows, the process group elsewhere', () => {
+    const runs = [], kills = [];
+    killBoxTree({ pid: 42 }, 'SIGTERM', { platform: 'win32', run: (...a) => runs.push(a), kill: (...a) => kills.push(a) });
+    expect(runs[0].slice(0, 2)).toEqual(['taskkill', ['/PID', '42', '/T', '/F']]);
+    expect(kills).toEqual([]);
+    killBoxTree({ pid: 42 }, 'SIGKILL', { platform: 'linux', run: (...a) => runs.push(a), kill: (...a) => kills.push(a) });
+    expect(kills).toEqual([[-42, 'SIGKILL']]);
+  });
+  it('a configured timeout goes through the tree kill', async () => {
+    const child = fakeChild({ hang: true });
+    const killed = [];
+    const sudo = createBoxSudo({ boxSudoOf: async () => ({ list: [TARGET], sandboxed: true }), targetOf: async (f) => ({ folder: f }), spawnBox: () => child, platform: 'linux', limitsOf: () => ({ timeoutMs: 20 }), killTree: (p, sig) => { killed.push([p, sig]); } });
+    const r = await Promise.race([sudo.run(ASKER, { folder: 'team-room', command: 'sleep 99' }), new Promise((res) => setTimeout(() => res('hung'), 8000))]);
+    expect(r).toMatchObject({ reason: 'timeout' });
+    expect(killed[0]).toEqual([child, 'SIGTERM']);
+  });
+  it('max_parallel refuses the extra run; unset allows any number', async () => {
+    const mk = (limits) => createBoxSudo({ boxSudoOf: async () => ({ list: [TARGET], sandboxed: true }), targetOf: async (f) => ({ folder: f }), spawnBox: () => fakeChild({ chunks: [['stdout', 'x']] }), platform: 'linux', limitsOf: () => limits });
+    const one = mk({ maxParallel: 1 });
+    const [a, b] = await Promise.all([one.run(ASKER, { folder: 'team-room', command: 'a' }), one.run(ASKER, { folder: 'team-room', command: 'b' })]);
+    expect([a.ok, b.ok].sort()).toEqual([false, true]);
+    expect([a, b].find((r) => !r.ok).reason).toBe('busy');
+    const many = mk({});
+    const rs = await Promise.all([1, 2, 3, 4, 5].map(() => many.run(ASKER, { folder: 'team-room', command: 'a' })));
+    expect(rs.every((r) => r.ok)).toBe(true);
   });
 });
 

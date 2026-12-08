@@ -19,9 +19,11 @@
 // -InnerBin /bin/bash -InnerArgs ["-lc", <command>]. NO -SetEnv at all: no Claude OAuth token and no
 // being-link secret (the box sets PATH/HOME/LANG itself), and no stdin. NO LIMITS BY DEFAULT (operator
 // 2026-12-08: "long running commands can be run"): no timeout and no output cap unless a caller passes
-// timeoutMs / outputCap. A spine restart still ends a command in flight (it is the spine's child). Every request, allowed or refused, is audited through onLog and, when wired,
-// one line to the log channel (notify).
-import { basename, resolve, relative, isAbsolute, sep } from 'node:path';
+// timeoutMs / outputCap. A spine restart still ends a command in flight (it is the spine's child). Optional limits come from config box_sudo.timeout_minutes / max_parallel
+// (limitsOf); a timeout kills the whole process tree. Every request, allowed or refused, is audited through
+// onLog and, when wired, one line to the log channel (notify): the command NAME only, never its arguments.
+import { basename, resolve, relative, isAbsolute, sep, posix } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
 export const BOX_RUN_TIMEOUT_MS = null;   // no limit (operator 2026-12-08)
@@ -35,7 +37,7 @@ export function normalizeBoxPath(p) {
   let s = String(p ?? '').trim();
   const m = s.match(/^\/([a-zA-Z])\/(.*)$/);
   if (m) s = `${m[1].toUpperCase()}:/${m[2]}`;
-  if (isAbsolute(s)) s = resolve(s);
+  if (isAbsolute(s)) s = posix.normalize(s.replaceAll('\\', '/'));   // forward slashes on every OS
   return s.length > 1 ? s.replace(/[\\/]+$/, '') : s;
 }
 
@@ -72,6 +74,26 @@ export function entityOfFolder(folder, { conversationsRoot, roomsRoot, agentsRoo
 
 const oneLine = (s, n) => JSON.stringify(String(s ?? '').slice(0, n));
 
+// The command's NAME only: first word, VAR=value prefixes skipped, a path reduced to its basename. Never arguments.
+export function commandName(command) {
+  const words = String(command ?? '').trim().split(/\s+/).filter(Boolean);
+  const w = words.find((t) => !/^[A-Za-z_]\w*=/.test(t)) ?? '';
+  return basename(w.replace(/^["'`(]+|["'`;)]+$/g, '').replaceAll('\\', '/')).slice(0, 60) || '?';
+}
+
+// Kill the process and everything under it: taskkill /T on Windows, the process group elsewhere
+// (the spawn is detached there, see boot.mjs); falls back to the child itself.
+export function killBoxTree(proc, sig = 'SIGTERM', { platform = process.platform, run = spawnSync, kill = process.kill.bind(process) } = {}) {
+  const pid = proc?.pid;
+  if (pid) {
+    try {
+      if (platform === 'win32') { run('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }); return; }
+      kill(-pid, sig); return;
+    } catch { /* fall through to the child */ }
+  }
+  try { proc?.kill?.(sig); } catch { /* gone */ }
+}
+
 /**
  * @param {object} o
  * @param {(who: object) => Promise<{ list: string[], sandboxed: boolean }>} o.boxSudoOf  the ASKING being's box_sudo + whether it runs boxed here
@@ -82,17 +104,21 @@ const oneLine = (s, n) => JSON.stringify(String(s ?? '').slice(0, n));
  * @param {(line: string) => any} [o.notify]  one line to the log channel (log_to_group), best effort
  * @param {string} [o.platform]
  * @param {number|null} [o.timeoutMs]  null (default): the command runs as long as it runs
+ * @param {() => { timeoutMs?: number|null, maxParallel?: number|null }} [o.limitsOf]  config limits read per run; unset = unlimited
+ * @param {number|null} [o.maxParallel]  null (default): any number of runs at once
+ * @param {(proc: object, sig: string) => void} [o.killTree]
  * @param {number|null} [o.outputCap]  null (default): all of its output comes back
  * @param {object} [o.env]   spawn env of the sudo process
  */
-export function createBoxSudo({ boxSudoOf, targetOf, spawnBox, onLog = () => {}, notify = null, platform = process.platform, timeoutMs = BOX_RUN_TIMEOUT_MS, outputCap = BOX_RUN_OUTPUT_CAP, env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' } } = {}) {
+export function createBoxSudo({ boxSudoOf, targetOf, spawnBox, onLog = () => {}, notify = null, platform = process.platform, timeoutMs = BOX_RUN_TIMEOUT_MS, outputCap = BOX_RUN_OUTPUT_CAP, maxParallel = null, limitsOf = () => ({}), killTree = (p, sig) => killBoxTree(p, sig, { platform }), env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' } } = {}) {
+  let running = 0;
   return {
     /** Never throws. Resolves { ok, reason?, detail, data?: { code, output, truncated } }; ok is false only for a refusal / failure to run. */
     async run(who, { folder, command } = {}) {
       const tag = `${who?.being || '?'} (${who?.surface || '?'}/${who?.slug || '?'})`;
       let target = String(folder ?? '');
       const audit = (outcome) => {
-        const line = `box sudo: ${tag} → ${oneLine(target, 120)} ${oneLine(command, 200)} → ${outcome}`;
+        const line = `box sudo: ${tag} → ${oneLine(target, 120)} ${oneLine(commandName(command), 60)} → ${outcome}`;
         try { onLog(line); } catch { /* logging */ }
         if (notify) { try { Promise.resolve(notify(line)).catch(() => {}); } catch { /* best effort */ } }
       };
@@ -110,14 +136,20 @@ export function createBoxSudo({ boxSudoOf, targetOf, spawnBox, onLog = () => {},
         target = hit.path;
         let t;
         try { t = await targetOf(hit.path, who); } catch (e) { return refuse('unknown-folder', String(e?.message ?? e)); }
+        const lim = limitsOf() ?? {};
+        const maxP = lim.maxParallel ?? maxParallel;
+        const limitMs = lim.timeoutMs ?? timeoutMs;
+        if (maxP != null && running >= maxP) return refuse('busy', `${running} box sudo commands already running (max_parallel ${maxP})`);
         let proc;
         try {
           // NO sandboxOauthToken, NO beingLink: nothing of the asking being's, nor of the spine's, enters A's box.
           proc = spawnBox({ targetFolder: t.folder, command, sharePaths: t.writable ?? [], sharePathsReadOnly: t.readOnly ?? [], readMounts: t.readMounts, login: true, inline: true, env, platform, onLog: (m) => onLog(`box sudo: ${m}`) });
         } catch (e) { return refuse('launch-failed', String(e?.message ?? e)); }
-        const r = await collect(proc, { timeoutMs, outputCap });
-        audit(r.timedOut ? `TIMEOUT after ${Math.round(timeoutMs / 1000)}s${r.truncated ? ' (output truncated)' : ''}` : `exit ${r.code}${r.truncated ? ' (output truncated)' : ''}`);
-        if (r.timedOut) return { ok: false, reason: 'timeout', detail: `the command ran past ${Math.round(timeoutMs / 1000)}s and was killed`, data: { code: 1, output: r.output, truncated: r.truncated } };
+        running++;
+        let r;
+        try { r = await collect(proc, { timeoutMs: limitMs, outputCap, killTree }); } finally { running--; }
+        audit(r.timedOut ? `TIMEOUT after ${Math.round(limitMs / 1000)}s${r.truncated ? ' (output truncated)' : ''}` : `exit ${r.code}${r.truncated ? ' (output truncated)' : ''}`);
+        if (r.timedOut) return { ok: false, reason: 'timeout', detail: `the command ran past ${Math.round(limitMs / 1000)}s and was killed`, data: { code: 1, output: r.output, truncated: r.truncated } };
         return { ok: true, detail: `exit ${r.code}`, data: { code: r.code, output: r.output, truncated: r.truncated } };
       } catch (e) {
         return refuse('failed', String(e?.message ?? e));
@@ -128,7 +160,7 @@ export function createBoxSudo({ boxSudoOf, targetOf, spawnBox, onLog = () => {},
 
 // stdout+stderr in arrival order, capped only when outputCap is set; the child is killed at the timeout only when
 // timeoutMs is set. No stdin (the runner ends it).
-function collect(proc, { timeoutMs, outputCap }) {
+function collect(proc, { timeoutMs, outputCap, killTree }) {
   return new Promise((resolveRun) => {
     let out = '', truncated = false, done = false, timedOut = false, timer = null;
     const decoders = [new StringDecoder('utf8'), new StringDecoder('utf8')];
@@ -151,8 +183,8 @@ function collect(proc, { timeoutMs, outputCap }) {
     if (timeoutMs == null) return;
     timer = setTimeout(() => {
       timedOut = true;
-      try { proc?.kill?.('SIGTERM'); } catch { /* gone */ }
-      setTimeout(() => { try { proc?.kill?.('SIGKILL'); } catch { /* gone */ } finish(1); }, KILL_GRACE_MS).unref?.();
+      try { killTree(proc, 'SIGTERM'); } catch { /* gone */ }
+      setTimeout(() => { try { killTree(proc, 'SIGKILL'); } catch { /* gone */ } finish(1); }, KILL_GRACE_MS).unref?.();
     }, timeoutMs);
     timer.unref?.();
   });
