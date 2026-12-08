@@ -416,6 +416,13 @@ export function createSandboxCliSession(options = {}) {
   // PINNED ACCOUNTS). Windows only — the Linux box already gives each conversation folder its own uid.
   const pin = pinOf(options.sandboxPin, platform, onLog);
 
+  // BOX AS (operator 2026-12-08, src/spine/box-as.mjs): the conversation folder whose identity this box takes on
+  // (egpt-box -AsFolder). The spine decides it (config box_as, validated in brainpool); here it is only passed on.
+  // Linux only: elsewhere it is dropped with a line, so the launch is the being's own.
+  const asFolder = typeof options.sandboxAs === 'string' ? options.sandboxAs.trim() : '';
+  if (asFolder && platform !== 'linux') onLog?.(`box_as: ignored - Linux only (platform=${platform})`);
+  const boxAsFolder = platform === 'linux' ? asFolder : '';
+
   // THE BASH THE CLI'S OWN Bash TOOL WILL SPAWN — see GIT_BASH_ENV above for the measured defect
   // and for why msys64 is the first candidate. Windows only (Linux has /bin/bash), and ccode ONLY, exactly like CLAUDE_CONFIG_DIR:
   // CLAUDE_CODE_GIT_BASH_PATH is a Claude Code variable, so a codex/pi turn is untouched. Null
@@ -461,7 +468,8 @@ export function createSandboxCliSession(options = {}) {
     // options.cwd only for the (untested-in-practice) case spawnProc ran
     // with no cwd at all.
     const targetFolder = spawnOpts?.cwd ?? options.cwd;
-    const [cmd, argv, opts] = launchCommand(platform, { targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts, pin, bin, args }, boxLauncher, spawnOpts);
+    const [cmd, argv, opts] = launchCommand(platform, { targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts, pin, asFolder: boxAsFolder, bin, args }, boxLauncher, spawnOpts);
+    if (boxAsFolder) { try { options.onBoxAs?.(); } catch { /* the audit is best effort; the launch is already decided */ } }
     const proc = _spawn(cmd, argv, opts);
     if (onLog) tapLaunchLine(proc?.stderr, onLog);
     return proc;
@@ -496,9 +504,11 @@ export function createSandboxCliSession(options = {}) {
 // ORDER: the optional flags stay BEFORE -InnerBin and -InnerArgs comes last. Nothing binds
 // by position any more, so this is purely for readers — the argv reads in the same order
 // the launcher's param block declares.
-function launcherArgv({ targetFolder, sharePaths = [], sharePathsReadOnly = [], setEnv = [], readMounts = [], pin = null, bin, args }) {
+function launcherArgv({ targetFolder, sharePaths = [], sharePathsReadOnly = [], setEnv = [], readMounts = [], pin = null, asFolder = '', bin, args }) {
   return [
     '-TargetFolder', targetFolder,
+    // The borrowed identity (Linux box only): absent for every being that borrows none.
+    ...(asFolder ? ['-AsFolder', asFolder] : []),
     // WITH NO SHARE PATHS AND NO TOKEN both spreads are EMPTY and the launcher's own
     // defaults ('' = "no entries") apply. That is the common case and it must stay unchanged.
     ...(sharePaths.length ? ['-SharePath', JSON.stringify(sharePaths)] : []),
@@ -580,21 +590,14 @@ function readMountEntriesOf(list) {
 // THROWS, before any spawn, where there is no box (boxUnavailable) and, on Windows, with no POSIX bash — the caller's run
 // then FAILS, loudly, and nothing runs anywhere else.
 const LOGON_CMDLINE_MAX = 1024;
-//
-// BOX SUDO (operator 2026-12-08, src/spine/box-sudo.mjs) borrows this same launch for ANOTHER
-// conversation's box, through four additive options that leave a beat's argv byte-identical:
-// `sharePaths` / `sharePathsReadOnly` (the target's own allowed_paths grants), `login` (`bash -lc`
-// instead of `-c`), `inline` (never spill to commandFile) and `env` (the spawn env of the sudo
-// process; default: inherited, as a beat has always had it). No token and no being link ride it
-// unless the caller hands them.
-export function spawnBoxedCommand({ targetFolder, command, commandFile, readMounts, sharePaths = [], sharePathsReadOnly = [], login = false, inline = false, env, sandboxOauthToken, beingLink = null, spawn = nodeSpawn, setPriority, platform = process.platform, gitBashCandidates, boxLauncher = BOX_LAUNCHER, writeFile = writeFileSync, onLog = null } = {}) {
+export function spawnBoxedCommand({ targetFolder, command, commandFile, readMounts, sandboxOauthToken, beingLink = null, spawn = nodeSpawn, setPriority, platform = process.platform, gitBashCandidates, boxLauncher = BOX_LAUNCHER, writeFile = writeFileSync, onLog = null } = {}) {
   const noBox = boxUnavailable(platform, boxLauncher);
   if (noBox) throw new Error(`refused — a command a being wrote runs in its box, and ${noBox}`);
   const win = platform === 'win32';
   const bash = win ? resolveSandboxGitBash(gitBashCandidates) : '/bin/bash';
   if (!bash) throw new Error(`refused — no POSIX bash for the box: none of ${GIT_BASH_CANDIDATES.join(', ')} exists`);
-  let args = [login ? '-lc' : '-c', command];
-  if (!inline && bash.length + 2 * command.length + 8 > LOGON_CMDLINE_MAX) {
+  let args = ['-c', command];
+  if (bash.length + 2 * command.length + 8 > LOGON_CMDLINE_MAX) {
     writeFile(join(targetFolder, commandFile), `${command}\n`, 'utf8');
     args = [commandFile.replaceAll('\\', '/')];
   }
@@ -605,7 +608,7 @@ export function spawnBoxedCommand({ targetFolder, command, commandFile, readMoun
     ...(win ? [`${GIT_BASH_ENV}=${bash}`, MSYS2_PATH_TYPE_ENTRY] : []),
     ...(link ? link.env : []),
   ];
-  const [cmd, argv, opts] = launchCommand(platform, { targetFolder, sharePaths, sharePathsReadOnly, setEnv, readMounts: readMountEntriesOf(readMounts), bin: bash, args }, boxLauncher, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: targetFolder, ...(env ? { env } : {}) });
+  const [cmd, argv, opts] = launchCommand(platform, { targetFolder, setEnv, readMounts: readMountEntriesOf(readMounts), bin: bash, args }, boxLauncher, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: targetFolder });
   const proc = spawn(cmd, argv, opts);
   lowerChild(proc?.pid, { onLog, setPriority });
   if (link) { proc?.once?.('close', link.revoke); proc?.once?.('error', link.revoke); }

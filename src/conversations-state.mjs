@@ -1273,9 +1273,9 @@ export function getBeing(state, surface, jid, being) {
     // sandbox_pin (operator 2026-10-27): this being's own pool account here, plus standing paths in
     // the allowed_paths shape. src/spine/sandbox-pins.mjs.
     sandboxPin:         b?.sandbox_pin        ?? null,
-    // box_sudo (operator 2026-12-08): conversation folders whose box this being may borrow for one
-    // command (`ask-spine box run`). null = off. src/spine/box-sudo.mjs.
-    boxSudo:            b?.box_sudo           ?? null,
+    // box_as (operator 2026-12-08): the conversation folder whose identity this being's box takes on.
+    // null = off. src/spine/box-as.mjs.
+    boxAs:              b?.box_as             ?? null,
     // IS AN IDENTITY RE-FEED ARMED for this being's RUNNING thread (operator 2026-09-10,
     // `/agents refresh <handle>`). Read by brainpool.mjs's turn(): an armed RESUMED thread
     // re-wraps with the identity feed on its next turn and stamps identityInjectedAt back,

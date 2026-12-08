@@ -54,6 +54,7 @@ import { reapPort } from '../tools/reap-port.mjs';
 // (tests/beeper-whoami.test.mjs): GET /v1/accounts with a candidate's OWN token. Imported, never
 // re-implemented — a second probe here would be a second thing to get wrong about what a 401 means.
 import { probe as probeBeeperEndpoint } from '../tools/beeper-whoami.mjs';
+import { entityOfFolder } from './box-as.mjs';
 import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS } from '../room-core.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
@@ -96,7 +97,6 @@ import { createCommands, loginProfilePathOf } from './commands.mjs';
 import { createLoginLimb } from './login.mjs';
 import { readChromeCredential } from '../tools/chrome-creds.mjs';
 import { createBeingLink, readRemoteBeings } from './being-link.mjs';
-import { createBoxSudo, entityOfFolder } from './box-sudo.mjs';
 import { createReplyActions, confinedFile } from './reply-actions.mjs';
 import { createEmail } from './email.mjs';
 import { createBookLimb } from './book.mjs';
@@ -762,12 +762,12 @@ export function createHeartbeatBoxRunner({ loadState, sandboxedOf, getConfig, sp
   };
 }
 
-// BOX SUDO'S TARGET (operator 2026-12-08, src/spine/box-sudo.mjs): the launch parameters of the conversation
-// whose folder a being's box_sudo entry names. The folder must BE a registered conversation folder whose
-// resident beings all resolve boxed (boxedConversationFor, the heartbeat rule); its grants are the union of
-// those beings' own allowed_paths (brain.boxGrantsOf — what a turn there hands the launcher), a writable
-// grant winning over a read-only one. THROWS with the reason, which becomes the refusal.
-export async function boxSudoTargetFor({ folder, loadState, brain, getConfig, onLog = () => {} }) {
+// BOX AS'S TARGET (operator 2026-12-08, src/spine/box-as.mjs): the launch parameters of the conversation whose folder
+// a being's box_as names. The folder must BE a registered conversation folder whose resident beings all resolve boxed
+// (boxedConversationFor, the heartbeat rule); its grants are the union of those beings' own allowed_paths
+// (brain.boxGrantsOf - what a turn there hands the launcher), a writable grant winning over a read-only one. THROWS
+// with the reason, which is logged as the refusal.
+export async function boxAsTargetFor({ folder, loadState, brain, getConfig, onLog = () => {} }) {
   const ns = entityOfFolder(folder, { conversationsRoot: CONVERSATIONS_ROOT, roomsRoot: ROOMS_ROOT, agentsRoot: AGENTS_ROOT });
   if (!ns) throw new Error('that path is not a conversation folder of this node');
   const state = await loadState();
@@ -3216,19 +3216,7 @@ ${more}`, 'utf8');
     nativeWebSocket: cfg.shell?.being_native_websocket !== false,
     remotes: () => readRemoteBeings(getConfig()),   // remote_beings: beings on other nodes, over ssh
     phone: appPhone && ((who, cap, args) => appPhone.ask({ being: who.being, cap, args })),   // phone <cap>: limbs.app.phone.beings
-    // box run <folder> -- <cmd>: the asking being's agents.<being>.box_sudo list decides (box-sudo.mjs). `brain` and
-    // `logToGroup` are built further down; both are read at call time, when no being can have dialled before boot ends.
-    boxRun: (who, a) => boxSudo.run(who, a),
     onLog: (m) => log.line?.(`[being] ${m}`),
-  });
-
-  const boxSudo = createBoxSudo({
-    boxSudoOf: async (who) => brain.boxSudoOf(who.being, { surface: who.surface, chatId: chatIdForEntity(await _loadState(), `${who.surface}/${who.slug}`)?.chatId ?? who.slug }),
-    targetOf: (folder) => boxSudoTargetFor({ folder, loadState: _loadState, brain, getConfig, onLog: (m) => log.line?.(`[box-sudo] ${m}`) }),
-    spawnBox: (o) => spawnBoxedCommand({ ...o, spawn: (c, a, op) => spawnFn(c, a, { ...op, detached: process.platform !== 'win32' }) }),   // own process group, so a timeout kills the tree
-    limitsOf: () => { const c = getConfig()?.box_sudo ?? {}; const pos = (n) => (Number(n) > 0 ? Number(n) : null); return { timeoutMs: pos(c.timeout_minutes) && pos(c.timeout_minutes) * 60000, maxParallel: pos(c.max_parallel) }; },
-    onLog: (m) => log.line?.(`[being] ${m}`),
-    notify: (line) => logToGroup(line),
   });
 
   const shellPort = sendGuard.wrap(createShellPort({
@@ -3717,7 +3705,7 @@ ${more}`, 'utf8');
     try { return await logToGroup(line); }
     catch { return false; }
   };
-  const brain = createBrainPool({ pool, getConfig, contacts, loadState: _loadState, writeState: _writeState, brains, labelOf, afterTurn: afterEveryTurn, onAlert: alertOperator, noticeTo: noticeToAdmin, resolveConfig: configResolver.configFor, resolveScope: createIdentityScope({ resolveMembers: memberResolver, getConfig, onLog: (m) => log.line?.(`[scope] ${m}`) }), io, beingLink, onLog: (m) => log.line?.(`[brain] ${m}`) });
+  const brain = createBrainPool({ boxAsOf: (folder) => boxAsTargetFor({ folder, loadState: _loadState, brain, getConfig, onLog: (m) => log.line?.(`[box-as] ${m}`) }), onBoxAs: (line) => { log.line?.(`[box-as] ${line}`); try { Promise.resolve(logToGroup(line)).catch(() => {}); } catch { /* best effort */ } }, pool, getConfig, contacts, loadState: _loadState, writeState: _writeState, brains, labelOf, afterTurn: afterEveryTurn, onAlert: alertOperator, noticeTo: noticeToAdmin, resolveConfig: configResolver.configFor, resolveScope: createIdentityScope({ resolveMembers: memberResolver, getConfig, onLog: (m) => log.line?.(`[scope] ${m}`) }), io, beingLink, onLog: (m) => log.line?.(`[brain] ${m}`) });
 
   // ── THE AUTO-LOGIN LIMB (plan plans/2610082200-EGPT-LOGIN-PLAN.md, approach (2)) ──────────────
   // Driven over the SAME CDP driver (src/tools/cdp.mjs) /chrome, /tabs, the web-brains and bus.mjs

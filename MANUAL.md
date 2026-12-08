@@ -266,6 +266,28 @@ grant — the type's, the node's and the conversation's. Its kickoff feed is its
 identity plus `10-actions` and `40-rules` only; `30-pointers` is neither fed
 nor kept in its `directives/`, and it gets no config card and no browser.
 
+#### `box_as` — a boxed being takes on another conversation's identity
+
+On Linux every boxed conversation runs as its own uid, with its own `.ssh/`. To let
+being B (say, in a board group) use what conversation A (say, the work group) can
+reach, set on B's agent entry in `conversations.yaml`:
+
+    agents:
+      ed: { box_as: /home/egpt/.egpt/conversations/telegram/team-room }
+
+B's box then launches as A: A's uid, A's folder read-write at its real path (also
+`~/as`), A's `allowed_paths` grants and A's `.ssh` (also `~/.ssh`; ssh accepts A's keys). B just
+works in them for the whole session; nothing is asked of the spine. B's own
+conversation stays B's: cwd, transcript, logs, media, directives and thread store
+are B's folders, mounted in the same box, and nothing of it lands in A's folder or
+chat. B keeps its own `allowed_paths` too. One audit line per launch (being, chat,
+A's folder) goes to the daemon log and `log_to_group`. There is no time or parallel
+limit. A must be a registered conversation whose beings all run boxed, and not B
+itself; otherwise the line is refused in the log and B runs as itself. Linux only.
+Removing the key reopens B's warm session on the next turn. B can read and write
+everything A's box can, and that is the intent; A's own box does not gain access to
+B's folder, and no other conversation gains anything.
+
 `regular`, `all`, `sandbox` and `reader` are the whole set (`ACCESS_LEVELS`,
 src/spine/permission-levels.mjs); the command's usage line is built from it,
 so it can never name fewer than exist.

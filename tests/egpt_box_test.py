@@ -40,6 +40,11 @@ class ParseArgs(unittest.TestCase):
         self.assertEqual(a['mounts'], [('repos', '/srv/repos')])
         self.assertEqual(a['args'], ['--verbose', '', '-x'])
 
+    def test_as_folder_is_one_optional_string(self):
+        self.assertIsNone(box.parse_args(argv())['as'])
+        self.assertEqual(box.parse_args(argv(AsFolder='/home/egpt/.egpt/conversations/telegram/work'))['as'], '/home/egpt/.egpt/conversations/telegram/work')
+        self.refused(argv(AsFolder='/a') + ['-AsFolder', '/b'], 'given twice')
+
     def refused(self, args, pattern):
         with self.assertRaisesRegex(box.Refused, pattern):
             box.parse_args(args)

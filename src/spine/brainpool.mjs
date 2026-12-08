@@ -50,6 +50,7 @@ import { verboseOf } from '../warm-cli-session.mjs';
 import { loadPermissionLevel, isAccessLevel, isDeskOnly } from './permission-levels.mjs';
 import { readSecret, CLAUDE_OAUTH_TOKEN_FILE } from '../secrets.mjs';
 import { isSandboxPin, sandboxPinKeyOf } from './sandbox-pins.mjs';
+import { resolveBoxAs, boxAsAudit } from './box-as.mjs';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { mkdir as fsMkdir, readFile as fsReadFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -723,6 +724,8 @@ export function createBrainPool({
   // events worth waking someone for, and boot routes it to the operator's Self chat. Default is
   // a no-op rather than onLog, so an unwired caller (every test) logs exactly what it did before.
   onAlert = () => {},
+  boxAsOf = null,                    // (folder) -> A's launch parameters, THROWS when A is no boxed conversation (boot.mjs boxAsTargetFor); null: box_as is unwired and ignored
+  onBoxAs = () => {},                // (line) the one audit line when a box launches as another conversation (box-as.mjs boxAsAudit): daemon log + log_to_group
   // SAYS ONE LINE IN THE ADMIN CHANNEL, from the being's own mouth: (text, being) -> Promise. Boot
   // resolves config.yaml's admin_channel and says it through sayOnce - the ONE placement every node
   // line takes - so this module never holds a sender or a channel. Read by exactly one thing: the
@@ -1053,8 +1056,8 @@ export function createBrainPool({
       // everything above, handed to resolveBeingDef (turn() below) as convAllowedPaths and merged
       // over the def's own paths (withConvAllowedPaths). null = this conversation states none.
       allowedPaths: b?.allowedPaths ?? null,
-      // box_sudo (operator 2026-12-08): folders whose box this being may borrow (src/spine/box-sudo.mjs).
-      boxSudo: b?.boxSudo ?? null,
+      // box_as (operator 2026-12-08): the conversation folder whose identity this being's box takes on (src/spine/box-as.mjs).
+      boxAs: b?.boxAs ?? null,
       // sandbox_pin (operator 2026-10-27, src/spine/sandbox-pins.mjs): the pin's key — the contact's
       // primary id, as the releaser reads it — and its standing paths. null = not pinned here.
       sandboxPin: isSandboxPin(b?.sandboxPin) ? { key: sandboxPinKeyOf(being, b.surface, b.jid), paths: b.sandboxPin } : null,
@@ -1069,7 +1072,7 @@ export function createBrainPool({
       // derives from it and none from `ev`: thread, warm key, conv dir, run config, transcript
       // roll, thread stats. `ev` still owns what belongs to the MESSAGE — its line, its reply,
       // its own transcript (see resolveConv above).
-      const { scope, slug, fork, sessionId, identityRefreshArmed, identityFeedHash, compactionWelcome, mode, accessLevel, allowedUsers, sandboxed, sandboxedRung, verboseThinking, compaction: compactionOver, outboxTarget, configuration, allowedPaths, sandboxPin: pin, sources } = await resolveConv(ev, being);
+      const { scope, slug, fork, sessionId, identityRefreshArmed, identityFeedHash, compactionWelcome, mode, accessLevel, allowedUsers, sandboxed, sandboxedRung, verboseThinking, compaction: compactionOver, outboxTarget, configuration, allowedPaths, sandboxPin: pin, boxAs: boxAsRaw, sources } = await resolveConv(ev, being);
       meter.scope = scope;
       if (!slug) throw new Error(`brainpool: no slug for ${scope.surface}/${scope.chatId}`);
 
@@ -1301,6 +1304,15 @@ export function createBrainPool({
       // THE PIN (sandbox_pin): this being's own pool account in this conversation, and its standing paths
       // through the same allowed_paths walk — the launcher's -PinKey / -PinSharePath[ReadOnly].
       const sandboxPin = sandboxed === true && pin ? { key: pin.key, ...sandboxSharePathsFor({ allowed_paths: pin.paths }) } : null;
+      // BOX AS (operator 2026-12-08, src/spine/box-as.mjs): this being's box takes on conversation A's identity - A's uid,
+      // folder and grants - for its whole session. Only a boxed being; refused / ignored => it runs as itself. A's grants
+      // JOIN the being's own (its thread store must stay usable); the launch line is logged when the box spawns.
+      // STATED on every boxed turn ('' = none) so removing box_as reopens a warm session (warm-sessions compares stated options).
+      const boxAs = sandboxed === true && boxAsOf ? await resolveBoxAs({ value: boxAsRaw, selfFolder: convDir, targetOf: boxAsOf, platform, onLog }) : null;
+      if (boxAsRaw != null && sandboxed !== true) onLog(`box_as: ignored - ${being} does not run boxed here`);
+      const allWritable = boxAs ? [...new Set([...sandboxSharePaths, ...boxAs.writable])] : sandboxSharePaths;
+      const allReadOnly = (boxAs ? [...new Set([...sandboxSharePathsReadOnly, ...boxAs.readOnly])] : sandboxSharePathsReadOnly).filter((p) => !allWritable.includes(p));
+      const boxAsLine = boxAs ? boxAsAudit({ being, surface: ev.surface, chatId: ev.chatId, folder: boxAs.folder }) : null;
       // The tools that exist (--tools): a type's narrowed list, or a 'reader''s whole grant.
       const toolsOnly = narrowedTools ?? (desk ? def.allowed_tools : null);
       const baseOpts = {
@@ -1368,8 +1380,10 @@ export function createBrainPool({
         // (Modify / ReadAndExecute), granted and revoked with the lease. Sandboxed turns only: a
         // non-sandboxed turn runs as the operator's own account and already reaches every one of
         // these paths.
-        ...(sandboxSharePaths.length ? { sandboxSharePaths } : {}),
-        ...(sandboxSharePathsReadOnly.length ? { sandboxSharePathsReadOnly } : {}),
+        ...(allWritable.length ? { sandboxSharePaths: allWritable } : {}),
+        ...(allReadOnly.length ? { sandboxSharePathsReadOnly: allReadOnly } : {}),
+        ...(sandboxed === true && platform === 'linux' ? { sandboxAs: boxAs?.folder ?? '' } : {}),
+        ...(boxAsLine ? { onBoxAs: () => { onLog(boxAsLine); try { onBoxAs(boxAsLine); } catch (e) { onLog(`brainpool: box_as audit failed: ${e?.message ?? e}`); } } } : {}),
         // ...and the node's read mounts, which sandbox-cli-session.mjs turns into the launcher's
         // `-ReadMounts`. Spread in only when there are any, so a node without the key keeps the
         // argv it had.
@@ -1720,24 +1734,6 @@ export function createBrainPool({
     async sandboxed(being, ev) {
       const { sandboxed: value, sandboxedRung: rung } = await resolveConv(ev, being);
       return { value, rung };
-    },
-
-    // BOX SUDO (operator 2026-12-08, src/spine/box-sudo.mjs). What the spine needs to decide a
-    // `box run` for the being ASKING: its box_sudo list and whether it runs boxed here. Read per
-    // call, never cached, like accessLevel above.
-    async boxSudoOf(being, ev) {
-      const { boxSudo, sandboxed: value, accessLevel } = await resolveConv(ev, being);
-      return { list: Array.isArray(boxSudo) ? boxSudo : [], sandboxed: value === true, accessLevel };
-    },
-
-    // The OS-layer grants a TARGET conversation's being holds in its own box: the same
-    // sandboxSharePathsFor(def) a turn there would hand the launcher ({ writable, readOnly }).
-    // 'reader' holds no path grant from any tier, as in turn().
-    async boxGrantsOf(being, ev) {
-      const { slug, sandboxed: value, accessLevel, configuration, allowedPaths, scope } = await resolveConv(ev, being);
-      if (isDeskOnly(accessLevel)) return { sandboxed: value === true, writable: [], readOnly: [] };
-      const def = resolveBeingDef(being, slugDir(scope.surface, slug), { getConfig, brains, brainType, configuration, convAllowedPaths: allowedPaths, onLog });
-      return { sandboxed: value === true, ...sandboxSharePathsFor(def) };
     },
 
     // Weave this message into the turn ALREADY streaming for this being+conversation

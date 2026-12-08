@@ -2,7 +2,6 @@
 //
 //     node "$EGPT_ASK_SPINE" browser start
 //     node "$EGPT_ASK_SPINE" browser login [site]
-//     node "$EGPT_ASK_SPINE" box run <folder> -- <command line>   (box sudo: run it in ANOTHER conversation's box; needs box_sudo)
 //     node "$EGPT_ASK_SPINE" phone <battery|location|notifications|ping> [json-args]   (prints the JSON answer)
 //
 // The vocabulary is `browser start` (carries NOTHING: the spine decides what is launched, on which
@@ -26,9 +25,9 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseAuthFrame, responseFrame } from '../shell/auth.mjs';
-import { BEING_PATH, SPINE_PORT_ENV, BEING_TOKEN_ENV, NATIVE_WS_ENV, PHONE_CAPS, PHONE_REQUEST_MS, BOX_RUN_ANSWER_MS, askFrame, parseAskFrame } from '../shell/being.mjs';
+import { BEING_PATH, SPINE_PORT_ENV, BEING_TOKEN_ENV, NATIVE_WS_ENV, PHONE_CAPS, PHONE_REQUEST_MS, askFrame, parseAskFrame } from '../shell/being.mjs';
 
-const USAGE = `usage: node "$EGPT_ASK_SPINE" browser start | node "$EGPT_ASK_SPINE" browser login [site] | node "$EGPT_ASK_SPINE" phone <${PHONE_CAPS.join('|')}> [json-args] | node "$EGPT_ASK_SPINE" box run <folder> -- <command line>`;
+const USAGE = `usage: node "$EGPT_ASK_SPINE" browser start | node "$EGPT_ASK_SPINE" browser login [site] | node "$EGPT_ASK_SPINE" phone <${PHONE_CAPS.join('|')}> [json-args]`;
 // The spine waits up to 20 s for a cold Chrome to bind its CDP port (commands.mjs), so the client
 // waits a good deal longer than that before it calls the spine silent.
 const ANSWER_TIMEOUT_MS = 60_000;
@@ -46,7 +45,6 @@ const PHONE_ANSWER_MS = PHONE_REQUEST_MS + 15_000;
 export function askSpine({ argv = [], env = {}, WebSocket, timeoutMs } = {}) {
   const fail = (line) => Promise.resolve({ code: 1, line: `ask-spine: ${line}` });
   const [ask = '', action = '', ...rest] = argv;
-  if (ask === 'box') return askBox({ action, rest, env, WebSocket, timeoutMs: timeoutMs ?? BOX_RUN_ANSWER_MS });
   if (ask === 'phone') return askPhone({ action, rest, env, WebSocket, timeoutMs: timeoutMs ?? PHONE_ANSWER_MS });
   timeoutMs ??= ANSWER_TIMEOUT_MS;
   // The requests, spelled exactly. Anything else is refused HERE rather than sent: the spine would
@@ -70,30 +68,6 @@ export function askSpine({ argv = [], env = {}, WebSocket, timeoutMs } = {}) {
     if (r.ok) return { code: 0, line: `ask-spine: browser start — ${r.launched ? 'started' : 'already running'}: ${r.detail}` };
     if (r.reason === 'launch-failed') return { code: 1, line: `ask-spine: browser start FAILED — ${r.detail}` };
     return { code: 1, line: `ask-spine: browser start REFUSED (${r.reason || 'no reason given'}) — ${r.detail}` };
-  });
-}
-
-// `box run <folder> -- <command line>`: the command's own output, then exit with ITS exit code (1 on a refusal or
-// timeout). <folder> is a basename or full path naming one entry of this being's box_sudo list — the spine matches
-// it; everything after `--` is ONE command line, the words joined with single spaces (quote it as one argument to
-// keep its exact spelling). The output goes to stdout; a refusal's one line to stderr.
-export function parseBoxRun(rest) {
-  const [folder = '', sep, ...words] = rest;
-  if (!folder || folder === '--' || sep !== '--' || !words.length || !words.join(' ').trim()) return null;
-  return { folder, command: words.join(' ') };
-}
-function askBox({ action, rest, env, WebSocket, timeoutMs }) {
-  const fail = (line) => Promise.resolve({ code: 1, line: `ask-spine: ${line}` });
-  const parsed = action === 'run' ? parseBoxRun(rest) : null;
-  if (!parsed) return fail(`usage: node "$EGPT_ASK_SPINE" box run <folder> -- <command line>`);
-  return dialSpine({ env, ask: 'box', action: 'run', args: parsed, WebSocket, timeoutMs }).then(({ ws, result: r, line }) => {
-    ws?.close();
-    if (!r) return { code: 1, line: `ask-spine: ${line}` };
-    const d = r.data && typeof r.data === 'object' ? r.data : null;
-    const note = d?.truncated ? '\n[ask-spine: output truncated at 64 KB]' : '';
-    if (r.ok && d) return { code: Number.isInteger(d.code) ? d.code : 1, line: `${String(d.output ?? '').replace(/\n$/, '')}${note}`, out: true };
-    if (d) return { code: 1, line: `${String(d.output ?? '').replace(/\n$/, '')}${note}\nask-spine: box run — ${r.reason}: ${r.detail}`, out: true };
-    return { code: 1, line: `ask-spine: box run REFUSED (${r.reason || 'no reason given'}) — ${r.detail}` };
   });
 }
 
@@ -142,8 +116,7 @@ export async function dialSpine({ env, ask, action, site = '', args, WebSocket, 
     };
     try { ws = new WebSocket(`ws://${where}${BEING_PATH}`); }
     catch (e) { done(`spine unreachable on ${where} — ${e?.message ?? e}`); return; }
-    // null: wait as long as it takes (box run, whose command has no time limit by default).
-    if (timeoutMs != null) timer = setTimeout(() => done(`the spine on ${where} gave no answer within ${Math.round(timeoutMs / 1000)}s`), timeoutMs);
+    timer = setTimeout(() => done(`the spine on ${where} gave no answer within ${Math.round(timeoutMs / 1000)}s`), timeoutMs);
     // The built-in's error event carries no detail; ws's does.
     const why = (e) => (e?.message ? ` — ${e.message}` : '');
     ws.addEventListener('open', () => { opened = true; });
@@ -182,8 +155,7 @@ const invokedDirectly = (() => {
   } catch { return false; }
 })();
 if (invokedDirectly) {
-  const { code, line, out } = await askSpine({ argv: process.argv.slice(2), env: process.env });
-  if (out) { if (line) console.log(line); }   // box run: the command's output on stdout whatever its exit code
-  else (code === 0 ? console.log : console.error)(line);
+  const { code, line } = await askSpine({ argv: process.argv.slice(2), env: process.env });
+  (code === 0 ? console.log : console.error)(line);
   process.exitCode = code;
 }
