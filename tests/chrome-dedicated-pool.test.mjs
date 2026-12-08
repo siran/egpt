@@ -393,3 +393,76 @@ describe('a profile another Chrome already holds is never launched over', () => 
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('chrome.close_idle_minutes: an unused group Chrome is closed like an eviction', () => {
+  const OTHER = { key: 'Acme-2607150057', name: 'Acme', group: 'acme' };
+  const MIN = 60_000;
+  // a clock the test drives; every ensureChrome stamps lastUsedAt from it
+  function mk(config, extra = {}) {
+    const { chromeHost, handles } = fakePipeSpawner();
+    const logs = [];
+    let t = 1_000_000;
+    const cmds = createCommands({
+      getConfig: () => config, chromeHost, profileHolder: () => null, ...extra,
+      freeMem: () => Infinity, rssOf: () => null, onChromeLog: (m) => logs.push(m),
+      now: () => t, sleep: async () => {}, send: async () => {},
+      brains: { resolve: (name) => ({ name, type: 'ccode' }) },
+    });
+    return { cmds, handles, logs, tick: (min) => { t += min * MIN; } };
+  }
+
+  it('closes past N, logs one line, and the next use relaunches the same profile', async () => {
+    const { cmds, handles, logs, tick } = mk({ chrome: { close_idle_minutes: 10 } });
+    const r = await cmds.chromeClientFor(SHARED);
+    tick(9);
+    expect(cmds.closeIdleChromes()).toEqual([]);
+    tick(2);
+    expect(cmds.closeIdleChromes()).toEqual(['shared']);
+    expect(handles[0].child.killed).toBe(true);
+    expect(logs.filter((l) => l.startsWith('closed idle group Chrome'))).toHaveLength(1);
+    const r2 = await cmds.chromeClientFor(SHARED);
+    expect(handles).toHaveLength(2);
+    expect(r2.profileDir).toBe(r.profileDir);
+  });
+
+  it('use resets the clock', async () => {
+    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 10 } });
+    await cmds.chromeClientFor(OTHER);
+    tick(8);
+    await cmds.chromeClientFor(OTHER);
+    tick(8);
+    expect(cmds.closeIdleChromes()).toEqual([]);
+    expect(handles[0].child.killed).toBe(false);
+  });
+
+  it('0 or unset never closes', async () => {
+    for (const chrome of [{ close_idle_minutes: 0 }, {}]) {
+      const { cmds, handles, tick } = mk({ chrome });
+      await cmds.chromeClientFor(OTHER);
+      tick(100000);
+      expect(cmds.closeIdleChromes()).toEqual([]);
+      expect(handles[0].child.killed).toBe(false);
+    }
+  });
+
+  it('never closes brain', async () => {
+    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 1, profile_dir: 'C:/x/brain' } });
+    await cmds.chromeClientFor(BRAIN);
+    tick(60);
+    expect(cmds.closeIdleChromes()).toEqual([]);
+    expect(handles[0].child.killed).toBe(false);
+  });
+
+  it('a screen link with recent input is in use; stale input closes', async () => {
+    let idle = 1 * MIN;
+    const screens = { available: () => true, ensure: async () => ({ display: ':100' }), close: () => true, idleMs: () => idle };
+    const tunnel = { isOpen: () => true, close: () => true };
+    const { cmds, handles, tick } = mk({ chrome: { close_idle_minutes: 10 } }, { browserScreens: screens, screenTunnel: tunnel });
+    await cmds.chromeClientFor(OTHER);
+    tick(30); idle = 2 * MIN;
+    expect(cmds.closeIdleChromes()).toEqual([]);
+    expect(handles[0].child.killed).toBe(false);
+    tick(30); idle = 40 * MIN;
+    expect(cmds.closeIdleChromes()).toEqual(['acme']);
+  });
+});

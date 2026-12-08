@@ -1160,6 +1160,7 @@ export function createCommands({
 
   // Evict the idlest evictable Chrome (lowest lastUsedAt); profile dir persists → relaunch comes up
   // still-logged-in.
+  const dropChrome = (dir, e) => { try { chromeHost.kill(e.group); } catch {} _groups.delete(dir); };
   function evictIdlest() {
     let victim = null;
     for (const [dir, e] of _groups) {
@@ -1167,8 +1168,7 @@ export function createCommands({
       if (!victim || e.lastUsedAt < victim.e.lastUsedAt) victim = { dir, e };
     }
     if (!victim) return false;
-    try { chromeHost.kill(victim.e.group); } catch {}
-    _groups.delete(victim.dir);
+    dropChrome(victim.dir, victim.e);
     onChromeLog(`evicted group Chrome ${victim.dir} (pid ${victim.e.pid ?? '?'}) under memory pressure`);
     return true;
   }
@@ -1176,6 +1176,7 @@ export function createCommands({
   const track = (group, profileDir, { pid, channel }) => {
     const e = { group, channel, client: createCdpClient(createChannelTransport(channel)), pid, lastUsedAt: now(), busy: false };
     _groups.set(profileDir, e);
+    idleCloseSweeping();
     return e;
   };
   // A restarted spine joins the Chromes the daemon still holds, before any launch — never over one.
@@ -1419,6 +1420,36 @@ export function createCommands({
       _probeFailed.add(e.group);
       return now();
     }
+  }
+  // chrome.close_idle_minutes: a group Chrome (not brain) with no use for N minutes is killed like an eviction; the profile stays,
+  // the next use relaunches it. In use = a link open with recent input, or `keep`; a being's browser call stamps lastUsedAt.
+  const closeIdleMinutes = () => Math.max(0, Number(cfg()?.chrome?.close_idle_minutes) || 0);
+  let _closeSweep = null;
+  function closeIdleChromes() {
+    const mins = closeIdleMinutes();
+    if (!mins) return [];
+    const closed = [];
+    for (const [dir, e] of [..._groups]) {
+      if (!chromeAlive(e) || e.busy || e.group === BRAIN_GROUP || _keep.has(e.group)) continue;
+      const linkOpen = hasScreens() && screenTunnel?.isOpen(e.group);
+      if (now() - (linkOpen ? activityOf(e) : e.lastUsedAt) < mins * 60_000) continue;
+      dropChrome(dir, e);
+      if (hasScreens()) {
+        try { screenTunnel?.close(e.group); browserScreens.close(e.group); } catch (err) { onChromeLog(`"${e.group}" screen did not close with its idle Chrome — ${err?.message ?? err}`); }
+      }
+      _linkChat.delete(e.group);
+      onChromeLog(`closed idle group Chrome ${dir} (pid ${e.pid ?? '?'}) after ${mins} min idle; it relaunches on next use`);
+      closed.push(e.group);
+    }
+    return closed;
+  }
+  function idleCloseSweeping() {
+    if (_closeSweep || !closeIdleMinutes()) return;
+    _closeSweep = setInterval(() => {
+      closeIdleChromes();
+      if (!closeIdleMinutes() || ![..._groups.values()].some(chromeAlive)) { clearInterval(_closeSweep); _closeSweep = null; }
+    }, IDLE_SWEEP_MS);
+    _closeSweep.unref?.();
   }
   const linked = () => [..._groups.values()].filter((e) => chromeAlive(e) && screenTunnel?.isOpen(e.group));
   function idleSweeping() {
@@ -4873,5 +4904,5 @@ export function createCommands({
   // above). `/e`/`/egpt` now carry no special meaning at all and fall through to the generic
   // catch-all like any other unrecognized token.
 
-  return { isCommand, commandOf, hintOf, run, currentRoomOf, startBrowser, chromeClientFor: ensureChrome, browserConversationOf, chatChromeOf, autoSideGroup, linkSideGroup, forkTopic, endConversation };
+  return { isCommand, commandOf, hintOf, run, currentRoomOf, startBrowser, chromeClientFor: ensureChrome, closeIdleChromes, browserConversationOf, chatChromeOf, autoSideGroup, linkSideGroup, forkTopic, endConversation };
 }

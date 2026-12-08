@@ -599,6 +599,11 @@ Chrome, its link and its screen; the next need starts them again. On a desktop
 node (Windows) the browser opens as a normal window on that PC and the answer
 says so: no screen, no link.
 
+`chrome.close_idle_minutes` (default `0` = never) closes the Chrome itself: a group
+Chrome (`shared` and the others, never `brain`) with no browser use, no input in
+its open link and no `browser keep` for that many minutes is closed like a memory
+eviction, one log line. The profile stays; the next use relaunches it logged in.
+
 `/<handle> browsers` (alias `/<handle> browser list`, owners only) answers which
 browsers are open on this node and for whom, one line each, or `no browsers
 open.`. Each line: the group; the chats that use it (the names `browsers.yaml`
