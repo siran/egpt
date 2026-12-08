@@ -264,6 +264,7 @@ export async function startHttpBridge({
   aydeRoot = null,            // EGPT_HOME
   aydeUsers = () => null,     // () → secrets/ayde.users' text, or null; asked on each request
   aydeRegistry = async () => null,   // () → the conversations registry (conversations.yaml): ayde.scope's chat ids → folders; asked on each request
+  secretChatFolder = async () => null,   // ({ surface, chatId }) → a chat's group folder (boot), where its secrets are kept
   secretSessions = null,      // createSecretSessions (http-secrets.mjs), the one /<handle> secret opens sessions in: the secrets page under <ayde.path>/secret/<token>/; null: no page
   onSecret = () => {},        // ({ name, action, who, kind }) after each save or rename of a secret (the audit line; never the value)
   onIncoming,
@@ -406,7 +407,7 @@ export async function startHttpBridge({
     });
     return view(m);
   };
-  const secretsPage = secretBase ? createSecretsPage({ home, sessions: secretSessions, base: secretBase, json, readBody, audit: onSecret, now, log }) : null;
+  const secretsPage = secretBase ? createSecretsPage({ home, sessions: secretSessions, chatFolder: secretChatFolder, base: secretBase, json, readBody, audit: onSecret, now, log }) : null;
   const deliver = (body, from) => {
     try { return Promise.resolve(onIncoming?.(body, from)).catch((e) => log(`onIncoming threw — ${e?.message ?? e}`)); }
     catch (e) { log(`onIncoming threw — ${e?.message ?? e}`); }

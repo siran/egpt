@@ -1,7 +1,7 @@
 // http-secrets.test.mjs — the secrets page on the http limb: <ayde.path>/secret/<session token>/…, the page's
 // lock (http-secrets-crypto.mjs, the file the page itself loads) and the audit line.
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, mkdir, writeFile, readdir, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHttpBridge } from '../src/bridges/http.mjs';
@@ -16,13 +16,14 @@ const live = [];
 beforeEach(async () => { home = await mkdtemp(join(tmpdir(), 'egpt-http-secrets-')); clock = 1_000_000; });
 afterEach(async () => { while (live.length) await live.pop()(); await rm(home, { recursive: true, force: true }); });
 
-async function limb({ claim = true, confirm = claim, ...opts } = {}) {
+// The page tests below run on the NODE scope (an operator's `secret node` session); the group scope has its own describe at the end.
+async function limb({ claim = true, confirm = claim, session = { isOperator: true, node: true }, ...opts } = {}) {
   const port = await freeSafeHttpPort();
   const audits = [];
   const sessions = createSecretSessions({ now: () => clock, onOpened: (s) => audits.push({ action: 'opened', who: s.who }) });
   const b = await startHttpBridge({ port, clients: { acme: { being: 'ed' } }, home, secretSessions: sessions, onSecret: (a) => audits.push(a), now: () => clock, ...opts });
   live.push(() => b.stop());
-  const { token } = sessions.open({ who: 'ana', operator: '@op', chatId: '!c' });
+  const { token } = sessions.open({ who: 'ana', operator: '@op', chatId: '!c', ...session });
   const at = (t, sub = '') => `http://127.0.0.1:${port}/ayde/secret/${t}${sub}`;
   let cookie = {};   // fetch keeps no cookies: the owner's is sent by hand
   const get = (sub, t = token) => fetch(at(t, sub), { headers: cookie });
@@ -258,5 +259,117 @@ describe('the page lock (http-secrets-crypto.mjs)', () => {
     const parts = a.split(':'); parts[4] = Buffer.from('tampered-bytes-tampered').toString('base64');
     await expect(decryptValue('right', parts.join(':'))).rejects.toBeTruthy();
     expect(isEncrypted('plain')).toBe(false);
+  });
+});
+
+// ── the scope: a group's secrets live in its conversation folder; the node's are the operator's alone ──
+describe('the scope of a secrets session', () => {
+  const folders = () => ({ 'whatsapp:!A': join(home, 'conversations', 'whatsapp', 'group-a'), 'whatsapp:!B': join(home, 'conversations', 'whatsapp', 'group-b') });
+  const chatFolder = ({ surface, chatId }) => folders()[`${surface}:${chatId}`] ?? null;
+  // A confirmed browser of its own on the shared limb: its session opened as the command would, its cookie its own.
+  async function client(l, openArgs) {
+    const { token } = l.sessions.open({ who: 'u', operator: '@u', ...openArgs });
+    const r = await fetch(l.at(token, '/claim'), { method: 'POST', redirect: 'manual' });
+    const cookie = { Cookie: r.headers.get('set-cookie').split(';')[0] };
+    l.sessions.confirm({ chatId: openArgs.chatId, operator: '@u', code: l.sessions.check(token).code });
+    return {
+      token,
+      get: (sub) => fetch(l.at(token, sub), { headers: cookie }),
+      post: (body, sub = '/api/save') => fetch(l.at(token, sub), { method: 'POST', headers: cookie, body: JSON.stringify(body) }),
+    };
+  }
+  const A = { chatId: '!A', surface: 'whatsapp', title: 'Group A' };
+  const B = { chatId: '!B', surface: 'whatsapp', title: 'Group B' };
+
+  it('a group session keeps its secrets in <conversation folder>/secrets/ and lists only those; the node scope sees none of them', async () => {
+    const l = await limb({ secretChatFolder: chatFolder });
+    const a = await client(l, A), b = await client(l, B);
+    expect((await a.post({ name: 'wifi', value: 'plain-a' })).status).toBe(200);
+    expect((await b.post({ name: 'door', value: 'plain-b' })).status).toBe(200);
+    expect(await readFile(join(folders()['whatsapp:!A'], 'secrets', 'wifi'), 'utf8')).toBe('plain-a\n');
+    expect((await readdir(join(home, 'secrets')).catch(() => [])).includes('managed')).toBe(false);   // nothing went to the node's
+    expect(await (await a.get('/api/list')).json()).toMatchObject({ scope: { kind: 'chat', title: 'Group A' }, secrets: [{ name: 'wifi', changed_by: 'u' }] });
+    expect((await (await b.get('/api/list')).json()).secrets.map((s) => s.name)).toEqual(['door']);
+    expect((await l.get('/api/list').then((r) => r.json())).secrets).toEqual([]);   // the node scope (the helper's session) is empty
+    expect(readSecret(home, 'wifi')).toMatchObject({ token: null, problem: 'missing' });   // the node cannot use a group's secret by name
+  });
+
+  it('group A cannot list, read, save over, rename or purge group B\'s secrets', async () => {
+    const l = await limb({ secretChatFolder: chatFolder });
+    const a = await client(l, A), b = await client(l, B);
+    await b.post({ name: 'door', value: 'plain-b' });
+    await b.post({ name: 'door', value: 'plain-b2' });
+    expect((await a.get('/api/secret?name=door')).status).toBe(404);
+    expect((await (await a.get('/api/list')).json()).secrets).toEqual([]);
+    expect((await a.post({ name: 'x', from: 'door', value: 'v' })).status).toBe(400);   // a rename of B's: no such secret in A's
+    expect((await a.post({ name: 'door', value: 'mine' })).status).toBe(200);   // a name of its own, B's untouched
+    expect((await (await b.get('/api/secret?name=door')).json()).secret.value).toBe('plain-b2');
+    await a.post({}, '/api/purge');   // forgets ALL of A's history
+    expect((await (await b.get('/api/secret?name=door')).json()).history).toHaveLength(1);
+    // no request field names another scope: the extra fields are ignored
+    expect((await a.get(`/api/secret?name=door&scope=node&chatId=!B&dir=${encodeURIComponent(folders()['whatsapp:!B'])}`).then((r) => r.json())).secret.value).toBe('mine');
+  });
+
+  it('a non-operator can never reach the node scope: `node` is refused at open, and a group session never shows secrets/managed/', async () => {
+    const l = await limb({ secretChatFolder: chatFolder });
+    await l.post({ name: 'node-token', value: 'node-only' });   // saved by the operator's node session
+    expect(() => l.sessions.open({ who: 'bo', operator: '@bo', chatId: '!A', node: true })).toThrow(/operator only/);
+    expect(() => l.sessions.open({ who: 'bo', operator: '@bo', chatId: '!A', node: true, isOperator: false })).toThrow(/operator only/);
+    for (const open of [A, { ...A, isOperator: true }]) {   // even the operator, in a group, gets the group's scope by default
+      const c = await client(l, open);
+      expect((await (await c.get('/api/list')).json()).secrets).toEqual([]);
+      expect((await c.get('/api/secret?name=node-token')).status).toBe(404);
+      expect((await c.get('/api/secret?name=../managed/node-token')).status).toBe(404);
+    }
+    const op = await client(l, { ...A, isOperator: true, node: true });
+    expect((await (await op.get('/api/list')).json())).toMatchObject({ scope: { kind: 'node' }, secrets: [{ name: 'node-token' }] });
+  });
+
+  it('traversal: names never leave their folder; a chat id does not choose a folder; a chat without a folder gets nothing', async () => {
+    const l = await limb({ secretChatFolder: chatFolder });
+    const a = await client(l, A);
+    for (const name of ['../x', '..', 'a/b', 'a\\b', '.meta.json', '.history', '../../secrets/managed/x', 'x.tmp-1']) {
+      expect((await a.post({ name, value: 'v' })).status, name).toBe(400);
+      expect((await a.get(`/api/secret?name=${encodeURIComponent(name)}`)).status, name).toBe(404);
+    }
+    await a.post({ name: 'ok', value: 'v' });
+    expect((await a.post({ name: 'ok2', from: '../ok', value: 'v' })).status).toBe(400);
+    expect((await a.post({ name: '../ok2', from: 'ok', value: 'v' })).status).toBe(400);
+    expect((await a.post({ name: 'b', value: 'v' }, '/api/purge')).status).toBe(200);
+    expect((await a.post({ name: '../ok' }, '/api/purge')).status).toBe(400);
+    expect((await readdir(join(folders()['whatsapp:!A'], 'secrets'))).sort()).toEqual(['.meta.json', 'ok']);
+    expect((await readdir(folders()['whatsapp:!A'])).sort()).toEqual(['secrets']);
+    const odd = await client(l, { chatId: '../../etc', surface: 'whatsapp', title: 'x' });   // unknown to the registry: no folder, no fallback
+    expect((await odd.get('/api/list')).status).toBe(409);
+    expect((await odd.post({ name: 'x', value: 'v' })).status).toBe(409);
+    expect((await readdir(home)).sort()).not.toContain('etc');
+  });
+
+  it('a renamed conversation folder carries its secrets: the lookup is by chat id on every request', async () => {
+    let dir = join(home, 'conversations', 'whatsapp', 'old-name');
+    const l = await limb({ secretChatFolder: () => dir });
+    const a = await client(l, A);
+    await a.post({ name: 'wifi', value: 'v1' });
+    const moved = join(home, 'conversations', 'whatsapp', 'new-name');
+    await rename(dir, moved); dir = moved;
+    expect((await (await a.get('/api/secret?name=wifi')).json()).secret.value).toBe('v1');
+    expect((await a.post({ name: 'wifi', value: 'v2' })).status).toBe(200);
+    expect(await readFile(join(moved, 'secrets', 'wifi'), 'utf8')).toBe('v2\n');
+  });
+
+  it('a rename stays inside the group; a locked value stays enc:v1 at rest in the group folder', async () => {
+    const l = await limb({ secretChatFolder: chatFolder });
+    const a = await client(l, A), b = await client(l, B);
+    const enc = await encryptValue('shared-out-of-band', 'the value');
+    await a.post({ name: 'team', value: enc });
+    await b.post({ name: 'team', value: 'b-own' });
+    expect((await a.post({ name: 'team2', from: 'team', value: enc })).status).toBe(200);
+    expect(await readFile(join(folders()['whatsapp:!A'], 'secrets', 'team2'), 'utf8')).toBe(`${enc}\n`);
+    expect(await readFile(join(folders()['whatsapp:!A'], 'secrets', 'team2'), 'utf8')).toMatch(/^enc:v1:/);
+    expect((await a.get('/api/secret?name=team')).status).toBe(404);
+    expect((await (await b.get('/api/secret?name=team')).json()).secret.value).toBe('b-own');
+    const got = (await (await a.get('/api/secret?name=team2')).json()).secret;
+    expect(got).toMatchObject({ locked: true, value: enc });
+    expect(await decryptValue('shared-out-of-band', got.value)).toBe('the value');
   });
 });

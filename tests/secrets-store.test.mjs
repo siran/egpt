@@ -168,3 +168,48 @@ describe('secrets store', () => {
     expect(pageDir(home)).toBe(join(home, 'secrets', 'managed'));
   });
 });
+
+describe('secrets store: a group scope (<conversation folder>/secrets)', () => {
+  const grp = () => ({ dir: join(home, 'conversations', 'whatsapp', 'grp', 'secrets') });
+  it('keeps the same layout rooted in the group folder: value, .meta.json, .history/; nothing under secrets/managed/', () => {
+    const scope = grp();
+    expect(save('a', 'one', 'ana', { scope })).toEqual({ action: 'created', locked: false });
+    save('a', 'two', 'bo', { scope });
+    expect(readdirSync(scope.dir).sort()).toEqual(['.history', '.meta.json', 'a']);
+    expect(readFileSync(join(scope.dir, 'a'), 'utf8')).toBe('two\n');
+    expect(listSecrets(home, scope)).toMatchObject([{ name: 'a', changed_by: 'bo', created_by: 'ana' }]);
+    expect(secretHistory(home, 'a', scope)).toHaveLength(1);
+    expect(readMeta(home, scope).a.changed_by).toBe('bo');
+    expect(existsSync(join(home, 'secrets'))).toBe(false);
+    expect(listSecrets(home)).toEqual([]);   // the node's scope does not see it
+    expect(getSecret(home, 'a')).toBeNull();
+  });
+
+  it('rename and purge stay in the scope; a name clashing with a node token file is fine in a group, a bad name is refused everywhere', () => {
+    const scope = grp(), other = { dir: join(home, 'conversations', 'whatsapp', 'other', 'secrets') };
+    writeSecret(home, 'shell.token', 'node');
+    save('shell.token', 'mine', 'ana', { scope });   // not a clash: the group folder is nowhere near secrets/
+    save('x', 'v', 'ana', { scope: other });
+    expect(() => save('y', 'v', 'ana', { scope, from: 'x' })).toThrow(/no secret/);   // x is the other group's
+    save('b', 'v', 'ana', { scope }); save('b', 'w', 'ana', { scope });
+    expect(save('c', 'w', 'ana', { scope, from: 'b' }).action).toBe('renamed');
+    expect(secretHistory(home, 'c', scope)).toHaveLength(2);   // the history moved with the name, and the save made one more
+    expect(listSecrets(home, other).map((s) => s.name)).toEqual(['x']);
+    expect(purgeHistory(home, 'c', scope)).toBe(2);
+    expect(secretHistory(home, 'c', scope)).toEqual([]);
+    for (const bad of ['../x', 'a/b', '..', '.meta.json', '.history']) {
+      expect(() => save(bad, 'v', 'ana', { scope }), bad).toThrow(/bad name/);
+      expect(() => renameSecret(home, 'c', bad, { scope }), bad).toThrow(/bad name/);
+      expect(getSecret(home, bad, scope)).toBeNull();
+      expect(secretHistory(home, bad, scope)).toEqual([]);
+    }
+    expect(readFileSync(join(home, 'secrets', 'shell.token'), 'utf8')).toBe('node\n');
+  });
+
+  it('a locked value is stored as enc:v1: and read back as it is', () => {
+    const scope = grp(), enc = 'enc:v1:c2FsdA==:aXY=:Y3Q=';
+    expect(save('k', enc, 'ana', { scope })).toEqual({ action: 'created', locked: true });
+    expect(readFileSync(join(scope.dir, 'k'), 'utf8')).toBe(`${enc}\n`);
+    expect(getSecret(home, 'k', scope)).toMatchObject({ locked: true, value: enc });
+  });
+});

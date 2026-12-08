@@ -29,11 +29,13 @@ function harness({ http = undefined, httpLimb = false, wired = true, tunnelFails
   let link = null;
   const sessions = createSecretSessions({ now: () => NOW, onEnd: (s, n) => link?.ended(s, n) });
   link = createSecretLink({ sessions, door, tunnel, httpLimb: () => httpLimb });
-  const cmds = createCommands({ getConfig: () => cfg(http), send: async (chatId, text) => sent.push({ chatId, text }), exit: () => {}, logTranscript: async () => true, ...(wired ? { secretLink: link } : {}) });
+  // The registry the group's folder is looked up in: the chats these tests type in have a conversation folder (a topic of !grp shares its slug).
+  const state = { contacts: { whatsapp: { '!grp': { slug: 'grp' }, '!other': { slug: 'other' }, '!self': { slug: 'self' } }, http: { '!grp': { slug: 'grp' } }, telegram: { '!tg': { slug: 'tg' }, '!tg/7': { slug: 'tg', parent_chat: '!tg', transcript: 'topic-7' } } } };
+  const cmds = createCommands({ loadState: async () => state, getConfig: () => cfg(http), send: async (chatId, text) => sent.push({ chatId, text }), exit: () => {}, logTranscript: async () => true, ...(wired ? { secretLink: link } : {}) });
   const run = async (ev) => { const e = cmds.commandOf(ev) ?? ev; return { gate: await cmds.isCommand(e), out: await cmds.run(e) }; };
   // The "browser": claim the page (what POST /claim does) and read the code it would show.
   const claimed = (token) => { const s = sessions.check(token); s.claim = Buffer.from('c'); s.code = '12345678'; return s.code; };
-  return { cmds, sent, sessions, run, opened, closed, claimed, tokenOf: () => /\/secret\/([A-Za-z0-9_-]{43})/.exec(sent.at(-1).text)[1] };
+  return { cmds, state, sent, sessions, run, opened, closed, claimed, tokenOf: () => /\/secret\/([A-Za-z0-9_-]{43})/.exec(sent.at(-1).text)[1] };
 }
 const linkOf = (h) => /https:\/\/\S+/.exec(h.sent.at(-1).text)[0];
 
@@ -82,23 +84,44 @@ describe('/<handle> secret', () => {
     expect(h.sessions.count()).toBe(0);
   });
 
-  it('is operator-only: a stranger is not admitted, a direct run opens no session', async () => {
+  it('public by default: a non-operator gets a link for /secret and /secret <name>, bound to them', async () => {
     const h = harness();
-    expect(await h.cmds.isCommand(h.cmds.commandOf(msg('/edu secret')))).toBe(false);
-    await h.cmds.run(h.cmds.commandOf(msg('/edu secret')));
-    expect(h.sent.at(-1).text).toMatch(/secret. is operator-only/);
-    expect(h.sent.at(-1).text).not.toMatch(/https:/);
-    expect(h.sessions.count()).toBe(0);
+    expect((await h.run(msg('/edu secret'))).gate).toBe(true);
+    expect(h.sessions.check(h.tokenOf())).toMatchObject({ who: 'X', operator: '@x:beeper.com' });
+    await h.run(msg('/edu secret team.key'));
+    expect(linkOf(h)).toMatch(/\?name=team\.key$/);
   });
 
-  it('even where public_commands lists it, a stranger gets no link and cannot confirm', async () => {
+  it('public_commands without secret: a non-operator is refused (not a command, no session), the operator still works', async () => {
+    const h = harness();
+    const c = createCommands({ loadState: async () => h.state, getConfig: () => ({ ...cfg(), public_commands: ['split'] }), send: async (chatId, text) => h.sent.push({ chatId, text }), exit: () => {}, logTranscript: async () => true, secretLink: createSecretLink({ sessions: h.sessions, door: { start: async () => 1 }, tunnel: { open: async () => ({ url: 'https://t.trycloudflare.com' }), close() {} } }) });
+    expect(await c.isCommand(c.commandOf(msg('/edu secret')))).toBe(false);
+    expect(h.sessions.count()).toBe(0);
+    expect(await c.isCommand(c.commandOf(op('/edu secret')))).toBe(true);
+    await c.run(c.commandOf(op('/edu secret')));
+    expect(h.sessions.count()).toBe(1);
+  });
+
+  it('never from a website chatbox: an http-surface non-operator is refused, no session; the operator and other public senders are not', async () => {
+    const h = harness();
+    for (const body of ['/edu secret', '/edu secret team']) {
+      await h.run(msg(body, { surface: 'http' }));
+      expect(h.sent.at(-1).text).toMatch(/not available here/);
+    }
+    expect(h.sessions.count()).toBe(0);
+    await h.run(op('/edu secret', { surface: 'http' }));
+    await h.run(msg('/edu secret'));
+    expect(h.sessions.count()).toBe(2);
+  });
+
+  it('a stranger cannot confirm someone else\'s session', async () => {
     const h = harness();
     const c = createCommands({ getConfig: () => ({ ...cfg(), public_commands: ['secret'] }), send: async (chatId, text) => h.sent.push({ chatId, text }), exit: () => {}, logTranscript: async () => true, secretLink: createSecretLink({ sessions: h.sessions, door: { start: async () => 1 }, tunnel: { open: async () => ({ url: 'https://t.trycloudflare.com' }), close() {} } }) });
     h.sent.length = 0;
-    await c.run(c.commandOf(msg('/edu secret')));
-    await c.run(c.commandOf(msg('/edu secret confirm 12345678')));
-    expect(h.sent.map((s) => s.text).join()).not.toMatch(/https:/);
-    expect(h.sessions.count()).toBe(0);
+    await h.run(op('/edu secret'));
+    const tok = h.tokenOf(), code = h.claimed(tok);
+    await c.run(c.commandOf(msg(`/edu secret confirm ${code}`)));
+    expect(h.sessions.check(tok).confirmed).toBe(false);
   });
 
   it('a bad name is a usage line, no session; the command is in the help menu', async () => {
@@ -157,5 +180,50 @@ describe('/<handle> secret confirm <code>: the session activates only for the op
     await h.run(op(`/edu secret confirm ${code}`));
     await h.run(op(`/edu secret confirm ${code}`));
     expect(h.sent.at(-1).text).toMatch(/no secrets page is waiting/);
+  });
+});
+
+describe('/<handle> secret: the scope is the chat\'s group, `secret node` the operator\'s', () => {
+  it('a plain /secret opens the group scope from the chat it was typed in; the browser decides nothing', async () => {
+    const h = harness();
+    await h.run(msg('/edu secret'));   // a non-operator member of the group
+    expect(h.sent.at(-1).text).toMatch(/^secrets of this group:/);
+    expect(h.sessions.check(h.tokenOf())).toMatchObject({ chatId: '!grp', scope: { surface: 'whatsapp', chatId: '!grp', title: 'C' } });
+    await h.run(op('/edu secret'));   // the operator in the same group: still the group's
+    expect(h.sessions.check(h.tokenOf()).scope).toMatchObject({ chatId: '!grp' });
+    await h.run(op('/edu secret', { chatId: '!other', chatName: 'Other' }));
+    expect(h.sessions.check(h.tokenOf()).scope).toMatchObject({ chatId: '!other', title: 'Other' });
+  });
+
+  it('a Telegram topic keeps the topic\'s own chat id; its folder is its group\'s (same slug in the registry)', async () => {
+    const h = harness();
+    await h.run(msg('/edu secret', { surface: 'telegram', chatId: '!tg/7', chatName: 'Topic 7' }));
+    expect(h.sessions.check(h.tokenOf()).scope).toMatchObject({ surface: 'telegram', chatId: '!tg/7' });
+    expect(h.state.contacts.telegram['!tg/7'].slug).toBe(h.state.contacts.telegram['!tg'].slug);
+  });
+
+  it('`secret node [name]` is the operator\'s: it opens the node scope; a member is refused and no session opens; a name "node.token" is just a name', async () => {
+    const h = harness();
+    await h.run(msg('/edu secret node'));
+    expect(h.sent.at(-1).text).toMatch(/operator only/);
+    await h.run(msg('/edu secret node bot.token'));
+    expect(h.sessions.count()).toBe(0);
+    await h.run(op('/edu secret node'));
+    expect(h.sent.at(-1).text).toMatch(/^secrets of the node \(operator only\):/);
+    expect(h.sessions.check(h.tokenOf()).scope).toBeNull();
+    await h.run(op('/edu secret node bot.token'));
+    expect(linkOf(h)).toMatch(/\?name=bot\.token$/);
+    await h.run(msg('/edu secret node.token'));
+    expect(linkOf(h)).toMatch(/\?name=node\.token$/);
+    expect(h.sessions.check(h.tokenOf()).scope).toMatchObject({ chatId: '!grp' });
+  });
+
+  it('a chat with no conversation folder gets no session (nowhere to keep its secrets); the operator\'s node scope does not need one', async () => {
+    const h = harness();
+    await h.run(msg('/edu secret', { chatId: '!nowhere' }));
+    expect(h.sent.at(-1).text).toMatch(/no conversation folder/);
+    expect(h.sessions.count()).toBe(0);
+    await h.run(op('/edu secret node', { chatId: '!nowhere' }));
+    expect(h.sessions.count()).toBe(1);
   });
 });

@@ -19,12 +19,17 @@
 //   <token>/api/save      POST {name, value[, from]}: stores the value as sent (the browser sends an enc:v1: string when a password
 //                         was typed; the password never reaches here); the old one is kept as metadata only (secrets.mjs); from ≠ name renames first
 //   <token>/api/purge     POST {name}: forgets that secret's history;  <token>/api/end  POST: ends the session (closes the link)
+// SCOPE (operator 2026-12-08: "the group sees its own secrets, a locked one inside it needs its password"): a session manages ONE
+// scope, fixed when /secret opens it from the chat it was typed in and whether its asker is the operator, never from anything the
+// browser sends: that GROUP's secrets (<the group's conversation folder>/secrets/: a topic, /split or /join room uses its group's;
+// the folder is looked up from the session's chat on each request, so a rename of the folder carries them) or, only for the operator
+// who asked with `secret node`, the node's (secrets/managed/). Every route below reads and writes in that scope and nowhere else.
 // A session (createSecretSessions): 32 random bytes, base64url, in memory, 15 minutes from /secret. Unknown or expired → 404,
 // nothing revealed; wrong-token hits are logged and rate-limited. Every save, rename, purge is audited (audit(), never the value).
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto';
-import { getSecret, listSecrets, saveSecret, secretHistory, purgeHistory, MAX_SECRET_BYTES } from '../secrets.mjs';
+import { chatSecretsDir, getSecret, listSecrets, saveSecret, secretHistory, purgeHistory, MAX_SECRET_BYTES } from '../secrets.mjs';
 
 export const SECRET_SESSION_MS = 15 * 60_000;
 export const SECRET_KEY = 'secrets';        // the tunnel's key (its entry under state/secret-link)
@@ -42,7 +47,8 @@ const WAIT_PAGE = (code) => `<!doctype html><html lang="en"><meta charset="utf-8
 const PAGE = file('http-secrets.html'), SCRIPT = file('http-secrets.js'), CRYPTO = file('http-secrets-crypto.mjs');
 
 /**
- * The sessions of the secrets page. A session: { who, operator, chatId, expires, claim?, code?, confirmed, tries }.
+ * The sessions of the secrets page. A session: { who, operator, chatId, scope, expires, claim?, code?, confirmed, tries }.
+ * scope: { surface, chatId, title } (that chat's group's secrets) or null (the node's: only open({ node: true, isOperator: true }) makes one).
  * onOpened(session): a session was confirmed. onEnd(session, remaining): it ended or expired; remaining = sessions left.
  */
 export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SESSION_MS, timer = setTimeout, untimer = clearTimeout, onOpened = () => {}, onEnd = () => {} } = {}) {
@@ -57,9 +63,12 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
   const sweep = () => { const n = now(); for (const [t, s] of [...live]) if (s.expires <= n) end(t); };
   return {
     // → { token, expires (ms) }. who: its name in the page and the audit; operator + chatId: who may confirm it, and where.
-    open({ who, operator, chatId }) {
+    // surface, title: where the chat is and what it is called. isOperator: the asker is the node's operator; node: asks for the node
+    // scope, refused otherwise.
+    open({ who, operator, chatId, surface = 'whatsapp', title = null, isOperator = false, node = false }) {
+      if (node && !isOperator) throw new Error("the node's secrets are for the operator only");
       const token = randomBytes(32).toString('base64url'), expires = now() + ttlMs;
-      const s = { who: String(who), operator: String(operator), chatId: String(chatId), expires, confirmed: false, tries: 0 };
+      const s = { who: String(who), operator: String(operator), chatId: String(chatId), scope: node ? null : { surface: String(surface), chatId: String(chatId), title: title ? String(title) : null }, expires, confirmed: false, tries: 0 };
       s.timer = timer(() => end(token), ttlMs); s.timer?.unref?.();
       live.set(token, s);
       return { token, expires };
@@ -96,7 +105,8 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
 }
 
 // serve(req, res, url, sub): sub = the path parts after <base>secret/ ([token, …rest]). base: '/ayde/', or '/' at the door.
-export function createSecretsPage({ home, sessions, base, json, readBody, audit = () => {}, now = () => Date.now(), log = () => {} }) {
+// chatFolder({ surface, chatId }) → the group's conversation folder (absolute) or null: boot's lookup, the one a thread's working folder uses.
+export function createSecretsPage({ home, sessions, chatFolder = async () => null, base, json, readBody, audit = () => {}, now = () => Date.now(), log = () => {} }) {
   const headers = (type, csp = "default-src 'none'") => ({
     'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp,
   });
@@ -144,15 +154,24 @@ export function createSecretsPage({ home, sessions, base, json, readBody, audit 
       return text(res, 'text/html; charset=utf-8', PAGE.replaceAll('__PREFIX__', prefix).replaceAll('__NONCE__', nonce),
         `default-src 'none'; script-src 'self'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
     }
+    // The scope of this session, decided here from the session alone (never a request field): null = the node's, { dir } = its group's
+    // folder (looked up now). A group whose folder is unknown gets nothing: never a fall back to another scope.
+    let scope = null;
+    if (session.scope && route.startsWith('api/') && route !== 'api/end') {
+      let dir = null;
+      try { dir = await chatFolder({ surface: session.scope.surface, chatId: session.scope.chatId }); } catch (e) { log(`secrets page: folder of ${session.scope.chatId}: ${e?.message ?? e}`); }
+      if (!dir) return fail(res, 409, 'this chat has no conversation folder to keep secrets in');
+      scope = { dir: chatSecretsDir(dir) };
+    }
     if (route === 'api/list') {
       if (!method('GET')) return;
-      return send(res, { who: session.who, expires: session.expires, secrets: listSecrets(home) });
+      return send(res, { who: session.who, expires: session.expires, scope: { kind: session.scope ? 'chat' : 'node', title: session.scope?.title ?? null }, secrets: listSecrets(home, scope) });
     }
     if (route === 'api/secret') {
       if (!method('GET')) return;
       const name = url.searchParams.get('name') ?? '';
-      const secret = getSecret(home, name);
-      return secret ? send(res, { secret, history: secretHistory(home, name) }) : fail(res, 404, 'no such secret');
+      const secret = getSecret(home, name, scope);
+      return secret ? send(res, { secret, history: secretHistory(home, name, scope) }) : fail(res, 404, 'no such secret');
     }
     if (route === 'api/end') {
       if (!method('POST')) return;
@@ -166,10 +185,10 @@ export function createSecretsPage({ home, sessions, base, json, readBody, audit 
       let name = null;
       try { name = JSON.parse(raw ?? 'null')?.name; } catch { /* answered below */ }
       try {
-        const n = purgeHistory(home, typeof name === 'string' ? name : undefined);
+        const n = purgeHistory(home, typeof name === 'string' ? name : undefined, scope);
         log(`secret ${name} history forgotten by ${session.who} (${n})`);
         auditSafe({ name, action: 'forgot history', who: session.who, kind: 'history' });
-        return send(res, { ok: true, forgotten: n, history: secretHistory(home, name) });
+        return send(res, { ok: true, forgotten: n, history: secretHistory(home, name, scope) });
       } catch (e) { return fail(res, 400, e?.message ?? String(e)); }
     }
     if (route === 'api/save') {
@@ -181,11 +200,11 @@ export function createSecretsPage({ home, sessions, base, json, readBody, audit 
       if (!body || typeof body !== 'object') return fail(res, 400, 'bad request');
       const { name, value, from } = body;
       try {
-        const r = saveSecret(home, name, value, session.who, { from: typeof from === 'string' && from ? from : null, now });
+        const r = saveSecret(home, name, value, session.who, { from: typeof from === 'string' && from ? from : null, now, scope });
         const kind = r.locked ? 'encrypted' : 'plain';
         log(`secret ${name} ${r.action} by ${session.who} (${kind})`);
         auditSafe({ name: r.action === 'renamed' ? `${from} → ${name}` : name, action: r.action, who: session.who, kind });
-        return send(res, { ok: true, action: r.action, secret: getSecret(home, name), history: secretHistory(home, name) });
+        return send(res, { ok: true, action: r.action, secret: getSecret(home, name, scope), history: secretHistory(home, name, scope) });
       } catch (e) { return fail(res, 400, e?.message ?? String(e)); }
     }
     return fail(res, 404, 'not found');
@@ -226,8 +245,8 @@ export function createSecretsDoor({ page, json, host = '127.0.0.1' }) {
 export function createSecretLink({ sessions, door, tunnel, httpLimb = () => false }) {
   return {
     // publicUrl, path: limbs.http.public_url and ayde.path, read by the caller from the live config.
-    async open({ who, operator, chatId, name, publicUrl = '', path = 'ayde' }) {
-      const { token, expires } = sessions.open({ who, operator, chatId });
+    async open({ who, operator, chatId, surface, title = null, isOperator = false, node = false, name, publicUrl = '', path = 'ayde' }) {
+      const { token, expires } = sessions.open({ who, operator, chatId, surface, title, isOperator, node });
       const q = name ? `?name=${encodeURIComponent(name)}` : '';
       try {
         const site = String(publicUrl ?? '').trim().replace(/\/+$/, '');

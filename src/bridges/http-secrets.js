@@ -41,8 +41,8 @@ async function open(name) {
   } catch (e) { say(e.message, true); }
 }
 async function refresh() {
-  const { who, expires, secrets } = await api('list');
-  $('who').textContent = `${who} · this link works until ${new Date(expires).toLocaleTimeString()}`;
+  const { who, expires, secrets, scope } = await api('list');
+  $('who').textContent = `${scope?.kind === 'node' ? "the node's secrets (operator only)" : `secrets of ${scope?.title ?? 'this group'}, seen by everyone in it`} · ${who} · this link works until ${new Date(expires).toLocaleTimeString()}`;
   const ul = $('names'); ul.replaceChildren();
   if (!secrets.length) ul.textContent = 'none yet';
   for (const s of secrets) row(ul, s.name, `${s.locked ? 'locked' : 'plain'} · ${s.changed_by ?? '?'} ${when(s.changed_at)}`, () => open(s.name));

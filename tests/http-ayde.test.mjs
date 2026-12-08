@@ -146,6 +146,8 @@ describe('limbs.http.ayde — the levels', () => {
     const of = (p) => levelOf(p.split('/').filter(Boolean), homes);
     expect(of(`conversations/http/${A}/.secrets/y`)).toBe('root');
     expect(of(`conversations/http/${A}/.secrets`)).toBe('root');
+    expect(of(`conversations/http/${A}/secrets/wifi`)).toBe('root');   // the group's secrets (http-secrets.mjs) are served by the page only
+    expect(of(`conversations/http/${A}/files/secrets`)).toBe('team');
     expect(of(`conversations/http/${A}/sub/.secrets`)).toBe('root');
     expect(of(`conversations/telegram/${G}/.ssh/id_ed25519`)).toBe('devs');
     expect(of(`conversations/http/${A}/.tools/a`)).toBe('devs');

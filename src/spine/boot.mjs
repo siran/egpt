@@ -2330,6 +2330,9 @@ export async function boot({
   // A confirmed session and every save post a line to log_to_group: the name, never the value.
   const onSecret = (a) => { const line = logMsg(a.action === 'opened' ? 'secret_opened' : 'secret_changed', a); if (line) Promise.resolve(logToGroup(line)).catch(() => {}); };
   const secretLinkEnds = (s, n) => secretLink.ended(s, n);   // secretLink is made below, once the limb is
+  // A chat's group folder for its secrets: the folder a turn of that chat runs in (the contact's slug; a Telegram topic, a /split and a
+  // /join room share their group's slug), read from the registry on each request so a folder rename is followed. Never creates one.
+  const secretChatFolder = async ({ surface, chatId }) => { const c = getContact(await _loadState(), surface, chatId); return c?.slug ? slugDir(surface, c.slug) : null; };
   const secretSessions = createSecretSessions({ now, onOpened: (s) => onSecret({ action: 'opened', who: s.who }), onEnd: secretLinkEnds });
   const httpPort = await (async () => {
     const block = cfg.limbs?.http;
@@ -2509,6 +2512,7 @@ ${more}`, 'utf8');
       aydeUsers: () => readSecret(EGPT_HOME, AYDE_USERS_FILE).token,
       aydeRegistry: _loadState,
       secretSessions,
+      secretChatFolder,
       onSecret,
       beforeLine,
       onEnd,
@@ -2696,7 +2700,7 @@ ${more}`, 'utf8');
   // /<handle> secret: with limbs.http.public_url the http limb serves the page; else a cloudflared quick tunnel (the browser
   // screens' tools/screen-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
   const secretLog = (m) => log.line?.(`[secrets] ${m}`);
-  const secretDoor = createSecretsDoor({ page: createSecretsPage({ home: EGPT_HOME, sessions: secretSessions, base: '/', json: httpJson, readBody: httpReadBody, audit: onSecret, now, log: secretLog }), json: httpJson });
+  const secretDoor = createSecretsDoor({ page: createSecretsPage({ home: EGPT_HOME, sessions: secretSessions, chatFolder: secretChatFolder, base: '/', json: httpJson, readBody: httpReadBody, audit: onSecret, now, log: secretLog }), json: httpJson });
   const secretLink = createSecretLink({
     sessions: secretSessions, door: secretDoor, httpLimb: () => !!httpPort,
     tunnel: createScreenTunnel({ egptHome: EGPT_HOME, stateDir: 'secret-link', screens: secretScreens({ door: secretDoor, sessions: secretSessions }), graceMs: 10_000, idleMs: 60_000, log: secretLog }),

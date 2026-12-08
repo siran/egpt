@@ -904,7 +904,10 @@ export const CONFIG_SCHEMA = {
                           (this limb serves the page, behind the site's proxy). Unset: it answers with
                           a temporary cloudflared tunnel to a listener serving only that page, closed
                           with the session; no limb needed. Either way the page waits for
-                          /<handle> secret confirm <code> typed in that chat
+                          /<handle> secret confirm <code> typed in that chat. The page is that GROUP's
+                          secrets (<its conversation folder>/secrets/, the whole group sees them, a
+                          locked value needs its password); the node's own (secrets/managed/) open
+                          only with /<handle> secret node, for the operator
         ayde              { on: false (default) | true, path: /ayde,
                           public_max_level: team (default) | devs | admin | root,
                           scope: [] (default) }:
@@ -3817,7 +3820,7 @@ export const CONFIG_SCHEMA = {
     the node's allowed users' only (Self DM, networks.<surface>.allowed_users, the owner).
     Command words, with or without the '/'. A node-signed line is never admitted (it runs
     /super only, agents.super).
-      config.yaml, root key:           DEFAULT [split, send, end, side] (join retired 2026-10-25)
+      config.yaml, root key:           DEFAULT [split, send, end, side, secret] (join retired 2026-10-25)
       conversations.yaml, a chat's own entry: REPLACES the root list there; [] = none.
     A listed agents opens only the bare /agents list (agents_list); its verbs stay
     allowed-users only. Each command's own rules still apply (/end only in a side group).
