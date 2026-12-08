@@ -174,7 +174,7 @@ export function configWarnings(config = {}) {
   const out = [];
   for (const [name, a] of Object.entries(config.agents ?? {})) {
     if (a && typeof a === 'object' && Object.hasOwn(a, 'default')) out.push(`agents.${name}.default is ignored — there is no default agent (2026-10-22). Remove the line.`);
-    if (isLocalAgent(name, a) && (a.mode === 'on' || a.mode === 'auto')) out.push(`WARNING agents.${name}.mode: ${a.mode} — ${name} answers EVERY line in EVERY chat this node hears. Set the mode per conversation instead.`);
+    if (isLocalAgent(name, a) && a.silent !== true && (a.mode === 'on' || a.mode === 'auto')) out.push(`WARNING agents.${name}.mode: ${a.mode} — ${name} answers EVERY line in EVERY chat this node hears. Set the mode per conversation instead.`);
   }
   const node = resolveMode(null, '', { dispatch: config.dispatch, whatsapp: config.whatsapp }).mode;
   if (node === 'on' || node === 'auto') out.push(`WARNING dispatch.auto_default_mode: ${node} — EVERY being without a mode of its own answers every line in every chat this node hears.`);

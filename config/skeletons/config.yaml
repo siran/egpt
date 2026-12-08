@@ -290,6 +290,22 @@ agents:
     conversation_defaults:
       access_level: all         # the ONE unsandboxed being - it runs as you, because its job is to change the machine
       sandboxed: false
+  # MOD, the invisible moderator (cheap Haiku): wakes on a stranger's line in every chat, never on the operator's, a being's
+  # or the mouth's. Posts nothing - no 👾, no ⏳, no ✓, no words; its only act is `/ban #<id> [minutes] [reason]`, and each
+  # ban is one line in log_to_group. Bans persist in state/bans.json; /bans lists them, /unban clears them.
+  # Copy config/skeletons/agents/identities/mod.md to config/agents/identities/.
+  # mod:
+  #   configuration: haiku-low        # config/agents/haiku-low.yaml
+  #   personality: mod                # config/agents/identities/mod.md
+  #   handles: []                     # nobody addresses it
+  #   name: "mod"
+  #   mode: on                        # every chat
+  #   silent: true                    # never marks, never posts; only its /ban runs
+  #   actions: [ban]                  # the capability: no other being has it
+  #   conversation_defaults:
+  #     access_level: reader
+  #     sandboxed: true
+  #     allowed_users: [ '*' ]
   # S, the chat superintendent: one per chat (its own thread there, started in the chat's folder),
   # woken ONLY by "/<handle> super <message>" from you or a being - so no handles.
   # super:

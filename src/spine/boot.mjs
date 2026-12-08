@@ -63,6 +63,7 @@ import {
 } from '../conversations-state.mjs';
 import { createStopGuard, STOP_FILE, stopFilePresent, writeStopFile, anyChannel, pauseNotice, normalizeLine } from '../stop-guard.mjs';
 import { createFloodBan } from '../flood-ban.mjs';
+import { createBanLimb } from './ban-limb.mjs';
 import { createSendGuard, loopGuardConfig, inboundOverrideOf, legacyEntryCount } from '../loop-guard.mjs';
 import { CLEAN_EXIT_CODE, UPGRADE_EXIT_CODE, UPGRADE_FULL_EXIT_CODE, respawnsOf, runMigrationsChild } from '../daemon-runtime.mjs';
 
@@ -2206,13 +2207,21 @@ export async function boot({
   // and by /unban + /bans. The bridge keys bans on the RAW account id it holds; the facade folds
   // it to the canonical surface (surfaceOf, the SAME fold isAllowedUser uses below) so a ban the
   // ear created is clearable by /unban on the spine's folded ev.surface. In-memory: a restart
-  // re-arms detection, same as the loop guard.
+  // re-arms the media counts, same as the loop guard; the BANS themselves persist in state/bans.json.
   const floodBan = createFloodBan({
+    file: join(EGPT_HOME, 'state', 'bans.json'),
     count: Number.isFinite(cfg.media_flood?.count) ? cfg.media_flood.count : 5,
     windowMs: Number.isFinite(cfg.media_flood?.window_ms) ? cfg.media_flood.window_ms : 20_000,
     cooldownMs: Number.isFinite(cfg.media_flood?.cooldown_ms) ? cfg.media_flood.cooldown_ms : 600_000,
     neverBan: Array.isArray(cfg.media_flood?.never_ban) ? cfg.media_flood.never_ban : [],
     onLog: (m) => log.line?.(`[media-flood] ${m}`),
+  });
+  // /ban's memory of who said each recent line, and the limb itself (src/spine/ban-limb.mjs); say/own accounts resolve late (logToGroup is below).
+  const banLimb = createBanLimb({
+    floodBan,
+    wasSentByUs: (chatId, msgId, being) => !!rawBridgeOf(being, chatId)?.wasSentByUs?.(chatId, msgId),
+    ownAccounts: () => Object.values(beeperBlockOf(getConfig()) ?? {}).flatMap((x) => [x?.phone, x?.account]).filter(Boolean),
+    say: (text) => { log.line?.(`[ban] ${text}`); Promise.resolve().then(() => logToGroup(text)).catch(() => {}); },
   });
   const floodBanForBridge = {
     isBanned: (network, chatId, senderId) => floodBan.isBanned(surfaceOf(network), chatId, senderId),
@@ -3469,7 +3478,7 @@ ${more}`, 'utf8');
   };
   // --- services (each DI-wired; none closes over another) ---
   const services = {
-    identity: createIdentity({ now, timeZone: transcriptTimeZone, loadState: _loadState }),
+    identity: (() => { const id = createIdentity({ now, timeZone: transcriptTimeZone, loadState: _loadState }); return { ...id, build: (m) => { const ev = id.build(m); banLimb.note(ev); return ev; } }; })(),
     // sideGroupFor: a reply in a reply_in_side_group chat goes to its SI+ group (commands, below; decide runs once the spine exists).
     gating: createGating({ getConfig, loadState: _loadState, seedOf: strangerSeedOf, sideGroupFor: (ev, o) => commands.autoSideGroup?.(ev, o) }),
     // Router resolves an @token against the unified `agents:` block (operator 2026-07-02) —
@@ -4060,7 +4069,7 @@ ${more}`, 'utf8');
     if (r == null) return { outcome: 'not-supported', detail: `this chat's bridge cannot change a group's ${a.what} (Telegram groups only)` };
     return r.ok ? { outcome: 'set' } : { outcome: 'failed', detail: r.reason };
   };
-  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
+  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { ban: banLimb.ban, book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
 
   // Heartbeats are DECLARATIVE now (operator 2026-07-01): the loader collects
   // them from the node config.heartbeats block + every conversation/room entity's

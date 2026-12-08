@@ -1710,7 +1710,7 @@ export function createSpine({
       // Fire-and-forget — a token delta must not wait on fs; logStream serializes.
       let streamed = '', working = false;
       const prose = (partial) => (actions?.partialProse ? actions.partialProse(partial, ev, { quotedId: replyTo, being: to }) : partial);
-      const show = (partial) => out.update(prose(partial));
+      const show = (partial) => { if (!d.silent) out.update(prose(partial)); };
       // The first text of a whole turn: the bubble, with the text so far, replaces the mark.
       const open = (partial) => {
         working = true;
@@ -1738,7 +1738,7 @@ export function createSpine({
       // text; the brainpool self-heals only overflow/dead-session, not this): do NOT deliver it as
       // a reply. Blank it so the placeholder resolves to the no-reply marker, and record the raw
       // failure UNsurfaced (the record is never lost).
-      const turnFailed = surfaced && isBrainFailureResult(reply);
+      const turnFailed = !d.silent && surfaced && isBrainFailureResult(reply);
       // Emitted actions (E's LIMBS, ROADMAP §3). Parse own-line action commands out of the
       // reply — but only a reply that WOULD surface acts (a withheld/context reply doesn't
       // emit limbs), and never a failed turn. The STRIPPED prose is delivered; the
@@ -1746,7 +1746,8 @@ export function createSpine({
       // `quotedId`: the message THIS reply is itself posted as a quote of — the honest premise
       // for the /reply redundancy guard (a /reply at what we already quote is the rogue twin).
       const parsed = (actions?.parse && surfaced && !turnFailed) ? actions.parse(rawText, ev, { quotedId: replyTo, being: to }) : null;
-      const proseText = parsed ? parsed.prose : rawText;
+      if (d.silent && parsed) { const bans = parsed.run.filter((x) => x.type === 'ban'); for (const x of parsed.run) if (x.type !== 'ban') note(`silent ${to}/${ev.chatId}: /${x.type} refused — a silent being only bans`); parsed.run = bans; }
+      const proseText = d.silent ? '' : parsed ? parsed.prose : rawText;   // a silent being's words go nowhere; only its limbs act
       const hadActions = !!parsed && (parsed.run.length + parsed.stripped.length) > 0;
       // Action-only: the reply is nothing but action lines AND at least one of them RUNS.
       // The limb is then the response, and the sender says so (commandMark) instead of
@@ -1767,7 +1768,8 @@ export function createSpine({
       const responded = deliverable || actionOnly;   // E answered — with prose and/or a limb
       // Observability (operator: "diagnose WHY it was empty"): a turn that was meant to
       // surface but has nothing to deliver (and did nothing) is noted — the silent swallow is loud.
-      if (surfaced && !responded) note(`brain ${to}/${ev.chatId}: no deliverable text (${turnFailed ? `failed, ${reply.failReason ?? 'no reason'}: ${rawText.slice(0, 80)}` : 'empty'}) — placeholder resolved with no-reply marker`);
+      if (d.silent && isBrainFailureResult(reply)) note(`silent ${to}/${ev.chatId}: turn failed (${reply.failReason ?? 'no reason'}) — nothing posted`);
+      else if (surfaced && !responded && !d.silent) note(`brain ${to}/${ev.chatId}: no deliverable text (${turnFailed ? `failed, ${reply.failReason ?? 'no reason'}: ${rawText.slice(0, 80)}` : 'empty'}) — placeholder resolved with no-reply marker`);
       // RECORD FIRST (durable) — reply.text is RAW (action lines kept). ALWAYS the reply
       // alone: the message itself went on the record at ingestion, so however many agents
       // answer it, each appends exactly one reply line under the one inbound line.
@@ -1794,7 +1796,7 @@ export function createSpine({
       // it landed under a seam beneath prose the human had already read. The verbs go down, the
       // sender says it is processing them, and the transcript records what each one did below.
       await out.finish(turnFailed ? { text: '', failed: true, error: rawText, failReason: reply.failReason } : { ...reply, text: proseText }, {
-        surface: actionOnly ? false : surfaced,
+        surface: d.silent || actionOnly ? false : surfaced,
         commands: actionOnly ? parsed.run.map((a) => a.type) : null,
         // verbose_thinking, resolved once by brainpool's resolveConv and carried out on the reply
         // (brainpool.mjs `verbose`). Gates the limb-only commandMark in the sender: ON → the legible
@@ -1874,7 +1876,7 @@ export function createSpine({
       // been logged at arrival but was invisible to the flag this branch checked).
       // The brain threw or timed out: the one failure line, naming it (operator 2026-11-04). A fault delivering the reply: ❌.
       const why = e?.message ?? String(e);
-      try { await (answered ? out.fail?.(e) : out.finish({ text: '', failed: true, error: why, failReason: why })); } catch { /* best effort */ }
+      if (!d.silent) { try { await (answered ? out.fail?.(e) : out.finish({ text: '', failed: true, error: why, failReason: why })); } catch { /* best effort */ } }
       note(`turn ${to}/${ev.chatId}: ${e?.message ?? e}`);
       return false;
     } finally { if (opening) clearTimeoutFn(opening); for (const m of marks) m.off(); dropTrain(turnKey); turns.clearLive(turnKey); liveness.turnEnded(live); }

@@ -9,6 +9,9 @@
 // detection, exactly like stop-guard.mjs. `neverBan` (match senderId OR display name) is
 // exempt. Modeled on src/stop-guard.mjs — injected `now`, directly unit-testable.
 
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 const SEP = '\u0000';
 const KEY = (surface, chatId, senderId) => `${surface}${SEP}${chatId}${SEP}${senderId}`;
 const lc = (x) => String(x ?? '').toLowerCase();
@@ -23,10 +26,31 @@ export const NEW_CHAT_WINDOW_MS = 5 * 60_000;
 export function createFloodBan({
   count = 5, windowMs = 20_000, cooldownMs = 600_000,
   neverBan = [], now = () => Date.now(), onLog = () => {},
+  file = null,   // state file (bans.json): the bans survive a restart; the media-count windows do not
 } = {}) {
   const hits = new Map();   // key -> [t,...] recent MEDIA timestamps (the sliding window)
   const bans = new Map();   // key -> { until, senderName, chatName }
   const newChats = new Map();   // connection -> { firsts: Map(chatId -> t) in the window, held: Set | null, last }
+  const save = () => {
+    if (!file) return;
+    const out = [...bans].map(([key, b]) => { const [surface, chatId, senderId] = key.split(SEP); return { surface, chatId, senderId, senderName: b.senderName, chatName: b.chatName, until: b.until, reason: b.reason ?? '', by: b.by ?? 'flood' }; });
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(`${file}.tmp`, `${JSON.stringify(out, null, 2)}
+`, 'utf8');
+      renameSync(`${file}.tmp`, file);
+    } catch (e) { onLog(`flood-ban: could not write ${file}: ${e?.message ?? e}`); }
+  };
+  if (file) {
+    let list = [];
+    try { list = JSON.parse(readFileSync(file, 'utf8')); } catch { /* absent or unreadable: no bans */ }
+    if (!Array.isArray(list)) list = [];
+    for (const e of list) {
+      if (!e || !(Number(e.until) > now()) || e.surface == null || e.chatId == null || e.senderId == null) continue;
+      bans.set(KEY(e.surface, e.chatId, e.senderId), { until: Number(e.until), senderName: String(e.senderName ?? e.senderId), chatName: String(e.chatName ?? e.chatId), reason: e.reason || undefined, by: e.by === 'being' ? 'being' : 'flood' });
+    }
+    if (list.length !== bans.size) save();
+  }
   const never = new Set(neverBan.map(lc).filter(Boolean));
 
   const isNever = (senderId, senderName) => never.has(lc(senderId)) || never.has(lc(senderName));
@@ -37,6 +61,7 @@ export function createFloodBan({
     if (!b) return false;
     if (now() >= b.until) {
       bans.delete(key);
+      save();
       onLog(`flood-ban lifted: ${b.senderName} in ${b.chatName}`);
       return false;
     }
@@ -59,7 +84,8 @@ export function createFloodBan({
       arr.push(t);
       if (arr.length >= count) {
         hits.delete(key);
-        bans.set(key, { until: t + cooldownMs, senderName: String(senderName || senderId), chatName: String(chatName || chatId) });
+        bans.set(key, { until: t + cooldownMs, senderName: String(senderName || senderId), chatName: String(chatName || chatId), reason: 'media flood', by: 'flood' });
+        save();
         onLog(`flood-ban: ${senderName || senderId} in ${chatName || chatId} — ${arr.length} media in ${Math.round(windowMs / 1000)}s, muted ${Math.round(cooldownMs / 60_000)}m`);
         return { banned: true, justBanned: true };
       }
@@ -95,13 +121,16 @@ export function createFloodBan({
 
     // A ban decided by a caller rather than the media counter (commands.mjs: the /agents flood).
     // Same mute, cooldown, never_ban, /bans and /unban. Returns whether the sender is banned now.
-    ban(surface, chatId, senderId, { reason = 'flood', senderName = '', chatName = '' } = {}) {
+    // `by`: 'flood' (the counter, /agents) | 'being' (the /ban limb). `minutes`: this ban's length instead of the cooldown (the /ban limb).
+    ban(surface, chatId, senderId, { reason = 'flood', senderName = '', chatName = '', minutes = null, by = 'flood' } = {}) {
       if (isNever(senderId, senderName)) return false;
       const key = KEY(surface, chatId, senderId);
       if (live(key)) return true;
       hits.delete(key);
-      bans.set(key, { until: now() + cooldownMs, senderName: String(senderName || senderId), chatName: String(chatName || chatId), reason });
-      onLog(`flood-ban: ${senderName || senderId} in ${chatName || chatId} — ${reason}, muted ${Math.round(cooldownMs / 60_000)}m`);
+      const ms = Number.isFinite(minutes) && minutes > 0 ? minutes * 60_000 : cooldownMs;
+      bans.set(key, { until: now() + ms, senderName: String(senderName || senderId), chatName: String(chatName || chatId), reason, by });
+      save();
+      onLog(`flood-ban: ${senderName || senderId} in ${chatName || chatId} — ${reason}, muted ${Math.round(ms / 60_000)}m`);
       return true;
     },
 
@@ -114,7 +143,7 @@ export function createFloodBan({
         const [s, c, sid] = key.split(SEP);
         if (s !== surface || c !== chatId) continue;
         if (want != null && lc(b.senderName) !== want && lc(sid) !== want) continue;
-        bans.delete(key); hits.delete(key); n++;
+        bans.delete(key); hits.delete(key); n++; save();
         onLog(`flood-ban cleared: ${b.senderName} in ${b.chatName}`);
       }
       return n;

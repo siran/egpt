@@ -63,6 +63,7 @@
 //   /group photo <path>        set this chat's photo from a file in this conversation's folder
 //   /group title <text>        set this chat's title
 //   /group description <text>  set this chat's description (enabled agents only, all three)
+//   /ban #<id> [minutes] [reason]  mute the sender of message #<id> in this chat (enabled agents only: actions: [ban])
 //   /<handle> msg <chat> <text>  (also a bare /msg) a message for ANOTHER chat the being answers in; the text runs on
 //                              like /reply's (its own /media lines stay part of it); executing it ASKS, it does not
 //                              send (boot's msg limb: the operator's yes first, unless msg_approval is false)
@@ -81,7 +82,8 @@ import { makeOutbound } from './sender.mjs';
 // Exported so tests/skeletons.test.mjs can hold the shipped actions CARD to it. A card
 // advertising a verb that is not in here is worse than a missing card: the model emits
 // the line, the parser refuses it, and it is posted to the chat as literal prose.
-export const ACTION_VERBS = new Set(['react', 'reply', 'media', 'edit', 'ask', 'book', 'email', 'group']);
+export const ACTION_VERBS = new Set(['react', 'reply', 'media', 'edit', 'ask', 'book', 'email', 'group', 'ban']);
+export const MAX_BAN_MINUTES = 10_080;   // a week
 const PLACEHOLDER_ONLY = /^(?:<[^<>]*>\s*)+$/;
 const ACTION_LINE = /^\/([a-z]+)(?:\s+([\s\S]*))?$/i;
 // "/<handle> msg <rest>": a being's own handle, then msg (the command form a being already knows from /<handle> msg).
@@ -253,6 +255,14 @@ function parseOne(verb, args, ev, opts = {}) {
       const bad = what === 'photo' ? unsafePath(value) : PLACEHOLDER_ONLY.test(value) ? 'placeholder' : null;
       if (bad) return { ok: false, reason: `group: ${bad}` };
       return { ok: true, action: { type: 'group', chatId, what, value } };
+    }
+    case 'ban': {
+      // #<id> [minutes] [reason] — the SENDER of message #<id> in this chat, never a name. Minutes: whole, 1..MAX_BAN_MINUTES.
+      const m = /^(#\S+)(?:\s+(\d+)(?=\s|$))?(?:\s+([\s\S]*))?$/.exec(raw);
+      if (!m || !ID_RE.test(m[1])) return { ok: false, reason: 'ban: expected "#<id> [minutes] [reason]"' };
+      if (/[<>]/.test(m[1])) return { ok: false, reason: 'ban: placeholder, not an id' };
+      const minutes = m[2] != null ? Math.min(MAX_BAN_MINUTES, Math.max(1, Number(m[2]))) : null;
+      return { ok: true, action: { type: 'ban', chatId, targetId: ID_RE.exec(m[1])[1], minutes, reason: (m[3] ?? '').trim() || null } };
     }
     case 'msg': {
       // <chat> <text> — <chat> is the first word or a "quoted name" (also curly quotes), exactly as commands.mjs msgTo reads
@@ -647,6 +657,14 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
       case 'book':
       case 'email':
       case 'group': return runGated(a, ev, being);
+      case 'ban': {
+        // Enabled per agent like /book; the answer is the limb's own log, not a wake turn (a silent being has no chat to answer in).
+        if (!(actionsOf(being) ?? []).includes?.('ban')) { onLog(`ban: not enabled for ${being} (agents.${being}.actions) — refused`); return false; }
+        if (!limbs?.ban) { onLog('ban: no ban limb wired — dropped (fail-closed)'); return false; }
+        const r = await limbs.ban(a, ev, being);
+        a.outcome = r?.outcome ?? 'failed';
+        return a.outcome === 'banned';
+      }
       case 'edit': {
         // Made by whoever says this being's lines in this chat, on ITS OWN copy of the target
         // (sender.mjs makeOutbound `say`) — and only if THAT account sent it: the fail-closed check

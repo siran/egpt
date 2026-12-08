@@ -103,22 +103,25 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
     const gate = ev.kind === 'reaction' ? {} : (mention ?? {});
     const allowed = replyAllowed(mode, gate);
     const addressed = replyAllowed('mention', gate);
-    let mayReply = !denied && mayEmitChat({ paused, mode, replyAllowed: allowed, isReaction: ev.kind === 'reaction' });
+    // SILENT being (agents.<name>.silent, the moderator): wakes only on a stranger's line — never the owner's, a being's, the mouth's or a reaction.
+    const silent = c.agents?.[String(being ?? '').toLowerCase()]?.silent === true;
+    const skipLine = silent && (bot || ev.authorized || ev.isSender || ev.kind === 'reaction');
+    let mayReply = !denied && !skipLine && mayEmitChat({ paused, mode, replyAllowed: allowed, isReaction: ev.kind === 'reaction' });
     // Not asked for a backlog read or the operator's own line in an auto chat: no reply follows either.
     let replyChatId = null;
-    if (mayReply && sideGroupFor && !ev.backlog && !(mode === 'auto' && ev.isSender)) {
+    if (mayReply && !silent && sideGroupFor && !ev.backlog && !(mode === 'auto' && ev.isSender)) {
       let at = null;
       // An addressed reply makes the group now; an unaddressed one (on/auto) once it has something to post.
       try { at = await sideGroupFor(ev, { create: addressed, once: side }); } catch { at = false; }
       if (at === false) mayReply = false;
       else if (at) replyChatId = at;
     }
-    const unaddressed = !bot && mode === 'on' && !addressed;
-    const quiet = bot ? c.dispatch?.bot_quiet !== false : unaddressed;
-    let emoji = c.dispatch?.thinking_train !== 'bubble' && mayReply && !!reacts;
+    const unaddressed = !silent && !bot && mode === 'on' && !addressed;
+    const quiet = silent || (bot ? c.dispatch?.bot_quiet !== false : unaddressed);
+    let emoji = !silent && c.dispatch?.thinking_train !== 'bubble' && mayReply && !!reacts;
     if (emoji) { try { emoji = (await reacts()) === true; } catch { emoji = false; } }
     const direct = emoji && !bot && addressed && ev.msgId != null;
-    return { mode, receives: receives(mode), mayReply, ...(replyChatId ? { replyChatId } : {}), ...(quiet ? { quiet } : {}), ...(unaddressed ? { unaddressed } : {}), ...(emoji ? { emoji } : {}), ...(direct ? { addressed: true } : {}) };
+    return { mode, receives: receives(mode), mayReply, ...(replyChatId ? { replyChatId } : {}), ...(silent ? { silent } : {}), ...(quiet ? { quiet } : {}), ...(unaddressed ? { unaddressed } : {}), ...(emoji ? { emoji } : {}), ...(direct ? { addressed: true } : {}) };
   }
 
   // POST-brain surfacing: the reply surfaces when mayReply held AND it isn't an
@@ -130,6 +133,7 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
   // the engine's flag, or no text at all. Only a '…' is a silence.
   function surfaces(decision, replyText, { failed = false } = {}) {
     if (!decision?.mayReply) return false;
+    if (decision.silent) return !failed && !!String(replyText ?? '').trim();   // its limbs may run; its words are never posted (spine)
     if (failed || !String(replyText ?? '').trim()) return true;
     // 'auto' gates like 'on' — its free-post silence ('…') is likewise recorded, not surfaced. So is a quiet turn's, in any mode.
     return !((decision.mode === 'on' || decision.mode === 'auto' || decision.quiet || decision.emoji) && isSilenceReply(replyText));
