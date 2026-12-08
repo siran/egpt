@@ -23,8 +23,14 @@ const META_FILE = '.meta.json', HISTORY_DIR = '.history';
 export const secretPath = (home, name) => join(home, 'secrets', name);
 // What the page manages lives in its own folder, never beside the node's token files (shell.token, telegram-*.token …).
 export const PAGE_DIR = 'managed';
-export const pageDir = (home) => join(home, 'secrets', PAGE_DIR);
-export const pagePath = (home, name) => join(pageDir(home), name);
+// SCOPES: the page manages one scope at a time. null = the NODE scope (secrets/managed/ itself, operator only); { dir } = ONE
+// GROUP's scope: dir is `<the group's conversation folder>/secrets`, resolved by the caller (http-secrets.mjs, from the chat id of
+// the session, server-side) with the same layout as the node's (files, .meta.json, .history/) rooted there. The folder is the
+// conversation's own (a Telegram topic, a /split and a /join room share their group's), so a folder rename carries its secrets.
+export const CHAT_SECRETS_DIR = 'secrets';
+export const chatSecretsDir = (conversationDir) => join(conversationDir, CHAT_SECRETS_DIR);
+export const pageDir = (home, scope = null) => (scope ? scope.dir : join(home, 'secrets', PAGE_DIR));
+export const pagePath = (home, name, scope = null) => join(pageDir(home, scope), name);
 
 // { token, path, warn } or { token: null, path, problem }. The node's own file first, else the one the page saved.
 export function readSecret(home, name, { platform = process.platform } = {}) {
@@ -67,7 +73,8 @@ export function writeSecret(home, name, value, { platform = process.platform } =
 }
 
 // ── the operator's secrets page (http-secrets.mjs): list, history, meta, rename ──
-// Everything the page manages is under secrets/managed/ (PAGE_DIR), apart from the node's token files: the page can
+// Every function below takes an optional scope (see SCOPES) as its last argument (saveSecret/renameSecret: options.scope).
+// Everything the node-scope page manages is under secrets/managed/ (PAGE_DIR), apart from the node's token files: the page can
 // neither list, read nor overwrite shell.token, telegram-*.token, … (a name that is a file in secrets/ is refused).
 // Meta: managed/.meta.json { <name>: { created_by, created_at, changed_by, changed_at } }.
 // History: managed/.history/<name>/<UTC stamp>, one per save, METADATA ONLY: JSON { kind: plain | encrypted, fingerprint
@@ -77,7 +84,8 @@ export function writeSecret(home, name, value, { platform = process.platform } =
 // file are never listed or written here. On Windows each folder and file is locked to the user and SYSTEM (lockPath).
 const nameOk = (name) => typeof name === 'string' && SECRET_NAME_RE.test(name) && !/\.tmp-/.test(name);
 function needName(name) { if (!nameOk(name)) throw new Error('bad name: letters, digits, . _ - (at most 100, starting with a letter or digit)'); }
-function needFree(home, name) { if (existsSync(secretPath(home, name))) throw new Error(`'${name}' is one of the node's own files (secrets/${name}); this page does not manage it`); }
+// The node's own token files only clash in the node scope: a group's folder is nowhere near them.
+function needFree(home, name, scope = null) { if (!scope && existsSync(secretPath(home, name))) throw new Error(`'${name}' is one of the node's own files (secrets/${name}); this page does not manage it`); }
 const stampOf = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace('.', '');   // 20261125T101500123Z
 const posix = (platform) => platform !== 'win32';
 const fingerprint = (value) => createHash('sha256').update(value).digest('hex').slice(0, 8);
@@ -102,38 +110,38 @@ function writeFile600(path, text, o) {
     renameSync(tmp, path);
   } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
-const readStored = (home, name) => {
-  try { return readFileSync(pagePath(home, name), 'utf8').replace(/\n$/, ''); }
-  catch (e) { if (e?.code === 'ENOENT') return null; throw e; }
+const readStored = (home, name, scope = null) => {
+  try { return readFileSync(pagePath(home, name, scope), 'utf8').replace(/\n$/, ''); }
+  catch (e) { if (e?.code === 'ENOENT' || e?.code === 'EISDIR') return null; throw e; }
 };
 
-export function readMeta(home) {
-  try { return JSON.parse(readFileSync(join(pageDir(home), META_FILE), 'utf8')); }
+export function readMeta(home, scope = null) {
+  try { return JSON.parse(readFileSync(join(pageDir(home, scope), META_FILE), 'utf8')); }
   catch (e) { if (e?.code === 'ENOENT') return {}; throw e; }
 }
-const writeMeta = (home, meta, o) => writeFile600(join(pageDir(home), META_FILE), `${JSON.stringify(meta, null, 2)}\n`, o);
+const writeMeta = (home, meta, o) => writeFile600(join(pageDir(home, o.scope), META_FILE), `${JSON.stringify(meta, null, 2)}\n`, o);
 
 // [{ name, locked, created_by, created_at, changed_by, changed_at }], by name; the secrets the page may touch.
-export function listSecrets(home) {
+export function listSecrets(home, scope = null) {
   let files;
-  try { files = readdirSync(pageDir(home), { withFileTypes: true }); }
+  try { files = readdirSync(pageDir(home, scope), { withFileTypes: true }); }
   catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
-  const meta = readMeta(home);
+  const meta = readMeta(home, scope);
   return files.filter((f) => f.isFile() && nameOk(f.name)).map((f) => f.name).sort()
-    .map((name) => ({ name, locked: readStored(home, name)?.startsWith(ENCRYPTED_PREFIX) === true, ...meta[name] }));
+    .map((name) => ({ name, locked: readStored(home, name, scope)?.startsWith(ENCRYPTED_PREFIX) === true, ...meta[name] }));
 }
 
 // { name, value (as stored), locked, ...meta } or null.
-export function getSecret(home, name) {
+export function getSecret(home, name, scope = null) {
   if (!nameOk(name)) return null;
-  const value = readStored(home, name);
-  return value == null ? null : { name, value, locked: value.startsWith(ENCRYPTED_PREFIX), ...readMeta(home)[name] };
+  const value = readStored(home, name, scope);
+  return value == null ? null : { name, value, locked: value.startsWith(ENCRYPTED_PREFIX), ...readMeta(home, scope)[name] };
 }
 
 // Newest first: [{ stamp, kind, fingerprint, value? (ciphertext, locked ones only), changed_by, changed_at, replaced_by, replaced_at }].
-export function secretHistory(home, name) {
+export function secretHistory(home, name, scope = null) {
   if (!nameOk(name)) return [];
-  const dir = join(pageDir(home), HISTORY_DIR, name);
+  const dir = join(pageDir(home, scope), HISTORY_DIR, name);
   let stamps;
   try { stamps = readdirSync(dir); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
   return stamps.filter((s) => !s.includes('.tmp-')).sort().reverse()
@@ -141,49 +149,50 @@ export function secretHistory(home, name) {
 }
 
 // Forgets the history of one secret, or of all of them (name null). Returns how many entries went.
-export function purgeHistory(home, name = null) {
+export function purgeHistory(home, name = null, scope = null) {
   if (name != null && !nameOk(name)) throw new Error('bad name');
-  const root = join(pageDir(home), HISTORY_DIR), dir = name == null ? root : join(root, name);
-  const n = name != null ? secretHistory(home, name).length : existsSync(root) ? readdirSync(root).reduce((a, d) => a + readdirSync(join(root, d)).length, 0) : 0;
+  const root = join(pageDir(home, scope), HISTORY_DIR), dir = name == null ? root : join(root, name);
+  const n = name != null ? secretHistory(home, name, scope).length : existsSync(root) ? readdirSync(root).reduce((a, d) => a + readdirSync(join(root, d)).length, 0) : 0;
   rmSync(dir, { recursive: true, force: true });
   return n;
 }
 
 // Moves a secret with its history and meta. Refuses a missing source or an existing target.
 export function renameSecret(home, from, to, o = {}) {
-  o = { platform: process.platform, ...o };
-  needName(from); needName(to); needFree(home, to);
-  if (readStored(home, from) == null) throw new Error(`no secret '${from}'`);
-  if (existsSync(pagePath(home, to))) throw new Error(`a secret '${to}' exists`);
-  renameSync(pagePath(home, from), pagePath(home, to));
-  const hist = join(pageDir(home), HISTORY_DIR);
+  o = { platform: process.platform, scope: null, ...o };
+  const { scope } = o;
+  needName(from); needName(to); needFree(home, to, scope);
+  if (readStored(home, from, scope) == null) throw new Error(`no secret '${from}'`);
+  if (existsSync(pagePath(home, to, scope))) throw new Error(`a secret '${to}' exists`);
+  renameSync(pagePath(home, from, scope), pagePath(home, to, scope));
+  const hist = join(pageDir(home, scope), HISTORY_DIR);
   if (existsSync(join(hist, from))) { rmSync(join(hist, to), { recursive: true, force: true }); renameSync(join(hist, from), join(hist, to)); }
-  const meta = readMeta(home);
+  const meta = readMeta(home, scope);
   if (meta[from]) { meta[to] = meta[from]; delete meta[from]; writeMeta(home, meta, o); }
 }
 
 // Saves a value as stored (plain, or an enc:v1: string the browser made); what it replaces goes to the history as
 // metadata only (see above) and who/when to the meta. `from`: the name it had, a rename first.
 // Returns { action: created | changed | renamed, locked }.
-export function saveSecret(home, name, value, who, { from = null, now = Date.now, platform = process.platform, icacls } = {}) {
-  const o = { platform, ...(icacls && { icacls }) };
-  needName(name); needFree(home, name);
+export function saveSecret(home, name, value, who, { from = null, now = Date.now, platform = process.platform, icacls, scope = null } = {}) {
+  const o = { platform, scope, ...(icacls && { icacls }) };
+  needName(name); needFree(home, name, scope);
   if (typeof value !== 'string' || !value.length) throw new Error('empty value');
   if (Buffer.byteLength(value) > MAX_SECRET_BYTES) throw new Error(`value over ${MAX_SECRET_BYTES / 1024} KB`);
   const renamed = from != null && from !== name;
   if (renamed) renameSecret(home, from, name, o);
-  const at = now(), meta = readMeta(home), prev = readStored(home, name);
+  const at = now(), meta = readMeta(home, scope), prev = readStored(home, name, scope);
   if (prev != null) {
     const m = meta[name] ?? {};
     let stamp = at;   // two saves in one millisecond must not overwrite each other
-    while (existsSync(join(pageDir(home), HISTORY_DIR, name, stampOf(stamp)))) stamp += 1;
+    while (existsSync(join(pageDir(home, scope), HISTORY_DIR, name, stampOf(stamp)))) stamp += 1;
     const locked = prev.startsWith(ENCRYPTED_PREFIX);
-    writeFile600(join(pageDir(home), HISTORY_DIR, name, stampOf(stamp)), `${JSON.stringify({
+    writeFile600(join(pageDir(home, scope), HISTORY_DIR, name, stampOf(stamp)), `${JSON.stringify({
       kind: locked ? 'encrypted' : 'plain', fingerprint: fingerprint(prev), ...(locked && { value: prev }),
       changed_by: m.changed_by ?? null, changed_at: m.changed_at ?? null, replaced_by: who, replaced_at: new Date(at).toISOString(),
     })}\n`, o);
   }
-  writeFile600(pagePath(home, name), `${value}\n`, o);
+  writeFile600(pagePath(home, name, scope), `${value}\n`, o);
   const iso = new Date(at).toISOString();
   meta[name] = { created_by: meta[name]?.created_by ?? who, created_at: meta[name]?.created_at ?? iso, changed_by: who, changed_at: iso };
   writeMeta(home, meta, o);

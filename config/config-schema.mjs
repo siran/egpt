@@ -904,7 +904,10 @@ export const CONFIG_SCHEMA = {
                           (this limb serves the page, behind the site's proxy). Unset: it answers with
                           a temporary cloudflared tunnel to a listener serving only that page, closed
                           with the session; no limb needed. Either way the page waits for
-                          /<handle> secret confirm <code> typed in that chat
+                          /<handle> secret confirm <code> typed in that chat. The page is that GROUP's
+                          secrets (<its conversation folder>/secrets/, the whole group sees them, a
+                          locked value needs its password); the node's own (secrets/managed/) open
+                          only with /<handle> secret node, for the operator
         ayde              { on: false (default) | true, path: /ayde,
                           public_max_level: team (default) | devs | admin | root,
                           scope: [] (default) }:

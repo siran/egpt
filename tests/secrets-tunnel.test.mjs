@@ -59,7 +59,7 @@ async function world({ audits = [], logs = [] } = {}) {
   });
   link = createSecretLink({ sessions, door, tunnel, httpLimb: () => false });
   cleanup.push(() => door.stop());
-  const ask = (n = 'ana') => link.open({ who: n, operator: `@${n}`, chatId: '!c' });
+  const ask = (n = 'ana') => link.open({ who: n, operator: `@${n}`, chatId: '!c', isOperator: true, node: true });   // the page mechanics run on the node scope
   const tokenOf = (r) => /\/secret\/([A-Za-z0-9_-]{43})/.exec(r.url)[1];
   return { sessions, door, tunnel, link, spawns, kills, ask, tokenOf, audits, logs, advance: (ms) => { clock += ms; }, expireAll: () => { for (const fn of [...expire.values()]) fn(); }, tick: (ms) => { for (let i = 0; i < ms / 5000; i++) for (const t of [...ticks]) t.fn(); }, procs };
 }

@@ -19,7 +19,7 @@
 // Paths are relative to EGPT_HOME and resolve (realpath) inside it. levelOf, on the asked path and on the
 // real one, decides who reads it; above the user's level: refuse(level), a 401 in that level's realm.
 // The scope (limbs.http.ayde.scope): chat ids; their folders by conversations.yaml (registry()) are all that
-// team, devs and admin read, everything else is root's. In them a .secrets segment is root's, another dot
+// team, devs and admin read, everything else is root's. In them a .secrets segment and the top secrets/ folder (the group's secrets page) are root's, another dot
 // segment devs'. Each tree, view, download and room is a line in the log, and in the conversation's
 // admin-access.log when inside one; each chatbox and area list is a line in the log.
 import { readFileSync, createReadStream, constants } from 'node:fs';
@@ -142,6 +142,7 @@ export function levelOf(parts, homes) {
   if (!home) return 'root';
   const sub = parts.slice(home.length);
   if (sub.includes('.secrets')) return 'root';   // credentials
+  if (sub[0] === 'secrets') return 'root';       // the group's secrets (http-secrets.mjs): the page serves them, no file route
   return sub.some((p) => p.startsWith('.')) ? 'devs' : 'team';
 }
 // A scope entry covers its chat id and that chat's sub-chats (<id>/<n>: Telegram topics); one ending in "-" every id it starts.
