@@ -1053,6 +1053,8 @@ export function createBrainPool({
       // everything above, handed to resolveBeingDef (turn() below) as convAllowedPaths and merged
       // over the def's own paths (withConvAllowedPaths). null = this conversation states none.
       allowedPaths: b?.allowedPaths ?? null,
+      // box_sudo (operator 2026-12-08): folders whose box this being may borrow (src/spine/box-sudo.mjs).
+      boxSudo: b?.boxSudo ?? null,
       // sandbox_pin (operator 2026-10-27, src/spine/sandbox-pins.mjs): the pin's key — the contact's
       // primary id, as the releaser reads it — and its standing paths. null = not pinned here.
       sandboxPin: isSandboxPin(b?.sandboxPin) ? { key: sandboxPinKeyOf(being, b.surface, b.jid), paths: b.sandboxPin } : null,
@@ -1718,6 +1720,24 @@ export function createBrainPool({
     async sandboxed(being, ev) {
       const { sandboxed: value, sandboxedRung: rung } = await resolveConv(ev, being);
       return { value, rung };
+    },
+
+    // BOX SUDO (operator 2026-12-08, src/spine/box-sudo.mjs). What the spine needs to decide a
+    // `box run` for the being ASKING: its box_sudo list and whether it runs boxed here. Read per
+    // call, never cached, like accessLevel above.
+    async boxSudoOf(being, ev) {
+      const { boxSudo, sandboxed: value, accessLevel } = await resolveConv(ev, being);
+      return { list: Array.isArray(boxSudo) ? boxSudo : [], sandboxed: value === true, accessLevel };
+    },
+
+    // The OS-layer grants a TARGET conversation's being holds in its own box: the same
+    // sandboxSharePathsFor(def) a turn there would hand the launcher ({ writable, readOnly }).
+    // 'reader' holds no path grant from any tier, as in turn().
+    async boxGrantsOf(being, ev) {
+      const { slug, sandboxed: value, accessLevel, configuration, allowedPaths, scope } = await resolveConv(ev, being);
+      if (isDeskOnly(accessLevel)) return { sandboxed: value === true, writable: [], readOnly: [] };
+      const def = resolveBeingDef(being, slugDir(scope.surface, slug), { getConfig, brains, brainType, configuration, convAllowedPaths: allowedPaths, onLog });
+      return { sandboxed: value === true, ...sandboxSharePathsFor(def) };
     },
 
     // Weave this message into the turn ALREADY streaming for this being+conversation
