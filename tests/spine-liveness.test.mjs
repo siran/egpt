@@ -931,7 +931,7 @@ describe('liveness — long background work is ASKED about, never evicted', () =
     await flush();
     expect(b.brain.calls).toHaveLength(2);
     const ask = b.brain.calls[1].ev.line;
-    expect(ask).toBe('[egpt] Your background task(s) Crawl the site have been running for 2h00m. Are they still necessary? Stop any that aren\'t, and report.');
+    expect(ask).toMatch(/^egpt@\[[^\]]*\]\.\S+ \(\d\d:\d\d\): Your background task\(s\) Crawl the site have been running for 2h00m\. Are they still necessary\? Stop any that aren't, and report\.$/);   // egpt's line
     expect(b.bridge.streams.at(-1).init).toBe(THINKING);            // the ask has its own placeholder…
     expect(posts(b).filter((p) => p.startsWith('✓'))).toEqual([]);  // …and the work's status runs on: it is not done
     b.brain.calls[1].release('still needed: 40% done');
