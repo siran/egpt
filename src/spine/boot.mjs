@@ -2687,6 +2687,11 @@ ${more}`, 'utf8');
         return { id: (await r.confirmedId) ?? null };
       },
       timeZone: transcriptTimeZone,
+      roomOf: async (chat) => {
+        const at = scopePinOf(chat.being, getConfig());
+        if (!at || !['agent', 'room'].includes(at.surface)) return null;
+        return { surface: at.surface, slug: at.chatId, dir: Room.forChat(at.surface, at.chatId).baseDir() };
+      },
       folderOf: async (chatId) => {
         const surface = appDoorOf(await _loadState(), chatId)?.surface ?? 'app';
         const slug = await contacts.resolve(surface, chatId);

@@ -373,6 +373,8 @@ const _isVoiceOutcome = (body) => VOICE_MARK.test(body) || VOICE_FAILED_MARK.tes
  * @param {string} text   transcript.md, front matter included
  * @param {string|number} msgId
  */
+export const isEntryHead = (block) => _ENTRY_HEAD.test(String(block ?? ''));
+
 export function bodyForMessageId(text, msgId) {
   if (!text || msgId == null) return null;
   const want = String(msgId);

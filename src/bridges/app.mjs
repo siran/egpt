@@ -230,6 +230,7 @@ export async function startAppBridge({
   doorSend = null,            // async ({ chatId, text, file }) → { id }: a door's line (file: a path, text its caption) posted in its chat as the operator; throws
   timeZone = null,            // the transcript's clock (default_time_zone): a door's lines' times
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
+  roomOf = async () => null,     // (chat) → { surface, slug, dir } of its being's room when the being is scoped (agent/<name>), else null; the folder view shows it
   conversationFolder = async () => null,   // (a conversation of /app/conversations) → { dir, title }, or null
   nodeWork = null,            // { list: async () → [item], onChange: (fn(item)) }: the node's background work (v0.7)
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused } }
@@ -746,6 +747,8 @@ export async function startAppBridge({
     const chat = chatOf(id);
     const door = chat && sees(who, chat) ? await doorNow(chat) : null;
     if (!chat || !sees(who, chat) || (chat.door && !door)) return null;
+    const room = chat.being ? await roomOf(chat) : null;
+    if (room?.dir) return { id, dir: room.dir, title: dotted(room.surface, room.slug) };
     const dir = await folderOf(id);
     return dir ? { id, dir, title: folderTitle(chat, door) } : null;
   }
