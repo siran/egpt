@@ -15,11 +15,11 @@
 // imported directly.
 import { recordMemberStat, isoFromMs, LOBBY_SLUG } from '../conversations-state.mjs';
 import { Room } from '../room-core.mjs';
-import { transcriptAppend, replyLine } from '../transcript-log.mjs';
+import { transcriptAppend, replyLine, isEntryHead } from '../transcript-log.mjs';
 import { renderFrontMatter } from '../transcript-meta.mjs';
-import { isLiveStreamFrame, liveFrameRecord, streamRecord, dayBoundary, formatDispatchLine, limbAction } from '../dispatch-line.mjs';
+import { isLiveStreamFrame, liveFrameRecord, streamRecord, dayBoundary, isDayBoundary, formatDispatchLine, limbAction } from '../dispatch-line.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
-import { appendFile as fsAppendFile, mkdir as fsMkdir } from 'node:fs/promises';
+import { appendFile as fsAppendFile, mkdir as fsMkdir, readFile as fsReadFile, stat as fsStat } from 'node:fs/promises';
 import { existsSync as fsExistsSync } from 'node:fs';
 
 export function createTranscript({
@@ -50,6 +50,8 @@ export function createTranscript({
   const appendFile = io.appendFile ?? fsAppendFile;
   const mkdir = io.mkdir ?? fsMkdir;
   const existsSync = io.existsSync ?? fsExistsSync;
+  const readFile = io.readFile ?? fsReadFile;
+  const statFile = io.stat ?? fsStat;
   // THE AGENT NAME IS THE IDENTIFIER (operator 2026-08-28: "the only agent named egpt lives in
   // kg. in do there is don"). The label is labelOf(being) and nothing else — not the `agents:`
   // MAP KEY (DOLLY's persona is keyed `egpt` but is `name: don`, so the record used to name an
@@ -159,6 +161,32 @@ export function createTranscript({
   // which is exactly what keeps a same-day transcript byte-identical to what it was before
   // this existed, and what a restart costs is one unmarked midnight.
   const lastDay = new Map();
+
+  // A SCOPED BEING'S ROOM (scope agent/<name>): one thread over many chats, so its own room's
+  // transcript.md records, in delivery order, every line a turn was handed and every reply; the
+  // chats' own files stay as they are. 'seen' per file holds the entries already in it, so a line
+  // fed as a prompt and later again as accum lands once. A roll (rollTranscript) leaves a
+  // header-only file, which reads here as the file shrinking: the set starts over with it.
+  const roomSeen = new Map();   // path -> { seen: Set<entry>, size }
+  const ROOM_SEED_BYTES = 256 * 1024;
+  const blocksOf = (text) => String(text ?? '').split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+  const entriesOf = (blocks) => {
+    const out = [];
+    for (const b of blocks) {
+      if (isDayBoundary(b)) continue;
+      if (isEntryHead(b) || !out.length) out.push([b]); else out[out.length - 1].push(b);
+    }
+    return out.map((e) => e.join('\n\n'));
+  };
+  async function roomState(fpath) {
+    let size = 0; try { size = (await statFile(fpath)).size; } catch { /* no file yet */ }
+    let st = roomSeen.get(fpath);
+    if (st && size >= st.size) return st;
+    st = { seen: new Set(), size };
+    if (size) { try { for (const e of entriesOf(blocksOf(String(await readFile(fpath, 'utf8')).slice(-ROOM_SEED_BYTES)))) st.seen.add(e); } catch { /* unreadable: start empty */ } }
+    roomSeen.set(fpath, st);
+    return st;
+  }
   const record = (r) => { try { onRecord(r); } catch (e) { onLog(`onRecord ${r.path}: ${e?.message ?? e}`); } };
 
   // The boundary block to prepend to an entry, or ''. NEVER on a file that does not exist yet:
@@ -294,6 +322,41 @@ export function createTranscript({
         record({ path: fpath, entry: line });
         return true;
       } catch (e) { onLog(`limb ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; } });
+    },
+
+    /**
+     * A SCOPED BEING'S ROOM TRANSCRIPT (scope: { surface, chatId } of the pin, e.g. agent/wren).
+     * One call per turn: lines are the transcript blocks the turn was handed (accumulated context,
+     * then the prompt line), reply the being's answer. Same file chain, front matter, day marks and
+     * line shapes as log(); an entry already in the room's file is not written again. A chat that IS
+     * the room writes its own file, so nothing is added for it.
+     */
+    logRoom(ev, scope, { lines = [], reply = null } = {}) {
+      if (!['agent', 'room'].includes(scope?.surface) || !scope.chatId || (scope.surface === ev?.surface && scope.chatId === ev?.chatId)) return Promise.resolve(false);
+      return inOrder(scope.surface + '\0' + scope.chatId, async () => { try {
+        const room = Room.forChat(scope.surface, scope.chatId);
+        const fpath = room.transcriptPath;
+        await mkdir(room.baseDir(), { recursive: true });
+        await closeBlock(fpath);
+        const st = await roomState(fpath);
+        const meta = { name: scope.chatId, surface: scope.surface, slug: scope.chatId, chatId: scope.chatId };
+        for (const entry of entriesOf(blocksOf(lines.join('\n\n')))) {
+          if (st.seen.has(entry)) continue;
+          st.seen.add(entry);
+          await appendFile(fpath, dayMark(fpath, now()) + transcriptAppend({ existing: existsSync(fpath), body: entry, ...meta }), 'utf8');
+        }
+        if (reply) {
+          const text = typeof reply === 'string' ? reply : reply.text;
+          const being = (typeof reply === 'object' && reply.being) || null;
+          const surfaced = typeof reply === 'object' ? reply.surfaced !== false : true;
+          const line = replyLine({ being: labelOf(being), body: text, surfaced, now: now(), timeZone, ...lineContext(ev) });
+          const head = existsSync(fpath) ? '' : renderFrontMatter({ name: meta.name, surface: meta.surface, slug: meta.slug, chat_id: meta.chatId });
+          await appendFile(fpath, head + dayMark(fpath, now()) + line + '\n\n', 'utf8');
+          st.seen.add(line);
+        }
+        try { st.size = (await statFile(fpath)).size; } catch { /* a fake without stat: the next call re-seeds */ }
+        return true;
+      } catch (e) { onLog('room transcript ' + scope.surface + '/' + scope.chatId + ': ' + (e?.message ?? e)); return false; } });
     },
 
     /**

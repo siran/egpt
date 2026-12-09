@@ -157,7 +157,8 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   // fake, every older caller) falls back to the event, which carries no flag ⇒ false ⇒ unchanged.
   async function keyOf(being, ev) {
     const scope = (await brain.scopeOf?.(being, ev)) ?? ev;
-    return { key: `${being}:${scope.surface}:${scope.chatId}`, pinned: scope.pinned === true };
+    // pinned: the pin's address { surface, chatId } (truthy) — where the being's room transcript lives — or false.
+    return { key: `${being}:${scope.surface}:${scope.chatId}`, pinned: scope.pinned === true ? { surface: scope.surface, chatId: scope.chatId } : false };
   }
 
   // THE ONE allow_new_input VERDICT, asked by both halves of the rule (operator 2026-08-31).

@@ -1688,6 +1688,8 @@ export function createSpine({
       // already be the addressing-handle-stripped trigger, and comparing to it would hand the
       // brain the untouched `ev` and put the handle straight back into the prompt.
       const promptEv = line === (ev.line ?? ev.body) ? ev : { ...ev, line };
+      // A pinned being's room records what this turn is handed: the accumulated context, then the prompt line.
+      if (pinned) await transcript.logRoom?.(ev, pinned, { lines: [...(recent?.blocks ?? []), ev.line ?? ev.body] });
       // STREAM THE PROSE ONLY (operator 2026-07-15). The raw partial used to go straight to
       // the chat, so E's action tokens RENDERED live — the operator watched `/reply #<id> …`
       // appear and then vanish once the completed text was parsed below. partialProse applies
@@ -1774,6 +1776,7 @@ export function createSpine({
       // alone: the message itself went on the record at ingestion, so however many agents
       // answer it, each appends exactly one reply line under the one inbound line.
       await transcript.log(ev, { ...reply, surfaced: responded });
+      if (pinned) await transcript.logRoom?.(ev, pinned, { reply: { ...reply, surfaced: responded } });
       // The cycle line renders through the SAME formatter the record does (replyLine →
       // formatDispatchLine), carrying ev's own chat + surface tag, so the accumulated prompt
       // reads as one timeline in one shape — and so bodyForMessageId, which runs over the

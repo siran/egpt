@@ -2422,6 +2422,25 @@ describe('a conversation\'s folder (v1.2): /app/folder, an operator device\'s al
   }
   const T0 = new Date('2026-12-01T10:00:00Z');
 
+  it('a chat whose being is scoped shows the being room, titled kg.agent.<name>, not the chat folder', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-room-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const chat = join(root, 'app', 'egpt'), room = join(root, 'agents', 'wren');
+    await mkdir(chat, { recursive: true }); await mkdir(room, { recursive: true });
+    await writeFile(join(chat, 'transcript.md'), 'chat'); await writeFile(join(room, 'transcript.md'), 'room');
+    const L = await limb({
+      folderOf: async () => chat,
+      roomOf: async (c) => (c.being === 'egpt' ? { surface: 'agent', slug: 'wren', dir: room } : null),
+    });
+    await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    const j = await (await L.call('GET', 'folder?conversation=app%3Aegpt')).json();
+    expect(j.title).toBe('kg.agent.wren');
+    expect(j.entries.map((e) => e.name)).toEqual(['transcript.md']);
+    const f = await L.call('GET', `files/${j.entries[0].id}`);
+    expect(await f.text()).toBe('room');
+  });
+
   it('a listing: dirs first, then by name (numeric); each file its size, time, type and an id /app/files serves; titled kg.app.e', async () => {
     const F = await folderLimb();
     await utimes(join(F.own, 'notas.md'), T0, T0);
