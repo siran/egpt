@@ -117,6 +117,52 @@ describe('transcript.log — the day is marked where it changes', () => {
     expect(fileEndingIn(files, 'transcript.md').startsWith('---\n')).toBe(true);
   });
 
+  // ACROSS A RESTART (operator 2026-12-08): a fresh process asks the FILE its day — the day of its last
+  // change, one stat — so a node that restarts often still marks every day it crosses.
+  const restarted = (files, mtimes) => createTranscript({ contacts: fakeContacts, io: { ...mkIo(files), statSync: (p) => {
+    if (!mtimes.has(p)) { const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e; }
+    return { mtimeMs: mtimes.get(p) };
+  } }, timeZone: ZONE, now: () => new Date(AT_0018) });
+
+  it('after a restart, the first entry of a NEW day is marked — the file says what day it was last written', async () => {
+    const { files, t } = mk();
+    await t.log(identity.build({ body: 'Ja', from: from(AT_2240, '204652') }));   // 22:40, the day before
+    await settle();
+    const path = [...files.keys()].find((p) => p.endsWith('transcript.md'));
+    const t2 = restarted(files, new Map([[path, AT_2240]]));                         // the spine restarted
+    await t2.log(identity.build({ body: 'A la rondamón !', from: from(AT_0018, '204667') }));
+    await settle();
+    const blocks = files.get(path).split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+    expect(blocks.slice(-3)).toEqual([
+      'Ron@[fam].wa (22:40) #204652: Ja',
+      '[ 2026-09-01 ]',
+      'Ron@[fam].wa (00:18) #204667: A la rondamón !',
+    ]);
+  });
+
+  it('after a restart on the SAME day, nothing is added — the file stays byte-identical', async () => {
+    const { files, t } = mk();
+    await t.log(identity.build({ body: 'uno', from: from(AT_0018, '1') }));
+    await settle();
+    const path = [...files.keys()].find((p) => p.endsWith('transcript.md'));
+    const before = files.get(path);
+    const t2 = restarted(files, new Map([[path, AT_0018]]));
+    await t2.log(identity.build({ body: 'dos', from: from(AT_0018 + 60000, '2') }));
+    await settle();
+    expect(files.get(path).startsWith(before)).toBe(true);
+    expect(files.get(path)).toContain('(00:19) #2: dos');
+    expect(files.get(path)).not.toMatch(/^\[ \d{4}-/m);
+  });
+
+  it('a brand-new file never gets a boundary, restart or not — front matter stays at byte 0', async () => {
+    const files = new Map();
+    const t2 = restarted(files, new Map());
+    await t2.log(identity.build({ body: 'primero', from: from(AT_0018, '1') }));
+    await settle();
+    expect(fileEndingIn(files, 'transcript.md').startsWith('---\n')).toBe(true);
+    expect(fileEndingIn(files, 'transcript.md')).not.toMatch(/^\[ \d{4}-/m);
+  });
+
   it("a being's reply and a limb cross midnight too — every write site marks the day", async () => {
     const { files, t } = mk();                                    // service clock = 00:18 next day
     const ev = identity.build({ body: 'Ja', from: from(AT_2240, '204652') });

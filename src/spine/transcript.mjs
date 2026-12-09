@@ -20,7 +20,7 @@ import { renderFrontMatter } from '../transcript-meta.mjs';
 import { isLiveStreamFrame, liveFrameRecord, streamRecord, dayBoundary, isDayBoundary, formatDispatchLine, limbAction } from '../dispatch-line.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
 import { appendFile as fsAppendFile, mkdir as fsMkdir, readFile as fsReadFile, stat as fsStat } from 'node:fs/promises';
-import { existsSync as fsExistsSync } from 'node:fs';
+import { existsSync as fsExistsSync, statSync as fsStatSync } from 'node:fs';
 
 export function createTranscript({
   contacts,                              // the shared contact-resolver (createContacts) — chatId → slug + rename self-heal
@@ -52,6 +52,7 @@ export function createTranscript({
   const existsSync = io.existsSync ?? fsExistsSync;
   const readFile = io.readFile ?? fsReadFile;
   const statFile = io.stat ?? fsStat;
+  const statSync = io.statSync ?? fsStatSync;
   // THE AGENT NAME IS THE IDENTIFIER (operator 2026-08-28: "the only agent named egpt lives in
   // kg. in do there is don"). The label is labelOf(being) and nothing else — not the `agents:`
   // MAP KEY (DOLLY's persona is keyed `egpt` but is `name: don`, so the record used to name an
@@ -155,11 +156,12 @@ export function createTranscript({
   // openBlocks, and for the same reason: this is the ONE ingestion point every write funnels
   // through, so one Map answers it for every caller.
   //
-  // KNOWN GAP, deliberately not papered over: this is PROCESS memory, and a transcript is
-  // months long and never re-read (the files are MB-scale; a tail-read per chat per boot is
-  // not worth it). So the first entry a process writes to a file NEVER carries a boundary —
-  // which is exactly what keeps a same-day transcript byte-identical to what it was before
-  // this existed, and what a restart costs is one unmarked midnight.
+  // ACROSS A RESTART (operator 2026-12-08: "hay que poner la fecha en los transcripts"): this is
+  // PROCESS memory, and a node that restarts often (every /upgrade) lost the mark of almost every
+  // day, because the first entry a process wrote to a file never carried one. Now that first write
+  // asks the FILE its day instead: the day of its last change (one stat, no read — "keep it light
+  // for the spine"), which is the day of the last entry written there. Same day → nothing, so a
+  // same-day transcript stays byte-identical; another day → the boundary goes in.
   const lastDay = new Map();
 
   // A SCOPED BEING'S ROOM (scope agent/<name>): one thread over many chats, so its own room's
@@ -194,7 +196,8 @@ export function createTranscript({
   // it, and a brand-new file has no previous day to differ from anyway.
   function dayMark(fpath, when) {
     const mark = dayBoundary(when, timeZone);
-    const prev = lastDay.get(fpath);
+    let prev = lastDay.get(fpath);
+    if (prev === undefined) { try { prev = dayBoundary(statSync(fpath).mtimeMs, timeZone); } catch { prev = null; } }
     lastDay.set(fpath, mark);
     return (prev && prev !== mark && existsSync(fpath)) ? `${mark}\n\n` : '';
   }
