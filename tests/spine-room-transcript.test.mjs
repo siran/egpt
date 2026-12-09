@@ -37,7 +37,7 @@ function build({ pin = true } = {}) {
     clock: { now: () => 1000 },
   });
   spine.start();
-  const emit = (chatId, text) => cb({ surface: 'wa', chatId, chatName: chatId, senderId: 'u-1', senderName: 'An', msgId: `${chatId}-${text}`, body: text, kind: 'text', raw: {} });
+  const emit = (chatId, text) => cb({ surface: 'wa', chatId, chatName: chatId, senderId: 'u-1', senderName: 'An', msgId: `${chatId}-${text}`, ts: Date.UTC(2026, 11, 8, 10, 0), body: text, kind: 'text', raw: {} });
   return { files, emit };
 }
 

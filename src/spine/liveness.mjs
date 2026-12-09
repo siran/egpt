@@ -161,7 +161,7 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
     const rec = { at: t, settled: false, reported: false, vars, text: `${vars.being} in ${vars.chat}: background task(s) ${what} running ${vars.elapsed}, the being did not answer whether they are still needed.` };
     s.asks.set(being, rec);
     note(`liveness: ${being}/${chatId} — background task(s) ${what} running ${elapsed(ms)}, asking whether still needed`);
-    const line = `[egpt] Your background task(s) ${what} have been running for ${elapsed(ms)}. Are they still necessary? Stop any that aren't, and report.`;
+    const line = `Your background task(s) ${what} have been running for ${elapsed(ms)}. Are they still necessary? Stop any that aren't, and report.`;
     Promise.resolve(ask({ being, surface, chatId, summaries: tasks.map((x) => x.description), line }))
       .then((answered) => answered === true, () => false)
       .then((ok) => { rec.settled = true; if (!ok) unanswered(rec); });

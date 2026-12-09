@@ -79,6 +79,9 @@ export function transcriptAppend({ existing = false, body, name, surface, slug, 
  * open the BODY rather than following a `]:`, which is the same position relative to the
  * `: ` separator they always had.
  */
+// THE NODE'S OWN VOICE in a record: command replies, heartbeat posts, /msg asks (recorded as being 'system').
+export const SYSTEM_SPEAKER = 'system';
+
 export function replyLine({ being, body, surfaced = true, streaming = false, now = new Date(), timeZone = null, chatName = null, node = null, surface = null, msgId = null } = {}) {
   const tag = streaming ? '(streaming) ' : (surfaced ? '' : '(not surfaced) ');
   return formatDispatchLine({
@@ -145,8 +148,10 @@ const _escapeBeing = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // LIST of the being's own labels because a straddling file carries more than one of them: new
 // blocks say the NAME (`don`), old blocks say the map KEY (`egpt`), and on a node where the two
 // differ neither alone finds the boundary. The caller passes both; the match is on either.
+// …never the node's own voice: a `system@` line is no being's reply, whatever a being is called.
+const _ownLabels = (being) => [being].flat().filter(Boolean).filter((b) => String(b).toLowerCase() !== SYSTEM_SPEAKER);
 function beingReplyRe(beings) {
-  const alt = [beings].flat().filter(Boolean).map((b) => _escapeBeing(String(b).toLowerCase())).join('|');
+  const alt = beings.map((b) => _escapeBeing(String(b).toLowerCase())).join('|');
   return new RegExp(`^(?:@?(?:${alt})${_NODE_Q}@\\[[^\\]]*\\]\\.\\S+\\s${_TS}|\\[@(?:${alt})${_NODE_Q}\\s${_TS}\\]:)`, 'i');
 }
 
@@ -178,7 +183,8 @@ function beingReplyRe(beings) {
  */
 export function contextSinceLastTurn(text, { being = null, maxChars = RECENT_CONTEXT_MAX_CHARS, exclude = null } = {}) {
   const blocks = stripFrontMatter(String(text ?? '')).split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
-  const mine = [being].flat().filter(Boolean).length ? beingReplyRe(being) : null;
+  const own = _ownLabels(being);
+  const mine = own.length ? beingReplyRe(own) : null;
   const skip = String(exclude ?? '').trim();
   const out = [];
   let used = 0, truncated = false;
@@ -266,6 +272,24 @@ function _datedEntries(text, { at, timeZone }) {
   return segs.flatMap(({ entries }) => entries);
 }
 
+// An entry's identity in a record: the chat and message id its head names (`<who>@[<chat>].<surface> (HH:MM) #<id>`),
+// else its text — a being's line, a stage direction and a voice outcome carry no id of their own.
+const _CHAT_ID = new RegExp(String.raw`^(?:\[\s*)?@?[^@\n]+@\[([^\]]*)\]\.(\S+)\s+${_TS}\s+#([^\s:]+)`);
+const _keyOf = (text) => { const m = _CHAT_ID.exec(text); return m ? `${m[1]}\0${m[2]}\0#${m[3]}` : text; };
+
+/**
+ * One transcript's entries as written, oldest first: { text, ts, key }. ts: when it was said (epoch ms; its day worked
+ * out as joinTranscripts does, in timeZone); key: its chat + message id, else its text. Day markers are not entries.
+ * @param {string} text  transcript.md, front matter included, or lines as they were handed to a turn
+ * @param {{at?: number, timeZone?: string|null}} opts  at: when its last line was written (ms)
+ */
+export function datedEntries(text, { at = Date.now(), timeZone = null } = {}) {
+  return _datedEntries(text, { at, timeZone }).map((e) => {
+    const t = e.blocks.join('\n\n');
+    return { text: t, ts: _epochOf(e.day, e.minute, timeZone), key: _keyOf(t) };
+  });
+}
+
 /**
  * Several transcripts' lines as ONE text, in time order (see above), for contextSinceLastTurn.
  *
@@ -277,7 +301,8 @@ function _datedEntries(text, { at, timeZone }) {
  * @returns {string}
  */
 export function joinTranscripts(sources, { being = null, now = Date.now(), timeZone = null } = {}) {
-  const mine = [being].flat().filter(Boolean).length ? beingReplyRe(being) : null;
+  const own = _ownLabels(being);
+  const mine = own.length ? beingReplyRe(own) : null;
   const lists = sources.map((s) => _datedEntries(s?.text, { at: s?.at ?? now, timeZone }));
   const at = (e) => e.day * 1440 + e.minute;
   const next = lists.map(() => 0);
@@ -373,8 +398,6 @@ const _isVoiceOutcome = (body) => VOICE_MARK.test(body) || VOICE_FAILED_MARK.tes
  * @param {string} text   transcript.md, front matter included
  * @param {string|number} msgId
  */
-export const isEntryHead = (block) => _ENTRY_HEAD.test(String(block ?? ''));
-
 export function bodyForMessageId(text, msgId) {
   if (!text || msgId == null) return null;
   const want = String(msgId);

@@ -1521,15 +1521,18 @@ export function createSpine({
     // discarded and only the re-prompt's resend reached the chat). The re-prompt stays as the fallback.
     const direct = own && reply != null && line == null;
     line ??= steered.length && reply == null
-      ? `[egpt] ${aSteer[0].toUpperCase()}${aSteer.slice(1)} was never taken by the model (the turn ended first), so it is still unanswered:\n\n${steered.join('\n\n')}\n\nAnswer it now.`
+      ? `${aSteer[0].toUpperCase()}${aSteer.slice(1)} was never taken by the model (the turn ended first), so it is still unanswered:\n\n${steered.join('\n\n')}\n\nAnswer it now.`
       : restarted
-      ? `[egpt] Your last reply was written while the bridge restarted and never reached the chat. It was:\n\n${reply}\n\nSend it to the chat now.`
+      ? `Your last reply was written while the bridge restarted and never reached the chat. It was:\n\n${reply}\n\nSend it to the chat now.`
       : lost != null
-        ? `[egpt] The bridge restarted while you were answering, and that process ended before you replied (${why}) — nothing reached the chat. The message was:\n\n${lost}\n\nAnswer it now.`
+        ? `The bridge restarted while you were answering, and that process ended before you replied (${why}) — nothing reached the chat. The message was:\n\n${lost}\n\nAnswer it now.`
         : reply != null
-          ? `[egpt] A background task you started has finished: ${what}. You answered its notification, but that answer never reached the chat. It was:\n\n${reply}\n\nSend it to the chat now.`
-          : `[egpt] A background task you started has finished: ${what}. Verify its result and report to the chat.`;
-    const ev = { ...(await identity.spineEvent(surface, chatId)), body: line, line, cause: 'background' };   // cause: agent stats' system bucket
+          ? `A background task you started has finished: ${what}. You answered its notification, but that answer never reached the chat. It was:\n\n${reply}\n\nSend it to the chat now.`
+          : `A background task you started has finished: ${what}. Verify its result and report to the chat.`;
+    // The notice is egpt's line in the chat, in the transcript's own shape (operator 2026-12-09: every line has a speaker).
+    const at = await identity.spineEvent(surface, chatId);
+    const said = (body) => ({ body, line: replyLine({ being: 'egpt', body, now: new Date(clock.now()), timeZone, chatName: at.chatName, node: at.node, surface: at.surface }) });
+    const ev = { ...at, ...said(line), cause: 'background' };   // cause: agent stats' system bucket
     const where = `${being}/${chatId}`;
     if (stopSwitch?.present()) { note(`wake ${where}: STOP file present — not woken`); return false; }
     const channel = guard ? guardChannel(ev) : null;
@@ -1541,8 +1544,8 @@ export function createSpine({
     const answers = turns.steeredIds?.(being, chatId, steered) ?? [];   // the steered lines this answer is for, said to the chat's limb
     note(`wake ${where}: ${what}`);
     if (direct) {
-      const said = steered.length && !summaries.length ? `[egpt] ${aSteer[0].toUpperCase()}${aSteer.slice(1)} was answered on its own.` : `[egpt] A background task you started has finished: ${what}.`;
-      const sent = await openAndRunReply({ to: being, ev: { ...ev, body: said, line: said }, d, turnKey, pinned, answer: reply, answers });
+      const notice = steered.length && !summaries.length ? `${aSteer[0].toUpperCase()}${aSteer.slice(1)} was answered on its own.` : `A background task you started has finished: ${what}.`;
+      const sent = await openAndRunReply({ to: being, ev: { ...ev, ...said(notice) }, d, turnKey, pinned, answer: reply, answers });
       if (sent) return true;
       note(`wake ${where}: FALLBACK — the CLI's own answer to ${what} was not delivered (see the turn note above); the being is asked to send it`);
     }
@@ -1732,7 +1735,7 @@ export function createSpine({
         return show(partial);
       };
       for (const m of marks) m.started();              // 🤔: the line goes to the model now
-      const reply = answer != null ? { text: answer } : await runTurnWithTimeout(to, ev, promptEv, onPartial);   // `answer`: already written (a CLI's own turn on a finished task) — delivered, no model call
+      const reply = answer != null ? { text: answer, being: to } : await runTurnWithTimeout(to, ev, promptEv, onPartial);   // `answer`: already written (a CLI's own turn on a finished task) — delivered, no model call
       answered = true;
       const rawText = reply?.text ?? '';
       const surfaced = gating.surfaces(d, rawText, { failed: isBrainFailureResult(reply) });
