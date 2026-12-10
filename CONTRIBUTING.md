@@ -12,3 +12,7 @@ Every change to eGPT is attributed to the person who made or asked for it.
 ## Config keys
 
 A new top-level config key ships a commented example in its skeleton (`config/skeletons/*.yaml`); `tests/skeletons.test.mjs` enforces it.
+
+## Never kill node by image name
+
+`taskkill /IM node.exe` (or `Stop-Process -Name node`) ends the daemon, the spine and every held claude session on the node, in any session the caller can reach. On 2026-12-10 it took the node down at 00:04, 00:06 and 00:19. Kill by PID (`taskkill /PID <pid> /T /F`) and only processes you started.

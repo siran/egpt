@@ -148,6 +148,7 @@ if ($CloseAppOnly) {
   if (Close-BeeperApp $WaitSec (Get-BeeperDefaultProfile $AppData)) { Done ([ordered]@{ ok = $true; quit = $true }) }
   Say 'the Beeper app is still running - nothing was stopped'
   $closeAppRefusal.quit = $false
+  $closeAppRefusal.survivors = @(Get-BeeperAppSurvivors (Get-BeeperDefaultProfile $AppData))
   Done $closeAppRefusal 1
 }
 
@@ -207,6 +208,7 @@ if ($plan.closeApp) {
   Say 'closing the Beeper app'
   if (-not (Close-BeeperApp 30 (Get-BeeperDefaultProfile $AppData))) {
     Say 'the Beeper app is still running after closing and ending it - nothing was stopped or installed'
+    $closeAppRefusal.survivors = @(Get-BeeperAppSurvivors (Get-BeeperDefaultProfile $AppData))
     foreach ($k in 'flow', 'from', 'to', 'install') { $closeAppRefusal[$k] = $plan[$k] }
     $closeAppRefusal.installed = $state.installed
     Done $closeAppRefusal 1
