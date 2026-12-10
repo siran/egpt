@@ -63,7 +63,10 @@ export function createNotesPeers({
     try { return JSON.parse(s.token) ?? {}; } catch { log(`secrets/${PEERS_SECRET}: not JSON — no peers`); return {}; }
   }
   const writePeers = () => writeSecret(home, PEERS_SECRET, JSON.stringify(Object.fromEntries([...peers.values()].map((P) => [P.name, { url: P.url, token: P.token }]))));
-  async function saveState() {
+  // One write at a time: two peers' syncers share the temp file, and a rename under another's write fails (EPERM on Windows).
+  let saving = Promise.resolve();
+  const saveState = () => (saving = saving.catch(() => {}).then(writeState));
+  async function writeState() {
     const doc = Object.fromEntries([...peers.values()].map((P) => [P.name, {
       since: P.since, pushed: P.pushed, status: P.status, last_sync: P.last_sync, last_error: P.last_error, entries: Object.fromEntries(P.entries),
     }]));
