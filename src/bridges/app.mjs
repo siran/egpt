@@ -48,13 +48,7 @@
 //   PUT  /app/notes/<id> {body, base_rev, outbox?}   → {note}; base_rev not its rev: {note: <id>-conflict-<device>-<ts>, conflict: true}
 //   DELETE /app/notes/<id> {base_rev}                → {note}, a tombstone; base_rev not its rev: {note, conflict: true}, not deleted
 //                                                    /app/notes is an operator device's alone, else 403; /app/events?notes=1 gives
-//                                                    it {notes_changed: now} on each change. PUT {…, replica: true, created,
-//                                                    updated}: a peer node's version (notes-peers.mjs), its times kept; on a
-//                                                    stale base_rev nothing is written: {note: this node's, conflict: true}
-//   POST /app/peers/invite {name?}                   → {code, url, node}: a code for the node that will dial here (= /pair <name>)
-//   POST /app/peers {url, code}                      → {peer: {name, url, status}}: the code traded there, this node dials it
-//   GET  /app/peers                                  → [{name, url, status, last_sync, last_error}]
-//   DELETE /app/peers/<name>                         → 204; 404 no such peer. /app/peers is an operator device's alone, else 403
+//                                                    it {notes_changed: now} on each change
 //   GET  /app/contacts                               → [{kind: being|person, id, name, emoji?, node}] (v1.0): an operator's: every
 //                                                    being, then every paired guest (id guest:<key>); a guest's: the operator
 //                                                    (id <name>@<node>), then the beings that take it
@@ -242,8 +236,6 @@ export async function startAppBridge({
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   notesDir = null,            // EGPT_HOME/notes: the operator's notes (app-notes.mjs); null: /app/notes 404
   phone = null,               // createAppPhone (app-phone.mjs): the operator's phone (v1.1); null: /app/phone 404
-  peers = null,               // createNotesPeers (notes-peers.mjs): the nodes this one syncs notes with; null: /app/peers 404
-  onNotes = null,             // (the notes store), once loaded: the host's syncer takes it
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
   uiDir = UI_DIR,             // the web UI's files
@@ -381,7 +373,6 @@ export async function startAppBridge({
     onChange: (n) => inFeed(() => { for (const s of feeds) if (s.notes) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ notes_changed: n })}\n\n`); } }),
   }) : null;
   await notes?.load().catch((e) => log(`notes: not loaded — ${e?.message ?? e}`));
-  if (notes && onNotes) await Promise.resolve().then(() => onNotes(notes)).catch((e) => log(`notes: not synced with peers — ${e?.message ?? e}`));
   // To every stream whose device sees the chat, but its own person's line.
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
@@ -955,33 +946,7 @@ export async function startAppBridge({
     if (typeof body.body !== 'string') return json(res, 400, { error: 'body: the note\'s markdown' });
     if (Buffer.byteLength(body.body) > MAX_NOTE_BYTES) return json(res, 413, { error: 'note too large', max_bytes: MAX_NOTE_BYTES });
     if (body.outbox != null && !outboxOf(body.outbox)) return json(res, 400, { error: 'outbox: {node, chat, sent_ts}' });
-    if (body.replica === true && !(Number.isFinite(body.created) && Number.isFinite(body.updated))) return json(res, 400, { error: 'a replica: created, updated (epoch ms)' });
-    const replica = body.replica === true ? { created: body.created, updated: body.updated } : null;
-    return json(res, 200, await notes.put(id, { body: body.body, base, outbox: body.outbox === undefined ? undefined : outboxOf(body.outbox), replica }, device));
-  }
-
-  // /app/peers: the notes syncer's (notes-peers.mjs). serve() lets only an operator device in.
-  async function peersCall(req, res, name, more) {
-    if (!peers || more) return json(res, 404, { error: 'not found' });
-    if (name === 'invite') {
-      if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
-      const body = await bodyOf(req, res, 4096);
-      return body && json(res, 200, peers.invite(body.name == null ? '' : String(body.name)));
-    }
-    if (name) {
-      if (req.method !== 'DELETE') return json(res, 405, { error: 'method not allowed' });
-      let n;
-      try { n = decodeURIComponent(name); } catch { return json(res, 404, { error: 'no such peer' }); }
-      if (!(await peers.remove(n))) return json(res, 404, { error: 'no such peer' });
-      res.writeHead(204, { 'Cache-Control': 'no-store' });
-      return res.end();
-    }
-    if (req.method === 'GET') return json(res, 200, peers.list());
-    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
-    const body = await bodyOf(req, res, 4096);
-    if (!body) return;
-    try { return json(res, 200, await peers.add(body.url, body.code)); }
-    catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message }); }
+    return json(res, 200, await notes.put(id, { body: body.body, base, outbox: body.outbox === undefined ? undefined : outboxOf(body.outbox) }, device));
   }
 
   // /app/phone (v1.1): the phone's notifications, entered in app:phone in the order they came; its answers to requests.
@@ -1037,7 +1002,6 @@ export async function startAppBridge({
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
-    if (what === 'peers') return operatorOnly(device) ? peersCall(req, res, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await statusOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'contacts' && id == null) return route === 'GET contacts' ? json(res, 200, await contactsOf(who)) : json(res, 405, { error: 'method not allowed' });

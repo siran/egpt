@@ -16,8 +16,7 @@ const _HOME = vi.hoisted(() => {
 import { promises as fs } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
-import { APP_NOTE, startAppBridge } from '../src/bridges/app.mjs';
-import { createAppDevices } from '../src/bridges/app-devices.mjs';
+import { APP_NOTE } from '../src/bridges/app.mjs';
 import { withMediaLines, savedEntry } from '../src/bridges/limb-intake.mjs';
 import { hasNodeSignature } from '../src/node-signature.mjs';
 import { crossAccountMsgKey } from '../src/bridges/beeper.mjs';
@@ -943,40 +942,5 @@ describe('the phone (v1.1) through a real boot', () => {
     const audit = (await fs.readFile(join(_HOME, 'state', 'phone-audit.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
     expect(audit.map(({ being, cap, ok, error }) => [being, cap, ok, error ?? null])).toEqual([['egpt', 'notifications', true, null], ['wren', 'battery', false, 'not-allowed'], ['egpt', 'battery', false, 'no-phone']]);
     n.node.stop();
-  });
-});
-
-describe('notes peers through a real boot', () => {
-  it('the app links this node to another (/app/peers), its token in secrets/app-peers.json; a note reaches it; /<handle> peers lists it', async () => {
-    const dir = await fs.mkdtemp(join(process.env.TEMP || process.env.TMP || '/tmp', 'egpt-app-boot-nu-'));
-    const nuPort = await freeSafeHttpPort();
-    const nuDevices = createAppDevices({ path: join(dir, 'app-devices.json') });
-    const nu = await startAppBridge({ port: nuPort, stateDir: dir, devices: nuDevices, node: () => ({ name: 'nu', version: 't' }), notesDir: join(dir, 'notes') });
-    const nuPhone = nuDevices.pair({ code: nuDevices.issue('phone').code }).token;
-    const n = await bootApp();
-    try {
-      await n.pairWith(n.node.appDevices.issue('pixel').code);
-      expect(await (await n.call('GET', 'peers')).json()).toEqual([]);
-      const added = await n.call('POST', 'peers', { url: `http://127.0.0.1:${nuPort}`, code: nuDevices.issue('kg').code });
-      expect(await added.json()).toEqual({ peer: { name: 'nu', url: `http://127.0.0.1:${nuPort}`, status: 'pending' } });
-      const secret = JSON.parse(await fs.readFile(join(_HOME, 'secrets', 'app-peers.json'), 'utf8'));
-      expect(Object.keys(secret)).toEqual(['nu']);
-      expect(n.lines.join('\n')).not.toContain(secret.nu.token);
-      await n.call('PUT', 'notes/note-0001', { body: 'desde kg', base_rev: 0 });
-      await vi.waitFor(async () => {
-        const got = await (await fetch(`http://127.0.0.1:${nuPort}/app/notes?since=0`, { headers: { Authorization: `Bearer ${nuPhone}` } })).json();
-        expect(got.notes.map((x) => [x.id, x.body])).toEqual([['note-0001', 'desde kg']]);
-      }, { timeout: 8000 });
-      await n.call('POST', 'chats', { being: 'e' });
-      await n.call('POST', 'chats/app:egpt/messages', { text: '/e peers' });
-      await vi.waitFor(async () => expect((await n.messages('app:egpt')).some((m) => /^notes peers:\n· nu — http:\/\/127\.0\.0\.1:\d+, ok, last sync /.test(m.text))).toBe(true), { timeout: 8000 });
-    } finally {
-      n.node.stop();
-      await n.node.notesPeers.stop();
-      await nu.stop();
-      await fs.rm(join(_HOME, 'secrets'), { recursive: true, force: true });
-      await fs.rm(join(_HOME, 'notes'), { recursive: true, force: true });
-      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
-    }
   });
 });

@@ -555,33 +555,6 @@ page does not list, read or overwrite them, and refuses a name that is a file in
 ran an early build of this page: delete `secrets/.history` and `secrets/.meta.json`
 (they held plaintext history) and save the values again.
 
-### Notes on every node — `/<handle> peers`
-
-The app's notes (`EGPT_HOME/notes/`) are kept alike on your nodes, node to node; a
-phone only needs to reach one of them. Operator only. A link is made once, from the
-node that can dial the other (kg behind NAT dials NU; NU never needs to reach kg):
-
-```
-on NU:  /<handle> pair kg                       a one-time code (10 minutes) and NU's URL
-on kg:  /<handle> peers add <NU's URL> <code>   kg trades it at NU and syncs with NU from then on
-on kg:  /<handle> peers                         each peer: url, ok | offline | rejected, last sync, last error
-on kg:  /<handle> peers remove nu               stops it (on NU, /<handle> devices revoke kg ends the token there)
-```
-
-The app does the same over HTTP: `POST /app/peers/invite {name}` on NU, then
-`POST /app/peers {url, code}` on kg; `GET /app/peers`, `DELETE /app/peers/<name>`.
-NU's token is kept in kg's `secrets/app-peers.json` (never config, never the log);
-on NU kg is a paired device (`/<handle> devices`). One direction per pair: a node
-already paired here as a device is refused as a peer.
-
-kg pulls NU's changes and pushes its own with NU's revision, at once on a change
-(NU's `/app/events` stream, kg's own edits after a second) and every 5 minutes. Notes
-pass through every node's store, so a connected set of links is enough: kg→NU and
-EDW→NU keep all three alike. A note changed on both sides keeps the later version and
-one conflict copy of the other (`<id>-conflict-…`), the same copy on every node; a
-delete wins over the version it deleted and loses to a later edit. The first sync of
-two nodes that hold different versions of a note keeps both the same way.
-
 ### `/<handle> browser refresh [group] [url]` — sign in yourself
 
 Some sites refuse eGPT's browser because it is automated: Google says "This

@@ -1746,7 +1746,7 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     const second = await N.list(first.now);
     expect(second.notes.map((n) => n.id)).toEqual(['note-bbbb']);
     expect(second.now).toBeGreaterThan(first.now);
-    // peer-sync lands another node's newer rev of note-aaaa, edited there before our last GET (mtime kept by tar)
+    // a newer rev of note-aaaa lands from elsewhere, edited there before our last GET (mtime kept by tar)
     const old = first.now - 60_000;
     await place(N.fileOf('note-aaaa'), { id: 'note-aaaa', created: old - 1000, updated: old, rev: 4, deleted: false, device: 'tablet' }, 'a, desde nu', old);
     const third = await N.list(second.now);
@@ -1854,7 +1854,7 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     expect((await N.put('abcdefgh/more', { body: 'x', base_rev: 0 }))[0]).toBe(404);
     expect(await readdir(N.notesDir)).toEqual([]);
     expect((await readdir(join(N.notesDir, '..'))).filter((f) => /escaped|abcdefgh/.test(f))).toEqual([]);
-    // other files in notes/: peer-sync's conflict copies, temp files, other names: not notes
+    // other files in notes/: conflict copies, temp files, other names: not notes
     for (const f of ['abcdefgh.conflict-261203101010-abc123.md', 'abcdefgh.md.1234.tmp', 'short.md', 'abcdefgh.txt']) await writeFile(join(N.notesDir, f), '# x');
     await mkdir(join(N.notesDir, 'folder-01.md'));
     expect((await N.list()).notes).toEqual([]);

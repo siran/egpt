@@ -136,8 +136,7 @@ import { isSilenceReply, mentionStatus } from '../auto-mode.mjs';
 import { isBrainFailureResult } from '../brain-errors.mjs';
 import { createBrowserScreens } from '../tools/browser-screens.mjs';
 import { createScreenTunnel } from '../tools/screen-tunnel.mjs';
-import { createFrontDoor, frontDoorOf, upstreamOf, appPublicUrl } from '../tools/front-door.mjs';
-import { createNotesPeers } from './notes-peers.mjs';
+import { createFrontDoor, frontDoorOf, upstreamOf } from '../tools/front-door.mjs';
 import { logLine, languagePack, fill } from '../tools/template.mjs';
 
 // STRAY WHISPER-SERVER REAP (operator 2026-07-10): dropping `local` from a
@@ -2559,11 +2558,6 @@ ${more}`, 'utf8');
   if (appBlock && !Number.isInteger(appBlock.port)) alog('limbs.app has no port — not wired');
   const appDevices = appBlock && Number.isInteger(appBlock.port) ? createAppDevices({ path: join(EGPT_HOME, 'state', 'app-devices.json'), now, log: alog }) : null;
   await appDevices?.load();
-  // The operator's notes kept alike on this node's peers (notes-peers.mjs): /<handle> peers, /app/peers.
-  const notesPeers = appDevices ? createNotesPeers({
-    home: EGPT_HOME, statePath: join(EGPT_HOME, 'state', 'notes-peers.json'), devices: appDevices, now,
-    nodeName: () => node_name, publicUrl: () => appPublicUrl(getConfig().limbs?.app), log: (m) => alog(`peers: ${m}`),
-  }) : null;
   // A being on this node by key, else by handle: { key, handle, name, emoji }, or null.
   const appBeingOf = (word) => {
     const w = String(word ?? '').toLowerCase();
@@ -2717,8 +2711,6 @@ ${more}`, 'utf8');
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),
       phone: appPhone,
-      peers: notesPeers,
-      onNotes: (store) => notesPeers.attach(store),
       operatorName: appBlock.operator_name,
       rate: appBlock.rate,
       onLog: alog,
@@ -3880,7 +3872,6 @@ ${more}`, 'utf8');
     migrate: (args) => runMigrationsChild({ egptHome: EGPT_HOME, args, log: (m) => log.line?.(`[migrate] ${m}`) }),   // /migrate: the runner, through the daemon's own child helper
     secretLink,                                       // /<handle> secret [name | confirm <code>]: the secrets page's link (public_url or a tunnel) and its chat confirmation
     appDevices,                                       // /<handle> pair [device], /<handle> devices [revoke <device>]: the app limb's paired devices
-    notesPeers,                                       // /<handle> peers [add <url> <code> | remove <name>]: the nodes this one syncs notes with
     floodBan,                                         // /unban + /bans — the SAME in-memory instance the bridges observe into
     background,                                       // the operator's bare /agents lists it
     send: commandTranscript.send,
@@ -4852,7 +4843,7 @@ ${more}`, 'utf8');
     spine, bridge, shellPort, pool, peerNodes,           // shellPort: the second LIMB — exposed so its regulation is assertable, like bridge's
     telegramPort,                                        // null unless limbs.telegram is wired
     httpPort,                                            // null unless limbs.http is wired
-    appPort, appDevices, appPhone, notesPeers,           // null unless limbs.app is wired
+    appPort, appDevices, appPhone,                              // null unless limbs.app is wired
     get cfg() { return cfg; },                           // the LIVE config (swapped by applyConfig)
     peerMouth,                                           // null on a node with no peer_spine — exposed for the same reason: "absent means absent" is assertable
     noticeToAdmin,                                       // the notice compaction says (log_to_group, else admin_channel) — exposed so it is assertable without a cooling timer
@@ -4875,7 +4866,6 @@ ${more}`, 'utf8');
       for (const w of peerLiveness.values()) w.stop();   // stop probing the peer spines
       lagProbe.stop();
       frontDoor?.stop();
-      notesPeers?.stop();
       spine.stop();
       return Promise.all([background?.flush(), statsSettled()]);   // the last state/background.json and state/stats writes: await them before removing the profile
     },

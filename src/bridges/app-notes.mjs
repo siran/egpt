@@ -1,6 +1,6 @@
 // app-notes.mjs — the operator's notes (app API v0.9), kept by the node: EGPT_HOME/notes/<id>.md, YAML frontmatter
 // (id, created, updated, rev, deleted, device, outbox?; other keys kept as written) and the markdown body after it.
-// Plain files, so peer-sync can replicate them and the operator can edit them by hand. A write is atomic (tmp + rename)
+// Plain files, so the operator can edit them by hand. A write is atomic (tmp + rename)
 // and sets the file's mtime to `updated`. A file that changed outside this store is taken as it is when it carries a
 // newer rev (a replica); otherwise (a hand edit: no rev bump, or broken frontmatter) it gets the next rev, now as
 // updated, device "hand", written back. seen: when this node first held a version, by its own clock, kept in
@@ -54,7 +54,6 @@ const valid = (fm, id) => isMap(fm) && String(fm.id ?? '') === id && Number.isFi
 export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), log = () => {}, onChange = () => {} }) {
   const index = new Map();   // id → { rev, updated, sha, seen }: the version this node last held
   const cache = new Map();   // id → { mtimeMs, size, note }
-  const watchers = new Set();   // watch(fn): told of each change as onChange is
   let last = 0, dirty = false, changed = 0;
   const tick = () => (last = Math.max(last + 1, now()));
   const file = (id) => join(dir, `${id}.md`);
@@ -73,7 +72,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
       await writeFile(`${indexPath}.tmp`, JSON.stringify(Object.fromEntries(index)), 'utf8');
       await rename(`${indexPath}.tmp`, indexPath);
     }
-    if (changed) { const n = changed; changed = 0; onChange(n); for (const fn of watchers) fn(n); }
+    if (changed) { const n = changed; changed = 0; onChange(n); }
   }
   // One operation at a time; each ends with the index saved and a change told.
   let queue = Promise.resolve();
@@ -83,8 +82,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return p;
   };
 
-  // seen: by default its updated; a replica's (peer's times kept) is now.
-  async function save(n, seen = n.updated) {
+  async function save(n) {
     const fm = { id: n.id, created: n.created, updated: n.updated, rev: n.rev, deleted: n.deleted, device: n.device, ...(n.outbox ? { outbox: n.outbox } : {}), ...n.extra };
     const text = `---\n${YAML.stringify(fm)}---\n${n.body}`;
     const path = file(n.id), tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
@@ -96,7 +94,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     } catch (e) { await unlink(tmp).catch(() => {}); throw e; }
     const st = await lstat(path);
     cache.set(n.id, { mtimeMs: st.mtimeMs, size: st.size, note: n });
-    held(n, text, seen);
+    held(n, text, n.updated);
     return n;
   }
 
@@ -175,19 +173,16 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
 
   // PUT: { body, base, outbox } (outbox: undefined keeps the note's, null drops it). On a rev other than base the incoming
   // becomes a new note, <id>-conflict-<device>-<ts>, unless a copy of id already holds it: { note, conflict: true }; the same
-  // body again is no change. replica: { created, updated, deleted? } of a peer node's version, kept; on a rev other than
-  // base nothing is written: { note (this one's), conflict: true }.
-  const put = (id, { body, base, outbox, replica = null }, device) => serial(async () => {
+  // body again is no change.
+  const put = (id, { body, base, outbox }, device) => serial(async () => {
     const cur = await current(id), t = tick();
     if (!cur || cur.rev === base) {
-      const r = { created: replica?.created ?? cur?.created ?? t, updated: replica?.updated ?? t, deleted: replica?.deleted === true };
       const n = await save(cur
-        ? { ...cur, ...r, rev: cur.rev + 1, device, outbox: outbox === undefined ? cur.outbox : outbox, body }
-        : { id, ...r, rev: base + 1, device, outbox: outbox ?? null, body, extra: {} }, t);
+        ? { ...cur, updated: t, rev: cur.rev + 1, deleted: false, device, outbox: outbox === undefined ? cur.outbox : outbox, body }
+        : { id, created: t, updated: t, rev: base + 1, deleted: false, device, outbox: outbox ?? null, body, extra: {} });
       log(`${id}: rev ${n.rev} by ${device}`);
       return { note: viewNote(n) };
     }
-    if (replica) return { note: viewNote(cur), conflict: true };
     if (!cur.deleted && cur.body === body && (outbox === undefined || JSON.stringify(outbox) === JSON.stringify(cur.outbox))) return { note: viewNote(cur) };
     const twin = (await scan()).find((n) => isCopyOf(n.id, id) && !n.deleted && n.body === body && JSON.stringify(n.outbox ?? null) === JSON.stringify(outbox ?? null));
     if (twin) return { note: viewNote(twin), conflict: true };
@@ -207,5 +202,5 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return { note: viewNote(n) };
   });
 
-  return { load, list, put, remove, watch: (fn) => { watchers.add(fn); return () => watchers.delete(fn); } };
+  return { load, list, put, remove };
 }
