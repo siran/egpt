@@ -27,8 +27,11 @@
 //                                                    /app/node/* is an operator device's alone (devices.roleOf), else 403;
 //                                                    /app/events?node_work=1 gives it {node_work: item} as each task starts or ends;
 //                                                    without the flag the stream is v0.5/v0.6's alone (installed apps read every event so)
-//   POST /app/chats/<id>/messages {text, id?, note?} → {message}; a repeated id (a retry) gets the first answer. In a door: once
+//   POST /app/chats/<id>/messages {text, id?, note?, reply_to?} → {message}; a repeated id (a retry) gets the first answer. In a door: once
 //                                                    posted in the chat (502: not posted; 403 {read_only: true}: a door that cannot)
+//                                                    reply_to: the id of a message of that chat, answered as a WhatsApp reply is: the
+//                                                    line reaches the spine with replyToId (`[re #<id>]`), and replyToBot/replyToBeing
+//                                                    when it is a being's; 404 no such message; 400 in a door (it cannot quote)
 //   POST /app/chats/<id>/messages/<msgId>/reactions {emoji, on?} → {message}: the person's reaction (on: false takes it off; 400 in
 //                                                    a door); a new one is a human reaction to the spine, as on Beeper
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
@@ -85,6 +88,7 @@
 // reactions: [{emoji, by}] (by: a being's handle, "operator", or a guest's id), once a message has had one ([] when taken off): the emoji train and
 // the steer ack, placed as on Beeper — one per sender, replaced on change; in a door, as the spine places them in its chat
 // (onReacted), and the chat's recorded ones. A change is no /app/events notification.
+// reply_to: {id, from, text} — the message a line answers (text: its first line, clipped), as the panel quotes it in the bubble.
 // transcript: true — the text is its audio file's transcription (a voice note in a door).
 import { readdir, readFile, stat, mkdir, unlink, open, realpath, rm } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -113,6 +117,7 @@ export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const EVENTS_MAX = 200;
 export const BATCH_IDLE_MS = 15_000;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
+const REPLY_CLIP = 120;   // a quoted message's first line, as the panel shows it
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
 const GUEST_RE = /^g\.([a-z0-9_-]+)\.([a-z0-9][a-z0-9_-]*)$/;   // a guest's chat with a being: g.<guest key>.<being key>
 const DM_RE = /^dm\.([a-z0-9_-]+)$/;                            // a DM: dm.<guest key> (never 12 hex: guestKey)
@@ -277,12 +282,21 @@ export async function startAppBridge({
     const person = who.role === 'operator' ? { id: chat.guest, name: guestName(chat.guest) } : { id: operatorId(), name: operator };
     return { id: chat.chatId, title: person.name, being: null, emoji: '', kind: 'dm', person };
   };
+  // The message a line answers, as its quote: who said it and its first line; its id alone if it has left the log.
+  const quoted = (id, chat) => {
+    const t = chat.log.find((x) => x.id === id);
+    if (!t) return { id };
+    const by = t.from === 'being' ? (t.being ?? chat.being) : null;
+    const first = String(t.text ?? '').trim().split('\n')[0];
+    return { id, from: by ? handleOf(by) : t.from, text: first.length > REPLY_CLIP ? `${first.slice(0, REPLY_CLIP).trimEnd()}…` : first };
+  };
   // A being's message: the being that said it (the persona its send named), else the chat's.
   const view = (m, chat) => {
     const by = m.from === 'being' ? (m.being ?? chat.being) : null;
     return {
       seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), ...(m.name ? { name: m.name } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
       ...(m.note ? { note: true } : {}),
+      ...(m.reply ? { reply_to: quoted(m.reply, chat) } : {}),
       ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null, ...(m.file.failed ? { failed: true } : {}) } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
       ...(m.transcript ? { transcript: true } : {}),
@@ -398,6 +412,11 @@ export async function startAppBridge({
       msgKey: m.id, msgTs: m.ts,
       ...(chat.dm ? { lineMode: 'mention-direct' } : {}),
     };
+  };
+  // A line that answers `target`, as a WhatsApp reply does: replyToId, and the being's when it is a being's message.
+  const replyOf = (chat, target) => {
+    const ofBeing = !chat.dm && target.from === 'being';
+    return { replyToId: target.id, ...(ofBeing ? { replyToBot: true, replyToBeing: target.being ?? chat.being } : {}) };
   };
   // A guest's line now (0), or the seconds until one more fits (limbs.app.rate, per guest); the operator's: 0.
   const limits = { messages: posInt(rate?.messages, HTTP_DEFAULTS.rateMessages), ms: posInt(rate?.minutes, HTTP_DEFAULTS.rateMinutes) * 60_000, turns: posInt(rate?.turns_per_identity_per_hour, 0) };
@@ -533,6 +552,10 @@ export async function startAppBridge({
     const key = typeof body.id === 'string' && ID_RE.test(body.id) ? `${chat.key} ${body.id}` : null;
     const again = key && posted.get(key);
     if (again) return json(res, 200, await again);
+    const replyId = body.reply_to == null ? null : String(body.reply_to);
+    if (replyId != null && door) return json(res, 400, { error: 'a door cannot quote a message yet' });
+    const target = replyId != null ? chat.log.find((x) => x.id === replyId && x.kind !== 'work') : null;
+    if (replyId != null && !target) return json(res, 404, { error: 'unknown message' });
     const n = now(), note = body.note === true;
     const wait = guestWait(who, n);
     if (wait) return tooMany(res, wait);
@@ -541,9 +564,10 @@ export async function startAppBridge({
       if (key) posted.keep(key, reply, n);
       return answer(res, reply);
     }
-    const m = panels.append(chat, who.id, text, true, { ...(note ? { note: true } : {}), ...byline(chat, who) });
-    log(`incoming [${chat.chatId}] ${device}${note ? ' (note)' : ''}: ${JSON.stringify(text.slice(0, 60))}`);
-    inOrder(chat, () => { deliver(note ? `${APP_NOTE} ${text}` : text, lineOf(chat, who, text, m)); });
+    const m = panels.append(chat, who.id, text, true, { ...(note ? { note: true } : {}), ...(target ? { reply: target.id } : {}), ...byline(chat, who) });
+    log(`incoming [${chat.chatId}] ${device}${note ? ' (note)' : ''}${target ? ` ↩#${target.id}` : ''}: ${JSON.stringify(text.slice(0, 60))}`);
+    const line = { ...lineOf(chat, who, text, m), ...(target ? replyOf(chat, target) : {}) };
+    inOrder(chat, () => { deliver(note ? `${APP_NOTE} ${text}` : text, line); });
     const reply = Promise.resolve({ message: view(m, chat) });
     if (key) posted.keep(key, reply, n);
     return json(res, 200, await reply);

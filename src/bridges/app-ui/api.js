@@ -73,7 +73,7 @@ export const fileUrl = (fileId) => `${BASE}files/${encodeURIComponent(fileId)}`;
 const inConversation = (conv, path) => `conversation=${encodeURIComponent(conv)}&path=${encodeURIComponent(path)}`;
 export const folderPath = (conv, path = '') => `folder?${inConversation(conv, path)}`;
 export const folderFilePath = (conv, path) => `folder/file?${inConversation(conv, path)}`;
-export const sendText = (chatId, text, id) => api(`${chatPath(chatId)}/messages`, { method: 'POST', body: { text, id } });
+export const sendText = (chatId, text, id, replyTo) => api(`${chatPath(chatId)}/messages`, { method: 'POST', body: { text, id, ...(replyTo ? { reply_to: replyTo } : {}) } });
 
 // A file to the app (egptNative.download: it fetches with its token and opens it); a browser follows the link.
 export function openInApp(e, f) {
