@@ -1122,15 +1122,19 @@ describe.skipIf(process.platform !== 'win32')('beeper-update.ps1 -DryRun on a re
 describe.skipIf(process.platform !== 'win32')('the service permission — one ACE, as SDDL text', () => {
   const NSSM_DEFAULT = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)';
   const SID = 'S-1-5-21-1111-2222-3333-1001';
-  const fn = (expr) => ps(['-Command', `. '${LIB}'; ${expr}`]).stdout.trim();
+  // One powershell start for all the calls: a cold start per call is seconds each under parallel load.
+  const run = (...exprs) => ps(['-Command', `. '${LIB}'; ${exprs.join('; ')}`]).stdout.trim().split(/\r?\n/);
 
   it('grants query + start + stop to the user, inside the DACL, idempotently; revoke restores it', { timeout: 30_000 }, () => {
-    const granted = fn(`Add-BeeperServiceAce '${NSSM_DEFAULT}' '${SID}'`);
-    expect(granted).toBe(NSSM_DEFAULT.replace('S:(AU', `(A;;CCLCSWRPWPLORC;;;${SID})S:(AU`));
-    expect(fn(`Add-BeeperServiceAce '${granted}' '${SID}'`)).toBe(granted);
-    expect(fn(`Test-BeeperServiceAce '${granted}' '${SID}'`)).toBe('True');
-    expect(fn(`Test-BeeperServiceAce '${NSSM_DEFAULT}' '${SID}'`)).toBe('False');
-    expect(fn(`Remove-BeeperServiceAce '${granted}' '${SID}'`)).toBe(NSSM_DEFAULT);
+    const granted = NSSM_DEFAULT.replace('S:(AU', `(A;;CCLCSWRPWPLORC;;;${SID})S:(AU`);
+    const out = run(
+      `Add-BeeperServiceAce '${NSSM_DEFAULT}' '${SID}'`,
+      `Add-BeeperServiceAce '${granted}' '${SID}'`,
+      `Test-BeeperServiceAce '${granted}' '${SID}'`,
+      `Test-BeeperServiceAce '${NSSM_DEFAULT}' '${SID}'`,
+      `Remove-BeeperServiceAce '${granted}' '${SID}'`,
+    );
+    expect(out).toEqual([granted, granted, 'True', 'False', NSSM_DEFAULT]);
   });
 });
 
