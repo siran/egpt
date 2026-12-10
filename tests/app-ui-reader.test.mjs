@@ -523,8 +523,8 @@ describe('quoting in the chat', () => {
       hold(bubble);
       expect(menu.hidden).toBe(false);
       expect(menu.kids[0].className).toBe('reactrow');
-      expect(menu.kids.slice(1).map((k) => k.text())).toEqual(['Quote message', 'Copy']);
-      menu.kids[1].dispatchEvent(new Event('click'));
+      expect(menu.kids.slice(1).map((k) => k.text())).toEqual(['Reply', 'Quote message', 'Copy']);
+      menu.kids[2].dispatchEvent(new Event('click'));
       expect(input.value).toBe(`> ${'a'.repeat(600)}…\n\n`);
       expect(menu.hidden).toBe(true);
       expect(store.get('egpt-draft:app:egpt')).toBe(input.value);
@@ -544,7 +544,7 @@ describe('quoting in the chat', () => {
       const tap = new Event('click', { cancelable: true });
       bubble.dispatchEvent(tap);
       expect(tap.defaultPrevented).toBe(true);
-      menu.kids[2].dispatchEvent(new Event('click'));
+      menu.kids[3].dispatchEvent(new Event('click'));
       expect(writeText).toHaveBeenCalledWith(SAID);
       expect(menu.hidden).toBe(true);
       v.dispose();

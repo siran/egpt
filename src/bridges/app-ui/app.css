@@ -229,3 +229,8 @@ button { font: inherit; color: inherit; }
 .emojiin { width: 4.5rem; padding: 6px 8px; border-radius: 999px; border: 1px solid var(--border); background: none; color: var(--text); }
 .reaction.mine { cursor: pointer; }
 .pressmenu { flex-wrap: wrap; justify-content: center; max-width: 94%; border-radius: 20px; }
+
+.quoted { margin-bottom: 4px; padding: 2px 8px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--code); color: var(--muted); font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qwho { margin-right: 6px; color: var(--accent); font-weight: 600; }
+.more { padding: 0 4px; border: 0; background: none; color: var(--muted); font-size: 0.9rem; line-height: 1; cursor: pointer; }
+.replystrip[hidden] { display: none; }
