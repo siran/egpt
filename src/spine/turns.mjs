@@ -334,7 +334,26 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
       },
     };
   }
-  const train = (to, ev) => receipt(to, ev, TRAIN_EMOJI, { what: 'train', wait: TRAIN_COPY_WAIT_MS, handover: true, frames: thinkingFrames });
+  // THE MOUTH NEVER GATES DISPATCH (operator 2026-12-09): canMark reads the mouth's room (roster, route), so the verdict the
+  // gate and the train use is the last one seen per chat, else the sync half (a mouth account exists); the probe runs in the
+  // background and corrects the next line, and a train placed on a wrong guess comes off.
+  const verdicts = new Map(), probes = new Map();
+  const markKey = (to, ev) => `${to} ${ev.chatId}`;
+  function probeMark(to, ev) {
+    const k = markKey(to, ev);
+    if (!probes.has(k)) probes.set(k, canMark(to, ev).then((v) => { verdicts.set(k, v); return v; }).finally(() => probes.delete(k)));
+    return probes.get(k);
+  }
+  function canMarkNow(to, ev) {
+    probeMark(to, ev);
+    const k = markKey(to, ev);
+    return verdicts.has(k) ? verdicts.get(k) : outbound(to, ev.chatId).reacts() === true;
+  }
+  function train(to, ev) {
+    const r = receipt(to, ev, TRAIN_EMOJI, { what: 'train', wait: TRAIN_COPY_WAIT_MS, handover: true, frames: thinkingFrames });
+    probeMark(to, ev).then((ok) => { if (!ok) r.off(true); });
+    return r;
+  }
   // May the train go on this chat's lines (makeOutbound canMark)? The fact gating.decide takes for `emoji`.
   async function canMark(to, ev) {
     try { return (await outbound(to, ev.chatId).canMark()) === true; }
@@ -511,5 +530,6 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     receipt,
     train,
     canMark,
+    canMarkNow,
   };
 }

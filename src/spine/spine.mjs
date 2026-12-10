@@ -1484,7 +1484,7 @@ export function createSpine({
   // reply goes elsewhere (side group), nor on a reaction: its msgId is the message reacted to.
   // …and whether this chat can carry it at all (turns.canMark: the mouth's room, or the being's own
   // account), the fact gating.decide sets `emoji` on. Not: the turn runs as bubble does.
-  const marksHere = (to, ev) => () => turns.canMark?.(to, ev) ?? false;
+  const marksHere = (to, ev) => () => (turns.canMarkNow ?? turns.canMark)?.(to, ev) ?? false;
   function markOf(to, d, ev) {
     if (d.replyChatId != null || ev.kind === 'reaction') return [];
     const m = !d.emoji ? (d.unaddressed ? turns.receipt?.(to, ev) : null)

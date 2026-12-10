@@ -620,6 +620,24 @@ describe('emoji train: every end takes the mark off', () => {
     expect(placed).toEqual([]);                          // both ended before the copy: nothing moves
   });
 
+  it('REPRODUCE (operator 2026-12-09): a mouth whose route lookup hangs never delays the line to the model; the train lands once the mouth answers, the reply goes through the mouth', async () => {
+    const route = gate();
+    const mouth = (bridge) => ({
+      route: async () => { await route.p; return { connection: 'secondary', bridge, chatId: '!g' }; }, mouthIsElsewhere: () => true,
+      async quote() { return { ok: false, reason: 'no-match' }; },
+      async react() { return { ok: true, chatId: '!g' }; },
+    });
+    const b = build({ work: async (_, ev) => ({ text: `re ${ev.body}` }), mouth });
+    const m = msg('@e hola');
+    const done = b.bridge.emit(m);
+    await until(() => b.brain.calls.length);
+    expect(b.brain.calls).toEqual(['@e hola']);          // the line went to the model with the mouth still unanswered
+    route.open();
+    await done;
+    await flush();
+    expect(b.posts()).toEqual([['!g', 're @e hola']]);
+  });
+
   it("REPRODUCE: the mark is off before the turn's limbs run (one reaction per account per message)", async () => {
     const m = msg('@e reaccioná');
     const b = build({ work: async () => ({ text: `/react #${m.msgId} 👍` }) });
@@ -713,15 +731,17 @@ describe('emoji train only where the chat can be marked; elsewhere bubble, for t
     expect(b.reactions()).toEqual([]);
   });
 
-  it("REPRODUCE: a chat the mouth is not in — the ⏳ opens, no reaction; an unaddressed 'on' line keeps the quiet rule", async () => {
-    const b = build({ mode: 'on', mouth: () => ({ route: async () => null, mouthIsElsewhere: () => true }), work: answers('…') });
-    await b.bridge.emit(msg('@e hola'));
+  it("REPRODUCE: a chat the mouth is not in — the first line is guessed emoji (never waits), the probe takes the mark off and the next line gets the ⏳", async () => {
+    const b = build({ mode: 'on', mouth: () => ({ route: async () => null, mouthIsElsewhere: () => true }), work: answers('Hola.') });
+    const one = msg('@e hola');
+    await b.bridge.emit(one);
     await flush();
-    expect(b.bridge.streams.map((s) => [s.init, s.finals])).toEqual([[THINKING, ['✓']]]);
-    await b.bridge.emit(msg('qué calor hace hoy'));
+    expect(b.marks(one.msgId)[0]).toBe('+👾');
+    expect(b.marks(one.msgId).at(-1)).toMatch(/^-/);
+    expect(b.bridge.streams.map((x) => x.init)).toEqual(['Hola.']);   // whole, no ⏳: the guess
+    await b.bridge.emit(msg('@e otra vez'));
     await flush();
-    expect(b.bridge.streams).toHaveLength(1);
-    expect(b.reactions()).toEqual([]);
+    expect(b.bridge.streams.map((s) => [s.init, s.finals])).toEqual([['Hola.', ['Hola.']], [THINKING, ['Hola.']]]);
   });
 });
 
