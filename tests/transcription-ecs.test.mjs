@@ -177,8 +177,7 @@ describe('whisper-server-ecs — wake, decode, sleep', () => {
     await pipe.transcribe(note());
     const first = armed()[0];
     const p = pipe.transcribe(note());
-    await settle();
-    expect(first.live).toBe(false);
+    await vi.waitFor(() => expect(first.live).toBe(false));
     await p;
     expect(armed()).toHaveLength(1);
     expect(armed()[0]).not.toBe(first);
