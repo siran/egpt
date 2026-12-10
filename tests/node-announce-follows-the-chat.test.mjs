@@ -238,7 +238,7 @@ describe('a node-level send rides the connection that can REACH the chat, not th
   it('the going-down "↻ /restart…" line goes out on primary', async () => {
     const { app, byConnection, posted, exits } = await bootWith(KG());
     await deliver(byConnection.primary, SELF_DM, '/e restart');
-    await waitFor(() => posted().some((p) => p.text.includes('↻')));
+    await waitFor(() => posted().some((p) => p.text.includes('↻')) && exits.length > 0);
 
     const going = posted().filter((p) => p.text.includes('↻'));
     expect(going.map((p) => ({ connection: p.connection, chatId: p.chatId }))).toEqual([{ connection: 'primary', chatId: SELF_DM }]);
@@ -253,7 +253,7 @@ describe('a node-level send rides the connection that can REACH the chat, not th
   it('the STOP confirmation goes out on primary', async () => {
     const { app, byConnection, posted, exits } = await bootWith(KG());
     await deliver(byConnection.primary, SELF_DM, 'stop');
-    await waitFor(() => posted().some((p) => p.text.includes('STOP received')));
+    await waitFor(() => posted().some((p) => p.text.includes('STOP received')) && exits.length > 0);
 
     const stop = posted().filter((p) => p.text.includes('STOP received'));
     expect(stop.map((p) => ({ connection: p.connection, chatId: p.chatId }))).toEqual([{ connection: 'primary', chatId: SELF_DM }]);

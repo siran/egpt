@@ -521,6 +521,15 @@ function serializeStatsWrite(key, task) {
   _statsWriteChains.set(key, next.catch(() => {}));  // a rejection must not poison the chain
   return next;
 }
+// Settles once every stats write queued so far has landed (a shutdown awaits it before the profile goes).
+export async function statsSettled() {
+  for (;;) {
+    const pending = [..._statsWriteChains.values()];
+    await Promise.all(pending);
+    const now = [..._statsWriteChains.values()];
+    if (now.length === pending.length && now.every((p, i) => p === pending[i])) return;
+  }
+}
 
 // mutateState(writeState, task): serializes conversations.yaml's read-modify-write
 // critical sections so two concurrent first-turn-style mutations (contacts.resolve's
