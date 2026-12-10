@@ -1230,10 +1230,6 @@ export const CONFIG_SCHEMA = {
         seeded with that being on. Files both ways (API v0.2): a being's /media arrives as a message
         with a file, served from that conversation's folder only; the app's uploads (≤ 50 MB) are
         saved under its media/ like any limb's.
-        Notes (API v0.9, <EGPT_HOME>/notes/) are kept alike on the operator's nodes (src/spine/notes-peers.mjs):
-        /<handle> peers add <url> <code> (the code: /<handle> pair <this node> on that one) makes this node dial
-        that one; its token in <EGPT_HOME>/secrets/app-peers.json, the sync state in state/notes-peers.json.
-        /<handle> peers lists them, /<handle> peers remove <name> ends one; the app: /app/peers. No config key.
         apk_dir     optional, no default: a folder (absolute, or relative to EGPT_HOME) holding
                     latest.json { versionName, versionCode, file } next to the APK it names (file: a
                     name inside apk_dir). GET /app/update offers it, GET /app/files/<file_id> serves
