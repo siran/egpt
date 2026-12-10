@@ -2117,6 +2117,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     live.push(() => rm(dir, { recursive: true, force: true }));
     const auditPath = join(dir, 'phone-audit.jsonl');
     const phone = createAppPhone({ auditPath, allowed: (b) => beings.includes(b), requestMs });
+    live.push(() => phone.flush());   // runs before the dir goes: the audit's last append may still be queued
     const L = await limb({ phone });
     const op = await L.pair('pixel');
     const as = (token) => (method, path, body, headers) => { L.setToken(token); return L.call(method, path, body, headers); };
