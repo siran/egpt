@@ -538,7 +538,7 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
     const want = String(msgKey ?? '').trim();
     if (!want) return { ok: false, reason: 'no-key', detail: 'the message carries no cross-account key' };
     const seen = findMessageByKey(on?.recentMessages?.(chatId) ?? [], want, timestamp);
-    if (seen.reason !== 'no-match' || !on?.awaitMessage) return seen;   // found, or twins no wait can tell apart
+    if (seen.reason !== 'no-match' || !on?.awaitMessage || !wait) return seen;   // found, or twins no wait can tell apart
     const m = await Promise.resolve(on.awaitMessage(chatId, (x) => findMessageByKey([x], want, timestamp).ok, wait)).catch(() => null);
     return m?.id != null ? { ok: true, msgId: String(m.id) } : { ...seen, detail: `${seen.detail}, nor did it arrive within ${wait}ms` };
   };

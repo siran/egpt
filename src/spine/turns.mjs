@@ -285,11 +285,24 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
       for (const g of mine[acct]) if (showing.has(bare(g)) || (g === on[acct] && !foreign)) await take(acct, g);
       on[acct] = null;
     };
-    let chain = put(at, glyphs[0], handover || !wait ? {} : { wait });
+    const hereP = put(at, glyphs[0], handover || !wait ? {} : { wait });
+    let chain = hereP, leaving = null;
+    // The mouth already holds its copy: it takes the first mark itself, not behind the holder's API, which can be slow
+    // (kg 2026-12-09: ~10 s to place, 51 s to take off). The holder's mark, if it lands, comes off in the background.
+    const held = handover ? Promise.resolve(outbound(to, ev.chatId).mouthHas(key, 0, what, true)).catch(() => false) : null;
+    if (handover) {
+      const viaMouth = held.then((has) => {
+        if (!has || done || at !== 'here' || on.here) return new Promise(() => {});
+        at = 'mouth';
+        leaving = hereP.then(() => take('here'));
+        return put('mouth', glyphs[0]);
+      });
+      chain = Promise.race([hereP, viaMouth]);
+    }
     const step = (fn) => { busy++; chain = chain.then(fn).finally(() => { busy--; }); return chain; };
     const show = (g) => step(async () => { if (!done && g !== on[at]) await put(at, g); });
     if (handover) {
-      Promise.resolve(outbound(to, ev.chatId).mouthHas(key, wait, what)).then((has) => has && step(async () => {
+      held.then((now) => now || outbound(to, ev.chatId).mouthHas(key, wait, what)).then((has) => has && step(async () => {
         if (done || at !== 'here' || !on.here || !(await put('mouth', on.here))) return;
         at = 'mouth';
         await take('here');
@@ -316,7 +329,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
         return chain;
       },
       off() {
-        if (!done) { done = true; if (timer) clearTimeoutFn(timer); step(async () => { await clear('here'); await clear('mouth'); }).then(ended, ended); }
+        if (!done) { done = true; if (timer) clearTimeoutFn(timer); step(async () => { await leaving; await clear('here'); await clear('mouth'); }).then(ended, ended); }
         return chain;
       },
     };

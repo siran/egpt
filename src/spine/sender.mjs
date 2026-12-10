@@ -374,14 +374,14 @@ export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onReac
       },
       // Does a local mouth on another account hold its own copy of the message `keyOf` names, within
       // `wait` (the train's handover, 2026-11-04)? false: none, or no such mouth.
-      async mouthHas(keyOf, wait = null, what = 'react') {
+      async mouthHas(keyOf, wait = null, what = 'react', quiet = false) {
         const says = out.route();
         const mouthChat = says ? await says : null;
         if (!mouthChat?.bridge || !peerMouth?.quote) return false;
         let r = null;
-        try { r = await peerMouth.quote(mouthChat, { ...(await keyOf()), ...(wait ? { wait } : {}) }); }
+        try { r = await peerMouth.quote(mouthChat, { ...(await keyOf()), ...(wait != null ? { wait } : {}) }); }
         catch (e) { r = { reason: 'threw', detail: e?.message ?? String(e) }; }
-        if (!r?.ok) onLog(`${what} ${being}/${chatId}: '${mouthChat.connection}' has no copy of its own (${r?.reason ?? 'no answer'}${r?.detail ? `: ${r.detail}` : ''}) — the mark stays on this account`);
+        if (!r?.ok && !quiet) onLog(`${what} ${being}/${chatId}: '${mouthChat.connection}' has no copy of its own (${r?.reason ?? 'no answer'}${r?.detail ? `: ${r.detail}` : ''}) — the mark stays on this account`);
         return r?.ok === true;
       },
       keyOf(msgId, what = 'reply', at = null) {

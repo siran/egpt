@@ -66,6 +66,20 @@ describe('A. the 👾 at first byte, from the account holding the line; then ove
     expect(placed).toEqual(['+👾@41174']);
   });
 
+  it('REPRODUCE (kg 2026-12-09, delen4: ear 👾 took ~10 s, the DELETE 51 s): the mouth already holds its copy — the 👾 goes straight there, never behind a slow holder', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { turns, placed, arrive } = node({ slow: { '👾': 9000 } });
+    arrive(ON_MOUTH);
+    const t = turns.train('egpt', EV);
+    await tick(50);
+    expect(placed).toEqual(['+👾@17743']);
+    await tick(9000);                                   // the holder's mark lands late and is taken off there
+    const off = t.off();
+    await tick(10);
+    await off;
+    expect(placed).toEqual(['+👾@17743', '+👾@41174', '-👾@41174', '-👾@17743']);
+  });
+
   it('REPRODUCE: the copy lands 2 s late — the mark moves to the mouth (placed there, then off the holder); the end takes it off there', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { turns, placed, arrive } = node();
