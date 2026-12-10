@@ -255,6 +255,9 @@ describe('three nodes', () => {
     await link(EDW, NU);
     await KG.put('shared-01', 'v1');
     await settle(async () => { for (const n of [NU, EDW]) expect(await n.view()).toEqual({ 'shared-01': 'v1' }); });
+    // each link has recorded v1 as held by both sides: else the first pass after the cut meets the old v1 as a rival edit
+    const held = async (n, peer) => JSON.parse(await readFile(join(n.home, 'state', 'notes-peers.json'), 'utf8').catch(() => '{}'))[peer]?.entries?.['shared-01'];
+    await settle(async () => { for (const [n, peer] of [[KG, 'nu'], [KG, 'edw'], [EDW, 'nu']]) expect(await held(n, peer)).toBeDefined(); });
     KG.net.down = true;
     EDW.net.down = true;
     await KG.put('shared-01', 'v2, desde kg');
