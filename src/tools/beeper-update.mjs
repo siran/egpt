@@ -180,7 +180,8 @@ export const noticeLine = (node, d, state, o) => `⬆ ${node} · ${noticeBody(d,
 
 export function refusalText(r) {
   if (r?.step === 'permission') return `needs elevation: ${r.remedy}`;
-  return `${r?.error ?? 'the update tool gave no answer'}${r?.remedy ? ` — ${r.remedy}` : ''}`;
+  const left = Array.isArray(r?.survivors) && r.survivors.length ? ` (left: ${r.survivors.join('; ')})` : '';
+  return `${r?.error ?? 'the update tool gave no answer'}${left}${r?.remedy ? ` — ${r.remedy}` : ''}`;
 }
 
 export const downloadLine = (node, from, to, mb) => `⬇ ${node} · Beeper ${from} → ${to}: downloading the installer${mb ? ` (${mb} MB)` : ''} first`;

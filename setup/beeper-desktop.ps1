@@ -313,6 +313,14 @@ function Close-BeeperApp([int] $Sec, [string] $ProfileDir, [scriptblock] $GetApp
   return (& $gone)
 }
 
+# What keeps Close-BeeperApp from reporting "quit": each Beeper.exe outside Session 0, and the profile
+# lockfile. Named in the refusal so a failed close says WHICH process stayed.
+function Get-BeeperAppSurvivors([string] $ProfileDir, [scriptblock] $GetApp = { @(Get-CimInstance Win32_Process -Filter "Name='Beeper.exe'" | Where-Object { $_.SessionId -ne 0 }) }) {
+  $l = @(& $GetApp | ForEach-Object { 'pid {0} session {1} {2}' -f $_.ProcessId, $_.SessionId, $(if ([string]$_.CommandLine -match '--type=(\w+)') { $matches[1] } else { 'main' }) })
+  if (Test-BeeperLockHeld $ProfileDir) { $l += "lockfile held in $ProfileDir" }
+  return $l
+}
+
 # --- a Beeper service run as the desktop user ----------------------------------------------
 # setup\beeper-services-run-as-user.ps1 and install-beeper-s0-service.ps1 -RunAsUser. The password
 # only ever travels as a pointer to unmanaged memory (LogonUser, ChangeServiceConfig): never a
