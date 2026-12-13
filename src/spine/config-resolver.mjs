@@ -69,7 +69,7 @@ import { join, dirname, relative, sep } from 'node:path';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { CONTACT_BOOKKEEPING_KEYS, residentsOf, defaultBeingOf } from '../conversations-state.mjs';
-import { HEARTBEATS_DIR, splitNodeSuffix } from '../room-core.mjs';
+import { HEARTBEATS_DIR } from '../room-core.mjs';
 
 // The two top rungs, named the way they are written into `source:` — profile-relative.
 export const NODE_FILE = 'config/config.yaml';
@@ -99,11 +99,8 @@ export function parseEntityConfig(yamlText) {
  * → `{ <name>: <body> }`: one file per beat, the name is the filename minus `.yaml`, the body ONE
  * heartbeat entry as the loader parses it. No folder → no beats; other files are ignored; a file
  * that does not parse is skipped and logged. Boot wires this as the resolver's `readEntityBeats`.
- * NODE-DIRECTED (operator 2026-12-12): `<name>.<node>.yaml`, <node> one of `known`, runs only where
- * it is one of `own`, and wins over a legacy `<name>.yaml` there; no node suffix runs as before.
- * → `{ <name>: { body, file } }`
  */
-export async function readHeartbeatFiles(dir, { onLog = () => {}, io = {}, own = new Set(), known = new Set() } = {}) {
+export async function readHeartbeatFiles(dir, { onLog = () => {}, io = {} } = {}) {
   const readdir = io.readdir ?? fsReaddir;
   const readFile = io.readFile ?? fsReadFile;
   const folder = join(dir, HEARTBEATS_DIR);
@@ -114,9 +111,7 @@ export async function readHeartbeatFiles(dir, { onLog = () => {}, io = {}, own =
   for (const f of names.sort()) {
     const m = /^(.+)\.yaml$/.exec(f);
     if (!m) continue;
-    const { base, node } = splitNodeSuffix(m[1], known);
-    if (node ? !own.has(node.toLowerCase()) : out[base]) continue;
-    try { out[base] = { body: YAML.parse(await readFile(join(folder, f), 'utf8')), file: f }; }
+    try { out[m[1]] = YAML.parse(await readFile(join(folder, f), 'utf8')); }
     catch (e) { onLog(`${join(folder, f)}: unreadable — skipped (${e?.message ?? e})`); }
   }
   return out;
@@ -163,7 +158,7 @@ function _rel(egptHome, abs) {
  * @param {() => Promise<object>} deps.loadRegistry                   conversations.yaml state ({contacts:{surface:{jid:entry}}})
  * @param {() => Promise<Array<{dir:string, ns:string}>>} deps.listEntityDirs  conversation + room folders
  * @param {(dir:string) => Promise<object>} deps.readEntityConfig     a folder's WHOLE config.yaml doc ({} when absent/malformed)
- * @param {(dir:string, o:{onLog:Function}) => Promise<object>} [deps.readEntityBeats]  a folder's heartbeats/ files, `{ <name>: { body, file } }` (boot: readHeartbeatFiles; default none)
+ * @param {(dir:string, o:{onLog:Function}) => Promise<object>} [deps.readEntityBeats]  a folder's heartbeats/ files, `{ <name>: <body> }` (boot: readHeartbeatFiles; default none)
  * @param {string} [deps.egptHome]
  * @param {{writeFile?:Function, mkdir?:Function}} [deps.io]
  * @param {(m:string) => void} [deps.onLog]
@@ -298,8 +293,8 @@ export function createConfigResolver({
       let files = {};
       try { files = beatsOff ? {} : ((await readEntityBeats(dir, { onLog })) ?? {}); }
       catch (e) { onLog(`${ns}: ${e?.message ?? e}`); }
-      for (const [name, { body: raw, file: f }] of Object.entries(files)) {
-        const file = _rel(egptHome, join(dir, HEARTBEATS_DIR, f));
+      for (const [name, raw] of Object.entries(files)) {
+        const file = _rel(egptHome, join(dir, HEARTBEATS_DIR, `${name}.yaml`));
         if (Object.hasOwn(heartbeats, name)) { onLog(`${ns}:${name}: ${file} ignored — ${heartbeatSource[name]} declares that beat, and a file a being can write never overrides the operator's`); continue; }
         heartbeats[name] = raw;
         heartbeatSource[name] = file;

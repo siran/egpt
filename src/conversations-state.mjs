@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { sanitizeSlug, sanitizeName, SLUG_MAX } from './sanitize.mjs';
 import { parseFrontMatter, renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
-import { Room, sideTranscriptKey } from './room-core.mjs';
+import { Room } from './room-core.mjs';
 import { mergeRoomBeings, persistRoomBeings, mergeAgentBeings, persistAgentBeings, roomsPathBeside, agentsPathBeside } from './rooms-file.mjs';
 import { EGPT_HOME } from './egpt-home.mjs';
 import { makeSerialByKey } from './serial-by-key.mjs';
@@ -87,7 +87,7 @@ function assertPathSafeSurface(surface, fnName) {
 // access to via --cwd / --add-dir. Layout:
 //
 //   ~/.egpt/conversations/<surface>/<slug>/
-//     transcript.<node>.md         ← per-thread play-script log, one per node (Room.transcriptPath)
+//     transcript.md                ← per-thread play-script log
 //     daily-YYYY-MM-DD.md (opt)    ← optional daily summaries written by @e
 //     media/                       ← per-chat media downloads
 //     directives/NN-*.md           ← copies of the SHARED room template layers E was fed
@@ -109,8 +109,7 @@ export function slugDir(surface, slug) {
   return Room.forChat(surface, slug).baseDir();
 }
 export function slugTranscriptPath(surface, slug) {
-  assertPathSafeSurface(surface, 'slugTranscriptPath');
-  return Room.forChat(surface, slug).transcriptPath;
+  return join(slugDir(surface, slug), 'transcript.md');
 }
 
 // Archive the FINISHED thread's transcript so the new one starts empty (operator 2026-07-25:
@@ -142,7 +141,7 @@ export function slugTranscriptPath(surface, slug) {
 // SIDE-ROOM LOGS RIDE ALONG (operator 2026-10-03, /join side-rooms): a /join side-room keeps its
 // OWN per-surface log transcript-<key>.md beside transcript.md in this one shared folder (see
 // Room.transcriptPathFor). Those alias logs share the conversation's ONE thread, so a changed
-// thread retires them too — each is archived beside the main file as transcript-<key>.<node>.<stamp>.md (same
+// thread retires them too — each is archived beside the main file as <thread_id>--<key>.md (same
 // never-clobber -N suffix) and reset the same way, keyed off the MAIN file's thread_id (the alias
 // logs may carry no front matter of their own). The alias roll is WALLED OFF in its own try/catch:
 // the main roll and this function's return (the main dest, or null) are byte-identical to before
@@ -150,9 +149,7 @@ export function slugTranscriptPath(surface, slug) {
 // `keep` (2026-10-23): thread ids the file must NOT roll away from — another being's live thread.
 // `key` (2026-10-26): a /split fork's own transcript-<key>.md rolls alone. A side-room log stamped
 // with another thread (a fork's) is not rolled with the main file.
-// PER NODE (2026-12-12): this node's own files only, archived as transcripts/transcript[-<key>].<node>.<yymmddhhmm>.md
-// (rotation time, the node's zone — Room.transcriptArchiveBase); another node's transcript.<node>.md is never touched.
-export async function rollTranscript(surface, slug, { io = {}, keep = null, key = null, now = Date.now } = {}) {
+export async function rollTranscript(surface, slug, { io = {}, keep = null, key = null } = {}) {
   const readFileFn = io.readFile ?? readFile;
   const writeFileFn = io.writeFile ?? writeFile;
   const renameFn = io.rename ?? rename;
@@ -170,15 +167,13 @@ export async function rollTranscript(surface, slug, { io = {}, keep = null, key 
     // Pick a never-clobbering archive path for `<base>.md`: a taken name takes the next `-N`
     // suffix; 99 archives of one base → null (leave it alone). ONE picker, so the main file and
     // every side-room alias file below disambiguate identically.
-    const at = now();
-    const archiveDest = async (k) => {
-      const base = room.transcriptArchiveBase(k, at);
-      let dest = `${base}.md`;
-      for (let n = 2; n <= 99 && await taken(dest); n++) dest = `${base}-${n}.md`;
+    const archiveDest = async (base) => {
+      let dest = join(room.transcriptsDir, `${base}.md`);
+      for (let n = 2; n <= 99 && await taken(dest); n++) dest = join(room.transcriptsDir, `${base}-${n}.md`);
       return (await taken(dest)) ? null : dest;
     };
-    const dest = await archiveDest(key);
-    if (!dest) return null;                                                // 99 archives of one name: leave it alone
+    const dest = await archiveDest(key ? `${id}--${sanitizeSlug(key)}` : id);
+    if (!dest) return null;                                                // 99 archives of one id: leave it alone
     await room.ensureTree({ io: { mkdir: io.mkdir ?? mkdir } });
     await renameFn(src, dest);
     await writeFileFn(src, renderFrontMatter({ ...head, thread_id: null }), 'utf8');
@@ -189,14 +184,15 @@ export async function rollTranscript(surface, slug, { io = {}, keep = null, key 
       let names = [];
       try { names = await readdirFn(room.baseDir()); } catch { names = []; }
       for (const name of names) {
-        const key = sideTranscriptKey(name);
-        if (key == null) continue;                                         // the main file, transcripts/, another node's files
+        const m = /^transcript-(.+)\.md$/.exec(name);
+        if (!m) continue;                                                  // transcript.md / transcripts/ never match
+        const key = m[1];
         const aliasSrc = room.transcriptPathFor(key);                      // the Room's own getter — the file readdir named
         let aliasText = '';
         try { aliasText = (await readFileFn(aliasSrc, 'utf8')) ?? ''; } catch { continue; }   // vanished mid-roll → skip
         const own = parseFrontMatter(aliasText).thread_id;
         if (own && String(own) !== String(head.thread_id)) continue;      // a fork's log: its own thread
-        const aliasDest = await archiveDest(key);
+        const aliasDest = await archiveDest(`${id}--${key}`);
         if (!aliasDest) continue;                                          // 99 archives of this alias → leave it
         await renameFn(aliasSrc, aliasDest);
         await writeFileFn(aliasSrc, renderFrontMatter({ ...parseFrontMatter(aliasText), thread_id: null }), 'utf8');
@@ -876,7 +872,7 @@ export async function renameSlugDir(surface, oldSlug, newSlug, reason = 'name ch
   try {
     await mkdir(dirname(to), { recursive: true });
     await rename(from, to);
-    await appendRenameLog(Room.forChat(surface, newSlug), oldSlug, newSlug, reason);
+    await appendRenameLog(to, oldSlug, newSlug, reason);
     return true;
   }
   catch (e) { console.error(`!! renameSlugDir(${oldSlug} -> ${newSlug}): ${e?.message ?? e}`); return false; }
@@ -889,9 +885,9 @@ export async function renameSlugDir(surface, oldSlug, newSlug, reason = 'name ch
 export function renameLogLine(from, to, reason = '') {
   return `${new Date().toISOString()}  ${from}  →  ${to}${reason ? `  (${reason})` : ''}\n`;
 }
-export async function appendRenameLog(room, from, to, reason = '') {
-  try { await appendFile(room.renamesLogPath, renameLogLine(from, to, reason), 'utf8'); }
-  catch (e) { console.error(`!! appendRenameLog(${room?.baseDir?.() ?? '?'}): ${e?.message ?? e}`); }
+export async function appendRenameLog(dir, from, to, reason = '') {
+  try { await appendFile(join(dir, 'renames.log'), renameLogLine(from, to, reason), 'utf8'); }
+  catch (e) { console.error(`!! appendRenameLog(${dir}): ${e?.message ?? e}`); }
 }
 
 // Pre-surface-layout slug dir — used only inside the legacy migration
@@ -2272,7 +2268,7 @@ const _publicLayers = (layers) => layers.filter(({ file }) => file === IDENTITY_
 //
 // THE TRADE: a hand-edit to <room>/directives/ is replaced on the NEXT TURN (it used to be only
 // on the next overwrite). Intended — these are consult COPIES; the source is the room template.
-// Two safety valves: the replaced file is first kept as local/directives.bak/<file>.<timestamp>, and a
+// Two safety valves: the replaced file is first kept as directives/.bak/<file>.<timestamp>, and a
 // `<file>.local` beside a card (any content) opts that card out — it is never overwritten, not
 // even by `overwrite`.
 // /rooms create passes no overwrite: a brand-new room's directives/ is empty, so everything is
@@ -2314,8 +2310,8 @@ export async function seedIdentityLayers(room, name, { io = {}, overwrite = fals
       if (existing === text) { if (!overwrite) continue; }           // already there and the same — nothing to write
       else if (typeof existing === 'string') {                        // replacing a different copy: keep it
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        await mkdirFn(room.directivesBakDir, { recursive: true });
-        await writeFileFn(join(room.directivesBakDir, `${file}.${stamp}`), existing, 'utf8');
+        await mkdirFn(join(dir, '.bak'), { recursive: true });
+        await writeFileFn(join(dir, '.bak', `${file}.${stamp}`), existing, 'utf8');
       }
       await writeFileFn(fp, text, 'utf8');
       wrote.push(file);

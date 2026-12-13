@@ -35,12 +35,11 @@ const TEST_HOME = vi.hoisted(() => {
 });
 import { createCommands } from '../src/spine/commands.mjs';
 import { SHELL_SURFACE } from '../src/spine/identity.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
+import { Room } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import * as YAML from 'yaml';
 import { ROOMS_FILE } from '../src/rooms-file.mjs';
 import { encodeNodeSignature, renderNodeSignature } from '../src/node-signature.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 class TmpRoom extends Room {
   constructor(dir, slug) { super(); this._dir = dir; this.slug = slug; }

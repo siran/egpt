@@ -16,8 +16,6 @@ import { createCommands, AGENTS_USAGE } from '../src/spine/commands.mjs';
 import { createGating } from '../src/spine/gating.mjs';
 import { ensureContact, patchBeing } from '../src/conversations-state.mjs';
 import { voiceArrivalBody, voiceTranscriptBody } from '../src/incoming-media.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const T = (hh, mm) => Date.UTC(2026, 9, 18, hh, mm);
 const CHAT = 'Diego Pruéba';
@@ -44,7 +42,7 @@ const memIo = (files) => ({
   writeFile: async (p, d) => { files.set(p, d); },
   readdir: readdirOver(files),
 });
-const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '';
+const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
 
 // One spine over the REAL identity, gate and transcript writer (in-memory fs); `files` survives a "restart".
 function buildSpine({ files, background, at = T(16, 12), mode = 'on' }) {

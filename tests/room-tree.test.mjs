@@ -100,8 +100,7 @@ describe('ONE owner of the Room tree — both creation paths make the SAME tree'
     // on the pointers card, so it must be really there.
     // .ssh/ joined on 2026-10-04 — the being's own ssh keys, named on the pointers card, persistent
     // and backup-excluded unlike the pool home's ~/.ssh (wiped each lease), so it must be really there.
-    // local/ joined on 2026-12-12 — node-only, rebuildable things, named on the pointers card.
-    expect(treeOf(named.mkdirs, ROOM())).toEqual(['', '.ssh', 'desktop', 'directives', 'files', 'heartbeats', 'local', 'media', 'outbox', 'scripts', 'transcripts']);
+    expect(treeOf(named.mkdirs, ROOM())).toEqual(['', '.ssh', 'desktop', 'directives', 'files', 'heartbeats', 'media', 'outbox', 'scripts', 'transcripts']);
   });
 
   // (The pointers card naming these folders is guarded in tests/pointers.test.mjs, which

@@ -5,15 +5,13 @@ import { createSpine } from '../src/spine/spine.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { contextSinceLastTurn, joinTranscripts, transcriptEntries } from '../src/transcript-log.mjs';
 import { wrapCommandsForTranscript } from '../src/spine/boot.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const ZONE = 'America/New_York';
 const norm = (p) => String(p).split(String.fromCharCode(92)).join('/');
 const fileOf = (files, suffix) => [...files.entries()].find(([p]) => norm(p).endsWith(suffix))?.[1] ?? '';
 const blocks = (text) => String(text).split(/\n{2,}/).map((b) => b.trim()).filter((b) => b && !b.startsWith('---') && !/^(name|surface|slug|chat_id|thread_id):/m.test(b));
-const ROOM = 'agents/wren/transcript.kg.md';
-const CHAT = 'slug-admin/transcript.kg.md';
+const ROOM = 'agents/wren/transcript.md';
+const CHAT = 'slug-admin/transcript.md';
 
 function memIo(files) {
   return {
@@ -45,7 +43,7 @@ function build({ turn = async (_b, ev) => ({ text: `answer to ${ev.body}`, being
     gating: { async decide() { return { mode: 'accum', receives: true, mayReply: true, sendToEgpt: 'mode' }; }, surfaces: () => true },
     sender: { open() { return { update() {}, fail() {}, async finish() {}, confirmedId: Promise.resolve(null) }; } },
     transcript, heartbeats: { runDue() {} },
-    readTranscript: async (chatId) => fileOf(files, `slug-${chatId}/transcript.kg.md`) || null,
+    readTranscript: async (chatId) => fileOf(files, `slug-${chatId}/transcript.md`) || null,
     clock: { now: () => clock.t }, timeZone: ZONE, labelOf,
   });
   spine.start();

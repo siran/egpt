@@ -9,14 +9,13 @@ import { createSpine } from '../src/spine/spine.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { contextSinceLastTurn } from '../src/transcript-log.mjs';
 import { COMMANDS } from '../src/interpreter.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
+import { Room } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { emptyState, ensureContact, getBeing, getContact, patchContact } from '../src/conversations-state.mjs';
 // THE mention matcher itself — imported so the ambiguity test can assert that /agents and the
 // ROUTER pick the same being for a token two agents claim, instead of restating the rule by hand.
 import { addressed } from '../src/spine/router.mjs';
 import { fakePipeChrome } from './fake-pipe-chrome.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // THE NODE'S OWN `agents:` BLOCK is part of every harness, because /agents resolves the word the
 // operator typed through the router's wake vocabulary (2026-09-17: a handle, never a bare key), and
@@ -784,7 +783,7 @@ describe('/agents rethread <handle>|all — clears ONLY threadId, mode/access_le
       },
     });
     await cmds.run({ chatId: '1234@s.whatsapp.net', surface: 'whatsapp', body: '/agents rethread e' });
-    expect(renames).toEqual([[room.transcriptPath, expect.stringMatching(/[\\/]transcripts[\\/]transcript\.kg\.\d{10}\.md$/)]]);
+    expect(renames).toEqual([[room.transcriptPath, join(room.transcriptsDir, 'thread-abc.md')]]);
     expect(renames.some(([from]) => from === room.baseDir())).toBe(false);
   });
 
@@ -1188,7 +1187,7 @@ describe('/agents refresh|rethread|reset - the three conversation-lifecycle verb
       // exactly ONE rename, and it is the transcript roll - NOT the folder archive reset does
       expect(renames).toHaveLength(1);
       expect(renames[0][0]).toBe(room.transcriptPath);
-      expect(renames[0][1]).toMatch(/[\\/]transcripts[\\/]transcript\.kg\.\d{10}\.md$/);
+      expect(renames[0][1]).toBe(join(room.transcriptsDir, 'thread-abc.md'));
       expect(renames.some(([from]) => from === room.baseDir())).toBe(false);
       // ...and a blank, un-stamped transcript.md is left in its place
       expect(writes.some(([p, c]) => p === room.transcriptPath && !/thread_id:/.test(c))).toBe(true);
@@ -1205,9 +1204,9 @@ describe('/agents refresh|rethread|reset - the three conversation-lifecycle verb
       const { cmds, sent } = harness({ state, io: transcriptIo(room, { renames }) });
       await cmds.run({ chatId: 'acim', surface: 'room', body: '/agents rethread e' });
 
-      expect(renames).toEqual([[room.transcriptPath, expect.stringMatching(/[\\/]transcripts[\\/]transcript\.kg\.\d{10}\.md$/)]]);
+      expect(renames).toEqual([[room.transcriptPath, join(room.transcriptsDir, 'thread-abc.md')]]);
       expect(room.baseDir()).toContain('rooms');           // the rooms/ root, not conversations/room/
-      expect(sent[0].text).toMatch(/transcripts\/transcript\.kg\.\d{10}\.md/);
+      expect(sent[0].text).toContain('transcripts/thread-abc.md');
     });
 
     it('/agents rethread e SAYS SO when the transcript could not be moved - never a bare success', async () => {
@@ -1223,7 +1222,7 @@ describe('/agents refresh|rethread|reset - the three conversation-lifecycle verb
 
       expect(renames).toEqual([]);
       expect(getBeing(getState(), SURFACE, JID, 'e').threadId).toBeNull();   // the thread half still happened
-      expect(sent[0].text).toMatch(/transcript\.kg\.md was NOT moved/);
+      expect(sent[0].text).toMatch(/transcript\.md was NOT moved/);
       expect(sent[0].text).toMatch(/rethread/);
     });
 
@@ -1551,8 +1550,8 @@ describe('/agents writes, evicts and REPORTS where the being actually lives (sco
     expect(getBeing(getState(), 'room', 'acim', 'e').threadId).toBeNull();
     expect(getBeing(getState(), 'room', 'acim', 'e').accessLevel).toBe('regular');   // still narrow
     expect(getBeing(getState(), 'whatsapp', GROUP, 'e').mode).toBe('on');            // group block untouched
-    expect(renames).toEqual([[ACIM.transcriptPath, expect.stringMatching(/[\\/]transcripts[\\/]transcript\.kg\.\d{10}\.md$/)]]);
-    expect(sent[0].text).toMatch(/transcript\.kg\.md moved to transcripts\/transcript\.kg\.\d{10}\.md/);
+    expect(renames).toEqual([[ACIM.transcriptPath, join(ACIM.transcriptsDir, 'thread-acim.md')]]);
+    expect(sent[0].text).toMatch(/transcript\.md moved to transcripts\/thread-acim\.md/);
     expect(sent[0].text).toMatch(/rethread on room\/acim/);
     // THE ACCUM BOUNDARY STAYS WITH THE TYPED CHAT, and on purpose: spine.mjs reads the accum
     // window out of `readTranscript(ev.chatId)`, the ORIGIN's transcript, so the withheld line

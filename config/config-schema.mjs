@@ -4143,7 +4143,7 @@ export const CONFIG_SCHEMA = {
         {site}  the site
         {bytes}  the screenshot size
       compacted
-        "🗜️ {who}{where} compacted its context{was}. The full history stays in its {transcript}."
+        "🗜️ {who}{where} compacted its context{was}. The full history stays in its transcript.md."
         {node}  this node's name (node_name)
         {label}  the being's display name
         {chat}  the conversation; may be empty
@@ -4151,7 +4151,6 @@ export const CONFIG_SCHEMA = {
         {who}  '{node} · {label}', or {label} alone
         {where}  ' in {chat}', or empty
         {was}  ' (was Nk tokens)', or empty
-        {transcript}  this node's transcript file, transcript.<node>.md
       compaction_frame
         "🗜️ {who}{where}: {text}"
         (the frame of the pre-compaction warning and alert; their bodies stay compaction_warn_notice and compaction_alert_notice)

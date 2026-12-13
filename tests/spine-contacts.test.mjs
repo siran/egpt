@@ -6,8 +6,6 @@
 import { describe, it, expect } from 'vitest';
 import { createContacts, RENAME_RETRY_MS } from '../src/spine/contacts.mjs';
 import { emptyState, getContact, ensureContact, recordThread, conversationPathOf } from '../src/conversations-state.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const SURFACE = 'whatsapp';
 const CHAT = '!room:beeper.com';
@@ -64,7 +62,7 @@ describe('contacts.resolve', () => {
     expect(renames[0].from).toContain(oldSlug);
     expect(renames[0].to).toContain(newSlug);
     expect(appends).toHaveLength(1);
-    expect(appends[0].p).toMatch(/renames\.kg\.log$/);
+    expect(appends[0].p).toMatch(/renames\.log$/);
     expect(appends[0].p).toContain(newSlug);
     expect(appends[0].data).toContain(oldSlug);
     expect(appends[0].data).toContain(newSlug);

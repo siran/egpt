@@ -13,8 +13,6 @@ import { startHttpBridge } from '../src/bridges/http.mjs';
 import { userLine, LEVELS, levelOf } from '../src/bridges/http-ayde.mjs';
 import { readState } from '../src/conversations-state.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const USERS = { tina: 'team', dev: 'devs', ada: 'admin', rob: 'root' };
 const pw = (user) => `${user}-password-1`;
@@ -96,21 +94,21 @@ beforeEach(async () => {
       await utimes(at(dir, 'desktop', 'user.json'), new Date(t), new Date(t));
     }
     for (const [f, text] of Object.entries(files)) await put(`${dir}/${f}`, text);
-    await put(`${dir}/transcript.kg.md`, `transcript of ${id}\n`);
-    await utimes(at(dir, 'transcript.kg.md'), new Date(t), new Date(t));
+    await put(`${dir}/transcript.md`, `transcript of ${id}\n`);
+    await utimes(at(dir, 'transcript.md'), new Date(t), new Date(t));
   };
   await conv(A, { abrin: 'IEV', user_type: 'R', short_name: 'María López', username: 'mlopez' },
     { 'gavetas/notas.md': 'notas de María\n', 'gavetas/foto.bin': Buffer.from([0x89, 0x50, 0, 1, 2, 0]), '.secrets/db.env': 'PGUSER=dummy\n', '.ssh/id_rsa': 'dummy private key\n', '.tools/run.sh': 'echo dev tool\n' }, '2026-10-26T10:00:00Z');
   await conv(B, { abrin: 'IEV', user_type: 'R', short_name: 'María López', username: 'mlopez' }, {}, '2026-10-20T10:00:00Z');
   await conv(C, { abrin: 'CSJ', user_type: 'P', short_name: 'Juan Pérez', username: 'jperez' }, {}, '2026-10-25T10:00:00Z');
   await conv(D, null, {}, '2026-10-24T10:00:00Z');
-  await put('conversations/whatsapp/familia/transcript.kg.md', 'familia\n');
+  await put('conversations/whatsapp/familia/transcript.md', 'familia\n');
   await put('conversations/whatsapp/familia/.notes.md', 'hidden notes\n');
-  await put(`conversations/telegram/${G}/transcript.kg.md`, 'Contoso\n');
-  await put(`conversations/telegram/${G}/transcript-SI+Contoso-an.kg.md`, 'the fork\n');
+  await put(`conversations/telegram/${G}/transcript.md`, 'Contoso\n');
+  await put(`conversations/telegram/${G}/transcript-SI+Contoso-an.md`, 'the fork\n');
   await put(`conversations/telegram/${G}/.notes.md`, 'hidden notes\n');
-  await put(`conversations/telegram/${T}/transcript.kg.md`, 'Soporte\n');
-  await put(`conversations/telegram/${U}/transcript.kg.md`, 'not Contoso\n');
+  await put(`conversations/telegram/${T}/transcript.md`, 'Soporte\n');
+  await put(`conversations/telegram/${U}/transcript.md`, 'not Contoso\n');
   await put('config/conversations.yaml', registry());
 });
 
@@ -155,10 +153,10 @@ describe('limbs.http.ayde — the levels', () => {
     expect(of(`conversations/http/${A}/.tools/a`)).toBe('devs');
     expect(of(`conversations/http/${A}/.secrets.bak/a`)).toBe('devs');
     expect(of(`conversations/telegram/${G}/.notes.md`)).toBe('devs');
-    expect(of(`conversations/telegram/${G}/transcript.kg.md`)).toBe('team');
+    expect(of(`conversations/telegram/${G}/transcript.md`)).toBe('team');
     expect(of(`conversations/http/${A}`)).toBe('team');
     expect(of(`conversations/http/${A}/gavetas/notas.md`)).toBe('team');
-    for (const p of [`conversations/http/${D}/transcript.kg.md`, `conversations/http/${A}x`, 'conversations/http', 'conversations', '', 'config/x.yaml', 'state/x', 'secrets/x', 'chrome/x']) {
+    for (const p of [`conversations/http/${D}/transcript.md`, `conversations/http/${A}x`, 'conversations/http', 'conversations', '', 'config/x.yaml', 'state/x', 'secrets/x', 'chrome/x']) {
       expect(of(p), p).toBe('root');
     }
     expect(levelOf(['conversations', 'http', A], [])).toBe('root');
@@ -168,14 +166,14 @@ describe('limbs.http.ayde — the levels', () => {
     const { get } = await limb();
     const cases = [
       ['tree', `conversations/http/${A}`, 'team'], ['file', `conversations/http/${A}/gavetas/notas.md`, 'team'],
-      ['tree', `conversations/telegram/${G}`, 'team'], ['file', `conversations/telegram/${G}/transcript-SI+Contoso-an.kg.md`, 'team'],
-      ['file', `conversations/telegram/${T}/transcript.kg.md`, 'team'],
+      ['tree', `conversations/telegram/${G}`, 'team'], ['file', `conversations/telegram/${G}/transcript-SI+Contoso-an.md`, 'team'],
+      ['file', `conversations/telegram/${T}/transcript.md`, 'team'],
       ['tree', `conversations/http/${A}/.tools`, 'devs'], ['file', `conversations/http/${A}/.tools/run.sh`, 'devs'],
       ['tree', `conversations/http/${A}/.ssh`, 'devs'], ['file', `conversations/http/${A}/.ssh/id_rsa`, 'devs'],
       ['file', `conversations/telegram/${G}/.notes.md`, 'devs'],
       ['tree', `conversations/http/${A}/.secrets`, 'root'], ['file', `conversations/http/${A}/.secrets/db.env`, 'root'],
-      ['tree', `conversations/http/${D}`, 'root'], ['file', `conversations/http/${D}/transcript.kg.md`, 'root'],
-      ['tree', `conversations/telegram/${U}`, 'root'], ['file', 'conversations/whatsapp/familia/transcript.kg.md', 'root'],
+      ['tree', `conversations/http/${D}`, 'root'], ['file', `conversations/http/${D}/transcript.md`, 'root'],
+      ['tree', `conversations/telegram/${U}`, 'root'], ['file', 'conversations/whatsapp/familia/transcript.md', 'root'],
       ['tree', 'conversations', 'root'], ['tree', 'conversations/http', 'root'], ['tree', '', 'root'],
       ['tree', 'config', 'root'], ['file', 'config/config.yaml', 'root'], ['file', 'config.readonly.yaml', 'root'], ['file', 'state/alive.txt', 'root'],
       ['tree', 'secrets', 'root'], ['file', 'secrets/telegram-main.token', 'root'],
@@ -226,10 +224,10 @@ describe('limbs.http.ayde — the levels', () => {
   it('team never sees a dot entry; devs and admin do; root lists EGPT_HOME', async () => {
     const { get } = await limb();
     const names = async (user, p) => (await get('tree', { p }, user)).body.entries.map((e) => e.name);
-    expect(await names('tina', `conversations/http/${A}`)).toEqual(['admin-access.kg.log', 'desktop', 'gavetas', 'transcript.kg.md']);
-    for (const user of ['dev', 'ada']) expect(await names(user, `conversations/http/${A}`), user).toEqual(['.secrets', '.ssh', '.tools', 'admin-access.kg.log', 'desktop', 'gavetas', 'transcript.kg.md']);
-    expect(await names('tina', `conversations/telegram/${G}`)).toEqual(['admin-access.kg.log', 'transcript-SI+Contoso-an.kg.md', 'transcript.kg.md']);
-    expect(await names('ada', `conversations/telegram/${G}`)).toEqual(['.notes.md', 'admin-access.kg.log', 'transcript-SI+Contoso-an.kg.md', 'transcript.kg.md']);
+    expect(await names('tina', `conversations/http/${A}`)).toEqual(['admin-access.log', 'desktop', 'gavetas', 'transcript.md']);
+    for (const user of ['dev', 'ada']) expect(await names(user, `conversations/http/${A}`), user).toEqual(['.secrets', '.ssh', '.tools', 'admin-access.log', 'desktop', 'gavetas', 'transcript.md']);
+    expect(await names('tina', `conversations/telegram/${G}`)).toEqual(['admin-access.log', 'transcript-SI+Contoso-an.md', 'transcript.md']);
+    expect(await names('ada', `conversations/telegram/${G}`)).toEqual(['.notes.md', 'admin-access.log', 'transcript-SI+Contoso-an.md', 'transcript.md']);
     const top = (await get('tree', { p: '' }, 'rob')).body;
     expect(top).toMatchObject({ user: 'rob', level: 'root', path: '' });
     expect(top.entries.find((e) => e.name === 'secrets')).toMatchObject({ dir: true, level: 'root' });
@@ -255,7 +253,7 @@ describe('limbs.http.ayde — the levels', () => {
     expect((await get('file', { p: `${link}/db.env` }, 'rob')).body).toMatchObject({ path: `${sec}/db.env`, text: 'PGUSER=dummy\n' });
     expect((await get('file', { p: `conversations/http/${A}/.ssh/id_rsa` }, 'dev')).body.text).toBe('dummy private key\n');
     const levels = Object.fromEntries((await get('tree', { p: `conversations/http/${A}` }, 'dev')).body.entries.map((e) => [e.name, e.level]));
-    expect(levels).toMatchObject({ '.secrets': 'root', '.ssh': 'devs', '.tools': 'devs', gavetas: 'team', 'transcript.kg.md': 'team' });
+    expect(levels).toMatchObject({ '.secrets': 'root', '.ssh': 'devs', '.tools': 'devs', gavetas: 'team', 'transcript.md': 'team' });
   });
 
   it('a conversation\'s .credentials/ (the being\'s scoped temporary DB login) is devs\' and above; its .secrets/ stays root\'s', async () => {
@@ -334,14 +332,14 @@ describe('limbs.http.ayde — the scope', () => {
 
   it('by chat id, never by folder name: a renamed folder keeps its access, a folder named like a scoped one has none', async () => {
     const { get } = await limb();
-    expect((await get('file', { p: `conversations/telegram/${G}/transcript.kg.md` }, 'tina')).body.text).toBe('Contoso\n');
+    expect((await get('file', { p: `conversations/telegram/${G}/transcript.md` }, 'tina')).body.text).toBe('Contoso\n');
     const R = 'renamed-2610010101';
     await rename(at('conversations', 'telegram', G), at('conversations', 'telegram', R));
     await writeFile(at('config', 'conversations.yaml'), registry({ g: R }));
     const top = (await get('tree', {}, 'tina')).body.entries;
     expect(top.find((e) => e.name === R)).toMatchObject({ path: `conversations/telegram/${R}`, chats: [TG, `${TG}/42`] });
     expect(top.map((e) => e.name)).not.toContain(G);
-    expect((await get('file', { p: `conversations/telegram/${R}/transcript.kg.md` }, 'tina')).body.text).toBe('Contoso\n');
+    expect((await get('file', { p: `conversations/telegram/${R}/transcript.md` }, 'tina')).body.text).toBe('Contoso\n');
     expect((await get('tree', { p: `conversations/telegram/${G}` }, 'tina')).realm).toBe(realm('root'));
     expect((await get('tree', { p: `conversations/telegram/${U}` }, 'tina')).realm).toBe(realm('root'));
   });
@@ -415,11 +413,11 @@ describe('limbs.http.ayde — the conversation list', () => {
   it('an anonymous row: "Visitor" and its first visitor line, one line, clipped at 80, text as it is (the page shows it as text): from its history, else its transcript; never logged', async () => {
     await writeFile(at('config', 'conversations.yaml'), withE());
     await mkdir(at('conversations', 'http', E), { recursive: true });
-    await writeFile(at('conversations', 'http', E, 'transcript.kg.md'), transcript(E,
+    await writeFile(at('conversations', 'http', E, 'transcript.md'), transcript(E,
       said('ed', E, '09:53', 1, '¡Hola! ¿En qué te ayudo?'),
       `${said('visitor', E, '09:54', 2, 'Hola <img src=x onerror=alert(1)> quiero\u0007 información​ sobre la plataforma para mi colegio, somos 300 alumnos y')}\nnecesitamos un demo`,
       said('visitor', E, '09:56', 3, 'otra cosa')));
-    await writeFile(at('conversations', 'http', D, 'transcript.kg.md'), transcript(D, said('visitor', D, '10:00', 1, 'del transcript')));
+    await writeFile(at('conversations', 'http', D, 'transcript.md'), transcript(D, said('visitor', D, '10:00', 1, 'del transcript')));
     await history({ '00000000000000d4': 'zeta' }, { '00000000000000d4': [being('¡Hola!', 1), visitor('  desde el\nhistorial  ', 2), visitor('después', 3)] });
     const { get, lines } = await limb({ clients: { acme: { being: 'ed' }, zeta: { being: 'ed' } }, stateDir: at('state'), ayde: { on: true, scope: ['http:acme-', 'http:zeta-'] } });
     const rows = Object.fromEntries((await get('tree', {}, 'tina')).body.entries.map((e) => [e.name, e]));
@@ -427,16 +425,16 @@ describe('limbs.http.ayde — the conversation list', () => {
     expect([...rows[E].preview]).toHaveLength(80);
     expect(rows[D]).toMatchObject({ title: 'Visitor', card: null, preview: 'desde el historial' });
     expect(lines.join('\n')).not.toMatch(/plataforma|historial|del transcript/);
-    await writeFile(at('conversations', 'http', E, 'transcript.kg.md'), transcript(E, said('ed', E, '09:53', 1, '¡Hola!')));
+    await writeFile(at('conversations', 'http', E, 'transcript.md'), transcript(E, said('ed', E, '09:53', 1, '¡Hola!')));
     expect((await get('tree', {}, 'tina')).body.entries.find((e) => e.name === E).preview).toBeNull();
   });
 
   it('previews never come from outside the scope: not an unscoped session\'s, not through a link to one (transcript or history)', async () => {
     await writeFile(at('config', 'conversations.yaml'), withE());
-    await writeFile(at('conversations', 'http', D, 'transcript.kg.md'), transcript(D, said('visitor', D, '10:00', 1, 'SECRETO-D del transcript')));
+    await writeFile(at('conversations', 'http', D, 'transcript.md'), transcript(D, said('visitor', D, '10:00', 1, 'SECRETO-D del transcript')));
     await history({ '00000000000000d4': 'zeta', '00000000000000e5': 'acme' }, { '00000000000000d4': [visitor('SECRETO-D del historial', 1)] });
     await mkdir(at('conversations', 'http', E), { recursive: true });
-    const linked = await symlink(at('conversations', 'http', D, 'transcript.kg.md'), at('conversations', 'http', E, 'transcript.kg.md'), 'file')
+    const linked = await symlink(at('conversations', 'http', D, 'transcript.md'), at('conversations', 'http', E, 'transcript.md'), 'file')
       .then(() => symlink(at('state', 'http-messages', '00000000000000d4.json'), at('state', 'http-messages', '00000000000000e5.json'), 'file')).then(() => true, () => false);
     const { get, lines } = await limb({ clients: { acme: { being: 'ed' }, zeta: { being: 'ed' } }, stateDir: at('state') });
     for (const user of Object.keys(USERS)) {
@@ -488,14 +486,14 @@ describe('limbs.http.ayde — paths stay inside EGPT_HOME', () => {
       expect((await get('file', { p: `conversations/http/${A}/gavetas/fuera/secret.txt` }, user)).status, user).toBe(404);
     }
     for (const user of ['tina', 'dev', 'ada']) {
-      for (const p of [`conversations/http/${A}/gavetas/llaves/telegram-main.token`, `conversations/http/${A}/gavetas/otra/transcript.kg.md`]) {
+      for (const p of [`conversations/http/${A}/gavetas/llaves/telegram-main.token`, `conversations/http/${A}/gavetas/otra/transcript.md`]) {
         const r = await get('file', { p }, user);
         expect(r.status, `${user} ${p}`).toBe(401);
         expect(r.realm, `${user} ${p}`).toBe(realm('root'));
       }
     }
     expect((await get('file', { p: `conversations/http/${A}/gavetas/llaves/telegram-main.token` }, 'rob')).body).toMatchObject({ path: 'secrets/telegram-main.token', text: `${TELEGRAM}\n` });
-    expect((await get('file', { p: `conversations/http/${A}/gavetas/otra/transcript.kg.md` }, 'rob')).body).toMatchObject({ path: `conversations/http/${D}/transcript.kg.md` });
+    expect((await get('file', { p: `conversations/http/${A}/gavetas/otra/transcript.md` }, 'rob')).body).toMatchObject({ path: `conversations/http/${D}/transcript.md` });
     expect((await get('file', { p: `conversations/telegram/${G}/escondido/run.sh` }, 'tina')).realm).toBe(realm('devs'));
     expect((await get('file', { p: `conversations/telegram/${G}/escondido/run.sh` }, 'dev')).body.text).toBe('echo dev tool\n');
     const entries = (await get('tree', { p: `conversations/http/${A}/gavetas` }, 'tina')).body.entries;
@@ -799,7 +797,7 @@ describe('limbs.http.ayde — the page and audit', () => {
     await get('file', { p: `conversations/http/${A}/.secrets/db.env` }, 'tina');
     await get('tree', {}, 'tina');
     await get('tree', { p: 'conversations/http' }, 'ada');
-    const log = await readFile(at('conversations', 'http', A, 'admin-access.kg.log'), 'utf8');
+    const log = await readFile(at('conversations', 'http', A, 'admin-access.log'), 'utf8');
     expect(log).toMatch(new RegExp(`^\\d{4}-\\d\\d-\\d\\dT\\S+ tina \\(team\\) listed conversations/http/${A}/$`, 'm'));
     expect(log).toMatch(new RegExp(`dev \\(devs\\) viewed conversations/http/${A}/\\.tools/run\\.sh$`, 'm'));
     expect(log).toMatch(new RegExp(`tina \\(team\\) downloaded conversations/http/${A}/gavetas/foto\\.bin$`, 'm'));
@@ -809,8 +807,8 @@ describe('limbs.http.ayde — the page and audit', () => {
     expect(lines).toContain(`ayde: tina (team) refused conversations/http/${A}/.secrets/db.env — needs root`);
     expect(lines).toContain('ayde: tina (team) listed the scope');
     expect(lines).toContain('ayde: ada (admin) refused conversations/http — needs root');
-    expect(existsSync(at('conversations', 'http', 'admin-access.kg.log'))).toBe(false);
-    expect(existsSync(at('config', 'admin-access.kg.log'))).toBe(false);
+    expect(existsSync(at('conversations', 'http', 'admin-access.log'))).toBe(false);
+    expect(existsSync(at('config', 'admin-access.log'))).toBe(false);
     expect(lines.join('\n')).not.toMatch(/PGUSER|dummy-beeper/);
   });
 
@@ -852,12 +850,12 @@ describe('limbs.http.ayde — the dashboard', () => {
   };
   beforeEach(async () => {
     // A: signed, a streaming train, a stage direction and a support line; C: signed, titled by the limb
-    await put(`conversations/http/${A}/transcript.kg.md`, transcript(
+    await put(`conversations/http/${A}/transcript.md`, transcript(
       '[ 2026-10-25 ]', said('visitor', '23:58', 'Hola, necesito\nayuda con mi nota'), said('ed', '23:58', '(streaming) Claro'), said('ed', '23:59', 'Claro, dime el curso.'),
       '[ 2026-10-26 ]', '[ ed@[x].http (00:01): reacted 👍 to #1 ]', said('support:tina', '00:02', 'Soy Tina, del equipo.'), said('visitor', '08:30', '4to A'),
     ), '2026-10-26T10:00:00Z');
     await put(`conversations/http/${C}/desktop/user.json`, JSON.stringify({ abrin: 'CSJ', user_type: 'P', short_name: 'Juan Pérez', username: 'jperez', title: 'CSJ · Juan Pérez', subtitle: 'Profesor' }));
-    await put(`conversations/http/${C}/transcript.kg.md`, transcript(said('visitor', '10:00', 'Una pregunta'), said('ed', '10:01', 'Dime')), '2026-10-25T10:00:00Z');
+    await put(`conversations/http/${C}/transcript.md`, transcript(said('visitor', '10:00', 'Una pregunta'), said('ed', '10:01', 'Dime')), '2026-10-25T10:00:00Z');
   });
 
   it('home: user, level, zone and the clock; a menu of what the level reaches (credentials: devs and above; with no scope only what needs none); a tile per chatbox', async () => {
@@ -900,7 +898,7 @@ describe('limbs.http.ayde — the dashboard', () => {
   });
 
   it('an anonymous chat is "Visitor"; a client with the default idle window (365 days) has every recent chat active', async () => {
-    await put(`conversations/http/${D}/transcript.kg.md`, transcript(said('visitor', '10:00', 'hola')), '2026-10-24T10:00:00Z');
+    await put(`conversations/http/${D}/transcript.md`, transcript(said('visitor', '10:00', 'hola')), '2026-10-24T10:00:00Z');
     const { get } = await limb(opts({ clients: { acme: { being: 'ed' }, zeta: { being: 'ed' } }, ayde: { on: true, scope: ['http:acme-', 'http:zeta-'] } }));
     const z = (await get('chatbox', { c: 'zeta' }, 'tina')).body.chats;
     expect(z).toHaveLength(1);
@@ -917,13 +915,13 @@ describe('limbs.http.ayde — the dashboard', () => {
       { who: 'support:tina', side: 'support', date: '2026-10-26', time: '00:02', text: 'Soy Tina, del equipo.' },
       { who: 'visitor', side: 'visitor', date: '2026-10-26', time: '08:30', text: '4to A' },
     ]);
-    expect(lines).toContain(`ayde: tina (team) viewed conversations/http/${A}/transcript.kg.md`);
-    expect(await readFile(at('conversations', 'http', A, 'admin-access.kg.log'), 'utf8')).toMatch(new RegExp(`tina \\(team\\) viewed conversations/http/${A}/transcript\\.kg\\.md$`, 'm'));
+    expect(lines).toContain(`ayde: tina (team) viewed conversations/http/${A}/transcript.md`);
+    expect(await readFile(at('conversations', 'http', A, 'admin-access.log'), 'utf8')).toMatch(new RegExp(`tina \\(team\\) viewed conversations/http/${A}/transcript\\.md$`, 'm'));
     expect(JSON.stringify(lines)).not.toMatch(/Soy Tina|ayuda con mi nota/);
   });
 
   it('room: a Telegram group is a room too, nobody is a visitor; an unscoped one, a missing transcript or a path out are refused', async () => {
-    await put(`conversations/telegram/${G}/transcript.kg.md`, transcript('An@[g].tg (09:00) #5: ¿listo?', 'ED@[g].tg (09:01): /reply #5 Sí, listo.'));
+    await put(`conversations/telegram/${G}/transcript.md`, transcript('An@[g].tg (09:00) #5: ¿listo?', 'ED@[g].tg (09:01): /reply #5 Sí, listo.'));
     const { get } = await limb(opts());
     const r = (await get('room', { p: `conversations/telegram/${G}` }, 'tina')).body;
     expect(r).toMatchObject({ kind: 'telegram', title: 'Contoso' });
@@ -936,15 +934,15 @@ describe('limbs.http.ayde — the dashboard', () => {
 
   it('room: a transcript that is a link out of the scope shows nothing, to team or devs', async () => {
     await mkdir(at('conversations', 'http', B), { recursive: true });
-    await rm(at('conversations', 'http', B, 'transcript.kg.md'), { force: true });
-    const linked = await symlink(at('conversations', 'http', D, 'transcript.kg.md'), at('conversations', 'http', B, 'transcript.kg.md'), 'file').then(() => true, () => false);
+    await rm(at('conversations', 'http', B, 'transcript.md'), { force: true });
+    const linked = await symlink(at('conversations', 'http', D, 'transcript.md'), at('conversations', 'http', B, 'transcript.md'), 'file').then(() => true, () => false);
     const { get } = await limb(opts());
     if (linked) for (const user of ['tina', 'dev']) expect((await get('room', { p: `conversations/http/${B}` }, user)).status, user).toBe(404);
   });
 
   it('a long transcript is cut to its tail, and says so; the list counts it with "more"', async () => {
     const many = Array.from({ length: 600 }, (_, i) => said('visitor', '10:00', `línea ${i}`));
-    await put(`conversations/http/${B}/transcript.kg.md`, transcript(...many), '2026-10-26T11:00:00Z');
+    await put(`conversations/http/${B}/transcript.md`, transcript(...many), '2026-10-26T11:00:00Z');
     const { get } = await limb(opts());
     const r = (await get('room', { p: `conversations/http/${B}` }, 'tina')).body;
     expect(r.messages).toHaveLength(500);
@@ -979,18 +977,6 @@ describe('limbs.http.ayde — the dashboard', () => {
       ]);
       expect(JSON.stringify(r)).not.toContain('secret prompt');
       expect(lines).toContain('ayde: tina (team) listed heartbeats');
-    });
-
-    it('a node-directed beat (<name>.<node>.yaml): this node\'s shows its ledger row under <name>; another node\'s fires there, not here', async () => {
-      await rm(at('conversations', 'http', A, 'heartbeats', 'aviso.yaml'));   // the legacy one beforeEach made
-      await put(`conversations/http/${A}/heartbeats/aviso.kg.yaml`, 'daily: "07:45"\nagent: ed\nprompt: x\n', '2026-10-20T00:00:00Z');
-      await put(`conversations/http/${A}/heartbeats/aviso.nu.yaml`, 'daily: "07:45"\nagent: ed\nprompt: x\n', '2026-10-19T12:00:00Z');
-      const { get } = await limb(opts());
-      const rows = (await get('area', { k: 'heartbeats' }, 'tina')).body.groups[0].rows;
-      expect(rows.filter((x) => x.name.startsWith('aviso.')).map((x) => [x.name, x.info])).toEqual([
-        ['aviso.kg.yaml', 'daily 07:45 · agent ed · last fired 2026-10-26'],
-        ['aviso.nu.yaml', 'daily 07:45 · agent ed'],
-      ]);
     });
 
     it('scripts: only *.x.md, with when its .log last changed; desktop and outbox: every entry; newest conversation first; p keeps one conversation', async () => {
@@ -1101,9 +1087,9 @@ describe('limbs.http.ayde — a support line (POST say)', () => {
     const { say, key, slug, lines } = await live1();
     await say({ client: 'acme', key, text: 'texto privado del soporte' });
     expect(lines).toContain(`ayde: tina (team) said in conversations/http/${slug}/`);
-    expect(await readFile(at('conversations', 'http', slug, 'admin-access.kg.log'), 'utf8')).toMatch(new RegExp(`tina \\(team\\) said in conversations/http/${slug}/$`, 'm'));
+    expect(await readFile(at('conversations', 'http', slug, 'admin-access.log'), 'utf8')).toMatch(new RegExp(`tina \\(team\\) said in conversations/http/${slug}/$`, 'm'));
     expect(JSON.stringify(lines)).not.toContain('texto privado');
-    expect(await readFile(at('conversations', 'http', slug, 'admin-access.kg.log'), 'utf8')).not.toContain('texto privado');
+    expect(await readFile(at('conversations', 'http', slug, 'admin-access.log'), 'utf8')).not.toContain('texto privado');
   });
 
   it('several support lines keep their order on the panel', async () => {

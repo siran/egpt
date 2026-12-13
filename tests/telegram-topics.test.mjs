@@ -399,7 +399,7 @@ describe('a Telegram node: a topic made outside /split is a fork of the chat', (
     await vi.waitFor(() => expect(n.state().contacts.telegram[T585]?.parent_chat).toBe(MAIN));
     const main = n.state().contacts.telegram[MAIN];
     expect(n.state().contacts.telegram[T585].slug).toBe(main.slug);
-    await vi.waitFor(async () => expect(await fs.readFile(join(tgDirOf(main.slug), 'media', 'index.EDW.md'), 'utf8').catch(() => '')).toContain('la lista de precios'));
+    await vi.waitFor(async () => expect(await fs.readFile(join(tgDirOf(main.slug), 'media', 'index.md'), 'utf8').catch(() => '')).toContain('la lista de precios'));
     n.app.stop();
   });
 
@@ -557,8 +557,8 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     expect(n.state().contacts.telegram[SUPER].slug).toBe(before.slug);
     // the migrate pair made no folder; the lines after the move carry the group's title
     expect((await dirs()).filter((d) => !dirsBefore.includes(d) && d !== before.slug)).toEqual([]);
-    await vi.waitFor(async () => expect(await fs.readFile(join(tgDir, before.slug, 'transcript.EDW.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /));
-    const tx = await fs.readFile(join(tgDir, before.slug, 'transcript.EDW.md'), 'utf8');
+    await vi.waitFor(async () => expect(await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /));
+    const tx = await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8');
     expect(tx).toMatch(/An R@\[Contoso\]\.tg \(\d\d:\d\d\) #2: seguimos aquí/);
     expect(tx).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /);
     expect(tx).not.toMatch(/@\[telegram\]/);
@@ -580,7 +580,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     await vi.waitFor(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
     release();
     await answered(n.api, 'hola antes');
-    await vi.waitFor(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.EDW.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#49: hola antes/));
+    await vi.waitFor(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#49: hola antes/));
     expect(Object.keys(n.state().contacts.telegram)).toEqual([SUPER]);
     expect(await dirs()).toEqual(dirsBefore);
     n.app.stop();
@@ -615,7 +615,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
 
 describe('a Telegram node: a turn the spine starts names its chat like any other line', () => {
   const slug = (n) => n.state().contacts.telegram[MAIN].slug;
-  const tx = (n) => fs.readFile(join(HOME, 'conversations', 'telegram', slug(n), 'transcript.EDW.md'), 'utf8');
+  const tx = (n) => fs.readFile(join(HOME, 'conversations', 'telegram', slug(n), 'transcript.md'), 'utf8');
 
   it('a heartbeat turn', async () => {
     const n = await bootNode();

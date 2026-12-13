@@ -3,12 +3,10 @@
 // Everything runs against an in-memory io — no file under a real profile is touched.
 import { describe, it, expect } from 'vitest';
 import * as YAML from 'yaml';
-import { renderConfigBlock, mergeConfigCard, writeConfigCard } from '../src/spine/being-config-card.mjs';
+import { renderConfigBlock, mergeConfigCard, writeConfigCard, CONFIG_CARD_FILE } from '../src/spine/being-config-card.mjs';
 import { createBrainPool } from '../src/spine/brainpool.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { emptyState, patchBeing } from '../src/conversations-state.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // Node-level values a being must never be shown. Each is unique so a leak is unambiguous.
 const SECRETS = {
@@ -41,9 +39,8 @@ function memIo() {
     rename: async (a, b) => { files.set(b, files.get(a)); files.delete(a); },
   };
 }
-const CARD = 'config.readonly.kg.yaml';   // this node's card
-const cardOf = (io) => [...io.files.entries()].find(([p]) => p.endsWith(CARD))?.[1] ?? null;
-const cardWrites = (io) => io.writes.filter((p) => p.includes(CARD)).length;
+const cardOf = (io) => [...io.files.entries()].find(([p]) => p.endsWith(CONFIG_CARD_FILE))?.[1] ?? null;
+const cardWrites = (io) => io.writes.filter((p) => p.includes(CONFIG_CARD_FILE)).length;
 
 const ev = { surface: 'whatsapp', chatId: '!room:beeper.com', chatName: 'SPOILER', line: 'An@[SPOILER].wa (14:05) #m1: hola', body: 'hola' };
 
@@ -161,7 +158,7 @@ describe('brainpool writes the card at the start of every turn', () => {
     const h = harness();
     await h.brain.turn('egpt', ev);
     const card = cardOf(h.io);
-    expect([...h.io.files.keys()].some((p) => /directives[\\/]config\.readonly\.kg\.yaml$/.test(p))).toBe(true);
+    expect([...h.io.files.keys()].some((p) => /directives[\\/]config\.readonly\.yaml$/.test(p))).toBe(true);
     expect(YAML.parse(card).egpt).toMatchObject({ model: 'opus', effort: 'high', access_level: 'sandbox', sandboxed: true, thread: 'new' });
   });
 

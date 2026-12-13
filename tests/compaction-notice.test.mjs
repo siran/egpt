@@ -6,8 +6,6 @@
 // pinned in tests/admin-channel-notice.test.mjs.
 import { describe, it, expect } from 'vitest';
 import { createCompaction, compactedNotice, warnNotice } from '../src/spine/compaction.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 function makeScheduler() {
   const s = {
@@ -83,15 +81,15 @@ describe('compaction: the notice', () => {
 describe('compactedNotice: the line itself', () => {
   it('names the node, the being, the conversation and the size - every node posts into one channel', () => {
     expect(compactedNotice({ node: 'kg', label: 'E', chat: 'Fiona Ejemplar', tokens: 480_000 }))
-      .toBe('🗜️ kg · E in Fiona Ejemplar compacted its context (was 480k tokens). The full history stays in its transcript.kg.md.');
+      .toBe('🗜️ kg · E in Fiona Ejemplar compacted its context (was 480k tokens). The full history stays in its transcript.md.');
   });
   it('rounds to thousands', () => {
     expect(compactedNotice({ node: 'do', label: 'Ken', chat: 'acim', tokens: 213_499 }))
-      .toBe('🗜️ do · Ken in acim compacted its context (was 213k tokens). The full history stays in its transcript.do.md.');
+      .toBe('🗜️ do · Ken in acim compacted its context (was 213k tokens). The full history stays in its transcript.md.');
   });
   it('an unknown part is left out rather than invented', () => {
-    expect(compactedNotice({ label: 'E', chat: 'acim', tokens: undefined })).toBe('🗜️ E in acim compacted its context. The full history stays in its transcript.kg.md.');
-    expect(compactedNotice({ node: 'kg', label: 'E', tokens: 0 })).toBe('🗜️ kg · E compacted its context. The full history stays in its transcript.kg.md.');
+    expect(compactedNotice({ label: 'E', chat: 'acim', tokens: undefined })).toBe('🗜️ E in acim compacted its context. The full history stays in its transcript.md.');
+    expect(compactedNotice({ node: 'kg', label: 'E', tokens: 0 })).toBe('🗜️ kg · E compacted its context. The full history stays in its transcript.md.');
   });
 });
 

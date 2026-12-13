@@ -12,8 +12,6 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakePipeChrome } from './fake-pipe-chrome.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // A readonly.yaml with two heartbeat entries (the shape heartbeat-loader writes).
 const READONLY_YAML = `heartbeats:
@@ -208,7 +206,7 @@ describe('/status <target>', () => {
     const { state: created } = ensureContact(emptyState(), 'whatsapp', '!hfm:beeper.local', { pushedName: 'HFM', slugHint: 'HFM' });
     const { cmds, sent } = harness({
       loadState: async () => created,
-      io: { readFile: readFileBySuffix({ 'transcript.kg.md': NO_TRANSCRIPT, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
+      io: { readFile: readFileBySuffix({ 'transcript.md': NO_TRANSCRIPT, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
     });
 
     await cmds.run({ body: '/status hfm', chatId: '!self', surface: 'whatsapp' });
@@ -236,7 +234,7 @@ describe('/status <target>', () => {
     const { cmds, sent } = harness({
       loadState: async () => created,
       brains,
-      io: { readFile: readFileBySuffix({ 'transcript.kg.md': NO_TRANSCRIPT, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
+      io: { readFile: readFileBySuffix({ 'transcript.md': NO_TRANSCRIPT, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
     });
 
     await cmds.run({ body: '/status hfm', chatId: '!self', surface: 'whatsapp' });
@@ -277,7 +275,7 @@ describe('/status <target>', () => {
     const { cmds, sent } = harness({
       loadState: async () => state,
       brains, getConfig,
-      io: { readFile: readFileBySuffix({ 'transcript.kg.md': transcript, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
+      io: { readFile: readFileBySuffix({ 'transcript.md': transcript, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
     });
 
     await cmds.run({ body: '/status hfm', chatId: '!self', surface: 'whatsapp' });
@@ -303,7 +301,7 @@ describe('/status <target>', () => {
     const { cmds, sent } = harness({
       loadState: async () => first.state,
       brains,
-      io: { readFile: readFileBySuffix({ 'transcript.kg.md': NO_TRANSCRIPT, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
+      io: { readFile: readFileBySuffix({ 'transcript.md': NO_TRANSCRIPT, 'heartbeats.readonly.yaml': NO_HEARTBEATS }) },
     });
 
     await cmds.run({ body: '/status hfm', chatId: '!self', surface: 'whatsapp' });
@@ -321,7 +319,7 @@ describe('/status <target>', () => {
       loadState: async () => first.state,
       io: {
         readFile: readFileBySuffix({
-          'transcript.kg.md': NO_TRANSCRIPT,
+          'transcript.md': NO_TRANSCRIPT,
           'heartbeats.readonly.yaml': `heartbeats:\n  - name: whatsapp/hfm:daily\n    source: conversations/whatsapp/hfm/config.yaml\n    cwd: ${JSON.stringify(convDir)}\n`,
         }),
       },
@@ -356,7 +354,7 @@ members:
       loadState: async () => first.state,
       getConfig: () => ({ whatsapp: { chat_id: '!self' }, aliases: { '@whatsapp_111:beeper.local': 'An' } }),
       io: {
-        readFile: readFileBySuffix({ 'HFM.yaml': STATS_YAML, 'transcript.kg.md': 'An@[HFM].wa (10:00): hola\n', 'heartbeats.readonly.yaml': NO_HEARTBEATS }),
+        readFile: readFileBySuffix({ 'HFM.yaml': STATS_YAML, 'transcript.md': 'An@[HFM].wa (10:00): hola\n', 'heartbeats.readonly.yaml': NO_HEARTBEATS }),
         existsSync: (p) => String(p).endsWith('HFM.yaml'),
       },
     });
@@ -376,7 +374,7 @@ members:
       // no stats file on disk (existsSync false, empty dir) → resolver returns the fallback path,
       // whose read throws → /status degrades to the transcript-derived members line.
       io: {
-        readFile: readFileBySuffix({ 'HFM.yaml': new Error('ENOENT'), 'transcript.kg.md': transcript, 'heartbeats.readonly.yaml': NO_HEARTBEATS }),
+        readFile: readFileBySuffix({ 'HFM.yaml': new Error('ENOENT'), 'transcript.md': transcript, 'heartbeats.readonly.yaml': NO_HEARTBEATS }),
         existsSync: () => false,
         readdir: async () => [],
       },
@@ -748,7 +746,7 @@ describe('/status runs on the node of the being it is typed to (was: the node-fi
     st = ensureContact(st, 'whatsapp', '!kg:beeper.local', { pushedName: 'kg', slugHint: 'kg' }).state;
     const { cmds, sent } = harness({
       loadState: async () => st, getConfig: () => KG,
-      io: { readFile: readFileBySuffix({ 'transcript.kg.md': new Error('ENOENT'), 'heartbeats.readonly.yaml': new Error('no readonly file') }) },
+      io: { readFile: readFileBySuffix({ 'transcript.md': new Error('ENOENT'), 'heartbeats.readonly.yaml': new Error('no readonly file') }) },
     });
     await typed(cmds, { ...self, body: '/e status kg' });
     expect(sent).toHaveLength(1);
@@ -761,7 +759,7 @@ describe('/status runs on the node of the being it is typed to (was: the node-fi
     const { cmds, sent } = harness({
       loadState: async () => doAmbiguousContacts(),
       getConfig: () => KG,
-      io: { readFile: readFileBySuffix({ 'transcript.kg.md': new Error('ENOENT'), 'heartbeats.readonly.yaml': new Error('no readonly file') }) },
+      io: { readFile: readFileBySuffix({ 'transcript.md': new Error('ENOENT'), 'heartbeats.readonly.yaml': new Error('no readonly file') }) },
     });
     await cmds.run({ ...self, body: '/status hfm' });
     expect(sent).toHaveLength(1);
@@ -806,7 +804,7 @@ describe('/status — rung attribution, thread size, and the warm pool', () => {
   const statusOf = async (over = {}) => {
     const { cmds, sent } = harness({
       getConfig: () => CFG,
-      io: { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.kg.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) },
+      io: { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) },
       gitOut: () => 'abc1234',
       loadState: async () => threeContacts(),
       ...over,
@@ -869,7 +867,7 @@ describe('/status — rung attribution, thread size, and the warm pool', () => {
     st = recordThread(st, 'whatsapp', '!hfm:beeper.local', 'sid-hfm', undefined, 'e');
     const { cmds, sent } = harness({
       getConfig: () => CFG,
-      io: { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.kg.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) },
+      io: { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) },
       gitOut: () => 'abc1234',
       loadState: async () => st,
       dueFor: (target, opts) => {
@@ -887,7 +885,7 @@ describe('/status — rung attribution, thread size, and the warm pool', () => {
   it('/status <fragment> on a thread that never started says so instead of faking a size', async () => {
     const { cmds, sent } = harness({
       getConfig: () => CFG,
-      io: { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.kg.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) },
+      io: { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) },
       gitOut: () => 'abc1234',
       loadState: async () => threeContacts(),
       dueFor: () => { throw new Error('must not be called for a thread that never started'); },
@@ -907,7 +905,7 @@ describe('/status: each being\'s threshold is the one compaction.mjs applies', (
   const OPUS = { type: 'ccode', model: 'opus', effort: 'high' };
   const CFG8 = { whatsapp: { chat_id: '!self' }, node_name: 'kg', compaction: { ratio: 0.8 }, agents: { egpt: { configuration: 'opus-default', handles: ['egpt'] } } };
   const brains = { resolve: () => OPUS };
-  const IO = { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.kg.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) };
+  const IO = { stat: async () => ({ mtimeMs: Date.now() }), readFile: readFileBySuffix({ 'transcript.md': new Error('none'), 'heartbeats.readonly.yaml': READONLY_YAML }) };
 
   // What the SPINE compacts this being at: the window x ratio a real createCompaction freezes onto
   // its target on afterTurn, exactly as brainpool calls it (model: def.model, compaction: override).

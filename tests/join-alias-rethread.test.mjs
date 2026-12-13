@@ -16,17 +16,15 @@ const _HOME = vi.hoisted(() => {
   return dir;
 });
 
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCommands } from '../src/spine/commands.mjs';
 import { createBrainPool } from '../src/spine/brainpool.mjs';
 import { createWarmPool } from '../src/warm-sessions.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
+import { Room } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { emptyState, ensureContact, getContact, getBeing, patchContact, aliasContact, aliasTargetOf } from '../src/conversations-state.mjs';
-const archiveOf = (dir, key = null) => join(dir, readdirSync(dir).find((f) => f.startsWith(key ? `transcript-${key}.kg.` : 'transcript.kg.') && /\.\d{10}\.md$/.test(f)) ?? '?');   // a rolled transcript (per node, stamped)
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const SURFACE = 'whatsapp';
 const C = '!grpC';
@@ -84,9 +82,9 @@ describe('/agents rethread inside a /join side-room — (a) one thread, every tr
     expect(store.st.contacts.whatsapp[SIDE_B]).toEqual(aliasB);
     for (const id of [C, SIDE_A, SIDE_B]) expect(getBeing(store.st, SURFACE, id, 'e').threadId).toBeNull();
     // …and every transcript in the folder rolled under the retiring thread
-    expect(readFileSync(archiveOf(room.transcriptsDir), 'utf8')).toContain('#a: hola');
-    expect(readFileSync(archiveOf(room.transcriptsDir, KEY_A), 'utf8')).toContain('#b: en el side-room');
-    expect(readFileSync(archiveOf(room.transcriptsDir, KEY_B), 'utf8')).toContain('#c: otro side-room');
+    expect(readFileSync(join(room.transcriptsDir, 'thread-old.md'), 'utf8')).toContain('#a: hola');
+    expect(readFileSync(join(room.transcriptsDir, `thread-old--${KEY_A}.md`), 'utf8')).toContain('#b: en el side-room');
+    expect(readFileSync(join(room.transcriptsDir, `thread-old--${KEY_B}.md`), 'utf8')).toContain('#c: otro side-room');
     expect(readFileSync(room.transcriptPath, 'utf8')).not.toContain('thread-old');
     expect(sent.at(-1)).toMatchObject({ chatId: SIDE_A, text: expect.stringContaining('✅') });
     // (d) directives, other files and the folder stay put; nothing archived

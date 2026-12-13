@@ -14,10 +14,9 @@
 
 import { describe, it, expect } from 'vitest';
 import { join, relative, sep } from 'node:path';
-import { setRoomNode, Room, ConversationRoom, CONVERSATIONS_ROOT } from '../src/room-core.mjs';
+import { Room, ConversationRoom, CONVERSATIONS_ROOT } from '../src/room-core.mjs';
 import { slugDir, slugTranscriptPath, sanitizeSlug } from '../src/conversations-state.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // The legacy roots derive from EGPT_HOME (the profile), NOT a hardcoded ~/.egpt: under
 // the suite's isolated EGPT_HOME (tests/setup-egpt-home.mjs, 2026-07-08) that formula IS
@@ -43,7 +42,7 @@ describe('ConversationRoom — byte-identical to the legacy slugDir root', () =>
   it('transcriptPath matches the legacy slugTranscriptPath', () => {
     const room = Room.forChat('whatsapp', 'diego');
     expect(room.transcriptPath).toBe(slugTranscriptPath('whatsapp', 'diego'));
-    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.kg.md'));
+    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.md'));
   });
 });
 
@@ -109,7 +108,7 @@ describe('an agent roots at agents/<name> — the third entity root', () => {
   it('agent/wren is a full Room: the same ONE tree, under the agents root', () => {
     const room = Room.forChat('agent', 'wren');
     expect(room.baseDir()).toBe(join(EGPT_HOME, 'agents', 'wren'));
-    expect(room.transcriptPath).toBe(join(EGPT_HOME, 'agents', 'wren', 'transcript.kg.md'));
+    expect(room.transcriptPath).toBe(join(EGPT_HOME, 'agents', 'wren', 'transcript.md'));
     expect(room.filesDir).toBe(join(EGPT_HOME, 'agents', 'wren', 'files'));
     expect(room.directivesDir).toBe(join(EGPT_HOME, 'agents', 'wren', 'directives'));
   });
@@ -153,7 +152,7 @@ describe('Room base ns() — the inverse map and its check order', () => {
 
 describe('the ONE identical tree (GENOME §2.5)', () => {
   const tree = {
-    transcriptPath: 'transcript.kg.md',
+    transcriptPath: 'transcript.md',
     mediaDir: 'media',
     filesDir: 'files',
     directivesDir: 'directives',

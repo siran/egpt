@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname, basename } from 'node:path';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
+import { Room } from '../src/room-core.mjs';
 import {
   emptyState,
   sanitizeSlug,
@@ -60,7 +60,6 @@ import {
   readState,
   writeState,
 } from '../src/conversations-state.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const WA = 'whatsapp';
 const TG = 'telegram';
@@ -1306,8 +1305,7 @@ describe('human-readable stats filenames (resolveStatFilename + name history)', 
 describe('rollTranscript — a changed thread starts a new transcript', () => {
   const SURFACE = 'whatsapp', SLUG = 'roll-fixture';
   const src = slugTranscriptPath(SURFACE, SLUG);
-  const now = () => Date.UTC(2026, 11, 12, 15, 30);   // archives are stamped with the roll's time: this node's (kg) zone, UTC here
-  const archive = (n = null) => join(slugDir(SURFACE, SLUG), 'transcripts', `transcript.kg.2612121530${n ? `-${n}` : ''}.md`);
+  const archive = (id) => join(slugDir(SURFACE, SLUG), 'transcripts', `${id}.md`);
   const TEXT = ['---', 'name: Roll', 'chat_id: !room:beeper.com', 'surface: whatsapp', 'slug: roll-fixture',
     'thread_id: THREAD-A', 'persona: egpt', 'notes:', '---', '', 'hola', '', '[@e (14:05)]: hey', '', ''].join('\n');
 
@@ -1331,8 +1329,8 @@ describe('rollTranscript — a changed thread starts a new transcript', () => {
   // contract 5.3
   it('moves transcript.md to transcripts/<thread_id>.md byte-identical, leaving a fresh one in its place', async () => {
     const fs = fakeFs({ [src]: TEXT });
-    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io, now })).toBe(archive());
-    expect(fs.files[archive()]).toBe(TEXT);   // every byte, front matter included
+    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io })).toBe(archive('THREAD-A'));
+    expect(fs.files[archive('THREAD-A')]).toBe(TEXT);   // every byte, front matter included
     // The replacement carries the conversation's IDENTITY forward (who this transcript is
     // with) and drops only the retired thread — it is the same conversation, a new thread.
     // It cannot be left for the next append to write: the very next append is the fresh
@@ -1348,7 +1346,7 @@ describe('rollTranscript — a changed thread starts a new transcript', () => {
   it('front matter with NO thread_id → no roll, nothing moved, nothing lost', async () => {
     const noId = ['---', 'name: Roll', 'surface: whatsapp', 'notes:', '---', '', 'hola', ''].join('\n');
     const fs = fakeFs({ [src]: noId });
-    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io, now })).toBe(null);
+    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io })).toBe(null);
     expect(Object.keys(fs.files)).toEqual([src]);
     expect(fs.files[src]).toBe(noId);
   });
@@ -1363,10 +1361,10 @@ describe('rollTranscript — a changed thread starts a new transcript', () => {
   });
 
   it('NEVER clobbers an existing archive — a taken name gets the next suffix', async () => {
-    const fs = fakeFs({ [src]: TEXT, [archive()]: 'AN OLDER ARCHIVE' });
-    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io, now })).toBe(archive(2));
-    expect(fs.files[archive()]).toBe('AN OLDER ARCHIVE');
-    expect(fs.files[archive(2)]).toBe(TEXT);
+    const fs = fakeFs({ [src]: TEXT, [archive('THREAD-A')]: 'AN OLDER ARCHIVE' });
+    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io })).toBe(archive('THREAD-A-2'));
+    expect(fs.files[archive('THREAD-A')]).toBe('AN OLDER ARCHIVE');
+    expect(fs.files[archive('THREAD-A-2')]).toBe(TEXT);
   });
 
   it('is non-fatal: an fs failure returns null instead of throwing (a turn must not die for an archive)', async () => {
@@ -1390,14 +1388,14 @@ describe('rollTranscript — a changed thread starts a new transcript', () => {
     const fs = fakeFs({ [src]: TEXT, [aliasA]: A_TEXT, [aliasB]: B_TEXT });
 
     // the MAIN roll is byte-identical to today — same dest, same return value, same reset in place.
-    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io, now })).toBe(archive());
-    expect(fs.files[archive()]).toBe(TEXT);
+    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io })).toBe(archive('THREAD-A'));
+    expect(fs.files[archive('THREAD-A')]).toBe(TEXT);
     expect(fs.files[src]).toBe(['---', 'name: Roll', 'chat_id: !room:beeper.com', 'surface: whatsapp',
       'slug: roll-fixture', 'persona: egpt', 'notes:', '---', '', ''].join('\n'));
 
     // EVERY alias log is archived beside the main file as <thread_id>--<key>.md, byte-identical,
     // and its source reset in place (old body gone), the same stamped shape the main reset uses.
-    const aliasArchive = (key) => join(slugDir(SURFACE, SLUG), 'transcripts', `transcript-${key}.kg.2612121530.md`);
+    const aliasArchive = (key) => join(slugDir(SURFACE, SLUG), 'transcripts', `THREAD-A--${key}.md`);
     const RESET = ['---', 'notes:', '---', '', ''].join('\n');   // renderFrontMatter({ thread_id: null })
     expect(fs.files[aliasArchive('side-room-x')]).toBe(A_TEXT);
     expect(fs.files[aliasArchive('otra-sala')]).toBe(B_TEXT);
@@ -1411,11 +1409,11 @@ describe('rollTranscript — a changed thread starts a new transcript', () => {
   // same return value, the main reset in place, and NOTHING else created in the folder.
   it('with no alias logs present, behaves exactly as today — nothing extra touched', async () => {
     const fs = fakeFs({ [src]: TEXT });
-    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io, now })).toBe(archive());
-    expect(fs.files[archive()]).toBe(TEXT);
+    expect(await rollTranscript(SURFACE, SLUG, { io: fs.io })).toBe(archive('THREAD-A'));
+    expect(fs.files[archive('THREAD-A')]).toBe(TEXT);
     expect(fs.files[src]).toBe(['---', 'name: Roll', 'chat_id: !room:beeper.com', 'surface: whatsapp',
       'slug: roll-fixture', 'persona: egpt', 'notes:', '---', '', ''].join('\n'));
-    expect(Object.keys(fs.files).sort()).toEqual([archive(), src].sort());   // no stray files
+    expect(Object.keys(fs.files).sort()).toEqual([archive('THREAD-A'), src].sort());   // no stray files
   });
 });
 
@@ -1472,12 +1470,11 @@ describe('seedIdentityLayers — a refresh re-copies the room template layers', 
     } };
   };
   const dirOf = () => norm(Room.forChat(SURFACE, SLUG).directivesDir);
-  const bakOf = () => norm(Room.forChat(SURFACE, SLUG).baseDir()) + '/local/directives.bak';   // node-only backups
 
-  it('replacing a differing copy writes a backup of the old bytes to local/directives.bak/<file>.<timestamp>', async () => {
+  it('replacing a differing copy writes a backup of the old bytes to directives/.bak/<file>.<timestamp>', async () => {
     const s = withFiles({ [`${dirOf()}/10-actions.md`]: 'MY EDIT' });
     await seedIdentityLayers(Room.forChat(SURFACE, SLUG), 'egpt', { io: s.io });
-    const bak = Object.entries(s.wrote).filter(([p]) => p.startsWith(`${bakOf()}/10-actions.md.`));
+    const bak = Object.entries(s.wrote).filter(([p]) => p.startsWith(`${dirOf()}/.bak/10-actions.md.`));
     expect(bak).toHaveLength(1);
     expect(bak[0][1]).toBe('MY EDIT');
     expect(s.wrote[`${dirOf()}/10-actions.md`]).not.toBe('MY EDIT');
@@ -1486,13 +1483,13 @@ describe('seedIdentityLayers — a refresh re-copies the room template layers', 
   it('a missing copy and an identical copy write no backup; a refresh over a differing copy does', async () => {
     const fresh = withFiles({});
     await seedIdentityLayers(Room.forChat(SURFACE, SLUG), 'egpt', { io: fresh.io });
-    expect(Object.keys(fresh.wrote).filter((p) => p.includes('directives.bak/'))).toEqual([]);
+    expect(Object.keys(fresh.wrote).filter((p) => p.includes('/.bak/'))).toEqual([]);
     const same = withFiles({ ...fresh.wrote });
     await seedIdentityLayers(Room.forChat(SURFACE, SLUG), 'egpt', { io: same.io, overwrite: true });
-    expect(Object.keys(same.wrote).filter((p) => p.includes('directives.bak/'))).toEqual([]);
+    expect(Object.keys(same.wrote).filter((p) => p.includes('/.bak/'))).toEqual([]);
     const differs = withFiles({ [`${dirOf()}/40-rules.md`]: 'OLD RULES' });
     await seedIdentityLayers(Room.forChat(SURFACE, SLUG), 'egpt', { io: differs.io, overwrite: true });
-    expect(Object.keys(differs.wrote).filter((p) => p.includes('/local/directives.bak/40-rules.md.'))).toHaveLength(1);
+    expect(Object.keys(differs.wrote).filter((p) => p.includes('/.bak/40-rules.md.'))).toHaveLength(1);
   });
 
   it('a <file>.local beside a card opts it out: never overwritten, no backup, not even by overwrite; the others still follow', async () => {

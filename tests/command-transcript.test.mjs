@@ -19,8 +19,6 @@ import { describe, it, expect } from 'vitest';
 import { wrapCommandsForTranscript } from '../src/spine/boot.mjs';
 import { createCommands } from '../src/spine/commands.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // ── (A) the mechanism itself ────────────────────────────────────────────────────────────────
 describe('wrapCommandsForTranscript — the mechanism (boot.mjs)', () => {
@@ -122,7 +120,7 @@ describe('command replies land in transcript.md (real createCommands + real crea
       existsSync: (p) => files.has(p),
     };
   }
-  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '';
+  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
 
   function buildWiredCommands({ currentRoomOf } = {}) {
     const files = new Map();
@@ -195,8 +193,8 @@ describe('command replies land in transcript.md (real createCommands + real crea
     expect(sent).toHaveLength(1);
     expect(sent[0].chatId).toBe('!self');   // dispatch still targets the REAL chat id, untouched
     const normPath = (p) => p.replace(/\\/g, '/');
-    const roomText = [...files.entries()].find(([p]) => normPath(p).includes('/rooms/') && p.endsWith('transcript.kg.md'))?.[1] ?? '';
-    const nativeText = [...files.entries()].find(([p]) => normPath(p).includes('/conversations/whatsapp/') && p.endsWith('transcript.kg.md'))?.[1] ?? '';
+    const roomText = [...files.entries()].find(([p]) => normPath(p).includes('/rooms/') && p.endsWith('transcript.md'))?.[1] ?? '';
+    const nativeText = [...files.entries()].find(([p]) => normPath(p).includes('/conversations/whatsapp/') && p.endsWith('transcript.md'))?.[1] ?? '';
     expect(roomText).toContain(sent[0].text);   // the RECORD landed in the joined room
     expect(nativeText).toBe('');                // no native-chat transcript file was ever written
   });

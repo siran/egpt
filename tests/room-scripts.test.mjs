@@ -44,7 +44,7 @@ const CONV = join(HOME, 'conversations', SURFACE, SLUG);
 // heartbeats/ joined both on 2026-09-25: the being's own schedule, one <name>.yaml per beat.
 // .ssh/ joined both on 2026-10-04: the being's own ssh keys — part of Room.treeDirs, so the card may
 // name it, persistent and backup-excluded unlike the pool home's ~/.ssh (wiped each lease).
-const SEEDED_NOW = ['directives', 'scripts', 'media', 'transcripts', 'desktop', 'files', 'heartbeats', '.ssh', 'local'];
+const SEEDED_NOW = ['directives', 'scripts', 'media', 'transcripts', 'desktop', 'files', 'heartbeats', '.ssh'];
 const ON_DEMAND = [];
 
 let seeded;

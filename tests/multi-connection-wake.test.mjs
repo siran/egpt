@@ -505,7 +505,7 @@ describe('the connection gate — an agent wakes on ITS OWN connection\'s arriva
     await deliver(byConnection.secondary, SHARED_ON_SECONDARY, 'k hola');
 
     expect(replies()).toEqual([]);
-    const logged = [...io.files.keys()].filter((f) => /transcript\.kg\.md$/.test(f));
+    const logged = [...io.files.keys()].filter((f) => /transcript\.md$/.test(f));
     expect(logged.some((f) => f.includes('shared-as-rodz-sees-it'))).toBe(true);
 
     app.stop();

@@ -13,8 +13,6 @@ const _HOME = vi.hoisted(() => {
 
 import { promises as fs } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Readable } from 'node:stream';
-import { createHash } from 'node:crypto';
 import { createIngest, createIngestAsks, toLine, answerOf, askTtlMs, minutesLeft, withCountdown, withDeadline, INGEST_ASK, INGEST_EXPIRED, mentionAsk, mentionExpired, ASK_TTL_MS } from '../src/spine/ingest.mjs';
 import { stripNodeSignature } from '../src/node-signature.mjs';
 import { reactionAction, editAction } from '../src/dispatch-line.mjs';
@@ -60,7 +58,6 @@ function memIo() {
     readdir: async (path) => [...files.keys()].filter((f) => dirname(f) === path).map((f) => f.slice(path.length + 1)),
     rename: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); },
     copyFile: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); },
-    createReadStream: (path) => { if (!files.has(path)) throw missing(path); return Readable.from([Buffer.from(files.get(path))]); },
   };
 }
 function fakeSession(opts) {
@@ -124,7 +121,7 @@ async function drop(app, content) {
 // The turn the box handed off (the box itself does not wait for it).
 const settled = (handled) => Promise.all(handled.mock.results.map((r) => r.value));
 
-const transcriptOf = (io) => [...io.files].filter(([p]) => /transcript\.kg\.md$/.test(p)).map(([, v]) => v).join('\n');
+const transcriptOf = (io) => [...io.files].filter(([p]) => /transcript\.md$/.test(p)).map(([, v]) => v).join('\n');
 
 describe('toLine', () => {
   it('first line /to <chatId>, the rest (trimmed, multi-line, CRLF ok) is the text', () => {
@@ -428,8 +425,6 @@ describe('answering the question', () => {
 
 describe('/file attachments', () => {
   const withFiles = (io) => { io.files.set('/in/foto.png', 'PNG'); io.files.set('/in/factura.pdf', 'PDF'); return io; };
-  const sha8 = (bytes) => createHash('sha256').update(bytes).digest('hex').slice(0, 8);   // a saved file is named by its bytes
-  const FOTO = `media/20261026-140500-an-image-${sha8('PNG')}.png`, FACTURA = `media/20261026-140500-an-document-${sha8('PDF')}.pdf`;
   const tail = (p) => p.replace(/\\/g, '/').split('/').slice(-2).join('/');
 
   it('an image and a PDF are saved to media/, shown in the chat, and reach the being as media lines', async () => {
@@ -437,9 +432,9 @@ describe('/file attachments', () => {
     const { app, beeper, handled } = await bootWith(BEEPER_ONLY({ auto: true }), { state: seed('whatsapp', CHAT, 'fam'), io });
     await drop(app, `/to ${CHAT}\n/file /in/foto.png\n/file /in/factura.pdf\ne, mira esto`);
     const media = beeper[0].media;
-    expect(media.map((m) => tail(m.path))).toEqual([FOTO, FACTURA]);
+    expect(media.map((m) => tail(m.path))).toEqual(['media/20261026-140500-an-image-ingest1.png', 'media/20261026-140500-an-document-ingest2.pdf']);
     expect(media.every((m) => io.files.has(m.path))).toBe(true);
-    expect(ingestCalls(handled)[0]?.[0].body).toBe(`e, mira esto\n(image foto.png) [saved: ${FOTO}]\n(document factura.pdf) [saved: ${FACTURA}]`);
+    expect(ingestCalls(handled)[0]?.[0].body).toBe('e, mira esto\n(image foto.png) [saved: media/20261026-140500-an-image-ingest1.png]\n(document factura.pdf) [saved: media/20261026-140500-an-document-ingest2.pdf]');
     app.stop();
   });
 
@@ -449,7 +444,7 @@ describe('/file attachments', () => {
     await drop(app, `/to ${CHAT}\n/file /in/foto.png\ne, mira`);
     await replyTo(app, beeper[0].media[0]?.id, 'ok');
     await settled(handled);
-    expect(ingestCalls(handled)[0]?.[0].body).toBe(`e, mira\n(image foto.png) [saved: ${FOTO}]`);
+    expect(ingestCalls(handled)[0]?.[0].body).toBe('e, mira\n(image foto.png) [saved: media/20261026-140500-an-image-ingest1.png]');
     app.stop();
   });
 

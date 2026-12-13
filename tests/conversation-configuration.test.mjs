@@ -20,8 +20,6 @@ import { createWarmPool } from '../src/warm-sessions.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { createBrains } from '../src/spine/brains.mjs';
 import { emptyState, patchBeing } from '../src/conversations-state.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const GROUP = '120363000000000001@g.us';        // "Reencuentro CRC"
 const OTHER = '!otra:beeper.com';                // any other conversation E answers in

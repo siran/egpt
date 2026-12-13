@@ -8,8 +8,6 @@ import { startTelegramBridge, readTelegramToken, telegramTokenPath, isTelegramCh
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { encodeNodeSignature } from '../src/node-signature.mjs';
 import { TELEGRAM_REACTIONS } from '../src/spine/turns.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const TOKEN = '123456:FAKE-bot-token-never-logged';
 const ME = { id: 99, is_bot: true, username: 'edw_bot', can_read_all_group_messages: true };
