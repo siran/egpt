@@ -19,8 +19,6 @@ import { createCommands } from '../src/spine/commands.mjs';
 import { parseReplyActions } from '../src/spine/reply-actions.mjs';
 import { mentionStatus } from '../src/auto-mode.mjs';
 import { ensureContact, recordThread, patchBeing } from '../src/conversations-state.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const GROUP = 'grpC';
 const RODZ_ID = '@whatsapp_lid-10000000000015:beeper.local';

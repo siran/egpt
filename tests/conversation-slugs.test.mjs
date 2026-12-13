@@ -6,8 +6,6 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createContacts, RENAME_RETRY_MS } from '../src/spine/contacts.mjs';
 import { renameRoomRow } from '../src/rooms-file.mjs';
 import { emptyState, ensureContact, getContact, recordThread, forkContact, conversationPathOf, fixedSlugFor, parse, serialize, recordMemberStat } from '../src/conversations-state.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const WA = 'whatsapp';
 const TITLE = 'eGPT Rodz Lulu An';

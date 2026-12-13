@@ -19,8 +19,6 @@ import { createRouter } from '../src/spine/router.mjs';
 import { ensureContact, recordThread, aliasContact, forkContact, patchContact, setAliasMouthChat, parse, serialize, slugDir, getContact } from '../src/conversations-state.mjs';
 import { encodeNodeSignature, encodeChatCanary } from '../src/node-signature.mjs';
 import { peerSideGroups, linkPeerSideGroups, liveSpinePid, formatRow } from '../src/tools/link-peer-side-groups.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const ORIGIN = 'muestra1';
 const AUTO = 'autoSide000000000001';

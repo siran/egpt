@@ -46,10 +46,9 @@ import { rename as fsRename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCommands } from '../src/spine/commands.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
+import { Room } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { emptyState, ensureContact, getContact, patchContact } from '../src/conversations-state.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const JID = '1234@s.whatsapp.net';
 const SURFACE = 'whatsapp';
@@ -105,8 +104,7 @@ function seedStore(threadId, body) {
   writeFileSync(join(dir, `${threadId}.jsonl`), body, 'utf8');
   return join(storeRoot, threadId);
 }
-const archivesIn = (dir) => readdirSync(dir).filter((f) => /^transcript\.kg\.\d{10}(-\d+)?\.md$/.test(f));   // rolled transcripts (per node, stamped)
-const storeFileIn = (base, threadId) => join(base, 'local', 'cli-stores', threadId, 'projects', 'C--Users-an--egpt-conv', `${threadId}.jsonl`);   // base: the room's folder (node-only: local/)
+const storeFileIn = (base, threadId) => join(base, `${threadId}.cli`, 'projects', 'C--Users-an--egpt-conv', `${threadId}.jsonl`);
 
 // A transcript that IS stamped, so rollTranscript genuinely fires and the .cli lands beside a
 // .md that really exists.
@@ -125,7 +123,7 @@ describe('/agents rethread files the retiring thread\'s CLI store beside the tra
   // THE REPRODUCTION. Before this change the store simply stayed at ~/.egpt-jsonl/thread-abc
   // while transcript.md went to transcripts/thread-abc.md — the two halves of one finished thread
   // in two places, one of them unlabelled.
-  it('~/.egpt-jsonl/<old> is GONE and its tree is at local/cli-stores/<old>/', async () => {
+  it('~/.egpt-jsonl/<old> is GONE and its tree is at transcripts/<old>.cli/', async () => {
     const { state, room } = seed({ e: { mode: 'mention', threadId: 'thread-abc', access_level: 'all' } });
     seedTranscript(room, 'thread-abc');
     const src = seedStore('thread-abc', '{"type":"user","text":"hola"}\n');
@@ -134,12 +132,12 @@ describe('/agents rethread files the retiring thread\'s CLI store beside the tra
     await cmds.run({ chatId: JID, surface: SURFACE, body: '/agents rethread e' });
 
     expect(existsSync(src)).toBe(false);                                        // nothing left orphaned
-    const moved = storeFileIn(room.baseDir(), 'thread-abc');
+    const moved = storeFileIn(room.transcriptsDir, 'thread-abc');
     expect(existsSync(moved)).toBe(true);                                       // …it MOVED, whole
     expect(readFileSync(moved, 'utf8')).toBe('{"type":"user","text":"hola"}\n');   // byte-for-byte
     // …and it is BESIDE the transcript of the same thread, which is what makes it identifiable.
-    expect(archivesIn(room.transcriptsDir)).toHaveLength(1);
-    expect(sent.at(-1).text).toContain("e's CLI store moved to local/cli-stores/thread-abc");
+    expect(existsSync(join(room.transcriptsDir, 'thread-abc.md'))).toBe(true);
+    expect(sent.at(-1).text).toContain("e's CLI store moved to transcripts/thread-abc.cli");
   });
 
   it('/agents rethread force all moves EVERY resident being\'s own store, each under its own thread id', async () => {
@@ -152,8 +150,8 @@ describe('/agents rethread files the retiring thread\'s CLI store beside the tra
     await cmds.run({ chatId: JID, surface: SURFACE, body: '/agents rethread force all' });
 
     expect(readdirSync(storeRoot)).toEqual([]);
-    expect(readFileSync(storeFileIn(room.baseDir(), 'thread-e'), 'utf8')).toBe('E\n');
-    expect(readFileSync(storeFileIn(room.baseDir(), 'thread-w'), 'utf8')).toBe('W\n');
+    expect(readFileSync(storeFileIn(room.transcriptsDir, 'thread-e'), 'utf8')).toBe('E\n');
+    expect(readFileSync(storeFileIn(room.transcriptsDir, 'thread-w'), 'utf8')).toBe('W\n');
   });
 
   // THE UNCHANGED CASE, and it is the common one: `wren` is `sandboxed: false` and every
@@ -169,7 +167,7 @@ describe('/agents rethread files the retiring thread\'s CLI store beside the tra
 
     expect(sent.at(-1).text).not.toMatch(/CLI store/);
     expect(logs.filter((l) => l.includes('CLI store'))).toEqual([]);
-    expect(archivesIn(room.transcriptsDir)).toHaveLength(1);   // the verb still did its work
+    expect(existsSync(join(room.transcriptsDir, 'thread-abc.md'))).toBe(true);   // the verb still did its work
   });
 
   // THE FAILURE IS LOUD AND THE VERB STILL SUCCEEDS — the order is what buys that: the roll has
@@ -184,19 +182,19 @@ describe('/agents rethread files the retiring thread\'s CLI store beside the tra
     // cross-volume move, without needing either.
     const { cmds, sent, logs } = harness({
       state,
-      io: { rename: async (from, to) => { if (String(to).includes('cli-stores')) throw new Error('EPERM: operation not permitted'); return fsRename(from, to); } },
+      io: { rename: async (from, to) => { if (String(to).endsWith('.cli')) throw new Error('EPERM: operation not permitted'); return fsRename(from, to); } },
     });
     await cmds.run({ chatId: JID, surface: SURFACE, body: '/agents rethread e' });
 
     const reply = sent.at(-1).text;
     expect(reply).toContain('✅');                                              // the verb succeeded…
-    expect(reply).toMatch(/transcript\.kg\.md moved to transcripts\/transcript\.kg\.\d{10}\.md/);
+    expect(reply).toContain('transcript.md moved to transcripts/thread-abc.md');
     expect(reply).toContain("⚠️ e's CLI store was NOT moved");                  // …and did not pretend
     expect(reply).toContain('EPERM');
     expect(reply).toContain(src);                                               // where it was left
     expect(logs.filter((l) => l.includes('CLI store NOT moved'))).toHaveLength(1);
     expect(readFileSync(join(src, 'projects', 'C--Users-an--egpt-conv', 'thread-abc.jsonl'), 'utf8')).toBe('kept\n');
-    expect(archivesIn(room.transcriptsDir)).toHaveLength(1);
+    expect(existsSync(join(room.transcriptsDir, 'thread-abc.md'))).toBe(true);
   });
 });
 
@@ -205,7 +203,7 @@ describe('/agents reset carries every retiring being\'s CLI store into the archi
   // THE REPRODUCTION. reset renames the whole conversation folder into conversations/archive/;
   // before this change the stores stayed behind at ~/.egpt-jsonl/<id>, pointing at a conversation
   // that no longer exists at that path.
-  it('every retiring store lands in <archived>/local/cli-stores/<threadId>/, and ~/.egpt-jsonl is left empty', async () => {
+  it('every retiring store lands in <archived>/transcripts/<threadId>.cli/, and ~/.egpt-jsonl is left empty', async () => {
     const { state, room } = seed({ e: { mode: 'mention', threadId: 'thread-e', access_level: 'all' }, wren: { threadId: 'thread-w' } });
     const slug = getContact(state, SURFACE, JID).slug;
     seedTranscript(room, 'thread-e');
@@ -218,15 +216,15 @@ describe('/agents reset carries every retiring being\'s CLI store into the archi
     const archived = archivedDir(slug);
     expect(archived).toBeTruthy();
     expect(readdirSync(storeRoot)).toEqual([]);
-    expect(readFileSync(storeFileIn(archived, 'thread-e'), 'utf8')).toBe('E\n');
-    expect(readFileSync(storeFileIn(archived, 'thread-w'), 'utf8')).toBe('W\n');
+    expect(readFileSync(storeFileIn(join(archived, 'transcripts'), 'thread-e'), 'utf8')).toBe('E\n');
+    expect(readFileSync(storeFileIn(join(archived, 'transcripts'), 'thread-w'), 'utf8')).toBe('W\n');
     // NOT into the pristine tree reseeded at the ORIGINAL path — the store belongs to the thread
     // that just ended, not to the one that starts next.
-    expect(existsSync(join(room.cliStoresDir, 'thread-e'))).toBe(false);
+    expect(existsSync(join(room.transcriptsDir, 'thread-e.cli'))).toBe(false);
     // The reply QUALIFIES which transcripts/ it means — the two verbs mean different folders by
     // the same relative path — without rendering the archive path the 2026-08-15 ruling forbids.
-    expect(sent.at(-1).text).toContain("e's CLI store moved to the archived folder's local/cli-stores/thread-e");
-    expect(sent.at(-1).text).toContain("wren's CLI store moved to the archived folder's local/cli-stores/thread-w");
+    expect(sent.at(-1).text).toContain("e's CLI store moved to the archived folder's transcripts/thread-e.cli");
+    expect(sent.at(-1).text).toContain("wren's CLI store moved to the archived folder's transcripts/thread-w.cli");
     expect(sent.at(-1).text).not.toContain(archived);   // the destination PATH is still never named
   });
 
@@ -241,7 +239,7 @@ describe('/agents reset carries every retiring being\'s CLI store into the archi
     const { cmds } = harness({ state, io: { rm: async () => { throw new Error('/agents reset must never delete — rm was called'); } } });
     await cmds.run({ chatId: JID, surface: SURFACE, body: '/agents reset e' });
 
-    expect(readFileSync(storeFileIn(archivedDir(slug), 'thread-e'), 'utf8')).toBe('the model\'s own memory\n');
+    expect(readFileSync(storeFileIn(join(archivedDir(slug), 'transcripts'), 'thread-e'), 'utf8')).toBe('the model\'s own memory\n');
   });
 
   // NOWHERE TO PUT IT. A contact whose folder was never created has nothing to archive (reset

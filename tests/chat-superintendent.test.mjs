@@ -30,8 +30,6 @@ import { loadPermissionLevel } from '../src/spine/permission-levels.mjs';
 import { createStopGuard } from '../src/stop-guard.mjs';
 import { encodeNodeSignature } from '../src/node-signature.mjs';
 import { emptyState, ensureContact, getContact, getBeing, slugDir } from '../src/conversations-state.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const CHAT = 'grpS';
 const AGENTS = {

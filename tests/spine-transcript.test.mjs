@@ -9,8 +9,7 @@ import { createContacts } from '../src/spine/contacts.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
 import { editAction, reactionAction, deletionAction } from '../src/dispatch-line.mjs';
 import { bodyForMessageId, contextSinceLastTurn } from '../src/transcript-log.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
+import { Room } from '../src/room-core.mjs';
 
 // The collector is fire-and-forget (not awaited by log()); give its async read-merge-write
 // a beat to land before asserting on the written stats.yaml.
@@ -104,7 +103,7 @@ describe('transcript.log — §3.1 stats collector chokepoint', () => {
     writeFile: async (p, d) => { files.set(p, d); },
     readdir: readdirOver(files),
   });
-  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '';
+  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
 
   // THE LIVE DEFECT (2026-07-26): this append — the only writer of a transcript's front
   // matter — passed the CHAT id as the thread, so conversations/shell/lobby/transcript.md
@@ -178,7 +177,7 @@ describe('transcript.log — §3.1 stats collector chokepoint', () => {
       const t = createTranscript({ contacts: fakeContacts, io });
       await expect(t.log(ev)).resolves.toBe(true);   // collector failure is swallowed, log() still succeeds
       await settle();
-      const transcript = [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'));
+      const transcript = [...files.entries()].find(([p]) => p.endsWith('transcript.md'));
       expect(transcript[1]).toContain('hola');        // the transcript append path is untouched by the collector
       expect(consoleError).toHaveBeenCalledTimes(2);
       expect(consoleError.mock.calls.every(([message]) => String(message).includes('write blew up'))).toBe(true);
@@ -217,7 +216,7 @@ describe('transcript.log — living-mirror stream frames are not recorded', () =
     writeFile: async (p, d) => { files.set(p, d); },
     readdir: readdirOver(files),
   });
-  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '';
+  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
   const identity = createIdentity({ now: () => Date.UTC(2026, 6, 25, 19, 10) });
   const peer = {
     chatId: '!room:beeper.com', chatName: 'fam', network: 'whatsapp',
@@ -327,7 +326,7 @@ describe('transcript.log — a deletion is appended; the original line is never 
     writeFile: async (p, d) => { files.set(p, d); },
     readdir: readdirOver(files),
   });
-  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '';
+  const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
   const identity = createIdentity();
   const at = (h, m) => Date.UTC(2026, 10, 25, h, m);
   const chat = { chatId: '!room:beeper.com', chatName: 'Un grupo yen', network: 'whatsapp' };
@@ -415,8 +414,8 @@ describe('transcript.log — resolves its path through the Room abstraction (str
     await io.appendFile(named.transcriptPath, 'room line\n\n', 'utf8');
 
     expect(conv.transcriptPath).not.toBe(named.transcriptPath);
-    expect(conv.transcriptPath.endsWith('transcript.kg.md')).toBe(true);
-    expect(named.transcriptPath.endsWith('transcript.kg.md')).toBe(true);
+    expect(conv.transcriptPath.endsWith('transcript.md')).toBe(true);
+    expect(named.transcriptPath.endsWith('transcript.md')).toBe(true);
     expect(files.get(conv.transcriptPath)).toBe('conversation line\n\n');
     expect(files.get(named.transcriptPath)).toBe('room line\n\n');
   });
@@ -445,7 +444,7 @@ describe('transcript.log — currentRoomOf redirects WHERE a write lands, ev its
   // Beeper, so it sits outside the Beeper tree, operator 2026-08-28) vs conversations/<native>/….
   const contacts = { resolve: async () => 'fam-1' };
   const rootSeg = (seg) => (seg === 'room' ? '/rooms/' : `/conversations/${seg}/`);
-  const transcriptText = (files, seg) => [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes(rootSeg(seg)) && p.endsWith('transcript.kg.md'))?.[1] ?? '';
+  const transcriptText = (files, seg) => [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes(rootSeg(seg)) && p.endsWith('transcript.md'))?.[1] ?? '';
 
   it('room joined on ev.surface → the inbound line lands in the ROOM\'s transcript, not the native chat\'s', async () => {
     const files = new Map();
@@ -524,8 +523,8 @@ describe('transcript.log — currentRoomOf redirects WHERE a write lands, ev its
     const t = createTranscript({ contacts: roomContacts, io: mkIo(files), currentRoomOf: (surface) => (surface === 'room' ? 'other-room' : null) });
     expect(await t.log(tunnelEv)).toBe(true);
     const norm = (p) => p.replace(/\\/g, '/');
-    const ownText = [...files.entries()].find(([p]) => norm(p).includes('/rooms/dj-son/') && p.endsWith('transcript.kg.md'))?.[1] ?? '';
-    const otherText = [...files.entries()].find(([p]) => norm(p).includes('/rooms/other-room/') && p.endsWith('transcript.kg.md'))?.[1] ?? '';
+    const ownText = [...files.entries()].find(([p]) => norm(p).includes('/rooms/dj-son/') && p.endsWith('transcript.md'))?.[1] ?? '';
+    const otherText = [...files.entries()].find(([p]) => norm(p).includes('/rooms/other-room/') && p.endsWith('transcript.md'))?.[1] ?? '';
     expect(ownText).toContain('hola');     // lands in the room the caller actually named
     expect(otherText).toBe('');            // never redirected onto the unrelated joined room
   });
@@ -593,7 +592,7 @@ describe('transcript.log — a /join side-room gets a PER-SURFACE transcript in 
     expect(await t.log(evOn(SIDE, SIDE_CHATNAME, 's1', 'side hello'))).toBe(true);
 
     // the per-surface file is named from the stored TITLE, not the chatId and not the live chatName
-    expect(sidePath).toContain('transcript-SPOILER EyAy-join.kg.md');
+    expect(sidePath).toContain('transcript-SPOILER EyAy-join.md');
     expect(sidePath).not.toContain(SIDE);                 // not the chatId
     expect(sidePath).not.toContain('Live Fork Name');     // not the live ev.chatName
     // two files, ONE folder (baseDir unchanged)
@@ -665,7 +664,7 @@ describe('transcript.log — a /join side-room gets a PER-SURFACE transcript in 
 
     expect(await t.log(evOn(SIDE, SIDE_CHATNAME, 's1', 'legacy side hello'))).toBe(true);
     const fallbackPath = Room.forChat('whatsapp', PRIMARY_SLUG).transcriptPathFor(SIDE);  // shortChatId(SIDE) === SIDE
-    expect(fallbackPath).toContain('transcript-sideroom99.kg.md');
+    expect(fallbackPath).toContain('transcript-sideroom99.md');
     expect(files.get(fallbackPath)).toContain('legacy side hello');
     // the reader resolves the SAME fallback file
     expect((await contacts.transcriptTarget('whatsapp', SIDE)).path).toBe(fallbackPath);

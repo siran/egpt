@@ -17,19 +17,17 @@ const _HOME = vi.hoisted(() => {
   return dir;
 });
 
-import { promises as fsp, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { promises as fsp, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCommands } from '../src/spine/commands.mjs';
 import { createBrainPool } from '../src/spine/brainpool.mjs';
 import { createWarmPool } from '../src/warm-sessions.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { chatIdForEntity } from '../src/spine/boot.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
+import { Room } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { parseFrontMatter } from '../src/transcript-meta.mjs';
 import { emptyState, ensureContact, getContact, getBeing, patchContact, patchBeing, recordThread, forkContact, forkKeyOf, isForkEntry, rollTranscript } from '../src/conversations-state.mjs';
-const archiveOf = (dir, key = null) => join(dir, readdirSync(dir).find((f) => f.startsWith(key ? `transcript-${key}.kg.` : 'transcript.kg.') && /\.\d{10}\.md$/.test(f)) ?? '?');   // a rolled transcript (per node, stamped)
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const SURFACE = 'telegram';
 const P = 'tg:-1000000000101';
@@ -155,13 +153,13 @@ describe('rolls keep the two logs apart', () => {
     stamped(room.transcriptPathFor(KEY), 'fork-thread', 'An (13:39) #b: en el tema');
 
     await rollTranscript(SURFACE, room.slug, { io: fsp });
-    expect(existsSync(archiveOf(room.transcriptsDir))).toBe(true);
+    expect(existsSync(join(room.transcriptsDir, 'parent-thread.md'))).toBe(true);
     expect(readFileSync(room.transcriptPathFor(KEY), 'utf8')).toContain('#b: en el tema');
 
     await rollTranscript(SURFACE, room.slug, { io: fsp, key: KEY });
-    expect(readFileSync(archiveOf(room.transcriptsDir, KEY), 'utf8')).toContain('#b: en el tema');
+    expect(readFileSync(join(room.transcriptsDir, `fork-thread--${KEY}.md`), 'utf8')).toContain('#b: en el tema');
     expect(parseFrontMatter(readFileSync(room.transcriptPathFor(KEY), 'utf8')).thread_id ?? null).toBe(null);
-    expect(readdirSync(room.transcriptsDir).filter((f) => f.startsWith('transcript.kg.'))).toHaveLength(1);
+    expect(existsSync(join(room.transcriptsDir, 'parent-thread-2.md'))).toBe(false);
   });
 
   it('an unstamped side-room log (a /join alias) still rolls with the main file, as before', async () => {
@@ -169,7 +167,7 @@ describe('rolls keep the two logs apart', () => {
     stamped(room.transcriptPath, 'parent-thread', 'An (13:00) #a: principal');
     writeFileSync(room.transcriptPathFor('side'), 'Emely (13:01) #c: alias\n\n', 'utf8');
     await rollTranscript(SURFACE, room.slug, { io: fsp });
-    expect(readFileSync(archiveOf(room.transcriptsDir, 'side'), 'utf8')).toContain('#c: alias');
+    expect(readFileSync(join(room.transcriptsDir, 'parent-thread--side.md'), 'utf8')).toContain('#c: alias');
   });
 });
 
@@ -209,7 +207,7 @@ describe('the verbs typed in a fork act on the fork', () => {
     await cmds.run({ chatId: F, surface: SURFACE, isSender: true, body: '/agents rethread ed' });
     expect(getBeing(store.st, SURFACE, F, 'ed').threadId).toBe(null);
     expect(getBeing(store.st, SURFACE, P, 'ed').threadId).toBe('parent-thread');
-    expect(readFileSync(archiveOf(room.transcriptsDir, KEY), 'utf8')).toContain('#b: tema');
+    expect(readFileSync(join(room.transcriptsDir, `fork-thread--${KEY}.md`), 'utf8')).toContain('#b: tema');
     expect(parseFrontMatter(readFileSync(room.transcriptPath, 'utf8')).thread_id).toBe('parent-thread');
   });
 });

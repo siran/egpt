@@ -15,6 +15,7 @@ import { renameRoomRow } from '../rooms-file.mjs';
 import { shortChatId } from '../bridges/chat-id.mjs';
 import { followMemory } from '../claude-memory.mjs';
 import { rename as fsRename, appendFile as fsAppendFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 // A folder rename that failed (EBUSY: a CLI holds the folder as its cwd) is not tried again for this long, per chat.
 export const RENAME_RETRY_MS = 5 * 60_000;
@@ -103,8 +104,8 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
             onLog(`re-slugged "${ens.renamedFrom}" → "${ens.renamedTo}" (name changed)`);
             // appendRenameLog hard-codes the real fs, so append via the io seam to
             // stay in-memory-testable (operator: renames logged in the conv folder).
-            try { await appendFile(Room.forChat(surface, ens.renamedTo).renamesLogPath, renameLogLine(ens.renamedFrom, ens.renamedTo, 'name changed'), 'utf8'); }
-            catch (e) { onLog(`renames log "${ens.renamedTo}": ${e?.message ?? e}`); }
+            try { await appendFile(join(newDir, 'renames.log'), renameLogLine(ens.renamedFrom, ens.renamedTo, 'name changed'), 'utf8'); }
+            catch (e) { onLog(`renames.log "${ens.renamedTo}": ${e?.message ?? e}`); }
             // Claude Code keys auto-memory by cwd: the memory of every thread that ran in the folder follows it.
             const threadIds = threadFolders(state).filter((t) => t.surface === surface && t.slug === ens.renamedFrom).map((t) => t.threadId);
             await followMemory({ fromCwd: slugDir(surface, ens.renamedFrom), toCwd: newDir, threadIds, jsonlStoreRoot, claudeProjectsRoot, io, onLog });

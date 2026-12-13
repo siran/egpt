@@ -329,8 +329,8 @@ ordinary text (the editor shell console still takes it):
 /<handle> agents[=<slug>] rethread <handle>|all
                               MIDDLE: clear ONLY this being's threadId (mode,
                               access_level, and every other field survive
-                              untouched) and roll transcript.<node>.md into
-                              transcripts/transcript.<node>.<yymmddhhmm>.md. The conversation
+                              untouched) and roll transcript.md into
+                              transcripts/<retiring-thread>.md. The conversation
                               FOLDER is never archived or moved. Identity
                               reseeding happens on the being's next message, not
                               as part of this command. Was `restart` until

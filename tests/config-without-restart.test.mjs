@@ -210,7 +210,7 @@ async function bootWith({ modes = {}, edit = (c) => c } = {}) {
   });
   const say = (body, msgKey) => built[0].onIncoming(body, { chatId: CHAT, chatName: 'fam', network: 'whatsapp', userId: 'u-1', senderName: 'An', authorized: true, msgKey });
   const save = (edit) => { config = edit(structuredClone(config)); hash = `h${Number(hash.slice(1)) + 1}`; };
-  const card = () => [...io.files].find(([p]) => p.endsWith('config.readonly.kg.yaml'))?.[1] ?? '';
+  const card = () => [...io.files].find(([p]) => p.endsWith('config.readonly.yaml'))?.[1] ?? '';
   return { app, made, exits, lines, sent, say, save, card };
 }
 

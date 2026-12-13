@@ -16,7 +16,7 @@
 // /join room is an alias without it; a /split is its own entry (parent_chat). Those two keep their own.
 import { describe, it, expect } from 'vitest';
 import { basename, dirname } from 'node:path';
-import { setRoomNode, Room } from '../src/room-core.mjs';
+import { Room } from '../src/room-core.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { createAccumReader } from '../src/spine/accum.mjs';
@@ -24,7 +24,6 @@ import { createSpine } from '../src/spine/spine.mjs';
 import { accumChatsOf, forkContact } from '../src/conversations-state.mjs';
 import { formatDispatchLine } from '../src/dispatch-line.mjs';
 import { contextSinceLastTurn, joinTranscripts, replyLine } from '../src/transcript-log.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const at = (day, h, m) => Date.UTC(2026, 10, day, h, m);
 const line = (who, chat, ts, body, id = null) => formatDispatchLine({ senderName: who, chatName: chat, node: 'wa', body, ts, msgId: id });

@@ -5,8 +5,6 @@ import { describe, it, expect } from 'vitest';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
 import { transcriptEntries } from '../src/transcript-log.mjs';
-import { setRoomNode } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const ZONE = 'America/New_York';
 const AT = Date.UTC(2026, 11, 4, 14, 5);   // 2026-12-04 09:05 in ZONE (−0500)

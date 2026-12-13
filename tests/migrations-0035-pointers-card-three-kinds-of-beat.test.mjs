@@ -191,10 +191,9 @@ describe('0035 through the runner', () => {
     const repoCard = join(import.meta.dirname, '..', 'config', 'skeletons', 'room', '30-pointers.md');
     const before = readFileSync(repoCard);
     const text = before.toString('utf8');
-    expect(text).toContain(NEW_BLOCK.slice(1).join('\n'));   // the kinds; the head is 0058's since 2026-12-12 (a beat named for its node)
-    expect(text).toContain('  ./heartbeats/     my schedule — one <name>.{{node_name}}.yaml per beat, run');
+    expect(text).toContain(NEW_BLOCK.join('\n'));
     expect(text).not.toContain('turns only');
-    expect(text.indexOf('  ./heartbeats/')).toBeGreaterThan(text.indexOf('  ./desktop/'));
+    expect(text.indexOf(NEW_BLOCK[0])).toBeGreaterThan(text.indexOf('  ./desktop/'));
     await runMigrations({ through: '0035', egptHome: withLedger(home()), elevated: false, platform: 'win32', log: () => {} });
     expect(readFileSync(repoCard).equals(before)).toBe(true);
   });

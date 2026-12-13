@@ -12,8 +12,7 @@ import { createContacts } from '../src/spine/contacts.mjs';
 import { loadPermissionLevel, isAccessLevel, ACCESS_LEVELS } from '../src/spine/permission-levels.mjs';
 import { buildClaudeArgs } from '../src/claude-args.mjs';
 import { emptyState, ensureContact, patchBeing, readIdentityFeed, seedIdentityLayers } from '../src/conversations-state.mjs';
-import { setRoomNode, Room } from '../src/room-core.mjs';
-setRoomNode('kg');   // this node's file names (boot sets it from node_name)
+import { Room } from '../src/room-core.mjs';
 
 const EV = { surface: 'http', chatId: 'edw-s1', chatName: 'visitor', line: 'V@[visitor].http (14:05) #m1: hola', body: 'hola' };
 // A type that carries its own read grant and pins a workspace — both must be ignored for a reader.
