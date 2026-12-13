@@ -1,4 +1,4 @@
-// being-config-card.mjs — a room's `./directives/config.readonly.yaml` (operator 2026-09-24): how
+// being-config-card.mjs — a room's `./directives/config.readonly.yaml` (sync on: config.readonly.<node>.yaml) (operator 2026-09-24): how
 // the beings in this room are configured, so a being can READ its own setup.
 //
 // WHY A RENDERED FILE AND NOT A GRANT ON config/: that folder holds the node's secrets — the
@@ -18,13 +18,11 @@
 // thread changes the thread line, a config edit changes a value. Another being's block is carried
 // over untouched. Best-effort: an error is logged and the turn goes on.
 import { readFile as fsReadFile, writeFile as fsWriteFile, rename as fsRename, mkdir as fsMkdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import * as YAML from 'yaml';
 import { wakeTokens } from './router.mjs';
 import { compactionRatio } from './compaction.mjs';
 import { windowForModel } from '../tools/compact-being.mjs';
 
-export const CONFIG_CARD_FILE = 'config.readonly.yaml';
 const HEADER = [
   '# How the beings in this room are configured. Written by the spine when something changes;',
   '# editing this file changes nothing. To change something, ask the operator.',
@@ -132,7 +130,7 @@ export function mergeConfigCard(existing, being, block) {
 }
 
 /**
- * Write `being`'s block into `<room>/directives/config.readonly.yaml` when it changed. Temp file
+ * Write `being`'s block into the room's configCardPath (directives/config.readonly[.<node>].yaml) when it changed. Temp file
  * + rename (a direct write when the injected io has no rename, as the test fakes do). Never throws.
  * @returns {Promise<boolean>} whether the file was written
  */
@@ -141,7 +139,7 @@ export async function writeConfigCard(room, being, block, { io = {}, onLog = () 
   const writeFile = io.writeFile ?? fsWriteFile;
   const mkdir = io.mkdir ?? fsMkdir;
   const rename = io.rename ?? (io.writeFile ? null : fsRename);
-  const file = join(room.directivesDir, CONFIG_CARD_FILE);
+  const file = room.configCardPath;
   try {
     let existing = '';
     try { existing = (await readFile(file, 'utf8')) ?? ''; } catch (e) { if (e?.code !== 'ENOENT') throw e; }

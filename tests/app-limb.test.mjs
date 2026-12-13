@@ -21,6 +21,7 @@ import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { createSender } from '../src/spine/sender.mjs';
 import { reactionEmoji } from '../src/dispatch-line.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
 
 const live = [];
 afterEach(async () => { while (live.length) await live.pop()(); });
@@ -1012,6 +1013,59 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     const again = await (await L2.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
     const seeded = (await said(L2.call, again.id)).filter((x) => x.from === 'Roger');
     expect(seeded).toEqual([expect.objectContaining({ text: 'Claro, eso fue lo que hizo.', transcript: true, file: expect.objectContaining({ mime: 'audio/ogg', ready: true }) })]);
+  });
+
+  // Sync on (config sync, 2026-12-12/13): media names carry the bytes' fingerprint, not the per-node message id, so the door
+  // finds the audio through this node's media index, whose line carries the id. Another node's index is not read; a line
+  // written before the id was recorded is found by its name ending in the id.
+  it('sync on — a voice note in a door: its audio found by the #id in this node\'s media index, or an old line by its name', async () => {
+    setRoomNode('kg', null, { sync: true });
+    live.push(() => setRoomNode(null));
+    const h = host();
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-voice-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const shared = join(root, 'whatsapp', 'familia');
+    const name = '20261212-125200-roger-audio-0a1b2c3d.ogg', old = '20261203-205947-roger-audio-v1.ogg';
+    await mkdir(join(shared, 'media'), { recursive: true });
+    await writeFile(join(shared, 'media', name), 'OggS nueva');
+    await writeFile(join(shared, 'media', old), 'OggS voz');
+    await writeFile(join(shared, 'media', 'index.kg.md'), `- 2026-12-03 20:59 · Roger · audio · [${old}](${old})\n- 2026-12-12 12:52 · Roger · audio · #v7 · [${name}](${name})\n`);
+    await writeFile(join(shared, 'media', 'index.nu.md'), `- 2026-12-12 12:52 · Roger · audio · #v8 · [${name}](${name})\n`);
+    const L = await limb({ ...h, folderOf: async (chatId) => (h.doors.has(chatId) ? shared : null) });
+    await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const roger = async () => (await said(L.call, id)).filter((x) => x.from === 'Roger');
+    h.say(FAM, 'Roger@[Familia].wa (12:52) #v7: (voice note, 4s — being transcribed…)');
+    await vi.waitFor(async () => expect((await roger())[0]?.file).toBeTruthy());
+    expect((await roger())[0].file).toMatchObject({ name, mime: 'audio/ogg', ready: true });
+    h.say(FAM, 'Roger@[Familia].wa (12:53) #v8: (voice note, 4s — being transcribed…)');   // NU's id: not in this node's index
+    await vi.waitFor(async () => expect(await roger()).toHaveLength(2));
+    expect((await roger())[1].file).toBeUndefined();
+    h.say(FAM, 'Roger@[Familia].wa (12:54) #v1: (voice note, 35s — being transcribed…)');   // an old-shape index line
+    await vi.waitFor(async () => expect((await roger())[2]?.file).toBeTruthy());
+    expect((await roger())[2].file).toMatchObject({ name: old, ready: true });
+  });
+
+  it('sync off — the door does not read the media index: the audio is found by its name in media/', async () => {
+    setRoomNode('kg');
+    live.push(() => setRoomNode(null));
+    const h = host();
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-voice-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const shared = join(root, 'whatsapp', 'familia');
+    await mkdir(join(shared, 'media'), { recursive: true });
+    await writeFile(join(shared, 'media', '20261212-125200-roger-audio-v7.ogg'), 'OggS');
+    await writeFile(join(shared, 'media', 'index.md'), '- 2026-12-12 12:52 · Roger · audio · #v9 · [20261212-125200-roger-audio-v7.ogg](20261212-125200-roger-audio-v7.ogg)\n');
+    const L = await limb({ ...h, folderOf: async (chatId) => (h.doors.has(chatId) ? shared : null) });
+    await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const roger = async () => (await said(L.call, id)).filter((x) => x.from === 'Roger');
+    h.say(FAM, 'Roger@[Familia].wa (12:52) #v7: (voice note, 4s — being transcribed…)');
+    h.say(FAM, 'Roger@[Familia].wa (12:53) #v9: (voice note, 4s — being transcribed…)');
+    await vi.waitFor(async () => expect(await roger()).toHaveLength(2));
+    await vi.waitFor(async () => expect((await roger())[0]?.file).toBeTruthy());
+    expect((await roger())[0].file).toMatchObject({ name: '20261212-125200-roger-audio-v7.ogg' });
+    expect((await roger())[1].file).toBeUndefined();
   });
 });
 

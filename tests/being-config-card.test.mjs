@@ -3,7 +3,7 @@
 // Everything runs against an in-memory io — no file under a real profile is touched.
 import { describe, it, expect } from 'vitest';
 import * as YAML from 'yaml';
-import { renderConfigBlock, mergeConfigCard, writeConfigCard, CONFIG_CARD_FILE } from '../src/spine/being-config-card.mjs';
+import { renderConfigBlock, mergeConfigCard, writeConfigCard } from '../src/spine/being-config-card.mjs';
 import { createBrainPool } from '../src/spine/brainpool.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { emptyState, patchBeing } from '../src/conversations-state.mjs';
@@ -39,6 +39,7 @@ function memIo() {
     rename: async (a, b) => { files.set(b, files.get(a)); files.delete(a); },
   };
 }
+const CONFIG_CARD_FILE = 'config.readonly.yaml';   // the card's name with sync off (Room.configCardPath)
 const cardOf = (io) => [...io.files.entries()].find(([p]) => p.endsWith(CONFIG_CARD_FILE))?.[1] ?? null;
 const cardWrites = (io) => io.writes.filter((p) => p.includes(CONFIG_CARD_FILE)).length;
 

@@ -11,7 +11,7 @@
 //                                   the menu holds only what the user's level reaches (levelOf, on the same paths as the pages below)
 //   chatbox?c=<client>              {client, label, idleMs, now, chats: [{key, path, title, subtitle, userType, last, active, count, more, snippet, from}]}
 //                                   a chatbox's chats, newest first; active: its last line is within the client's idle window (session_days)
-//   room?p=<conversation folder>    {path, title, subtitle, section, messages: [{who, side, date, time, text}], partial}: its transcript.md as a conversation
+//   room?p=<conversation folder>    {path, title, subtitle, section, transcript, messages: [{who, side, date, time, text}], partial}: this node's transcript (transcript.md; sync on: transcript.<node>.md) as a conversation
 //   area?k=heartbeats|scripts|desktop|credentials   {kind, groups: [{title, path, rows: [{name, path, dir, size, mtime, info, ran}]}]}: that folder
 //                                   in each scoped conversation (heartbeats/*.yaml, scripts/*.x.md, desktop/, .credentials/); opening a row is tree/file
 //   logout[?n=]                     401 + SIGNED_OUT, no challenge (http.mjs, before the lockout); its script overwrites each cached login (Firefox) and reloads to drop them (Chrome)
@@ -21,7 +21,7 @@
 // The scope (limbs.http.ayde.scope): chat ids; their folders by conversations.yaml (registry()) are all that
 // team, devs and admin read, everything else is root's. In them a .secrets segment and the top secrets/ folder (the group's secrets page) are root's, another dot
 // segment devs'. Each tree, view, download and room is a line in the log, and in the conversation's
-// admin-access.log when inside one; each chatbox and area list is a line in the log.
+// admin-access.log (sync on: admin-access.<node>.log) when inside one; each chatbox and area list is a line in the log.
 import { readFileSync, createReadStream, constants } from 'node:fs';
 import { readdir, readFile, realpath, stat, lstat, open } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
@@ -34,6 +34,7 @@ import { parse as parseYaml } from 'yaml';
 import { stripFrontMatter } from '../transcript-meta.mjs';
 import { isDayBoundary } from '../dispatch-line.mjs';
 import { stripInvisible } from '../invisible.mjs';
+import { transcriptFile, splitNodeSuffix, roomNode, nodeFile } from '../room-core.mjs';
 
 const PAGE = readFileSync(new URL('./http-ayde.html', import.meta.url), 'utf8');
 // A signed out login means answering 401 — the browser holds the credential and only a refusal makes it
@@ -110,7 +111,6 @@ const SESSION_RE = /^http:([a-z0-9][a-z0-9_-]*)-([0-9a-f]{16})$/;   // a chatbox
 const VISITOR_RE = /^visitor@\[[^\]]*\]\.\S+\s+\(\d{1,2}:\d{2}\)(?:\s+#[^\s:]+)?: ?(.*)$/;
 const HEAD_RE = /^(?:\[\s*)?@?[^@\n]+@\[[^\]]*\]\.\S+\s+\(\d{1,2}:\d{2}\)/;
 const TELEGRAM_LABEL = 'Team groups (Telegram)', OTHER_LABEL = 'Other';
-export const AUDIT_FILE = 'admin-access.log';
 // The username the logout page sends to overwrite a cached login; never a real user (ayde-user.mjs refuses it).
 export const RESERVED_USER = 'logout';
 const CARD_KEYS = ['abrin', 'user_type', 'short_name', 'username', 'user_id', 'title', 'subtitle'];
@@ -208,13 +208,13 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     return real && inside(base, real) ? { base, real, parts: relative(base, real).split(sep).filter(Boolean) } : null;
   }
 
-  // Inside a conversation (conversations/<surface>/<name>/): also its admin-access.log, O_NOFOLLOW so a
+  // Inside a conversation (conversations/<surface>/<name>/): also its admin-access log (room-core nodeFile), O_NOFOLLOW so a
   // planted link never redirects the append.
   async function audit(who, hit, verb, dir) {
     const line = clean(`${who.user} (${who.level}) ${verb} ${hit.parts.join('/')}${dir ? '/' : ''}`);
     log(`ayde: ${line}`);
     if (hit.parts[0] !== 'conversations' || hit.parts.length < (dir ? 3 : 4)) return;
-    const fh = await open(join(hit.base, ...hit.parts.slice(0, 3), AUDIT_FILE), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0));
+    const fh = await open(join(hit.base, ...hit.parts.slice(0, 3), nodeFile('admin-access', 'log')), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0));
     try { await fh.writeFile(`${new Date(now()).toISOString()} ${line}\n`, 'utf8'); } finally { await fh.close(); }
   }
 
@@ -226,8 +226,8 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
       return Object.fromEntries(CARD_KEYS.filter((k) => u?.[k] != null).map((k) => [k, String(u[k])]));
     } catch { return null; }
   };
-  // The last line said: transcript.md's time, else the folder's.
-  const lastOf = async (dir) => (await lstat(join(dir, 'transcript.md')).catch(() => lstat(dir))).mtimeMs;
+  // The last line said: this node's transcript's time, else the folder's.
+  const lastOf = async (dir) => (await lstat(join(dir, transcriptFile())).catch(() => lstat(dir))).mtimeMs;
 
   async function headOf(file, n) {
     const fh = await open(file, 'r');
@@ -237,7 +237,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     } finally { await fh.close(); }
   }
   // An anonymous session's first visitor line: its history (<messagesDir>/<sid>.json, never through a
-  // link), else its transcript.md where a team user may read it (inside the scope). Never logged.
+  // link), else its transcript (this node's) where a team user may read it (inside the scope). Never logged.
   async function firstSaid(parts, sid, homes) {
     const file = messagesDir && join(messagesDir, `${sid}.json`);
     const st = file && await lstat(file).catch(() => null);
@@ -248,7 +248,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
         if (m) return m.text;
       } catch { /* unreadable: the transcript */ }
     }
-    const hit = await resolve([...parts, 'transcript.md']);
+    const hit = await resolve([...parts, transcriptFile()]);
     if (!hit || levelOf(hit.parts, homes) !== 'team' || !(await stat(hit.real).catch(() => null))?.isFile()) return null;
     const lines = stripFrontMatter((await headOf(hit.real, HEAD_MAX)).replace(/\r\n/g, '\n')).split('\n');
     const at = lines.findIndex((l) => VISITOR_RE.test(l));
@@ -321,9 +321,9 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     return lines.filter((l) => !l.text.startsWith('(streaming)')).map((l) => ({ ...l, text: l.text.replace(/^\/reply\s+#\S+\s+/, '').trim() })).filter((l) => l.text);
   }
   const transcripts = new Map();   // real path → { stamp, lines, partial }: parsed again only when the file changed
-  // A conversation's transcript.md, parsed, when its path (links followed) is a regular file the level may read; else null.
+  // A conversation's transcript (this node's), parsed, when its path (links followed) is a regular file the level may read; else null.
   async function transcriptOf(parts, homes, level) {
-    const hit = await resolve([...parts, 'transcript.md']);
+    const hit = await resolve([...parts, transcriptFile()]);
     if (!hit || rank(levelOf(hit.parts, homes)) > rank(level)) return null;
     const st = await stat(hit.real).catch(() => null);
     if (!st?.isFile()) return null;
@@ -414,7 +414,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
         const row = { name: e.name, path: [...hit.parts, e.name].join('/'), dir: e.dir, size: e.size, mtime: e.mtime, info: null, ran: null };
         if (kind === 'scripts') row.ran = entries.find((x) => x.name === `${e.name}.log`)?.mtime ?? null;
         if (kind === 'heartbeats' && !e.dir && !e.link && e.size <= BEAT_MAX) {
-          const base = e.name.replace(/\.ya?ml(\.pausado)?$/, '');
+          const base = splitNodeSuffix(e.name.replace(/\.ya?ml(\.pausado)?$/, ''), new Set([roomNode()?.toLowerCase()])).base;
           row.info = beatInfo(await readFile(join(hit.real, e.name), 'utf8').catch(() => ''), ledger[`${f.parts.slice(1).join('/')}:${base}`], e.name.endsWith('.pausado'));
         }
         rows.push(row);
@@ -456,7 +456,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
       side: entry?.kind === 'chatbox' && isVisitor(l.who) ? 'visitor' : l.who.startsWith(SUPPORT) ? 'support' : 'other',
     }));
     return json(res, 200, {
-      path: parts.join('/'), title: entry?.title ?? parts.at(-1), subtitle: entry?.card?.subtitle ?? entry?.card?.username ?? '',
+      path: parts.join('/'), title: entry?.title ?? parts.at(-1), subtitle: entry?.card?.subtitle ?? entry?.card?.username ?? '', transcript: transcriptFile(),
       kind: entry?.kind ?? null, section: entry?.section ?? null, card: entry?.card ?? null, chats: entry?.chats ?? [],
       last: entry?.last ?? null, messages, partial: t.partial || t.lines.length > ROOM_MAX,
     });

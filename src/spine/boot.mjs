@@ -55,7 +55,8 @@ import { reapPort } from '../tools/reap-port.mjs';
 // re-implemented — a second probe here would be a second thing to get wrong about what a 401 means.
 import { probe as probeBeeperEndpoint } from '../tools/beeper-whoami.mjs';
 import { entityOfFolder } from './box-as.mjs';
-import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS } from '../room-core.mjs';
+import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, nodeFile } from '../room-core.mjs';
+import { reconcileRoomFiles } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
   CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, residentsOf, answersIn, resolveTarget, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
@@ -89,7 +90,7 @@ import { fanoutInbound } from './bridge-fanout.mjs';
 // THE routing table's own two readings (operator 2026-08-31): which chats are TRANSIT (a
 // relay_channel, so not a conversation at all) and whether a frame was committed by ANOTHER
 // node's spine. Both derive from the SAME agents block / node identity every other gate reads.
-import { fromOtherNode, isRelayChannelChat, ownNodeNamesOf } from './node-names.mjs';
+import { fromOtherNode, isRelayChannelChat, ownNodeNamesOf, knownNodeNames } from './node-names.mjs';
 import { createIngest, lifecycleExit, lifecycleForce, isShellConnectMarker, toLine, createIngestAsks, INGEST_ASK, INGEST_EXPIRED, mentionAsk, mentionExpired, mentionQuote, askTtlMs, minutesLeft, withCountdown, withDeadline, answerOf } from './ingest.mjs';
 import { savedEntry, withMediaLines } from '../bridges/limb-intake.mjs';
 import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
@@ -737,7 +738,7 @@ export async function boxedConversationFor(state, ns, sandboxedOf) {
 // conversation's folder, in that folder, with the node's read mounts (sandbox-cli-session.mjs
 // spawnBoxedCommand — the launch a boxed turn makes, a bash where the CLI would be). A command too long
 // for the launcher's 1024-character command line is written beside the beat, as
-// heartbeats/<name>.command.sh, and run from there. The loader treats the child like any other.
+// heartbeats/<name>.command.sh (sync on: <name>.<node>.command.sh), and run from there. The loader treats the child like any other.
 // EVERY boxed beat is handed sandbox_oauth_token exactly as a boxed turn is (brainpool.mjs
 // sandboxOauthTokenOf — the one reading of it), when config.yaml has one — operator 2026-09-28: "a
 // sandboxed being is running claude from sandbox credentials and thus executes any command with those
@@ -754,7 +755,7 @@ export function createHeartbeatBoxRunner({ loadState, sandboxedOf, getConfig, sp
     if (scriptPath && !sandboxOauthToken) throw new Error('refused — a script_path: beat runs textecute\'s own Claude session in the box, and config.yaml\'s `sandbox_oauth_token` is unset or blank: it is the only credential a boxed session ever gets (see sandbox-cli-session.mjs, OAUTH_REMEDY)');
     return spawnBoxedCommand({
       targetFolder: cwd, command,
-      commandFile: join(HEARTBEATS_DIR, `${name.slice(ns.length + 1)}.command.sh`),
+      commandFile: join(HEARTBEATS_DIR, nodeFile(name.slice(ns.length + 1), 'command.sh')),
       readMounts: globalReadPathsOf(getConfig()?.global_read_paths, say),
       sandboxOauthToken, spawn, platform, gitBashCandidates, onLog: say,
       beingLink: beingLink?.forBeing({ being: name, surface, slug: ns.slice(surface.length + 1), boxed: true }),
@@ -1192,6 +1193,7 @@ export async function boot({
   createFrontDoor: createFrontDoorFn = createFrontDoor,   // limbs.app.front_door's Caddy; tests inject a fake so nothing is fetched or spawned
 
   ingest = true,                      // watch EGPT_HOME/state/ingest for /restart, /upgrade, /rewind (tests pass false)
+  reconcileRooms = ingest ? reconcileRoomFiles : null,   // room file names follow the sync switch (src/room-files-reconcile.mjs); real node only unless a test injects it
   exit = (code) => process.exit(code),// how a lifecycle command leaves (the daemon respawns on 42/43/44)
   setInterval: setIntervalFn = globalThis.setInterval,       // the spine tick-timer seam; injected so a test can observe the effective cadence
   clearInterval: clearIntervalFn = globalThis.clearInterval,
@@ -1319,6 +1321,15 @@ export async function boot({
   const agents = () => cfg.agents ?? {};
   for (const line of configWarnings(cfg)) log.line?.(`[boot] ${line}`);
   const node_name = String(cfg.node_name ?? '').trim();   // asserted non-empty: the structural node signature
+  // THE SYNC SWITCH (operator 2026-12-13): off unless sync.enabled and node_name is a valid sync.nodes key; it says
+  // why when it stays off. Before any room I/O, room files are renamed when the mode changed (state/room-files-mode.json).
+  const syncMode = syncModeOf(cfg);
+  setRoomNode(node_name, transcriptTimeZone, { sync: syncMode.on });
+  if (syncMode.why) log.line?.(`[sync] stays off: ${syncMode.why}`);
+  if (reconcileRooms) {
+    try { reconcileRooms({ egptHome: EGPT_HOME, node: node_name, sync: syncMode.on, known: knownNodeNames(cfg), timeZone: transcriptTimeZone, log: (m) => log.line?.(`[room-files] ${m}`) }); }
+    catch (e) { log.line?.(`[room-files] ${e?.message ?? e}`); }
+  }
 
   // A being's body_emoji + display label, resolved purely from the agents registry BY KEY
   // (the being IS the key now — no e/egpt special case). body_emoji falls back to the dog;
@@ -1462,7 +1473,8 @@ export async function boot({
   // here, before the loader, because the loader's collect() drives its scan.
   const configResolver = createConfigResolver({
     getConfig, loadRegistry: _loadState, listEntityDirs, readEntityConfig,
-    readEntityBeats: readHeartbeatFiles,   // <entity>/heartbeats/*.yaml — a being's own beats, run boxed or not at all
+    // <entity>/heartbeats/*.yaml — a being's own beats, run boxed or not at all; <name>.<node>.yaml only on <node>
+    readEntityBeats: (dir, o) => readHeartbeatFiles(dir, { ...o, own: ownNodeNamesOf(getConfig()), known: knownNodeNames(getConfig()) }),
     // An injected registry is not on disk, so its changes have no stat: walk every time.
     stamp: (loadState || writeState) ? null : () => configInputsStamp({ files: [CONV_YAML_PATH, roomsFilePath(), agentsFilePath()] }),
     egptHome: EGPT_HOME, io: { writeFile, mkdir },
@@ -4545,6 +4557,11 @@ ${more}`, 'utf8');
     // follow-up line to the same chat(s), after the line above — which never waits for the fetch.
     .then(async (chatId) => { const ask = await egptUpdate?.askOnBoot(); if (ask) await sayLifecycle(chatId, ask); })
     .catch((e) => log.line?.(`[announce] ${e?.message ?? e}`));
+  // The sync switch stayed off (syncModeOf, above): why, once, to the admin chat.
+  if (syncMode.why) {
+    const line = logMsg('sync_refused', { why: syncMode.why });
+    if (line) Promise.resolve().then(() => noticeToChannel({ configKey: 'admin_channel', text: line, what: 'sync', tag: 'sync' })).catch((e) => log.line?.(`[sync] ${e?.message ?? e}`));
+  }
 
   // ONCE AT BOOT — the second of the drain's two moments (the other is after every turn). What a
   // being handed out while the spine was down would otherwise sit in its outbox until it happened
