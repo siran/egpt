@@ -34,6 +34,8 @@ import { ensureContact, recordThread, patchContact, patchBeing, getContact, alia
 import { shortChatId } from '../src/bridges/chat-id.mjs';
 import { encodeNodeSignature, encodeChatCanary, decodeChatCanary } from '../src/node-signature.mjs';
 import { mentionStatus } from '../src/auto-mode.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const ORIGIN = 'muestra1';
 const TITLE = '🌴FAMILIA MUESTRA🌴';

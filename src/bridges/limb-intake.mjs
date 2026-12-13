@@ -13,6 +13,7 @@ import { MEDIA_LINE } from '../media-kind.mjs';
 import { sha256Hex } from '../tools/decode-once.mjs';
 import { cleanForSpeech } from '../speech-clean.mjs';
 import { relMediaPath } from '../media-path.mjs';
+import { transcriptFile } from '../room-core.mjs';
 
 // 🎧 THE LISTENING ACK (operator 2026-09-15: "put a reaction on voice message when listening, then
 // remove reaction when done"). Transcription runs HERE, in the bridge, before the spine ever sees
@@ -200,7 +201,7 @@ export async function readBack({
     const sent = await send(chatId, `${ECHO_MARKER} ${t}`, { replyToMessageID: replyToId });
     const confirmedId = sent ? await sent.confirmedId : null;
     if (confirmedId) {
-      onLog(`👂 transcript sent [${title}] ↩${replyToId} (reused from transcript.md; trigger #${msgId} untouched)`);
+      onLog(`👂 transcript sent [${title}] ↩${replyToId} (reused from ${transcriptFile()}; trigger #${msgId} untouched)`);
       return { done: true };   // substitution replaces the @e→E routing for this message
     }
     onLog(`👂 transcript send FAILED to confirm [${title}] #${msgId} ↩${replyToId} — falling through to @e→E`);

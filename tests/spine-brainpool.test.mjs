@@ -11,13 +11,14 @@ import { createHash } from 'node:crypto';
 import { loadPermissionLevel, ACCESS_LEVELS, isAccessLevel } from '../src/spine/permission-levels.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { createBrains } from '../src/spine/brains.mjs';
-import { ConversationRoom } from '../src/room-core.mjs';
+import { setRoomNode, ConversationRoom } from '../src/room-core.mjs';
 import { buildClaudeArgs, DEFAULT_ALLOWED_TOOLS } from '../src/claude-args.mjs';
 import { emptyState, getBeing, getContact, ensureContact, recordThread, patchBeing, slugDir, fillCardPlaceholders } from '../src/conversations-state.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -530,7 +531,7 @@ describe('brainpool.turn', () => {
     expect(seeded).toEqual([false]);   // copy-if-missing, the mid-thread default
     // nothing archived out from under a running thread. The room's config.readonly.yaml is
     // written through the same io (temp + rename) and is not an archive — it is set aside here.
-    expect(rolled.filter(([, to]) => !to.endsWith('config.readonly.yaml'))).toEqual([]);
+    expect(rolled.filter(([, to]) => !to.endsWith('config.readonly.kg.yaml'))).toEqual([]);
   });
 
   // ── THE COMPACTION WELCOME (operator 2026-10-04) ─────────────────────────────────────────────
@@ -727,7 +728,7 @@ describe('brainpool.turn', () => {
     expect(alerts[0]).toMatch(/lost its thread/);
     expect(alerts[0]).toContain('E');
     expect(alerts[0]).toContain('dead-sid');
-    expect(alerts[0]).toContain('transcript.md');   // points at the record that DID survive
+    expect(alerts[0]).toContain('transcript.kg.md');   // points at the record that DID survive
   });
 
   it('overflow raises an operator alert too', async () => {
@@ -2558,14 +2559,14 @@ describe('brainpool.turn — the fresh moment', () => {
     const conv = norm(slugDir('whatsapp', getContact(getState(), 'whatsapp', ev.chatId).slug));
     // the transcript sid-1 wrote — the shape the ingestion append + the stamp produce together
     const before = OLD.replace('THREAD-OLD', 'sid-1');
-    fs.files[`${conv}/transcript.md`] = before;
+    fs.files[`${conv}/transcript.kg.md`] = before;
     // THE OPERATOR'S GESTURE: delete threadId → the next turn is fresh (operator 2026-07-25)
     setState(patchBeing(getState(), 'whatsapp', ev.chatId, 'e', { threadId: null }));
 
     await brain.turn('e', ev);
 
-    expect(fs.files[`${conv}/transcripts/sid-1.md`]).toBe(before);   // the retiring thread, every byte
-    const now = fs.files[`${conv}/transcript.md`];
+    expect(Object.entries(fs.files).filter(([p]) => /\/transcripts\/transcript\.kg\.\d{10}\.md$/.test(p)).map(([, t]) => t)).toEqual([before]);   // the retiring thread, every byte
+    const now = fs.files[`${conv}/transcript.kg.md`];
     expect(now).toContain('thread_id: sid-2');                       // …and the live file names the NEW thread
     expect(now).toContain('chat_id: !room:beeper.com');              // identity carried forward, chat id untouched
     expect(now).not.toContain('hola');                               // the turns went with the archive
@@ -2577,7 +2578,7 @@ describe('brainpool.turn — the fresh moment', () => {
     await brain.turn('e', ev);
     const conv = norm(slugDir('whatsapp', getContact(getState(), 'whatsapp', ev.chatId).slug));
     expect(Object.keys(fs.files).filter((p) => p.includes('/transcripts/'))).toEqual([]);   // nothing archived
-    expect(fs.files[`${conv}/transcript.md`]).toContain('thread_id: sid-1');
+    expect(fs.files[`${conv}/transcript.kg.md`]).toContain('thread_id: sid-1');
   });
 
   // A turn that THREW before the session was recorded leaves transcript.md un-stamped; the
@@ -2590,10 +2591,10 @@ describe('brainpool.turn — the fresh moment', () => {
     const { brain: b0, getState: s0 } = harness([{ text: 'x', sessionId: 'sid-0' }], { io: fakeIo({}).io });
     await b0.turn('e', ev);
     const conv = norm(slugDir('whatsapp', getContact(s0(), 'whatsapp', ev.chatId).slug));
-    fs.files[`${conv}/transcript.md`] = seeded;
+    fs.files[`${conv}/transcript.kg.md`] = seeded;
     await brain.turn('e', ev);
     expect(Object.keys(fs.files).filter((p) => p.includes('/transcripts/'))).toEqual([]);   // no archive
-    expect(fs.files[`${conv}/transcript.md`]).toContain('hola');                            // nothing lost
+    expect(fs.files[`${conv}/transcript.kg.md`]).toContain('hola');                            // nothing lost
   });
 
   // `fresh` is "instance the agent" — it also fires for a thread that has no FREEZE (the
@@ -2603,10 +2604,10 @@ describe('brainpool.turn — the fresh moment', () => {
     const fs = fakeIo({});
     const { brain, getState } = harness([{ text: 'hi', sessionId: 'sid-live' }], { io: fs.io, seedSession: 'sid-live' });
     const conv = norm(slugDir('whatsapp', getContact(getState(), 'whatsapp', ev.chatId).slug));
-    fs.files[`${conv}/transcript.md`] = OLD.replace('THREAD-OLD', 'sid-live');
+    fs.files[`${conv}/transcript.kg.md`] = OLD.replace('THREAD-OLD', 'sid-live');
     await brain.turn('e', ev);
     expect(Object.keys(fs.files).filter((p) => p.includes('/transcripts/'))).toEqual([]);
-    expect(fs.files[`${conv}/transcript.md`]).toContain('hola');   // the live record is untouched
+    expect(fs.files[`${conv}/transcript.kg.md`]).toContain('hola');   // the live record is untouched
   });
 
   // "all skeleton files are copied on refresh thread" (operator 2026-07-26): the copy-if-missing
@@ -2653,7 +2654,7 @@ describe('brainpool.turn — the fresh moment', () => {
     await brain.turn('e', ev);                                          // persona's own fresh turn: gets thread sid-1
     const conv = norm(slugDir('whatsapp', getContact(getState(), 'whatsapp', ev.chatId).slug));
     const before = OLD.replace('THREAD-OLD', 'sid-1');
-    fs.files[`${conv}/transcript.md`] = before;                         // the persona's active, stamped transcript
+    fs.files[`${conv}/transcript.kg.md`] = before;                         // the persona's active, stamped transcript
 
     await brain.turn('wren', ev);                                       // wren's OWN first-ever turn — fresh, no threadId
 
@@ -2665,7 +2666,7 @@ describe('brainpool.turn — the fresh moment', () => {
     // mechanism unrelated to phase 2 (it already ran for every being before this change) — DOES
     // re-stamp the shared front matter's `thread_id` to wren's own freshly-minted session; that
     // is expected and orthogonal to what this test locks.
-    const after = fs.files[`${conv}/transcript.md`];
+    const after = fs.files[`${conv}/transcript.kg.md`];
     expect(after).toContain('hola');
     expect(after).toContain('[@e (14:05)]: hey');
   });
@@ -3495,7 +3496,7 @@ describe('brainpool.turn: the compaction notice hook', () => {
     expect(typeof seen[0].noticeCompacted).toBe('function');
     expect(said).toEqual([]);                                   // nothing is said on the turn itself
     await seen[0].noticeCompacted({ tokens: 480_000 });         // ← what a successful /compact does
-    expect(said).toEqual([{ being: 'e', text: '🗜️ E in SPOILER compacted its context (was 480k tokens). The full history stays in its transcript.md.' }]);
+    expect(said).toEqual([{ being: 'e', text: '🗜️ E in SPOILER compacted its context (was 480k tokens). The full history stays in its transcript.kg.md.' }]);
   });
 
   it('names the node too - every node posts into the one admin channel', async () => {
@@ -3508,7 +3509,7 @@ describe('brainpool.turn: the compaction notice hook', () => {
     });
     await brain.turn('e', ev);
     await seen[0].noticeCompacted({ tokens: 480_000 });
-    expect(said).toEqual(['🗜️ kg · E in SPOILER compacted its context (was 480k tokens). The full history stays in its transcript.md.']);
+    expect(said).toEqual(['🗜️ kg · E in SPOILER compacted its context (was 480k tokens). The full history stays in its transcript.kg.md.']);
   });
 
   it('a being with no display name is named by its key', async () => {
@@ -3516,7 +3517,7 @@ describe('brainpool.turn: the compaction notice hook', () => {
     const { brain } = harness([{ text: 'ok', sessionId: 'sid-n' }], { afterTurn: (x) => seen.push(x), noticeTo: async (text) => { said.push(text); } });
     await brain.turn('e', ev);
     await seen[0].noticeCompacted({ tokens: 250_000 });
-    expect(said).toEqual(['🗜️ e in SPOILER compacted its context (was 250k tokens). The full history stays in its transcript.md.']);
+    expect(said).toEqual(['🗜️ e in SPOILER compacted its context (was 250k tokens). The full history stays in its transcript.kg.md.']);
   });
 
   it('with no noticeTo wired, afterTurn carries no notice at all', async () => {

@@ -397,14 +397,14 @@ describe('boot() — heartbeats/: a being\'s own beats, end to end', () => {
   const lab = join(tmpHome, 'rooms', 'lab');
   const REMIND = 'frequency: 1h\nagent: e\nprompt: Remind An to call Julio.\n';
 
-  async function bootWith(level, files, { folderConfig } = {}) {
+  async function bootWith(level, files, { folderConfig, node = {} } = {}) {
     await fs.mkdir(join(lab, 'heartbeats'), { recursive: true });
     for (const [f, text] of Object.entries(files)) await fs.writeFile(join(lab, 'heartbeats', f), text);
     if (folderConfig) await fs.writeFile(join(lab, 'config.yaml'), folderConfig);
     const { start } = fakeStart();
     let state = emptyState();
     const logs = [], spawned = [], prompts = [];
-    const config = { whatsapp: {}, node_name: 'kg', agents: { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], default: true, conversation_defaults: { access_level: level, allowed_users: ['*'] } } } };
+    const config = { whatsapp: {}, node_name: 'kg', ...node, agents: { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], default: true, conversation_defaults: { access_level: level, allowed_users: ['*'] } } } };
     const app = await boot({
       readConfig: () => config, startBridge: start,
       makeSession: (opts) => { const s = fakeSession(opts); const turn = s.turn.bind(s); s.turn = (m, u) => { prompts.push(m); return turn(m, u); }; return s; },
@@ -440,6 +440,17 @@ describe('boot() — heartbeats/: a being\'s own beats, end to end', () => {
       expect(spawned.filter((s) => s.cmd !== 'powershell.exe' && JSON.stringify(s).includes('from-heartbeats'))).toEqual([]);
       expect(JSON.stringify(spawned)).not.toContain('from-config');
       expect(prompts.some((m) => m.includes('Remind An to call Julio.'))).toBe(true);
+    } finally { await cleanup(app); }
+  });
+
+  // Node-directed (operator 2026-12-12): heartbeats/<name>.<node>.yaml runs only on <node>; the folders are synced.
+  it('<name>.<this node>.yaml runs here as <name>, sourced to its file; <name>.<another node>.yaml does not', async () => {
+    const { app } = await bootWith('sandbox', { 'remind.kg.yaml': REMIND, 'nudge.nu.yaml': REMIND }, { node: { peer_nodes: ['kg', 'nu'] } });
+    try {
+      const ro = await fs.readFile(join(tmpHome, 'heartbeats.readonly.yaml'), 'utf8');
+      expect(ro).toContain('name: room/lab:remind');
+      expect(ro).toContain('source: rooms/lab/heartbeats/remind.kg.yaml');
+      expect(ro).not.toContain('nudge');
     } finally { await cleanup(app); }
   });
 
@@ -1143,13 +1154,15 @@ describe('createHeartbeatBoxRunner — a being\'s beat, boxed, handed the creden
     expect(calls).toEqual([]);
   });
 
-  it('the long-command file is heartbeats/<beat>.command.sh, named from the beat, relative to the room', async () => {
+  it('the long-command file is heartbeats/<beat>.<node>.command.sh, named from the beat and this node, relative to the room', async () => {
+    const { setRoomNode } = await import('../src/room-core.mjs');
+    setRoomNode('kg');   // a boot earlier in this file may have named another node
     await fs.mkdir(join(room, 'heartbeats'), { recursive: true });
     const { run, calls } = runner({});
     const long = `echo ${'x'.repeat(700)}`;
     await run({ ns: 'room/lab', name: 'room/lab:primo', cwd: room, command: long });
-    expect(JSON.parse(calls[0].args[calls[0].args.indexOf('-InnerArgs') + 1])).toEqual(['heartbeats/primo.command.sh']);
-    expect(await fs.readFile(join(room, 'heartbeats', 'primo.command.sh'), 'utf8')).toBe(`${long}\n`);
+    expect(JSON.parse(calls[0].args[calls[0].args.indexOf('-InnerArgs') + 1])).toEqual(['heartbeats/primo.kg.command.sh']);
+    expect(await fs.readFile(join(room, 'heartbeats', 'primo.kg.command.sh'), 'utf8')).toBe(`${long}\n`);
   });
 });
 

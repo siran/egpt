@@ -29,7 +29,7 @@ import { stat as fsStat, readFile as fsReadFile, writeFile as fsWriteFile, mkdir
 import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID, randomInt } from 'node:crypto';
-import { join, basename, dirname, sep } from 'node:path';
+import { join, basename, dirname, sep, relative } from 'node:path';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { shortChatId } from '../bridges/chat-id.mjs';
@@ -38,7 +38,7 @@ import { shortChatId } from '../bridges/chat-id.mjs';
 // this module never grows a fuzzy-match of its own.
 import { closestNames } from '../text-similarity.mjs';
 import { ownNodeNamesOf, knownNodeNames, fromOtherNode } from './node-names.mjs';
-import { Room, ROOMS_ROOT } from '../room-core.mjs';
+import { Room, ROOMS_ROOT, transcriptFile } from '../room-core.mjs';
 import { SHELL_SURFACE, surfaceOf as surfaceOfNetwork } from './identity.mjs';
 // The room slug rule (fixedSlugFor, surface `room`) applied to a READ, which must not mint —
 // see roomOnDisk. NOT for the /rooms verbs: they pass the operator's raw string through.
@@ -2032,11 +2032,10 @@ export function createCommands({
   // would have read. Nothing is destroyed here; if the disk is ever reclaimed that becomes one
   // retention decision about conversations/archive/, not a deletion hidden inside a verb.
   //
-  // ONE MOVER, TWO DESTINATIONS, and both are the room's own transcripts/ — the folder that
-  // already holds retired threads, so the store sits beside the transcript of the very same
-  // thread and is findable by the same id:
-  //   · rethread → <room>/transcripts/<threadId>.cli/   (beside the <threadId>.md it just rolled)
-  //   · reset    → <archived folder>/transcripts/<threadId>.cli/   (the same place, carried off
+  // ONE MOVER, TWO DESTINATIONS, both the room's local/cli-stores/ (Room.cliStoresDir; node-only since
+  // 2026-12-12, folders are synced and a store is this node's), findable by the thread's id:
+  //   · rethread → <room>/local/cli-stores/<threadId>/
+  //   · reset    → <archived folder>/local/cli-stores/<threadId>/   (the same place, carried off
   //     with the folder — an operator finds it in the same spot either way)
   //
   // AFTER THE VERB'S REAL WORK, ALWAYS, and that ORDER is the whole reason it can never break a
@@ -2064,7 +2063,7 @@ export function createCommands({
     }
     // basename, not the raw id: it is the id in every real case, and it cannot climb out of
     // destDir in the one where the id is not a bare path segment.
-    const dest = join(destDir, `${basename(src)}.cli`);
+    const dest = join(destDir, basename(src));
     try {
       await mkdir(destDir, { recursive: true });
       await rename(src, dest);
@@ -2085,7 +2084,7 @@ export function createCommands({
   const cliStoreNote = (results, where = '') => (results.length
     ? ` ${results.map(([h, r]) => (r.error
       ? `⚠️ ${h}'s CLI store was NOT moved (${r.error}) — it is still where it was`
-      : `${h}'s CLI store moved to ${where}transcripts/${basename(r.dest)}`)).join('; ')}.`
+      : `${h}'s CLI store moved to ${where}local/cli-stores/${basename(r.dest)}`)).join('; ')}.`
     : '');
 
   // /agents[=<slug>] <handle>|all reset — was /e reset, generalized to any being (or every
@@ -2190,7 +2189,7 @@ export function createCommands({
     // reseeded at the original path: the store belongs to the thread that just ended.
     const stores = [];
     for (const [h, tid] of retiring) {
-      const r = await moveCliStore(tid, archived ? join(archivedDir, 'transcripts') : null);
+      const r = await moveCliStore(tid, archived ? join(archivedDir, relative(room.baseDir(), room.cliStoresDir)) : null);
       if (r) stores.push([h, r]);
     }
 
@@ -2320,9 +2319,9 @@ export function createCommands({
       // NOT moved" has to be readable at a glance, because the operator's next move depends on
       // it. The ✅ says the command ran; this says what it managed.
       const rolled = r.dest
-        ? `and transcript.md moved to transcripts/${basename(r.dest)}`
-        : 'but transcript.md was NOT moved (nothing written there yet, or it names no thread to file it under)';
-      await send?.(ev.chatId, `✅ ${named} rethread ${r.where} — threadId cleared, ${rolled}.${cliStoreNote(r.stores)} An accum boundary is marked in transcript.md, so nothing said before now is fed back; the next message starts a fresh session (mode/access_level unchanged, the conversation folder stays where it is — /agents reset is what archives).`);
+        ? `and ${transcriptFile()} moved to transcripts/${basename(r.dest)}`
+        : `but ${transcriptFile()} was NOT moved (nothing written there yet, or it names no thread to file it under)`;
+      await send?.(ev.chatId, `✅ ${named} rethread ${r.where} — threadId cleared, ${rolled}.${cliStoreNote(r.stores)} An accum boundary is marked in ${transcriptFile()}, so nothing said before now is fed back; the next message starts a fresh session (mode/access_level unchanged, the conversation folder stays where it is — /agents reset is what archives).`);
       await rethreadBoundary(ev, surface, jid, handles, state);
     } catch (e) { onLog(`/agents rethread ${ev.chatId}: ${e?.message ?? e}`); await send?.(ev.chatId, `/agents: rethread failed — ${e?.message ?? e}`); }
   }
@@ -2345,13 +2344,12 @@ export function createCommands({
     await writeState(next);
     // THE ROLL, through the shared mover. Reported by its result, never assumed.
     const dest = await rollTranscript(room.surface, room.slug, { io: { readFile, writeFile, rename, mkdir, readdir }, key: forkKeyOf(state, sc.surface, sc.chatId) });
-    // …AND THE CLI STORE GOES BESIDE IT (operator 2026-09-11) — <threadId>.cli/ next to the
-    // <threadId>.md the roll just filed. AFTER the roll, so the transcript half is already done
-    // and transcripts/ already exists (rollTranscript's ensureTree made it), and so a store that
-    // cannot be moved costs a store and not the rethread.
+    // …AND THE CLI STORE (operator 2026-09-11) — to local/cli-stores/<threadId>/. AFTER the roll, so
+    // the transcript half is already done, and so a store that cannot be moved costs a store and
+    // not the rethread.
     const stores = [];
     for (const [h, tid] of retiring) {
-      const r = await moveCliStore(tid, room.transcriptsDir);
+      const r = await moveCliStore(tid, room.cliStoresDir);
       if (r) stores.push([h, r]);
     }
     return { where: whereWrote([sc], where), dest, stores };
@@ -2807,8 +2805,8 @@ export function createCommands({
   // count as content someone added.
   async function roomContents(room) {
     const parts = [];
-    try { await stat(room.transcriptPath); parts.push('transcript.md'); } catch { /* none */ }
-    for (const dir of [room.mediaDir, room.filesDir, room.scriptsDir, room.transcriptsDir]) {
+    try { await stat(room.transcriptPath); parts.push(basename(room.transcriptPath)); } catch { /* none */ }
+    for (const dir of [room.mediaDir, room.filesDir, room.scriptsDir, room.transcriptsDir, room.cliStoresDir]) {   // a retired thread's CLI store is content too
       let names = [];
       try { names = await readdir(dir); } catch { names = []; }
       if (names.length) parts.push(`${names.length} file${names.length === 1 ? '' : 's'} in ${basename(dir)}/`);
@@ -4779,7 +4777,7 @@ export function createCommands({
 
     let members = 'unknown';
     if (convDir) {
-      try { members = membersFromTranscript(await readFile(join(convDir, 'transcript.md'), 'utf8')).join(', ') || 'unknown'; }
+      try { members = membersFromTranscript(await readFile(join(convDir, transcriptFile()), 'utf8')).join(', ') || 'unknown'; }
       catch { members = 'unknown'; }
     }
 

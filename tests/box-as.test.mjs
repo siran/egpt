@@ -13,6 +13,8 @@ import { createBrainPool } from '../src/spine/brainpool.mjs';
 import { createBrains } from '../src/spine/brains.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { emptyState, ensureContact, patchBeing } from '../src/conversations-state.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const A = '/home/egpt/.egpt/conversations/telegram/team-room';
 const B = '/home/egpt/.egpt/conversations/telegram/board';

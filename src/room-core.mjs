@@ -52,6 +52,41 @@ export const AGENTS_ROOT = join(EGPT_HOME, 'agents');
 // resolver's reader (which has an entity dir, not a Room) joins it.
 export const HEARTBEATS_DIR = 'heartbeats';
 
+// ── THIS NODE's files (operator 2026-12-12) ─────────────────────────────────
+// Conversation folders are synced between nodes, so a file a node writes for itself is
+// <base>.<node>.<ext>. Boot sets the node once (node_name, default_time_zone: restart keys).
+let NODE = null, ZONE = null;
+export function setRoomNode(name, timeZone = null) {
+  NODE = String(name ?? '').trim() || null;
+  ZONE = timeZone || null;
+}
+export function roomNode() {
+  if (!NODE) throw new Error('room-core: no node name — boot sets it from config node_name (setRoomNode)');
+  return NODE;
+}
+export const nodeFile = (base, ext, node = roomNode()) => `${base}.${node}.${ext}`;
+// A file stem's node suffix, when its last dot-segment names a node in `nodes` (lowercased names).
+export function splitNodeSuffix(stem, nodes) {
+  const at = stem.lastIndexOf('.');
+  const node = at > 0 ? stem.slice(at + 1) : '';
+  return node && nodes.has(node.toLowerCase()) ? { base: stem.slice(0, at), node } : { base: stem, node: null };
+}
+export const mediaIndexFile = (node = roomNode()) => nodeFile('index', 'md', node);   // media/index.<node>.md
+// The live transcript: transcript.<node>.md, a side room's transcript-<key>.<node>.md.
+export const transcriptFile = (key = null, node = roomNode()) => nodeFile(key ? `transcript-${sanitizeSlug(key)}` : 'transcript', 'md', node);
+// The side-room key of one of this node's live side transcripts, else null.
+export function sideTranscriptKey(name, node = roomNode()) {
+  const tail = `.${node}.md`;
+  return name.startsWith('transcript-') && name.endsWith(tail) && name.length > 'transcript-'.length + tail.length
+    ? name.slice('transcript-'.length, -tail.length) : null;
+}
+// A rolled transcript's archive stem (+ .md, or -N.md when taken): <live stem>.<yymmddhhmm> in the node's zone.
+export function transcriptArchiveStem(key, at, { node = roomNode(), timeZone = ZONE } = {}) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: timeZone || 'UTC', hourCycle: 'h23', year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(new Date(at));
+  const p = (t) => parts.find((x) => x.type === t).value;
+  return `${transcriptFile(key, node).slice(0, -'.md'.length)}.${p('year')}${p('month')}${p('day')}${p('hour')}${p('minute')}`;
+}
+
 // ── Member model (the Room's contribution gate) ─────────────────────────────
 // A member is { kind, id, state }. `state` is the contribution gate, mirroring
 // the per-chat auto-mode (GENOME §2.5): muted = nothing it says enters · mention
@@ -134,12 +169,12 @@ export class Room {
     return relative(CONVERSATIONS_ROOT, this.baseDir()).split(sep).join('/');
   }
   // First-class (I3). NOT a rolling window — nothing truncates or ages it out. It rotates with
-  // the THREAD: a reset archives it to transcripts/<old-thread-id>.md (2026-07-26).
-  get transcriptPath() { return join(this.baseDir(), 'transcript.md'); }
+  // the THREAD: a reset archives it into transcripts/ (2026-07-26). Per node: transcript.<node>.md (2026-12-12).
+  get transcriptPath() { return join(this.baseDir(), transcriptFile()); }
   // The PER-SURFACE transcript file inside this (shared) folder (operator 2026-10-03, /join
   // side-rooms). A `/join` side-room's chatId is an `aliasOf` the original, so it resolves to the
   // SAME canonical slug and therefore the SAME baseDir() — but the operator wants each surface's
-  // LOG kept apart: transcript.md for the original chat, transcript-<key>.md for each side-room,
+  // LOG kept apart: transcript.md for the original chat, transcript-<key>.md for each side-room (each .<node> since 2026-12-12),
   // side by side in the ONE folder. `sideRoomKey` is the side-room's stored key — its sanitized
   // TITLE (operator 2026-10-04), decided once by /join and read off state by chatId, so it is
   // identical on the write path and every read path. (Sanitized again here — idempotent — so a
@@ -148,11 +183,13 @@ export class Room {
   // per-surface. The files stay apart as LOGS; the accum of a chat and its SI+ side group (an alias
   // marked automatic) reads both (operator 2026-11-20, src/spine/accum.mjs).
   transcriptPathFor(sideRoomKey = null) {
-    return sideRoomKey
-      ? join(this.baseDir(), `transcript-${sanitizeSlug(sideRoomKey)}.md`)
-      : this.transcriptPath;
+    return join(this.baseDir(), transcriptFile(sideRoomKey));
   }
+  // transcripts/transcript[-<key>].<node>.<yymmddhhmm> — + .md, or -N.md when taken (rollTranscript).
+  transcriptArchiveBase(sideRoomKey, at) { return join(this.transcriptsDir, transcriptArchiveStem(sideRoomKey, at)); }
+  get renamesLogPath() { return join(this.baseDir(), nodeFile('renames', 'log')); }
   get mediaDir()       { return join(this.baseDir(), 'media'); }           // per-room downloads (C2)
+  get mediaIndexPath() { return join(this.mediaDir, mediaIndexFile()); }
   get filesDir()       { return join(this.baseDir(), 'files'); }           // operator /inject — the shared shelf
   // The SHARED directive layers (NN-*.md: actions, pointers, rules) copied here for local
   // consult by a brain confined to this folder. RENAMED from identity.d/ on 2026-09-10
@@ -162,8 +199,9 @@ export class Room {
   // described a file that was not in the folder. ONE folder per room, not one per agent:
   // with the only per-agent layer gone from disk there is nothing left to split.
   get directivesDir()  { return join(this.baseDir(), 'directives'); }      // NN-*.md the room's brain(s) can re-read
+  get configCardPath() { return join(this.directivesDir, nodeFile('config.readonly', 'yaml')); }   // being-config-card.mjs
   get scriptsDir()     { return join(this.baseDir(), 'scripts'); }         // *.x.md TEXTECUTABLES the room's brain(s) can be asked to carry out
-  get transcriptsDir() { return join(this.baseDir(), 'transcripts'); }     // finished threads: transcript.md is archived here as <thread_id>.md when the thread changes
+  get transcriptsDir() { return join(this.baseDir(), 'transcripts'); }     // finished threads: archived here when the thread changes (transcriptArchiveBase)
   // The being's OWN surface — whatever it is working on right now, in the open (operator
   // 2026-09-20: "perhaps in a conversations/<slug>/{desktop, transcripts, media,
   // directives...}/ folder as part of Room. I think it would help the model feel more at
@@ -206,6 +244,9 @@ export class Room {
   // survives lease rotation and is re-ACL'd to each lessee — and backup-excluded (the FFS Drive backup
   // now skips *\.ssh\), so keys and known_hosts live where the being works and never leak into backup.
   get sshDir()         { return join(this.baseDir(), '.ssh'); }            // the being's own ssh keys — persistent and backup-excluded, unlike the pool home's ~/.ssh
+  get localDir()       { return join(this.baseDir(), 'local'); }           // node-only, rebuildable: clones, node_modules, venvs, browser profiles, caches
+  get cliStoresDir()   { return join(this.localDir, 'cli-stores'); }       // a retired thread's CLI store, <thread>/ (commands.moveCliStore)
+  get directivesBakDir() { return join(this.localDir, 'directives.bak'); } // a replaced directives/ copy (seedIdentityLayers)
 
   // ── the tree, ENSURED (ONE owner) ─────────────────────────────────────────
   // The list used to be written out twice — /rooms create's mkdir loop (spine/commands.mjs)
@@ -247,8 +288,11 @@ export class Room {
   // .ssh/ JOINED on 2026-10-04 on exactly desktop/'s and heartbeats/' reasoning: a sandboxed being's
   // pool home ~/.ssh is wiped each lease, so the ssh keys the pointers card names must live in a folder
   // that is really here and persists — created eagerly for every room and every conversation.
+  //
+  // local/ JOINED on 2026-12-12: the folders are synced between nodes; what only this node can use
+  // (clones, node_modules, venvs, browser profiles, caches) goes here, and the card says so.
   treeDirs() {
-    return [this.baseDir(), this.mediaDir, this.filesDir, this.directivesDir, this.scriptsDir, this.transcriptsDir, this.desktopDir, this.outboxDir, this.heartbeatsDir, this.sshDir];
+    return [this.baseDir(), this.mediaDir, this.filesDir, this.directivesDir, this.scriptsDir, this.transcriptsDir, this.desktopDir, this.outboxDir, this.heartbeatsDir, this.sshDir, this.localDir];
   }
 
   // Create the tree. Idempotent (mkdir -p on every call). `io.mkdir` is the seam both

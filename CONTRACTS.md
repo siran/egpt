@@ -49,13 +49,13 @@ untested id not in `contracts-gaps.json`.
 
 
    5.1 Every inbound message and every agent reply — surfaced OR withheld — is
-   written to the conversation's `transcript.md`, tagged sent/not-sent; logging
+   written to the conversation's `transcript.<node>.md` (each node its own), tagged sent/not-sent; logging
    never depends on the mode.
 
    5.2 A withheld reply is byte-identical in the transcript to a sent one — the
    gate filters the surface step only, never the format or the logging.
 
-   5.3 `transcript.md` is a rolling window opening with a YAML front-matter
+   5.3 `transcript.<node>.md` is a rolling window opening with a YAML front-matter
    header; every reader strips the header so it never reaches the model as a
    turn.
 
@@ -129,7 +129,8 @@ untested id not in `contracts-gaps.json`.
 
 
    8.1 Every attachment saves into that conversation's `media/` with a
-   meaningful name + a sidecar caption + an `index.md` entry (policy
+   meaningful name (the same bytes, the same name on every node) + a sidecar
+   caption + an entry under its message id in this node's `index.<node>.md` (policy
    `whatsapp.media.download`: all / images_docs / off).
 
    8.2 The bytes live once, in the originating conversation; a room references

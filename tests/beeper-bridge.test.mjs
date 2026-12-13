@@ -47,6 +47,8 @@ import { superChannelAlive } from '../src/spine/gating.mjs';
 import { startTranscriptorServer } from '../src/tools/transcriptor.mjs';
 import { startSynthesizerServer } from '../src/tools/synthesizer.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const CHATS_PER_PAGE = 2;   // fake /v1/chats page size (live it's 25) — small so page 2 is readable
 
@@ -4957,7 +4959,7 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
     });
     await waitFor(() => fake.subscribed() > earBase && mouth.subscribed() > mouthBase);
     await waitFor(() => fake.accountsGets() > 0 && mouth.accountsGets() > 0);
-    const transcriptWith = (needle) => [...io.files].find(([p, t]) => /transcript\.md$/.test(p) && t.includes(needle))?.[1] ?? null;
+    const transcriptWith = (needle) => [...io.files].find(([p, t]) => /transcript\.kg\.md$/.test(p) && t.includes(needle))?.[1] ?? null;
     const close = async () => { app.stop(); transcriptor.close(); synthesizer.close(); await mouth.close(); };
     return { mouth, lines, heard, spoken, transcriptWith, close };
   }
@@ -5614,6 +5616,7 @@ describe('beeper bridge — a voice note is two lines: its arrival now, its tran
 
   // The whole node: bridge → real identity → spine → real transcript service (in-memory fs).
   function recordingSpine() {
+    setRoomNode('kg');   // another boot in this file may have named the node
     const files = new Map();
     const io = {
       appendFile: async (p, d) => { files.set(p, (files.get(p) ?? '') + d); }, mkdir: async () => {}, existsSync: (p) => files.has(p),
@@ -5633,7 +5636,7 @@ describe('beeper bridge — a voice note is two lines: its arrival now, its tran
     return {
       brain, at: (hh, mm) => { now = Date.UTC(2026, 9, 16, hh, mm); },
       feed: (body, from) => { pending.push(spine.handleInbound({ body, from })); },
-      text: () => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '',
+      text: () => [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '',
       settled: () => Promise.all(pending),
     };
   }

@@ -13,7 +13,7 @@ const _PRIVATE_HOME = vi.hoisted(() => {
 });
 
 import { promises as fs } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 
 let boot, emptyState, ensureContact, aliasContact;
 beforeAll(async () => {
@@ -114,6 +114,47 @@ describe('boot — a turn woken in the chat reads the SI+ group too', () => {
     expect(contextOf(prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno', 'dos']);
     expect(contextOf(prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['tres']);   // the other group's line; not uno, dos, nor its own reply
     expect(contextOf(prompts[1])[0]).toContain('@[SI+Grupo]');                                  // under its own group's name
+    app.stop();
+  });
+});
+
+// Synced folders (operator 2026-12-12): another node's transcript.<node>.md sits beside this node's. The accum
+// window reads this node's own file, so the being's boundary is its last reply HERE, and the other node's lines
+// are never fed.
+describe('boot — the accum window reads this node\'s own transcript', () => {
+  it('another node\'s file in the folder is not read: the context is this node\'s lines since the being\'s last reply here', async () => {
+    const { Room } = await import('../src/room-core.mjs');
+    const { getContact } = await import('../src/conversations-state.mjs');
+    const { start, built } = fakeTransport();
+    const io = memIo();
+    const prompts = [];
+    const ens = ensureContact(emptyState(), 'whatsapp', CHAT, { pushedName: 'Grupo', slugHint: 'grupo' });
+    ens.state.contacts.whatsapp[CHAT].agents = { egpt: { mode: 'accum' } };
+    let convState = ens.state;
+    const dir = Room.forChat('whatsapp', getContact(convState, 'whatsapp', CHAT).slug).baseDir();
+    io.files.set(join(dir, 'transcript.nu.md'), '---\nname: Grupo\n---\n\nLola@[Grupo].wa (09:00) #n1: del otro nodo\n\n');
+    const app = await boot({
+      readConfig: CONFIG, startBridge: start,
+      makeSession: (opts) => ({ opts, sessionId: 'sess-1', async turn(m, onUpdate) { prompts.push(m); onUpdate?.('listo'); return { text: 'listo', sessionId: this.sessionId }; }, close() {} }),
+      probeEndpoint: async () => ({ ok: false, status: 0 }),
+      loadState: async () => convState, writeState: async (s) => { convState = s; },
+      io, ingest: false, tickMs: 0, log: { line() {} },
+    });
+    const spy = built[0];
+    let n = 0;
+    const said = (who, text, ts) => spy.onIncoming(text, { chatId: CHAT, chatName: 'Grupo', network: 'whatsapp', userId: who, senderName: who, authorized: true, msgKey: `k${++n}`, ts });
+    const t0 = Date.now();
+    await said('Lola', 'uno', t0 - 30 * MIN);
+    await said('Lola', '@e resume', t0 - 20 * MIN);
+    await vi.waitFor(() => expect(prompts).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(io.files.get(Room.forChat('whatsapp', getContact(convState, 'whatsapp', CHAT).slug).transcriptPath) ?? '').toContain('listo'), { timeout: 5000 });
+    await said('Lola', 'dos', Date.now());
+    await said('Lola', '@e otra', Date.now());
+    await vi.waitFor(() => expect(prompts).toHaveLength(2), { timeout: 5000 });
+
+    expect(prompts.join('\n')).not.toContain('del otro nodo');
+    expect(contextOf(prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
+    expect(contextOf(prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
     app.stop();
   });
 });

@@ -25,5 +25,5 @@ system_messages:
   config_refused: "{node} · cambio de config.yaml rechazado, la configuración en ejecución se mantiene: {error}"
   background_unanswered: "{node} · {being} en {chat}: la(s) tarea(s) en segundo plano {what} llevan {elapsed} en ejecución, el ser no respondió si todavía se necesitan."
   login_captcha: "login {site}: un CAPTCHA bloquea el inicio de sesión — resuélvelo en el Chrome del cerebro y vuelve a ejecutar /login {site}. (captura de {bytes}B tomada; envío de la imagen pendiente)"
-  compacted: "🗜️ {who}{where} compactó su contexto{was}. El historial completo queda en su transcript.md."
+  compacted: "🗜️ {who}{where} compactó su contexto{was}. El historial completo queda en su {transcript}."
   compaction_frame: "🗜️ {who}{where}: {text}"

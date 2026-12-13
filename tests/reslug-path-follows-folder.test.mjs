@@ -18,6 +18,8 @@ import { createContacts, RENAME_RETRY_MS } from '../src/spine/contacts.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { createMedia } from '../src/spine/media.mjs';
 import { emptyState, ensureContact, getContact, slugDir, conversationPathOf } from '../src/conversations-state.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const SURFACE = 'whatsapp';
 const CHAT = '!contoso:beeper.com';
@@ -61,7 +63,7 @@ afterAll(async () => {
 describe('re-slug: conversation_path follows the folder that exists', () => {
   it('EBUSY: entry keeps the old folder, writes land there, no stub folder; a message RENAME_RETRY_MS later retries and moves both together', async () => {
     mkdirSync(slugDir(SURFACE, oldSlug), { recursive: true });
-    writeFileSync(join(slugDir(SURFACE, oldSlug), 'transcript.md'), 'HISTORY\n\n');
+    writeFileSync(join(slugDir(SURFACE, oldSlug), 'transcript.kg.md'), 'HISTORY\n\n');
     const { transcript, media } = services();
 
     busyCode = 'EBUSY';
@@ -74,11 +76,11 @@ describe('re-slug: conversation_path follows the folder that exists', () => {
     expect(kept.slug).toBe(oldSlug);
     expect(kept.conversation_path).toBe(conversationPathOf(SURFACE, oldSlug));
     expect(surfaceDirs()).toEqual([oldSlug]);
-    const oldTranscript = readFileSync(join(slugDir(SURFACE, oldSlug), 'transcript.md'), 'utf8');
+    const oldTranscript = readFileSync(join(slugDir(SURFACE, oldSlug), 'transcript.kg.md'), 'utf8');
     expect(oldTranscript).toContain('HISTORY');
     expect(oldTranscript).toContain('after rename');
     expect(saved?.startsWith(slugDir(SURFACE, oldSlug))).toBe(true);
-    expect(existsSync(join(slugDir(SURFACE, oldSlug), 'renames.log'))).toBe(false);
+    expect(existsSync(join(slugDir(SURFACE, oldSlug), 'renames.kg.log'))).toBe(false);
     expect(logs.some((l) => /failed/.test(l))).toBe(true);
 
     busyCode = null;
@@ -89,12 +91,12 @@ describe('re-slug: conversation_path follows the folder that exists', () => {
     expect(moved.conversation_path).toBe(conversationPathOf(SURFACE, moved.slug));
     expect(surfaceDirs()).toEqual([moved.slug]);
     const newDir = slugDir(SURFACE, moved.slug);
-    const t = readFileSync(join(newDir, 'transcript.md'), 'utf8');
+    const t = readFileSync(join(newDir, 'transcript.kg.md'), 'utf8');
     expect(t).toContain('HISTORY');
     expect(t).toContain('after rename');
     expect(t).toContain('retry');
-    expect(existsSync(join(newDir, 'media', 'index.md'))).toBe(true);
-    expect(readFileSync(join(newDir, 'renames.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(existsSync(join(newDir, 'media', 'index.kg.md'))).toBe(true);
+    expect(readFileSync(join(newDir, 'renames.kg.log'), 'utf8').trim().split('\n')).toHaveLength(1);
   });
 
   it('ENOENT (no folder yet): adopts the new name, writer creates it, no renames.log', async () => {
@@ -104,21 +106,21 @@ describe('re-slug: conversation_path follows the folder that exists', () => {
     expect(e.slug).not.toBe(oldSlug);
     expect(e.conversation_path).toBe(conversationPathOf(SURFACE, e.slug));
     expect(surfaceDirs()).toEqual([e.slug]);
-    expect(existsSync(join(slugDir(SURFACE, e.slug), 'renames.log'))).toBe(false);
+    expect(existsSync(join(slugDir(SURFACE, e.slug), 'renames.kg.log'))).toBe(false);
   });
 
   it('rename succeeds: folder, slug and path move together, renames.log written once', async () => {
     mkdirSync(slugDir(SURFACE, oldSlug), { recursive: true });
-    writeFileSync(join(slugDir(SURFACE, oldSlug), 'transcript.md'), 'HISTORY\n\n');
+    writeFileSync(join(slugDir(SURFACE, oldSlug), 'transcript.kg.md'), 'HISTORY\n\n');
     const { transcript } = services();
     expect(await transcript.log(ev('renamed'))).toBe(true);
     const e = getContact(state, SURFACE, CHAT).entry;
     expect(e.slug).not.toBe(oldSlug);
     expect(e.conversation_path).toBe(conversationPathOf(SURFACE, e.slug));
     expect(surfaceDirs()).toEqual([e.slug]);
-    const t = readFileSync(join(slugDir(SURFACE, e.slug), 'transcript.md'), 'utf8');
+    const t = readFileSync(join(slugDir(SURFACE, e.slug), 'transcript.kg.md'), 'utf8');
     expect(t).toContain('HISTORY');
     expect(t).toContain('renamed');
-    expect(readFileSync(join(slugDir(SURFACE, e.slug), 'renames.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(readFileSync(join(slugDir(SURFACE, e.slug), 'renames.kg.log'), 'utf8').trim().split('\n')).toHaveLength(1);
   });
 });

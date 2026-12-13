@@ -57,8 +57,9 @@ import { createStopGuard } from '../src/stop-guard.mjs';
 import { createIdentity, surfaceOf, SHELL_SURFACE } from '../src/spine/identity.mjs';
 import { chatIdForEntity } from '../src/spine/boot.mjs';
 import { createShellPort } from '../src/bridges/shell-port.mjs';
-import { Room } from '../src/room-core.mjs';
+import { setRoomNode, Room } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const norm = (p) => String(p).replace(/\\/g, '/');
 
@@ -125,7 +126,7 @@ describe('the shell is a transport onto surface `room` — the console seat is (
       const r = Room.forChat('room', name);
       expect(r.ns()).toBe(`room/${name}`);
       expect(norm(r.baseDir())).toMatch(new RegExp(`/rooms/${name}$`));
-      expect(norm(r.transcriptPath)).toMatch(new RegExp(`/rooms/${name}/transcript\\.md$`));
+      expect(norm(r.transcriptPath)).toMatch(new RegExp(`/rooms/${name}/transcript\\.kg\\.md$`));
     }
   });
 });
@@ -349,7 +350,7 @@ describe('lobby transcript — a shell message records under rooms/lobby/', () =
       line: 'operator@[shell].kg (12:00) #m1: hello lobby', body: 'hello lobby',
     };
     expect(await t.log(shellEv)).toBe(true);
-    const transcript = [...files.entries()].find(([p]) => norm(p).endsWith('rooms/lobby/transcript.md'));
+    const transcript = [...files.entries()].find(([p]) => norm(p).endsWith('rooms/lobby/transcript.kg.md'));
     expect(transcript).toBeTruthy();
     expect(transcript[1]).toContain('hello lobby');
   });

@@ -31,8 +31,9 @@ import { ensureContact, recordThread, getContact, getBeing, slugDir, aliasContac
 import { parseFrontMatter } from '../src/transcript-meta.mjs';
 import { shortChatId } from '../src/bridges/chat-id.mjs';
 import { encodeNodeSignature, encodeChatCanary } from '../src/node-signature.mjs';
-import { Room } from '../src/room-core.mjs';
+import { setRoomNode, Room } from '../src/room-core.mjs';
 import { TEMPLATES } from '../src/tools/template.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // The variables each fill call was handed, by template text: checked against TEMPLATES.
 const filled = vi.hoisted(() => new Map());
@@ -323,7 +324,7 @@ describe('/split — new conversation with each resident being\'s thread COPIED 
     await cmds.run({ ...EV });
     const st = getState();
     const room = slugDir('whatsapp', getContact(st, 'whatsapp', SPLIT_CHAT).slug);
-    const forkLog = join(room, `transcript-${forkKeyOf(st, 'whatsapp', SPLIT_CHAT)}.md`);
+    const forkLog = join(room, `transcript-${forkKeyOf(st, 'whatsapp', SPLIT_CHAT)}.kg.md`);
     expect(parseFrontMatter(readFileSync(forkLog, 'utf8')).thread_id).toBe(getBeing(st, 'whatsapp', SPLIT_CHAT, 'e').threadId);
   });
 

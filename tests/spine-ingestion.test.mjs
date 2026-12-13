@@ -14,6 +14,8 @@
 import { describe, it, expect } from 'vitest';
 import { createSpine } from '../src/spine/spine.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // --- an in-memory fs for the real transcript service (same harness shape as
 //     tests/spine-transcript.test.mjs: the stats collector needs readFile/writeFile/readdir
@@ -36,7 +38,7 @@ const memIo = (files) => ({
   writeFile: async (p, d) => { files.set(p, d); },
   readdir: readdirOver(files),
 });
-const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
+const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '';
 const fakeContacts = { resolve: async () => 'fam-1' };
 
 const fakeIdentity = { build: (m) => ({ ...m, line: `${m.senderName}@[${m.chatName}] #${m.msgId}: ${m.body}` }) };
@@ -188,7 +190,7 @@ describe('LOCK — a brand-new surface gets its own transcript directory, logged
     spine.start();
     await bridge.emit({ ...MSG, surface: 'googlevoice', authorized: false, senderName: 'Gv', body: 'hi from gv' });
 
-    const hit = [...files.entries()].find(([p]) => p.endsWith('transcript.md'));
+    const hit = [...files.entries()].find(([p]) => p.endsWith('transcript.kg.md'));
     expect(hit).toBeTruthy();
     const [path, text] = hit;
     const normPath = path.replace(/\\/g, '/');
@@ -246,7 +248,7 @@ describe('REPRODUCE-FIRST — config refresh fires on message arrival, no tick/t
     await bridge.emit({ ...MSG, body: '@e hi' });
 
     expect(brain.calls).toBe(1);
-    expect([...files.entries()].some(([p]) => p.endsWith('transcript.md'))).toBe(true);
+    expect([...files.entries()].some(([p]) => p.endsWith('transcript.kg.md'))).toBe(true);
   });
 });
 
@@ -281,8 +283,8 @@ describe('a room-joined inbound message lands in the room\'s transcript, ev used
     // DISPATCH untouched: the turn ran with the ORIGINAL native ev, not a room-redirected one.
     expect(seenEv).toEqual([{ surface: 'shell', chatId: 'main' }]);
 
-    const roomText = [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes('/rooms/') && p.endsWith('transcript.md'))?.[1];
-    const nativeText = [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes('/conversations/shell/') && p.endsWith('transcript.md'))?.[1];
+    const roomText = [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes('/rooms/') && p.endsWith('transcript.kg.md'))?.[1];
+    const nativeText = [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes('/conversations/shell/') && p.endsWith('transcript.kg.md'))?.[1];
     expect(roomText).toContain('/agents reset egpt');       // the RECORD landed in the joined room
     expect(nativeText ?? '').not.toContain('/agents reset egpt');   // NOT in the native chat's transcript
   });
@@ -302,7 +304,7 @@ describe('a room-joined inbound message lands in the room\'s transcript, ev used
     spine.start();
     await bridge.emit(SHELL_MSG);
 
-    const nativeText = [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes('/conversations/shell/') && p.endsWith('transcript.md'))?.[1];
+    const nativeText = [...files.entries()].find(([p]) => p.replace(/\\/g, '/').includes('/conversations/shell/') && p.endsWith('transcript.kg.md'))?.[1];
     expect(nativeText).toContain('/agents reset egpt');
     expect([...files.keys()].some((p) => p.replace(/\\/g, '/').includes('/rooms/'))).toBe(false);
   });

@@ -14,6 +14,8 @@ import { createContacts } from '../src/spine/contacts.mjs';
 import { loadPermissionLevel } from '../src/spine/permission-levels.mjs';
 import { buildClaudeArgs } from '../src/claude-args.mjs';
 import { emptyState } from '../src/conversations-state.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 // The live kg type files these beings run on (C:/Users/user/.egpt/config/agents, 2026-10-15).
 const TYPES = {

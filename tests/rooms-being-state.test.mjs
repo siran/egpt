@@ -18,6 +18,8 @@ import * as YAML from 'yaml';
 import { readState, writeState, emptyState, getBeing, recordThread, patchBeing, deleteBeing } from '../src/conversations-state.mjs';
 import { createBrainPool } from '../src/spine/brainpool.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 let dir, CONV, ROOMS;
 beforeEach(() => {

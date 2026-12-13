@@ -20,7 +20,7 @@ import { transcriptEntries } from '../transcript-log.mjs';
 import { parseReplyActions, partialProse } from '../spine/reply-actions.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { VOICE_MARK, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from '../incoming-media.mjs';
-import { slugPart } from '../media-save.mjs';
+import { mediaIndexName } from '../media-save.mjs';
 import { LOG_MAX } from './limb-panel.mjs';
 
 const SEED_ENTRIES = LOG_MAX * 3;   // a being's line is there twice (its own and its post coming back), and streams, stage directions
@@ -33,8 +33,8 @@ const hash = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 
 const bare = (g) => String(g).replaceAll(String.fromCharCode(0xfe0f), '');   // U+FE0F: an emoji with or without it is one reaction
 
 // beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder;
-// mediaNames(chat): the names in its folder's media/.
-export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt, mediaNames = async () => [], timeZone = null, now = () => Date.now() }) {
+// mediaIndex(chat): this node's media index in its folder (media/index.<node>.md), '' when none.
+export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt, mediaIndex = async () => '', timeZone = null, now = () => Date.now() }) {
   const keyOf = (label) => { const b = beingOf(label) ?? beingOf(label.toLowerCase()); return b && b.name === label ? b.key : null; };
   const isOperator = (name) => name.toLowerCase() === operator.toLowerCase();
   const unique = (chat, base) => { let id = base; for (let k = 2; chat.log.some((m) => m.id === id); k++) id = `${base}.${k}`; return id; };
@@ -42,10 +42,9 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     const f = await fileAt(chat, path);
     return f.why ? null : { id: hash(`${chat.key}\n${f.rel}`), name: name || basename(f.abs), size: f.size, mime: mimeOf(f.abs), path: f.rel };
   };
-  // A voice note's saved audio (media-save.mjs mediaFileName), or null: not saved yet.
+  // A voice note's saved audio, by its message id in this node's media index (media-save.mjs), or null: not saved yet.
   const voiceOf = async (chat, id) => {
-    const end = new RegExp(`-(?:audio|voice)-${slugPart(id, 'x')}\\.\\w+$`);
-    const name = (await mediaNames(chat)).find((n) => end.test(n));
+    const name = mediaIndexName(await mediaIndex(chat), id, ['audio', 'voice']);
     return name ? fileOf(chat, `media/${name}`) : null;
   };
 

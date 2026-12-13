@@ -18,6 +18,8 @@ import { createCommands } from '../src/spine/commands.mjs';
 import { COMMANDS } from '../src/interpreter.mjs';
 import { ensureContact, recordThread } from '../src/conversations-state.mjs';
 import { shortChatId } from '../src/bridges/chat-id.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const GROUP = 'grpC';
 const SIDE = shortChatId('!side1:beeper.local');
