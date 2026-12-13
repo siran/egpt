@@ -61,7 +61,7 @@ describe('the switch: syncModeOf (config sync)', () => {
   it('a name that could collide keeps it off and says why', () => {
     const why = (s, n) => core.syncModeOf(cfg(s, n)).why;
     expect(why({ enabled: true, nodes: { kg: null } }, 'k.g')).toMatch(/node_name "k\.g" is not a sync node name/);
-    expect(why({ enabled: true, nodes: { kg: null } }, 'kg node')).toMatch(/not a sync node name/);
+    expect(why({ enabled: true, nodes: { kg: null } }, 'kg node')).toBe('node_name "kg node" is not in sync.nodes');
     expect(why({ enabled: true, nodes: { nu: null } })).toBe('node_name "kg" is not in sync.nodes');
     expect(why({ enabled: true, nodes: { KG: null } })).toBe('node_name "kg" is not in sync.nodes');
     expect(why({ enabled: true, nodes: { kg: null, 'n.u': null } })).toMatch(/sync\.nodes "n\.u" is not a node name/);
@@ -307,6 +307,45 @@ describe('sync on — the same bytes get the same media name on every node', () 
 
   it('an index line without a message id keeps the old shape', () => {
     expect(mediaIndexLine({ ts: TS, senderName: 'An', kind: 'audio', savedName: 'a.ogg' })).toBe('- 2026-12-09 14:33 · An · audio · [a.ogg](a.ogg)\n');
+  });
+});
+
+describe('a node_name with spaces: in file names each run of spaces is \'-\' (operator 2026-12-13)', () => {
+  const mode = (nodes, node_name = 'Leo Mac') => core.syncModeOf({ node_name, sync: { enabled: true, nodes } });
+
+  it('"Leo Mac" listed: sync on; its files carry Leo-Mac; roomNode() keeps the name', () => {
+    expect(mode({ 'Leo Mac': null, kg: null })).toEqual({ on: true, why: null });
+    synced('Leo Mac', 'America/New_York');
+    expect(core.roomNode()).toBe('Leo Mac');
+    const room = Room.forChat('whatsapp', 'x');
+    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.Leo-Mac.md'));
+    expect(room.transcriptPathFor('SI+x')).toBe(join(room.baseDir(), 'transcript-SI+x.Leo-Mac.md'));
+    expect(core.sideTranscriptKey('transcript-SI+x.Leo-Mac.md')).toBe('SI+x');
+    expect(core.transcriptArchiveStem(null, AT)).toBe('transcript.Leo-Mac.2612112230');
+    expect(room.mediaIndexPath).toBe(join(room.mediaDir, 'index.Leo-Mac.md'));
+    expect(room.configCardPath).toBe(join(room.directivesDir, 'config.readonly.Leo-Mac.yaml'));
+    expect(room.renamesLogPath).toBe(join(room.baseDir(), 'renames.Leo-Mac.log'));
+    expect(core.nodeFile('admin-access', 'log')).toBe('admin-access.Leo-Mac.log');
+  });
+
+  it('the key "Leo-Mac" is the same node; "Leo Mac" beside "leo-mac" are twins; other characters still refuse', () => {
+    expect(mode({ 'Leo-Mac': null })).toEqual({ on: true, why: null });
+    expect(mode({ 'Leo Mac': null, 'leo-mac': null }).why).toMatch(/sync\.nodes "leo-mac" differs from another name only in case/);
+    expect(mode({ 'Leo.Mac': null }, 'Leo.Mac').why).toMatch(/node_name "Leo\.Mac" is not a sync node name/);
+    expect(mode({ 'Leo/Mac': null }, 'Leo/Mac').why).toMatch(/node_name "Leo\/Mac" is not a sync node name/);
+    expect(mode({ 'Leo Mac': null, 'Leo.Mac': null }).why).toMatch(/sync\.nodes "Leo\.Mac" is not a node name/);
+    expect(mode({ kg: null }).why).toBe('node_name "Leo Mac" is not in sync.nodes');
+  });
+
+  it('<name>.Leo-Mac.yaml runs on "Leo Mac" and not on kg; the suffix is found from the name', async () => {
+    expect(core.splitNodeSuffix('morning.Leo-Mac', new Set(['leo mac']))).toEqual({ base: 'morning', node: 'Leo-Mac' });
+    expect(core.splitNodeSuffix('morning.Leo Mac', new Set(['leo mac']))).toEqual({ base: 'morning.Leo Mac', node: null });
+    const dir = join(mkdtempSync(join(tmpdir(), 'egpt-nodebeats-')), 'conversations', 'whatsapp', 'b');
+    mkdirSync(join(dir, 'heartbeats'), { recursive: true });
+    writeFileSync(join(dir, 'heartbeats', 'mine.Leo-Mac.yaml'), 'frequency: 1h\ncommand: a\n');
+    const known = new Set(['leo mac', 'kg']);
+    expect(await readHeartbeatFiles(dir, { own: new Set(['leo mac']), known })).toEqual({ mine: { body: { frequency: '1h', command: 'a' }, file: 'mine.Leo-Mac.yaml' } });
+    expect(await readHeartbeatFiles(dir, { own: new Set(['kg']), known })).toEqual({});
   });
 });
 
