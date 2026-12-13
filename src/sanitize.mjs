@@ -45,3 +45,6 @@ export function sanitizeSlug(s, cap = 80) {
 export function sanitizeName(name) {
   return String(name ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'room';
 }
+
+// A node_name as it is in file names (operator 2026-12-13): each run of spaces is '-' ("Leo Mac" → "Leo-Mac").
+export const nodeFileTag = (name) => String(name ?? '').trim().replace(/\s+/g, '-');

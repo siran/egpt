@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
-import { sanitizeSlug, sanitizeName, SLUG_MAX } from './sanitize.mjs';
+import { sanitizeSlug, sanitizeName, SLUG_MAX, nodeFileTag } from './sanitize.mjs';
 import { parseFrontMatter, renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
 import { Room, sideTranscriptKey } from './room-core.mjs';
 import { mergeRoomBeings, persistRoomBeings, mergeAgentBeings, persistAgentBeings, roomsPathBeside, agentsPathBeside } from './rooms-file.mjs';
@@ -2355,7 +2355,7 @@ export async function skeletonIdentityFiles(name = 'egpt') {
 // never advertises a path this node has not configured.
 const PLACEHOLDER = /\{\{([\w.]+)\}\}/g;
 export function fillCardPlaceholders(text, config = {}) {
-  const lookup = (k) => k.split('.').reduce((o, part) => (o == null ? o : o[part]), config);
+  const lookup = (k) => (k === 'node_file' ? nodeFileTag(config?.node_name) : k.split('.').reduce((o, part) => (o == null ? o : o[part]), config));
   const resolves = (line) => [...line.matchAll(PLACEHOLDER)]
     .every((m) => { const v = lookup(m[1]); return v != null && String(v).trim() !== ''; });
   return String(text ?? '')

@@ -50,4 +50,10 @@ describe('card placeholders', () => {
     expect(fillCardPlaceholders('# I am {{agent_name}}\nI live on node {{node_name}}.', { ...feedCfg, agent_name: '' }))
       .toBe('I live on node kg.');
   });
+
+  it('{{node_file}}: node_name as it is in file names, each run of spaces a \'-\'; no node_name drops the line', () => {
+    expect(fillCardPlaceholders('./transcript.{{node_file}}.md on {{node_name}}', { node_name: 'Leo Mac' })).toBe('./transcript.Leo-Mac.md on Leo Mac');
+    expect(fillCardPlaceholders('./transcript.{{node_file}}.md', { node_name: 'kg' })).toBe('./transcript.kg.md');
+    expect(fillCardPlaceholders('a\n./transcript.{{node_file}}.md', {})).toBe('a');
+  });
 });
