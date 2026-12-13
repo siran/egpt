@@ -115,7 +115,7 @@ export async function readHeartbeatFiles(dir, { onLog = () => {}, io = {}, own =
     const m = /^(.+)\.yaml$/.exec(f);
     if (!m) continue;
     const { base, node } = splitNodeSuffix(m[1], known);
-    if (node ? !splitNodeSuffix(m[1], own).node : out[base]) continue;
+    if (node ? !own.has(node.toLowerCase()) : out[base]) continue;
     try { out[base] = { body: YAML.parse(await readFile(join(folder, f), 'utf8')), file: f }; }
     catch (e) { onLog(`${join(folder, f)}: unreadable — skipped (${e?.message ?? e})`); }
   }

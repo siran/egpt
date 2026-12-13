@@ -26,7 +26,7 @@ import { readdirSync, renameSync, statSync, existsSync, mkdirSync, rmdirSync, re
 import { join, dirname, basename } from 'node:path';
 import { nodeFile, transcriptFile, transcriptArchiveStem, yymmddhhmm, splitNodeSuffix, mediaIndexFile, cliStoreName } from './room-core.mjs';
 import { parseFrontMatter } from './transcript-meta.mjs';
-import { sanitizeSlug, nodeFileTag } from './sanitize.mjs';
+import { sanitizeSlug } from './sanitize.mjs';
 
 const ls = (p, dirs) => { try { return readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory() === dirs).map((d) => d.name).sort(); } catch { return []; } };
 const files = (p) => ls(p, false);
@@ -56,8 +56,7 @@ export function readModeRecord(egptHome) {
  * What brings every room folder to `sync`'s names. Read-only. `beats`: rename heartbeat .yaml files too.
  * → { moves: [{ kind, how: 'rename' | 'merge' | 'drop', from, to }], notes: string[] }
  */
-export function planRoomFiles({ egptHome, node: nodeName, sync, known = new Set(), timeZone = null, beats = false }) {
-  const node = nodeFileTag(nodeName);
+export function planRoomFiles({ egptHome, node, sync, known = new Set(), timeZone = null, beats = false }) {
   const moves = [], notes = [], claimed = new Set();
   const taken = (p) => existsSync(p) || claimed.has(p);
   const rename = (kind, from, toDir, name, alt = (n) => dashN(name, n)) => {
@@ -160,24 +159,22 @@ export function planRoomFiles({ egptHome, node: nodeName, sync, known = new Set(
 }
 
 // ── the cards (was 0058): the node's pointers card and super identity name the transcript of its mode ──
-export const TRANSCRIPT = { on: './transcript.{{node_file}}.md', off: './transcript.md' };
+export const TRANSCRIPT = { on: './transcript.{{node_name}}.md', off: './transcript.md' };
 export const LOCAL = ['./local/', 'node-only and rebuildable things go here'];
 export const BEAT_OFF = 'my schedule — one <name>.yaml per beat, three kinds:';
-export const BEAT_ON = ['my schedule — one <name>.{{node_file}}.yaml per beat, run', 'only on this node (a plain <name>.yaml runs on every node);', 'three kinds:'];
-const SUPER = { on: 'transcript.{{node_file}}.md,', off: 'transcript.md,' };
+export const BEAT_ON = ['my schedule — one <name>.{{node_name}}.yaml per beat, run', 'only on this node (a plain <name>.yaml runs on every node);', 'three kinds:'];
+const SUPER = { on: 'transcript.{{node_name}}.md,', off: 'transcript.md,' };
 const POINTER = /^(\s+)(\.\/\S+)(\s+)(\S.*)$/;
-// The on wording, and the one written before {{node_file}} (still turned off).
-const onWordings = (s) => [s, s.replace('{{node_file}}', '{{node_name}}')];
 
 // One card's lines brought to `sync`'s wording, in place; → what changed. Only the exact wording is edited.
 export function pointersCard(lines, sync) {
   const done = [];
   const pointers = () => lines.map((l, i) => ({ i, m: POINTER.exec(l) })).filter(({ m }) => m);
-  const [froms, to] = sync ? [[TRANSCRIPT.off], TRANSCRIPT.on] : [onWordings(TRANSCRIPT.on), TRANSCRIPT.off];
-  const live = pointers().find(({ m }) => froms.includes(m[2]));
+  const [from, to] = sync ? [TRANSCRIPT.off, TRANSCRIPT.on] : [TRANSCRIPT.on, TRANSCRIPT.off];
+  const live = pointers().find(({ m }) => m[2] === from);
   if (live) {
-    const [, indent, from, , desc] = live.m;
-    const col = pointers().find(({ m }) => !froms.includes(m[2]));
+    const [, indent, , , desc] = live.m;
+    const col = pointers().find(({ m }) => m[2] !== from);
     const pad = col ? Math.max(2, col.m[1].length + col.m[2].length + col.m[3].length - indent.length - to.length) : 2;
     lines[live.i] = `${indent}${to}${' '.repeat(pad)}${desc}`;
     done.push(`${from} -> ${to}`);
@@ -195,10 +192,10 @@ export function pointersCard(lines, sync) {
   if (beats) {
     const [, indent, path, gap, desc] = beats.m;
     const column = ' '.repeat(indent.length + path.length + gap.length);
-    const onAt = onWordings(BEAT_ON[0]).includes(desc) && BEAT_ON.slice(1).every((l, k) => lines[beats.i + 1 + k]?.trim() === l);
+    const onAt = desc === BEAT_ON[0] && BEAT_ON.slice(1).every((l, k) => lines[beats.i + 1 + k]?.trim() === l);
     if (sync && desc === BEAT_OFF) {
       lines.splice(beats.i, 1, `${indent}${path}${gap}${BEAT_ON[0]}`, ...BEAT_ON.slice(1).map((l) => `${column}${l}`));
-      done.push('./heartbeats/: <name>.{{node_file}}.yaml');
+      done.push('./heartbeats/: <name>.{{node_name}}.yaml');
     } else if (!sync && onAt) {
       lines.splice(beats.i, BEAT_ON.length, `${indent}${path}${gap}${BEAT_OFF}`);
       done.push('./heartbeats/: <name>.yaml');
@@ -207,10 +204,9 @@ export function pointersCard(lines, sync) {
   return done;
 }
 export function superCard(lines, sync) {
-  const [froms, to] = sync ? [[SUPER.off], SUPER.on] : [onWordings(SUPER.on), SUPER.off];
-  const at = lines.findIndex((l) => l.includes('I start in it:') && froms.some((f) => l.includes(f)));
+  const [from, to] = sync ? [SUPER.off, SUPER.on] : [SUPER.on, SUPER.off];
+  const at = lines.findIndex((l) => l.includes('I start in it:') && l.includes(from));
   if (at < 0) return [];
-  const from = froms.find((f) => lines[at].includes(f));
   lines[at] = lines[at].replace(from, to);
   return [`"I start in it: ${from}" -> ${to}`];
 }

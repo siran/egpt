@@ -131,11 +131,14 @@ describe('boot — the sync switch', () => {
     expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
   });
 
-  it('node_name "Leo Mac": sync on, the reconcile gets the name, the files carry Leo-Mac', async () => {
+  it('sync on under node_name "Leo Mac": transcript.Leo Mac.md, the name as is; the accum window reads it', async () => {
     const r = await bootAndTalk(CONFIG({ node_name: 'Leo Mac', sync: { enabled: true, nodes: { 'Leo Mac': null, nu: null } } }));
-    expect(r.live).toBe('transcript.Leo-Mac.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'Leo Mac', sync: true })]);
-    expect(r.lines.some((l) => l.includes('[sync]'))).toBe(false);
+    expect(r.live).toBe('transcript.Leo Mac.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'Leo Mac', sync: true, ioCallsBefore: 0 })]);
+    expect([...r.reconciled[0].known].sort()).toEqual(['leo mac', 'nu']);
+    expect(r.prompts.join('\n')).not.toContain('del otro nodo');
+    expect(contextOf(r.prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
+    expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);
   });
 
   it('sync asked for, node_name not in sync.nodes: stays legacy, logs why, says it in the admin chat', async () => {
@@ -149,6 +152,6 @@ describe('boot — the sync switch', () => {
   it('sync asked for with a node_name that is not a sync name: stays legacy and says why', async () => {
     const r = await bootAndTalk(CONFIG({ node_name: 'kg.1', sync: { enabled: true, nodes: { 'kg.1': null } } }));
     expect(r.live).toBe('transcript.md');
-    expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits and -; spaces become -)');
+    expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits, spaces and -)');
   });
 });

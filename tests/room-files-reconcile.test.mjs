@@ -9,7 +9,6 @@ import { reconcileRoomFiles, planRoomFiles, pointersCard, superCard, readModeRec
 import { runMigrations, listMigrations, MIGRATIONS_DIR } from '../setup/migrate.mjs';
 import { bodyForMessageId } from '../src/transcript-log.mjs';
 import { mediaIndexName } from '../src/media-save.mjs';
-import { fillCardPlaceholders } from '../src/conversations-state.mjs';
 
 const MTIME = Date.parse('2026-12-01T15:04:00Z');   // 10:04 in New York
 const head = (id) => `---\nname: Fam\nthread_id: ${id}\n---\n\n`;
@@ -96,6 +95,34 @@ describe('sync on: legacy names become this node\'s', () => {
       [`${F}/transcript.nu.md`]: 'nu', [`${F}/transcript-SI+fam.nu.md`]: 'nu side', [`${F}/heartbeats/x.nu.command.sh`]: 'nu',
       'rooms/acim/transcript.kg.md': 'room', 'agents/wren/transcript.kg.md': 'agent',
     });
+  });
+});
+
+describe('a node_name with a space ("Leo Mac"), as is', () => {
+  const leo = { node: 'Leo Mac', known: new Set(['leo mac', 'kg']) };
+  const named = (tree) => Object.fromEntries(Object.entries(tree).map(([k, v]) => [k.replace('.kg.', '.Leo Mac.'), v]));
+
+  it('on: every per-node file named transcript.Leo Mac.md and so on; off: back to legacy; kg\'s files never touched', () => {
+    const p = profile();
+    legacyRoom(p);
+    p.put(`${F}/transcript.kg.md`, 'kg');
+    p.put(`${F}/heartbeats/x.kg.command.sh`, 'kg');
+    const legacyTree = p.tree();
+    expect(run(p, true, leo)).toMatchObject({ moved: 11, failed: 0 });
+    expect(p.tree()).toEqual({ ...named(NAMED), [`${F}/transcript.kg.md`]: 'kg', [`${F}/heartbeats/x.kg.command.sh`]: 'kg' });
+    expect(p.exists(`${F}/transcript.Leo Mac.md`)).toBe(true);
+    expect(run(p, false, leo)).toMatchObject({ moved: 11, failed: 0 });
+    expect(p.tree()).toEqual(legacyTree);
+  });
+
+  it('recorded off, then on: a plain beat becomes <name>.Leo Mac.yaml, and back', () => {
+    const p = profile();
+    p.put(`${F}/heartbeats/morning.yaml`, 'a');
+    run(p, false, leo);
+    run(p, true, leo);
+    expect(p.tree()).toEqual({ [`${F}/heartbeats/morning.Leo Mac.yaml`]: 'a' });
+    run(p, false, leo);
+    expect(p.tree()).toEqual({ [`${F}/heartbeats/morning.yaml`]: 'a' });
   });
 });
 
@@ -345,69 +372,29 @@ describe('the cards follow the mode', () => {
     expect(repoCard).toMatch(/^ {2}\.\/transcript\.md {3}this thread$/m);
     expect(repoCard).not.toContain('./local/');
     const lines = repoCard.split('\n');
-    expect(pointersCard(lines, true)).toEqual(['./transcript.md -> ./transcript.{{node_file}}.md', '+ ./local/', './heartbeats/: <name>.{{node_file}}.yaml']);
+    expect(pointersCard(lines, true)).toEqual(['./transcript.md -> ./transcript.{{node_name}}.md', '+ ./local/', './heartbeats/: <name>.{{node_name}}.yaml']);
     const on = lines.join('\n');
-    expect(on).toMatch(/^ {2}\.\/transcript\.\{\{node_file\}\}\.md {2}this thread$/m);
+    expect(on).toMatch(/^ {2}\.\/transcript\.\{\{node_name\}\}\.md {2}this thread$/m);
     expect(on).toMatch(/^ {2}\.\/local\/ {10}node-only and rebuildable things go here$/m);
-    expect(on).toContain('  ./heartbeats/     my schedule — one <name>.{{node_file}}.yaml per beat, run\n                    only on this node (a plain <name>.yaml runs on every node);\n                    three kinds:\n');
+    expect(on).toContain('  ./heartbeats/     my schedule — one <name>.{{node_name}}.yaml per beat, run\n                    only on this node (a plain <name>.yaml runs on every node);\n                    three kinds:\n');
     expect(pointersCard(lines, true)).toEqual([]);
-    expect(pointersCard(lines, false)).toEqual(['./transcript.{{node_file}}.md -> ./transcript.md', '- ./local/', './heartbeats/: <name>.yaml']);
+    expect(pointersCard(lines, false)).toEqual(['./transcript.{{node_name}}.md -> ./transcript.md', '- ./local/', './heartbeats/: <name>.yaml']);
     expect(lines.join('\n')).toBe(repoCard);
     expect(pointersCard(lines, false)).toEqual([]);
   });
 
   it('an operator\'s own wording is left alone', () => {
     const lines = ['  ./transcript.md   my log', '  ./heartbeats/     whatever I wrote'];
-    expect(pointersCard(lines, true)).toEqual(['./transcript.md -> ./transcript.{{node_file}}.md']);
+    expect(pointersCard(lines, true)).toEqual(['./transcript.md -> ./transcript.{{node_name}}.md']);
     expect(lines[1]).toBe('  ./heartbeats/     whatever I wrote');
   });
 
   it('the super identity', () => {
     const lines = ['this chat\'s history (my thread) and its folder (I start in it: transcript.md,'];
     expect(superCard(lines, true)).toHaveLength(1);
-    expect(lines[0]).toContain('(I start in it: transcript.{{node_file}}.md,');
+    expect(lines[0]).toContain('(I start in it: transcript.{{node_name}}.md,');
     expect(superCard(lines, false)).toHaveLength(1);
     expect(lines[0]).toContain('(I start in it: transcript.md,');
     expect(superCard(lines, false)).toEqual([]);
-  });
-
-  it('cards in the {{node_name}} wording (before node_file) still turn off; left alone turning on', () => {
-    const on = repoCard.split('\n');
-    pointersCard(on, true);
-    const old = on.join('\n').replaceAll('{{node_file}}', '{{node_name}}');
-    let lines = old.split('\n');
-    expect(pointersCard(lines, true)).toEqual([]);
-    expect(lines.join('\n')).toBe(old);
-    expect(pointersCard(lines, false)).toEqual(['./transcript.{{node_name}}.md -> ./transcript.md', '- ./local/', './heartbeats/: <name>.yaml']);
-    expect(lines.join('\n')).toBe(repoCard);
-    lines = ['(I start in it: transcript.{{node_name}}.md,'];
-    expect(superCard(lines, true)).toEqual([]);
-    expect(superCard(lines, false)).toEqual(['"I start in it: transcript.{{node_name}}.md," -> transcript.md,']);
-    expect(lines[0]).toBe('(I start in it: transcript.md,');
-  });
-
-  it('node_name "Leo Mac": the cards name ./transcript.Leo-Mac.md and <name>.Leo-Mac.yaml', () => {
-    const lines = repoCard.split('\n');
-    pointersCard(lines, true);
-    const card = fillCardPlaceholders(lines.join('\n'), { node_name: 'Leo Mac' });
-    expect(card).toMatch(/^ {2}\.\/transcript\.Leo-Mac\.md {2}this thread$/m);
-    expect(card).toContain('one <name>.Leo-Mac.yaml per beat');
-    const sup = ['(I start in it: transcript.md,'];
-    superCard(sup, true);
-    expect(fillCardPlaceholders(sup[0], { node_name: 'Leo Mac' })).toBe('(I start in it: transcript.Leo-Mac.md,');
-  });
-});
-
-describe('a node_name with spaces: its room files carry it with \'-\'', () => {
-  it('sync on renames transcript.md to transcript.Leo-Mac.md; off renames it back', () => {
-    const p = profile();
-    p.put(`${F}/transcript.md`, 'x');
-    p.put(`${F}/heartbeats/m.command.sh`, 'echo\n');
-    p.put(`${F}/transcript.kg.md`, 'kg');
-    const leo = { node: 'Leo Mac', known: new Set(['leo mac', 'kg']) };
-    expect(run(p, true, leo)).toMatchObject({ moved: 2, failed: 0 });
-    expect(p.tree()).toEqual({ [`${F}/transcript.Leo-Mac.md`]: 'x', [`${F}/heartbeats/m.Leo-Mac.command.sh`]: 'echo\n', [`${F}/transcript.kg.md`]: 'kg' });
-    expect(run(p, false, leo)).toMatchObject({ moved: 2, failed: 0 });
-    expect(p.tree()).toEqual({ [`${F}/transcript.md`]: 'x', [`${F}/heartbeats/m.command.sh`]: 'echo\n', [`${F}/transcript.kg.md`]: 'kg' });
   });
 });
