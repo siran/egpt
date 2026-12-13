@@ -32,6 +32,7 @@
 import { join, isAbsolute } from 'node:path';
 import { dueForCompaction, criticallyOver, compactionPolicy, compactionRatio, parseSize, parseDuration } from '../tools/compact-being.mjs';
 import { fill, logLine } from '../tools/template.mjs';
+import { transcriptFile } from '../room-core.mjs';
 
 const DEFAULT_COOLING_MS = 120_000;   // 2 min of quiet after the last reply
 // THE WARN GAP (operator 2026-10-08): the WARN threshold sits this fraction of the window BELOW the
@@ -67,14 +68,14 @@ export { compactionRatio, DEFAULT_RATIO } from '../tools/compact-being.mjs';
 // Admin"). Every node posts into that one channel, so the line names the NODE and the CHAT as well
 // as the being: `node` is config's node_name, `label` the being's display name (brainpool's labelOf,
 // the one its "lost its thread" alert uses), `chat` the conversation it was compacted in, `tokens`
-// the size the compaction was decided at. A part that is unknown is left out, never invented. Pure,
-// so the wording is pinned by a test.
+// the size the compaction was decided at, `transcript` the file the history is in (this node's). A part that
+// is unknown is left out, never invented. Pure, so the wording is pinned by a test.
 // `config` (config.yaml) carries system_messages.compacted; a blank one makes this null: nothing to post.
-export function compactedNotice({ node = null, label, chat = null, tokens, config = null } = {}) {
+export function compactedNotice({ node = null, label, chat = null, tokens, config = null, transcript = transcriptFile() } = {}) {
   const was = Number.isFinite(tokens) && tokens > 0 ? ` (was ${Math.round(tokens / 1000)}k tokens)` : '';
   const who = node ? `${node} · ${label}` : label;
   const where = chat ? ` in ${chat}` : '';
-  return logLine(config, 'compacted', { node: node ?? '', label, chat: chat ?? '', tokens: Number.isFinite(tokens) && tokens > 0 ? tokens : '', who, where, was });
+  return logLine(config, 'compacted', { node: node ?? '', label, chat: chat ?? '', tokens: Number.isFinite(tokens) && tokens > 0 ? tokens : '', who, where, was, transcript });
 }
 
 // THE PRE-COMPACTION WARN LINE the admin channel gets (operator 2026-10-08): a few % before the

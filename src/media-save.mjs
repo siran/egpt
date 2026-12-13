@@ -57,24 +57,40 @@ export function slugPart(s, fallback) {
 }
 
 // Meaningful, collision-resistant filename:
-//   <YYYYMMDD-HHMMSS>-<sender>-<kind>[-<msgId>].<ext>
-// The timestamp + msgId keep two notes in the same second distinct; sender+kind
-// make the folder human-scannable.
-export function mediaFileName({ ts, senderName, kind, msgId, fileName, mime } = {}) {
+//   <YYYYMMDD-HHMMSS>-<sender>-<kind>[-<msgId>|-<fingerprint>].<ext>
+// The timestamp + msgId keep two notes in the same second distinct; sender+kind make the folder
+// human-scannable. With sync on (2026-12-12) the fingerprint (8 hex of the bytes' sha256) replaces the
+// msgId, so the same bytes get the same name on every node.
+export function mediaFileName({ ts, senderName, kind, msgId, fingerprint, fileName, mime } = {}) {
   const k = kind ?? mediaKind(mime, '');
   const ext = extFromMeta({ fileName, mime, kind: k });
   const parts = [tsStamp(ts), slugPart(senderName, 'someone'), slugPart(k, 'media')];
-  if (msgId != null && String(msgId).trim()) parts.push(slugPart(msgId, 'x'));
+  if (fingerprint) parts.push(fingerprint);
+  else if (msgId != null && String(msgId).trim()) parts.push(slugPart(msgId, 'x'));
   return `${parts.join('-')}.${ext}`;
 }
 
-// One markdown line appended to media/index.md, linking the saved file.
-export function mediaIndexLine({ ts, senderName, kind, savedName, caption } = {}) {
+// One markdown line appended to the media index, linking the saved file; `#<msgId>` (sync on) names its message.
+export function mediaIndexLine({ ts, senderName, kind, msgId, savedName, caption } = {}) {
   const d = new Date(ts ?? Date.now());
   const iso = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} `
             + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
   const cap = caption && String(caption).trim()
     ? ` — ${String(caption).trim().replace(/\s+/g, ' ').slice(0, 200)}`
     : '';
-  return `- ${iso} · ${senderName ?? 'someone'} · ${kind ?? 'media'} · [${savedName}](${savedName})${cap}\n`;
+  const id = msgId != null && String(msgId).trim() ? ` · #${String(msgId).trim()}` : '';
+  return `- ${iso} · ${senderName ?? 'someone'} · ${kind ?? 'media'}${id} · [${savedName}](${savedName})${cap}\n`;
+}
+
+// The saved file of message `msgId` in a media index: its `#<msgId>` line of one of `kinds`, or (a line written
+// before the id was recorded) the one whose name ends -<kind>-<msgId>.<ext>. The last such line wins.
+const INDEX_LINE = / · ([^·\s]+)(?: · #(\S+))? · \[([^\]]+)\]\(/;
+export function mediaIndexName(text, msgId, kinds) {
+  const legacy = new RegExp(`-(?:${kinds.join('|')})-${slugPart(msgId, 'x')}\\.\\w+$`);
+  let hit = null;
+  for (const line of String(text ?? '').split('\n')) {
+    const m = INDEX_LINE.exec(line);
+    if (m && (m[2] ? m[2] === String(msgId) && kinds.includes(m[1]) : legacy.test(m[3]))) hit = m[3];
+  }
+  return hit;
 }

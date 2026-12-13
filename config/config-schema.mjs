@@ -1524,6 +1524,38 @@ export const CONFIG_SCHEMA = {
     now names its being instead — "/e status" — so they are ordinary conversation fragments there.)
   `,
 
+  sync: `
+    Conversation folders shared between this node and others (operator 2026-12-13). OFF by
+    default, and then nothing in a room changes: every file keeps its legacy name.
+
+    SHAPE
+      sync:
+        enabled: true
+        nodes:            # node_name -> its Syncthing device id, null until known
+          kg: MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD
+          nu: null
+
+    ON, a node writes only files named for it: transcript.<node>.md, transcripts/
+    transcript.<node>.<yymmddhhmm>.md, directives/config.readonly.<node>.yaml,
+    renames.<node>.log, media/index.<node>.md (media named by an 8-hex fingerprint of the
+    bytes, the index line carries #<msgId>), admin-access.<node>.log,
+    heartbeats/<name>.<node>.command.sh; CLI stores and directives backups go to local/.
+
+    NAMES CANNOT COLLIDE: on only when node_name and every key of nodes match
+    ^[A-Za-z0-9-]+$ (unique ignoring case), each device id is null or a Syncthing device id
+    used once, and node_name is a key. Otherwise the node stays off, logs why and posts
+    system_messages.sync_refused to admin_channel.
+
+    When the mode differs from the one recorded in state/room-files-mode.json (no record: once),
+    the start renames the room files, the pointers card and the super identity to the mode's
+    names (src/room-files-reconcile.mjs). Nothing is overwritten: where the new name exists, an
+    older transcript is archived, an index or log merges, a generated file is dropped. Turning on
+    after a recorded off makes this node's plain beats <name>.<node>.yaml; turning off names
+    them back unless a plain one exists. The mode unchanged, nothing is renamed, only logged.
+    The keys of nodes are known node names too (a beat <name>.<node>.yaml runs only on <node>,
+    in either mode). eGPT does not run Syncthing. RESTART key.
+  `,
+
   egpt_nodes: `
     The eGPT nodes the operator runs, and HOW TO REACH each one (operator
     2026-09-04: "the table needs to be outputted by a tool, not only here" —
@@ -4130,6 +4162,11 @@ export const CONFIG_SCHEMA = {
         "{node} · config.yaml change refused, the running config stays: {error}"
         {node}  this node's name (node_name)
         {error}  why the new config.yaml was refused
+      sync_refused
+        "{node} · sync stays off, room files keep their legacy names: {why}"
+        (goes to admin_channel, once at start)
+        {node}  this node's name (node_name)
+        {why}  what keeps sync off (config sync)
       background_unanswered
         "{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed."
         {node}  this node's name (node_name)
@@ -4143,7 +4180,7 @@ export const CONFIG_SCHEMA = {
         {site}  the site
         {bytes}  the screenshot size
       compacted
-        "🗜️ {who}{where} compacted its context{was}. The full history stays in its transcript.md."
+        "🗜️ {who}{where} compacted its context{was}. The full history stays in its {transcript}."
         {node}  this node's name (node_name)
         {label}  the being's display name
         {chat}  the conversation; may be empty
@@ -4151,6 +4188,7 @@ export const CONFIG_SCHEMA = {
         {who}  '{node} · {label}', or {label} alone
         {where}  ' in {chat}', or empty
         {was}  ' (was Nk tokens)', or empty
+        {transcript}  this node's transcript file: transcript.md, with sync on transcript.<node>.md
       compaction_frame
         "🗜️ {who}{where}: {text}"
         (the frame of the pre-compaction warning and alert; their bodies stay compaction_warn_notice and compaction_alert_notice)

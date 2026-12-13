@@ -20,6 +20,7 @@ export const RESTART_KEYS = [
   'ear_probe', 'media_flood',
   'transcription_service', 'transcription', 'transcriptor', 'voice_service', 'synthesizer',   // profiles resolved once, worker roles
   'default_time_zone',                                                    // resolved once for identity, transcript, spine, commands
+  'sync',                                                                 // room file names (room-core setRoomNode), reconciled at start on a change
   'warm.max', 'warm.idle_ttl_ms', 'warm.idle_ttl_by_class',               // the warm pool's own limits
   'loop_guard', ...Object.values(LEGACY_BLOCKS), 'turn_timeout_ms',      // both loop-guard halves (+ pre-0044 keys), the per-turn backstop
 ];

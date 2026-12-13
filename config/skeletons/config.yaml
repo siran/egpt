@@ -140,6 +140,13 @@ wake_up:
 # peer_nodes: [kg, do]
 # node_role: primary              # primary | secondary of a co-account pair (log_to_group audit merge); unset = single node
 
+# sync - conversation folders shared with other nodes (eGPT does not run Syncthing). OFF by default:
+# room files keep their legacy names. On, each node writes files named for it (transcript.<node>.md, ...).
+# node_name must be a key of nodes (letters, digits, -). Restart to apply; files are renamed when the mode changes.
+# sync:
+#   enabled: true
+#   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)
+
 # egpt_nodes - the eGPT nodes YOU run, and HOW TO REACH each one. OPTIONAL: a
 # single node needs none of this. Read by src/tools/beeper-whoami.mjs (the
 # topology table) and by nothing else: every entry that is not `type: self` is a
@@ -590,6 +597,7 @@ networks:
 #   public_error: "{being} in {chat}: {text}"   # {being} {chat} {text}
 #   drain_waiting: "{node} · restart waiting {elapsed} for {details}. Send /restart force to proceed."   # {node} {elapsed} {details}
 #   config_refused: "{node} · config.yaml change refused, the running config stays: {error}"   # {node} {error}
+#   sync_refused: "{node} · sync stays off, room files keep their legacy names: {why}"   # {node} {why}
 #   background_unanswered: "{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed."   # {node} {being} {chat} {what} {elapsed}
 #   login_captcha: "login {site}: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login {site}. (screenshot {bytes}B captured; image delivery pending)"   # {site} {bytes}
 #   compacted: "🗜️ {who}{where} compacted its context{was}. The full history stays in its transcript.md."   # {node} {label} {chat} {tokens} {who} {where} {was}

@@ -31,7 +31,9 @@ import { backgroundAgentEnvOf } from '../background-agents.mjs';
 // THE wake vocabulary, imported — not re-read here. `handles:` (else the map key) plus the
 // CONDITIONAL fallback_handle, exactly as the mention matcher resolves them, so what the card
 // tells an agent it answers to can never drift from what actually wakes it (feedConfig below).
-import { Room } from '../room-core.mjs';
+import { Room, transcriptFile, roomSync } from '../room-core.mjs';
+// The file the alerts say a being's history is in: transcript.md, or with sync on this node's file for the fork.
+const historyFile = (fork) => transcriptFile(roomSync() ? fork : null);
 // The room's ./directives/config.readonly.yaml (operator 2026-09-24) and the mode ladder it states.
 import { renderConfigBlock, writeConfigCard } from './being-config-card.mjs';
 import { resolveMode } from './gating.mjs';
@@ -1503,12 +1505,12 @@ export function createBrainPool({
       if (!overflow && !deadSession && isDeadSession(typeof r === 'string' ? r : r?.text)) deadSession = true;
       if (overflow) {
         onLog(`brainpool: context overflow on ${key} — reset + retry once fresh`);
-        alert(`⚠️ ${labelOf(being) || being} overflowed its context in ${slug} — thread reset, it is answering from a blank one. History is in transcript.md.`);
+        alert(`⚠️ ${labelOf(being) || being} overflowed its context in ${slug} — thread reset, it is answering from a blank one. History is in ${historyFile(fork)}.`);
         pool.evict?.(key);
         r = await run(await wrapFresh(), { ...baseOpts, sessionId: null });
       } else if (deadSession) {
         onLog(`brainpool: dead session ${sessionId} for ${key} — retrying fresh`);
-        alert(`⚠️ ${labelOf(being) || being} lost its thread in ${slug} — the resume target ${sessionId} is gone, so it is answering from a blank one. History is in transcript.md.`);
+        alert(`⚠️ ${labelOf(being) || being} lost its thread in ${slug} — the resume target ${sessionId} is gone, so it is answering from a blank one. History is in ${historyFile(fork)}.`);
         pool.evict?.(key);
         r = await run(await wrapFresh(), { ...baseOpts, sessionId: null });
       }
@@ -1622,6 +1624,7 @@ export function createBrainPool({
             chat: scope.scoped ? slug : (ev.chatName || slug),
             tokens,
             config: getConfig(),
+            transcript: historyFile(fork),
           });
           return line ? noticeTo(line, being) : false;   // blank in system_messages: not posted
         }

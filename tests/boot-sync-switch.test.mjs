@@ -1,0 +1,147 @@
+// boot-sync-switch.test.mjs — boot sets the room-file mode once from config `sync` (operator 2026-12-13): no sync key
+// keeps every legacy name; sync on names this node's files; sync asked for with a name that could collide stays off,
+// logs why and tells the admin chat. The room files are reconciled to the mode before any room I/O.
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+
+const _PRIVATE_HOME = vi.hoisted(() => {
+  const tmp = process.env.TEMP || process.env.TMP || process.env.TMPDIR || '/tmp';
+  const dir = `${tmp}/egpt-boot-sync-switch-home`;
+  process.env.EGPT_HOME = dir;
+  return dir;
+});
+
+import { promises as fs } from 'node:fs';
+import { dirname, join, basename } from 'node:path';
+
+let boot, emptyState, ensureContact, getContact, Room;
+beforeAll(async () => {
+  ({ boot } = await import('../src/spine/boot.mjs'));
+  ({ emptyState, ensureContact, getContact } = await import('../src/conversations-state.mjs'));
+  ({ Room } = await import('../src/room-core.mjs'));
+});
+afterAll(async () => {
+  delete process.env.EGPT_HOME;
+  try { await fs.rm(_PRIVATE_HOME, { recursive: true, force: true }); } catch {}
+});
+
+const CHAT = '!grupo:beeper.com';
+const MIN = 60_000;
+const CONFIG = (extra = {}) => () => ({
+  node_name: 'kg',
+  user_name: 'John',
+  admin_channel: '!admin:beeper.com',
+  beeper: { use: 'main', main: { account: 'you@example.com', token: 'TOK' } },
+  agents: { egpt: { name: 'egpt', configuration: 'egpt', handles: ['e', 'egpt'], default: true } },
+  ...extra,
+});
+
+function memIo() {
+  const files = new Map();
+  const dirs = new Set();
+  const calls = [];
+  const missing = (path) => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+  const seen = (fn) => (...a) => { calls.push(a[0]); return fn(...a); };
+  return {
+    files, calls,
+    appendFile: seen(async (path, data) => files.set(path, `${files.get(path) ?? ''}${data}`)),
+    writeFile: seen(async (path, data) => files.set(path, String(data))),
+    readFile: seen(async (path) => { if (!files.has(path)) throw missing(path); return files.get(path); }),
+    mkdir: seen(async (path) => { dirs.add(path); }),
+    existsSync: (path) => files.has(path) || dirs.has(path),
+    readdir: seen(async (path) => [...files.keys()].filter((f) => dirname(f) === path).map((f) => f.slice(path.length + 1))),
+    rename: seen(async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); }),
+  };
+}
+
+function fakeTransport() {
+  const built = [], sent = [];
+  const start = async (opts) => {
+    const spy = { opts, onIncoming: opts.onIncoming, streams: [] };
+    built.push(spy);
+    return {
+      async send(text, o) { sent.push({ chatId: o?.chatId, text: String(text) }); return { ok: true }; },
+      async resolveChatId(id) { return id; },
+      startStreamMessage(init, o) {
+        const h = { init, finals: [], chatId: o?.chatId, update() {}, async finish(t) { this.finals.push(t); } };
+        spy.streams.push(h); return h;
+      },
+      isAlive: () => true, stop() {},
+    };
+  };
+  return { start, built, sent };
+}
+
+const contextOf = (prompt) => (prompt.includes('ACCUMULATED CONTEXT') ? prompt.split('do not answer it.\n')[1].split('\n\n') : []);
+
+// Boots, asks the being twice in an accum chat whose folder also holds another node's transcript, and returns what it saw.
+async function bootAndTalk(config) {
+  const { start, built, sent } = fakeTransport();
+  const io = memIo();
+  const prompts = [], lines = [], reconciled = [];
+  const ens = ensureContact(emptyState(), 'whatsapp', CHAT, { pushedName: 'Grupo', slugHint: 'grupo' });
+  ens.state.contacts.whatsapp[CHAT].agents = { egpt: { mode: 'accum' } };
+  let convState = ens.state;
+  const dir = () => Room.forChat('whatsapp', getContact(convState, 'whatsapp', CHAT).slug).baseDir();
+  io.files.set(join(dir(), 'transcript.nu.md'), '---\nname: Grupo\n---\n\nLola@[Grupo].wa (09:00) #n1: del otro nodo\n\n');
+  const app = await boot({
+    readConfig: config, startBridge: start,
+    makeSession: (opts) => ({ opts, sessionId: 'sess-1', async turn(m, onUpdate) { prompts.push(m); onUpdate?.('listo'); return { text: 'listo', sessionId: this.sessionId }; }, close() {} }),
+    probeEndpoint: async () => ({ ok: false, status: 0 }),
+    loadState: async () => convState, writeState: async (s) => { convState = s; },
+    reconcileRooms: (args) => reconciled.push({ ...args, ioCallsBefore: io.calls.length, transcript: Room.forChat('whatsapp', 'x').transcriptPath }),
+    io, ingest: false, tickMs: 0, log: { line: (l) => lines.push(l) },
+  });
+  const spy = built[0];
+  let n = 0;
+  const said = (who, text, ts) => spy.onIncoming(text, { chatId: CHAT, chatName: 'Grupo', network: 'whatsapp', userId: who, senderName: who, authorized: true, msgKey: `k${++n}`, ts });
+  const t0 = Date.now();
+  await said('Lola', 'uno', t0 - 30 * MIN);
+  await said('Lola', '@e resume', t0 - 20 * MIN);
+  await vi.waitFor(() => expect(prompts).toHaveLength(1), { timeout: 5000 });
+  const live = Room.forChat('whatsapp', getContact(convState, 'whatsapp', CHAT).slug).transcriptPath;
+  await vi.waitFor(() => expect(io.files.get(live) ?? '').toContain('listo'), { timeout: 5000 });
+  await said('Lola', 'dos', Date.now());
+  await said('Lola', '@e otra', Date.now());
+  await vi.waitFor(() => expect(prompts).toHaveLength(2), { timeout: 5000 });
+  app.stop();
+  return { prompts, lines, reconciled, sent, live: basename(live), files: [...io.files.keys()].map((p) => basename(p)) };
+}
+
+describe('boot — the sync switch', () => {
+  it('no sync key: transcript.md, the legacy mode reconciled before any room I/O; the accum window reads transcript.md only', async () => {
+    const r = await bootAndTalk(CONFIG());
+    expect(r.live).toBe('transcript.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'kg', sync: false, ioCallsBefore: 0 })]);
+    expect(r.reconciled[0].transcript).toMatch(/[\\/]transcript\.md$/);
+    expect(r.prompts.join('\n')).not.toContain('del otro nodo');
+    expect(contextOf(r.prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
+    expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.md
+    expect(r.lines.some((l) => l.includes('[sync]'))).toBe(false);
+    expect(r.sent.some((s) => s.text.includes('sync stays off'))).toBe(false);
+  });
+
+  it('sync on: transcript.<node>.md, reconciled on; another node\'s file in the folder is not read', async () => {
+    const r = await bootAndTalk(CONFIG({ sync: { enabled: true, nodes: { kg: null, nu: null } } }));
+    expect(r.live).toBe('transcript.kg.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'kg', sync: true, ioCallsBefore: 0 })]);
+    expect([...r.reconciled[0].known].sort()).toEqual(['kg', 'nu']);
+    expect(r.reconciled[0].transcript).toMatch(/[\\/]transcript\.kg\.md$/);
+    expect(r.prompts.join('\n')).not.toContain('del otro nodo');
+    expect(contextOf(r.prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
+    expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
+  });
+
+  it('sync asked for, node_name not in sync.nodes: stays legacy, logs why, says it in the admin chat', async () => {
+    const r = await bootAndTalk(CONFIG({ sync: { enabled: true, nodes: { nu: null } } }));
+    expect(r.live).toBe('transcript.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ sync: false })]);
+    expect(r.lines).toContain('[sync] stays off: node_name "kg" is not in sync.nodes');
+    await vi.waitFor(() => expect(r.sent).toContainEqual({ chatId: '!admin:beeper.com', text: expect.stringContaining('kg · sync stays off, room files keep their legacy names: node_name "kg" is not in sync.nodes') }));
+  });
+
+  it('sync asked for with a node_name that is not a sync name: stays legacy and says why', async () => {
+    const r = await bootAndTalk(CONFIG({ node_name: 'kg.1', sync: { enabled: true, nodes: { 'kg.1': null } } }));
+    expect(r.live).toBe('transcript.md');
+    expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits and -)');
+  });
+});

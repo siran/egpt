@@ -103,6 +103,7 @@ import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf } from './app-note
 import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID } from './app-phone.mjs';
 import { createDoorMirror } from './app-door.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
+import { mediaIndexFile } from '../room-core.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
@@ -321,7 +322,8 @@ export async function startAppBridge({
   // A door's panel: seeded from its conversation's transcript at start and when made, then each record of that file, in
   // order; its reads wait for them.
   const mirror = createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), timeZone, now,
-    mediaNames: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; } });
+    mediaNames: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; },
+    mediaIndex: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readFile(join(dir, 'media', mediaIndexFile()), 'utf8').catch(() => '') : ''; } });
   const inMirror = (chat, fn) => (chat.mirroring = (chat.mirroring ?? Promise.resolve()).then(fn).catch((e) => log(`${chat.chatId}: ${e?.message ?? e}`)));
   const openDoor = (chat) => inMirror(chat, async () => {
     const door = await doorNow(chat);

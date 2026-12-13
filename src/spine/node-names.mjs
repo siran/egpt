@@ -135,10 +135,11 @@ export function fromOtherNode(cfg, ev) {
   return !ownNodeNamesOf(cfg).has(String(from).trim().toLowerCase());
 }
 
-/** Every node name this config KNOWS: our own ∪ peer_nodes ∪ every node an agent routes to. */
+/** Every node name this config KNOWS: our own ∪ peer_nodes ∪ sync.nodes ∪ every node an agent routes to. */
 export function knownNodeNames(cfg) {
   const out = ownNodeNamesOf(cfg);
-  for (const p of (Array.isArray(cfg?.peer_nodes) ? cfg.peer_nodes : [])) {
+  const synced = cfg?.sync?.nodes && typeof cfg.sync.nodes === 'object' && !Array.isArray(cfg.sync.nodes) ? Object.keys(cfg.sync.nodes) : [];
+  for (const p of [...(Array.isArray(cfg?.peer_nodes) ? cfg.peer_nodes : []), ...synced]) {
     const s = String(p ?? '').trim().toLowerCase();
     if (s) out.add(s);
   }
