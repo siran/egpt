@@ -8,6 +8,8 @@ import { assertConfig } from '../src/spine/boot.mjs';
 import { compactedNotice, warnNotice } from '../src/spine/compaction.mjs';
 import { noticeLine as eNotice, askLine } from '../src/tools/egpt-update.mjs';
 import { noticeLine as bNotice, noticeBody, resultLine, resultDetails, startLine } from '../src/tools/beeper-update.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const N = 'HQ';
 // kind → [vars, the exact text the code posted before system_messages existed]
@@ -36,7 +38,7 @@ const LOCKED = {
   config_refused: [{ node: N, error: 'bad yaml' }, 'HQ · config.yaml change refused, the running config stays: bad yaml'],
   background_unanswered: [{ node: N, being: 'E', chat: 'Team', what: 'build', elapsed: '40m' }, 'HQ · E in Team: background task(s) build running 40m, the being did not answer whether they are still needed.'],
   login_captcha: [{ site: 'x.com', bytes: 12 }, 'login x.com: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login x.com. (screenshot 12B captured; image delivery pending)'],
-  compacted: [{ node: N, label: 'E', chat: 'Team', tokens: 150000, who: 'HQ · E', where: ' in Team', was: ' (was 150k tokens)' }, '🗜️ HQ · E in Team compacted its context (was 150k tokens). The full history stays in its transcript.md.'],
+  compacted: [{ node: N, label: 'E', chat: 'Team', tokens: 150000, who: 'HQ · E', where: ' in Team', was: ' (was 150k tokens)', transcript: 'transcript.HQ.md' }, '🗜️ HQ · E in Team compacted its context (was 150k tokens). The full history stays in its transcript.HQ.md.'],
   compaction_frame: [{ node: N, label: 'E', chat: 'Team', who: 'HQ · E', where: ' in Team', text: 'at 18%' }, '🗜️ HQ · E in Team: at 18%'],
 };
 
@@ -99,7 +101,7 @@ describe('language packs', () => {
 describe('the pure line builders keep today\'s text', () => {
   it('compactedNotice / warnNotice', () => {
     expect(compactedNotice({ node: N, label: 'E', chat: 'Team', tokens: 150000 })).toBe(LOCKED.compacted[1]);
-    expect(compactedNotice({ label: 'E' })).toBe('🗜️ E compacted its context. The full history stays in its transcript.md.');
+    expect(compactedNotice({ label: 'E' })).toBe('🗜️ E compacted its context. The full history stays in its transcript.kg.md.');
     expect(warnNotice({ node: N, label: 'E', chat: 'Team', text: 'at 18%' })).toBe('🗜️ HQ · E in Team: at 18%');
     expect(warnNotice({ label: 'E', text: 't' })).toBe('🗜️ E: t');
     expect(warnNotice({ node: N, label: 'E', text: 't', config: { system_messages: { compaction_frame: '' } } })).toBeNull();

@@ -26,6 +26,8 @@ import { bodyForMessageId, contextSinceLastTurn } from '../src/transcript-log.mj
 import { transcriptionForNoteId } from '../src/bridges/beeper.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 const fakeContacts = { resolve: async () => 'fam-1234567890' };
@@ -82,7 +84,7 @@ describe('transcript.log — the day is marked where it changes', () => {
     await t.log(identity.build({ body: 'Ja', from: from(AT_2240, '204652') }));
     await t.log(identity.build({ body: 'A la rondamón !', from: from(AT_0018, '204667') }));
     await settle();
-    const blocks = fileEndingIn(files, 'transcript.md').split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+    const blocks = fileEndingIn(files, 'transcript.kg.md').split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
     expect(blocks.slice(-3)).toEqual([
       'Ron@[fam].wa (22:40) #204652: Ja',
       '[ 2026-09-01 ]',
@@ -98,7 +100,7 @@ describe('transcript.log — the day is marked where it changes', () => {
     await t.log(identity.build({ body: 'uno', from: from(sameZoneDay[0], '1') }));
     await t.log(identity.build({ body: 'dos', from: from(sameZoneDay[1], '2') }));
     await settle();
-    expect(fileEndingIn(files, 'transcript.md')).not.toContain('[ 2026-09-0');
+    expect(fileEndingIn(files, 'transcript.kg.md')).not.toContain('[ 2026-09-0');
   });
 
   it('a transcript that stays within one day is byte-identical to what it always was', async () => {
@@ -107,14 +109,14 @@ describe('transcript.log — the day is marked where it changes', () => {
       await t.log(identity.build({ body: `m${id}`, from: from(ts, id) }));
     }
     await settle();
-    expect(fileEndingIn(files, 'transcript.md')).not.toMatch(/^\[ \d{4}-/m);
+    expect(fileEndingIn(files, 'transcript.kg.md')).not.toMatch(/^\[ \d{4}-/m);
   });
 
   it('the FIRST entry a process writes never carries a boundary — front matter stays at byte 0', async () => {
     const { files, t } = mk();
     await t.log(identity.build({ body: 'primero', from: from(AT_0018, '1') }));
     await settle();
-    expect(fileEndingIn(files, 'transcript.md').startsWith('---\n')).toBe(true);
+    expect(fileEndingIn(files, 'transcript.kg.md').startsWith('---\n')).toBe(true);
   });
 
   it("a being's reply and a limb cross midnight too — every write site marks the day", async () => {
@@ -124,7 +126,7 @@ describe('transcript.log — the day is marked where it changes', () => {
     await t.log(ev, { text: 'sí', being: 'e' });                  // 00:18, new day → boundary
     await t.logAction(ev, { type: 'react', emoji: '👍', targetId: '204652' }, { being: 'e' });
     await settle();
-    const text = fileEndingIn(files, 'transcript.md');
+    const text = fileEndingIn(files, 'transcript.kg.md');
     expect(text.match(/^\[ 2026-09-01 \]$/gm)).toHaveLength(1);   // marked ONCE, at the change
     expect(text.indexOf('[ 2026-09-01 ]')).toBeLessThan(text.indexOf('(00:18): sí'));
     expect(text).toContain('[ e@[fam].wa (00:18): reacted 👍 to #204652 ]');
@@ -136,7 +138,7 @@ describe('transcript.log — the day is marked where it changes', () => {
     await t.log(ev);
     await t.logStream(ev, '', 'pensando', { being: 'e' });
     await settle();
-    const text = fileEndingIn(files, 'transcript.md');
+    const text = fileEndingIn(files, 'transcript.kg.md');
     expect(text.indexOf('[ 2026-09-01 ]')).toBeLessThan(text.indexOf('(streaming)'));
     expect(text).not.toContain('(streaming) pensando\n[ 2026-09-01 ]');   // never INSIDE the train
   });

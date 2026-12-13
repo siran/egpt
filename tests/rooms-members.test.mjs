@@ -17,7 +17,7 @@
 // live profile. The CDP + adapter seams are faked, so no live Chrome and no dynamic import in
 // these tests.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,13 +39,14 @@ const TEST_HOME = vi.hoisted(() => {
 });
 import { createCommands } from '../src/spine/commands.mjs';
 import { fakePipeChrome } from './fake-pipe-chrome.mjs';
-import { Room } from '../src/room-core.mjs';
+import { setRoomNode, Room } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { sanitizeName } from '../src/sanitize.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { emptyState, seedIdentityLayers } from '../src/conversations-state.mjs';
 import { ROOMS_FILE } from '../src/rooms-file.mjs';
 import { rmSync as _rmRooms } from 'node:fs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 class TmpRoom extends Room {
   constructor(dir, slug) { super(); this._dir = dir; this.slug = slug; }
@@ -328,12 +329,22 @@ describe('/rooms <slug> delete — remove a room, refusing when it holds real co
     const room = await freshRoom(namedRoom, 'devwork');
     writeFileSync(room.transcriptPath, '# hi\n', 'utf8');
     await cmds.run({ ...self, body: '/rooms delete devwork' });
-    expect(sent.at(-1).text).toMatch(/transcript\.md/);
+    expect(sent.at(-1).text).toMatch(/transcript\.kg\.md/);
     expect(sent.at(-1).text).toMatch(/delete force/);
     expect(existsSync(room.baseDir())).toBe(true);   // refused — NOT removed
     await cmds.run({ ...self, body: '/rooms delete force devwork' });
     expect(sent.at(-1).text).toMatch(/deleted/);
     expect(existsSync(room.baseDir())).toBe(false);
+  });
+
+  // A retired thread's CLI store moved from transcripts/ to local/cli-stores/ (2026-12-12): still content, still refused.
+  it('a room holding a retired thread\'s CLI store refuses, naming it', async () => {
+    const { cmds, sent, namedRoom } = harness();
+    const room = await freshRoom(namedRoom, 'withstore');
+    mkdirSync(join(room.cliStoresDir, 'thread-x'), { recursive: true });
+    await cmds.run({ ...self, body: '/rooms delete withstore' });
+    expect(sent.at(-1).text).toMatch(/1 file in cli-stores\//);
+    expect(existsSync(room.baseDir())).toBe(true);
   });
 
   it('a room holding files in media/ refuses, naming the count', async () => {

@@ -119,8 +119,8 @@ being's own chat and the chat itself never are. `msg: false` in config.yaml turn
 /<handle> agents[=<slug>] rethread <handle>|all  MIDDLE: clear only this being's
                                                threadId (mode, access_level, every
                                                other field survive) and roll
-                                               transcript.md into transcripts/ under
-                                               the retiring thread's id. The chat's
+                                               transcript.<node>.md into transcripts/ as
+                                               transcript.<node>.<yymmddhhmm>.md. The chat's
                                                FOLDER stays where it is. Next
                                                message starts a fresh thread. Named
                                                `restart` until 2026-09-10 — that
@@ -302,7 +302,7 @@ throw away:
 | | `refresh` | `rethread` | `reset` |
 |---|---|---|---|
 | Thread | **kept, still running** | new one next message | new one next message |
-| `transcript.md` | untouched | rolled into `transcripts/<old-thread>.md` | goes with the archived folder |
+| `transcript.<node>.md` | untouched | rolled into `transcripts/transcript.<node>.<yymmddhhmm>.md` | goes with the archived folder |
 | Conversation folder | stays; `directives/` re-copied | stays; `directives/` re-copied on the next turn | archived aside, reseeded pristine |
 | Registry block | only `identityInjectedAt` cleared | only `threadId` cleared | wiped, except `access_level`/`allowed_users` |
 | Context the model holds | **kept** | dropped | dropped |
@@ -324,7 +324,7 @@ context. Two halves, and the reply tells you which is which:
   ago. Your own hand-edits inside `directives/` are overwritten; the source is
   the template, these are consult copies. Two safety valves, on every turn and
   not only on refresh: the replaced file is first kept as
-  `directives/.bak/<name>.<timestamp>`, and a `directives/<name>.local` (any
+  `local/directives.bak/<name>.<timestamp>`, and a `directives/<name>.local` (any
   content, even empty) opts that card out for this room — `<name>` is then
   never overwritten, backed up or refreshed (this is the on-disk copy only; the
   feed the being receives in context is unchanged).
@@ -367,13 +367,14 @@ conversation — `/agents` fixes that by taking the being explicitly.
 Narrower than `reset`, on purpose. `/agents rethread <handle>|all` clears
 **only** that being's `threadId` (a merge, not a wipe) — `mode`,
 `access_level`, and every other field on the being's registry block are left
-exactly as they were — and rolls `transcript.md` into
-`transcripts/<retiring-thread>.md`, leaving a blank one behind. The
+exactly as they were — and rolls this node's `transcript.<node>.md` into
+`transcripts/transcript.<node>.<yymmddhhmm>.md` (its front matter keeps the
+`thread_id`), leaving a blank one behind. The
 conversation FOLDER itself (`media/`, `files/`, `directives/`) is **never**
 archived or moved.
 
 If the transcript could not be rolled — nothing written yet, or the file names
-no thread to file it under — the confirmation says `transcript.md was NOT
+no thread to file it under — the confirmation says `transcript.<node>.md was NOT
 moved` instead of claiming it went. The thread half still happened.
 
 Identity reseeding is not synchronous: it happens lazily the moment the being's
@@ -796,7 +797,7 @@ system_messages:
 | `config_refused` | `{node} · config.yaml change refused, the running config stays: {error}` | `{node}` this node's name (node_name), `{error}` why the new config.yaml was refused |
 | `background_unanswered` | `{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed.` | `{node}` this node's name (node_name), `{being}` the being's name, `{chat}` the conversation, `{what}` the background work, `{elapsed}` how long it has run |
 | `login_captcha` | `login {site}: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login {site}. (screenshot {bytes}B captured; image delivery pending)` | `{site}` the site, `{bytes}` the screenshot size |
-| `compacted` | `🗜️ {who}{where} compacted its context{was}. The full history stays in its transcript.md.` | `{node}` this node's name (node_name), `{label}` the being's display name, `{chat}` the conversation; may be empty, `{tokens}` the size it was decided at, in tokens; may be empty, `{who}` '{node} · {label}', or {label} alone, `{where}` ' in {chat}', or empty, `{was}` ' (was Nk tokens)', or empty |
+| `compacted` | `🗜️ {who}{where} compacted its context{was}. The full history stays in its {transcript}.` | `{node}` this node's name (node_name), `{label}` the being's display name, `{chat}` the conversation; may be empty, `{tokens}` the size it was decided at, in tokens; may be empty, `{who}` '{node} · {label}', or {label} alone, `{where}` ' in {chat}', or empty, `{was}` ' (was Nk tokens)', or empty, `{transcript}` this node's transcript file, transcript.<node>.md |
 | `compaction_frame` | `🗜️ {who}{where}: {text}` | `{node}` this node's name (node_name), `{label}` the being's display name, `{chat}` the conversation; may be empty, `{who}` '{node} · {label}', or {label} alone, `{where}` ' in {chat}', or empty, `{text}` compaction_warn_notice / compaction_alert_notice, already filled |
 
 ### Chatboxes (`limbs.http`)
@@ -1028,7 +1029,7 @@ is empty.
 A path above your level, or outside the scope, answers 401 in that level's
 realm (`ayde devs`, `ayde root`), so the browser asks for a higher login. The
 page shows such paths greyed. Each folder, file and download opened is logged,
-and inside a conversation also appended to its `admin-access.log`. Nobody can
+and inside a conversation also appended to its `admin-access.<node>.log`. Nobody can
 change or delete anything (`/say` only adds a chat line); a future delete of core files (`config/`, `state/`,
 `secrets/`) will be root's only.
 

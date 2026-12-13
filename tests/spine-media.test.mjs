@@ -4,6 +4,14 @@ import { describe, it, expect } from 'vitest';
 import { createMedia } from '../src/spine/media.mjs';
 import { createContacts } from '../src/spine/contacts.mjs';
 import { emptyState } from '../src/conversations-state.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
+// The attachment's bytes, read for its fingerprint (the name's last part since 2026-12-12).
+const BYTES = 'photo bytes';
+const SHA8 = createHash('sha256').update(BYTES).digest('hex').slice(0, 8);
+const createReadStream = () => Readable.from([Buffer.from(BYTES)]);
 
 function harness() {
   let state = emptyState();
@@ -12,6 +20,7 @@ function harness() {
     copyFile: async (src, dest) => copies.push({ src, dest }),
     mkdir: async () => {},
     appendFile: async (p, data) => appends.push({ p, data }),
+    createReadStream,
   };
   const contacts = createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io });
   const media = createMedia({ contacts, io });
@@ -31,15 +40,15 @@ describe('media.save', () => {
     const dest = await media.save(META);
     expect(copies).toHaveLength(1);
     expect(copies[0].src).toBe('/tmp/dl/photo.jpg');
-    expect(dest).toMatch(/whatsapp[\\/]fam[\\/]media[\\/]20260629-140530-an-image-m5\.jpg$/);
-    expect(appends[0].data).toContain('[20260629-140530-an-image-m5.jpg]');   // index links the file
+    expect(dest).toMatch(new RegExp(`whatsapp[\\\\/]fam[\\\\/]media[\\\\/]20260629-140530-an-image-${SHA8}\\.jpg$`));
+    expect(appends[0].data).toContain(`#m5 · [20260629-140530-an-image-${SHA8}.jpg]`);   // index links the file, under its message
     expect(appends[0].data).toContain('look');                                // caption
   });
 
   it('makes the saved copy readable (0644): the Beeper cache is 0600 and copyFile keeps it, so a boxed being could not open it (NU 2026-11-24)', async () => {
     let state = emptyState();
     const modes = [];
-    const io = { copyFile: async () => {}, mkdir: async () => {}, appendFile: async () => {}, chmod: async (p, m) => modes.push({ p, m }) };
+    const io = { createReadStream, copyFile: async () => {}, mkdir: async () => {}, appendFile: async () => {}, chmod: async (p, m) => modes.push({ p, m }) };
     const contacts = createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io });
     const dest = await createMedia({ contacts, io }).save(META);
     expect(modes).toEqual([{ p: dest, m: 0o644 }]);
@@ -56,11 +65,12 @@ describe('media.save', () => {
       copyFile: async (src, dest) => copies.push({ src, dest }),
       mkdir: async () => {},
       appendFile: async (p, data) => appends.push({ p, data }),
+      createReadStream,
     };
     const contacts = createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io });
     const media = createMedia({ contacts, io });
     const dest = await media.save({ ...META, network: 'telegram' });
-    expect(dest).toMatch(/telegram[\\/]fam[\\/]media[\\/]20260629-140530-an-image-m5\.jpg$/);
+    expect(dest).toMatch(new RegExp(`telegram[\\\\/]fam[\\\\/]media[\\\\/]20260629-140530-an-image-${SHA8}\\.jpg$`));
     expect(dest).not.toMatch(/whatsapp/);
     expect(state.contacts.telegram?.['!room:beeper.com']).toBeTruthy();   // contact registered in the telegram bucket
     expect(state.contacts.whatsapp).toBeUndefined();                       // NOT the whatsapp bucket
@@ -82,7 +92,7 @@ describe('media.save', () => {
   // contract 8.5
   it('a video gets Route-A: keyframes (ffmpeg from config) + audio transcript → augmented descriptor', async () => {
     let state = emptyState();
-    const io = { copyFile: async () => {}, mkdir: async () => {}, appendFile: async () => {} };
+    const io = { createReadStream, copyFile: async () => {}, mkdir: async () => {}, appendFile: async () => {} };
     const frameCalls = [], txCalls = [];
     const media = createMedia({
       contacts: createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io }), io,
@@ -103,7 +113,7 @@ describe('media.save', () => {
   it('REPRODUCE: a backlog video is saved — no keyframes, no transcription, just its saved path', async () => {
     let state = emptyState();
     const copies = [];
-    const io = { copyFile: async (src, dest) => copies.push({ src, dest }), mkdir: async () => {}, appendFile: async () => {} };
+    const io = { createReadStream, copyFile: async (src, dest) => copies.push({ src, dest }), mkdir: async () => {}, appendFile: async () => {} };
     const seen = { frames: 0, tx: 0, asked: 0 };
     const media = createMedia({
       contacts: createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io }), io,
@@ -124,7 +134,7 @@ describe('media.save', () => {
     const video = { ...META, kind: 'video', mime: 'video/mp4', fileName: 'clip.mp4', localPath: '/tmp/clip.mp4' };
     const build = (verdict) => {
       let state = emptyState();
-      const io = { copyFile: async () => {}, mkdir: async () => {}, appendFile: async () => {} };
+      const io = { createReadStream, copyFile: async () => {}, mkdir: async () => {}, appendFile: async () => {} };
       const seen = { asked: [], tx: 0 };
       const media = createMedia({
         contacts: createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io }), io,
@@ -155,7 +165,7 @@ describe('media.save', () => {
 
   it('swallows a copy failure → null (media must never block text)', async () => {
     let state = emptyState();
-    const io = { copyFile: async () => { throw new Error('disk full'); }, mkdir: async () => {}, appendFile: async () => {} };
+    const io = { createReadStream, copyFile: async () => { throw new Error('disk full'); }, mkdir: async () => {}, appendFile: async () => {} };
     const media = createMedia({ contacts: createContacts({ loadState: async () => state, writeState: async (s) => { state = s; }, io }), io });
     expect(await media.save(META)).toBe(null);
   });

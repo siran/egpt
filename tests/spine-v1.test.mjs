@@ -11,6 +11,8 @@ import { createContacts } from '../src/spine/contacts.mjs';
 import { createSender } from '../src/spine/sender.mjs';
 import { createRouter } from '../src/spine/router.mjs';
 import { emptyState, ensureContact } from '../src/conversations-state.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 function fakeBridge() {
   let cb = null;
@@ -208,9 +210,9 @@ describe('v1 pipe — gated receive → brain → reply → send, per mode', () 
     expect(renames[0].to).toMatch(/whatsapp[\\/]crew$/);
 
     const paths = [...files.keys()];
-    const transcriptPath = paths.find((p) => /transcript\.md$/.test(p));
-    expect(transcriptPath).toMatch(/crew[\\/]transcript\.md$/);   // lands in the NEW dir
-    expect(paths.some((p) => /fam[\\/]transcript\.md$/.test(p))).toBe(false);  // nothing left in the old dir
+    const transcriptPath = paths.find((p) => /transcript\.kg\.md$/.test(p));
+    expect(transcriptPath).toMatch(/crew[\\/]transcript\.kg\.md$/);   // lands in the NEW dir
+    expect(paths.some((p) => /fam[\\/]transcript\.kg\.md$/.test(p))).toBe(false);  // nothing left in the old dir
     expect(files.get(transcriptPath)).toContain('An@[crew].wa (14:05) #m1: hola');
   });
 });

@@ -29,6 +29,8 @@ import { createSpine } from '../src/spine/spine.mjs';
 import { createMeshService } from '../src/spine/mesh.mjs';
 import { encodeMesh } from '../src/mesh/relay.mjs';
 import { emptyState, getBeing, patchBeing } from '../src/conversations-state.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const ROOM = 'acim';                          // room/acim — where the instance lives
 const ACIM_THREAD = '892d0ee4-acim';          // the thread it has been working on for weeks
@@ -244,7 +246,7 @@ describe('the compaction notice for an invited group names the ROOM', () => {
     const { brain } = await harness({ rooms: JOINED, afterTurn: (x) => seen.push(x), noticeTo: async (text) => { said.push(text); } });
     await brain.turn('e', groupEv);
     await seen[0].noticeCompacted({ tokens: 300_000 });
-    expect(said).toEqual(['🗜️ e in acim compacted its context (was 300k tokens). The full history stays in its transcript.md.']);
+    expect(said).toEqual(['🗜️ e in acim compacted its context (was 300k tokens). The full history stays in its transcript.kg.md.']);
   });
 
   it('LOCK — the same group with no room scope is named as itself', async () => {
@@ -252,7 +254,7 @@ describe('the compaction notice for an invited group names the ROOM', () => {
     const { brain } = await harness({ rooms: NO_ROOMS, afterTurn: (x) => seen.push(x), noticeTo: async (text) => { said.push(text); } });
     await brain.turn('e', groupEv);
     await seen[0].noticeCompacted({ tokens: 300_000 });
-    expect(said).toEqual([`🗜️ e in ${GROUP_NAME} compacted its context (was 300k tokens). The full history stays in its transcript.md.`]);
+    expect(said).toEqual([`🗜️ e in ${GROUP_NAME} compacted its context (was 300k tokens). The full history stays in its transcript.kg.md.`]);
   });
 });
 

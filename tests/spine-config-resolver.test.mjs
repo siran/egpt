@@ -197,7 +197,7 @@ describe('heartbeats/ — a being\'s own beats, one file each', () => {
     const e = entity();
     e.put('call-julio.yaml', REMIND);
     e.put('notes.md', 'not a beat\n');
-    expect(await readHeartbeatFiles(e.dir)).toEqual({ 'call-julio': { when: '2026-09-26T09:00', agent: 'e', prompt: 'Remind An to call Julio.' } });
+    expect(await readHeartbeatFiles(e.dir)).toEqual({ 'call-julio': { body: { when: '2026-09-26T09:00', agent: 'e', prompt: 'Remind An to call Julio.' }, file: 'call-julio.yaml' } });
     expect(await readHeartbeatFiles(join(e.dir, 'transcripts'))).toEqual({});
   });
 

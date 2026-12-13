@@ -38,17 +38,17 @@ describe('shouldDownload — whatsapp.media.download policy', () => {
 });
 
 describe('mediaFileName', () => {
-  it('is <YYYYMMDD-HHMMSS>-<sender>-<kind>-<msgId>.<ext>', () => {
-    expect(mediaFileName({ ts: TS, senderName: 'An', kind: 'audio', msgId: 488, mime: 'audio/ogg' }))
-      .toBe('20260611-172109-an-audio-488.ogg');
+  it('is <YYYYMMDD-HHMMSS>-<sender>-<kind>-<fingerprint>.<ext>; a message id never names the file', () => {
+    expect(mediaFileName({ ts: TS, senderName: 'An', kind: 'audio', msgId: 488, fingerprint: '0a1b2c3d', mime: 'audio/ogg' }))
+      .toBe('20260611-172109-an-audio-0a1b2c3d.ogg');
   });
-  it('sanitizes sender + omits a missing msgId; ext from fileName', () => {
+  it('sanitizes sender + omits a missing fingerprint; ext from fileName', () => {
     expect(mediaFileName({ ts: TS, senderName: 'María José', kind: 'document', fileName: 'Acta Final.pdf' }))
       .toBe('20260611-172109-mar-a-jos-document.pdf');
   });
   it('infers kind/ext from mime when kind is absent', () => {
-    expect(mediaFileName({ ts: TS, senderName: 'Bea', msgId: 'm1', mime: 'image/jpeg' }))
-      .toBe('20260611-172109-bea-image-m1.jpg');
+    expect(mediaFileName({ ts: TS, senderName: 'Bea', fingerprint: 'deadbeef', mime: 'image/jpeg' }))
+      .toBe('20260611-172109-bea-image-deadbeef.jpg');
   });
 });
 

@@ -28,8 +28,9 @@ import { createContacts } from '../src/spine/contacts.mjs';
 import { createSender } from '../src/spine/sender.mjs';
 import { createRouter } from '../src/spine/router.mjs';
 import { createSpine } from '../src/spine/spine.mjs';
-import { Room } from '../src/room-core.mjs';
+import { setRoomNode, Room } from '../src/room-core.mjs';
 import { emptyState, ensureContact } from '../src/conversations-state.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 const fakeContacts = { resolve: async () => 'fam-1234567890' };
@@ -255,7 +256,7 @@ describe('transcript.log — an observing node logs a peer frame INCREMENT, neve
     await t.log(editEv('176209', prev, settled));
     await settle();
 
-    const text = fileEndingIn(files, 'transcript.md');
+    const text = fileEndingIn(files, 'transcript.kg.md');
 
     // the INCREMENTS are on the record, in order, and they concatenate back into the reply
     expect(text).toContain('Buen lugar random para ');
@@ -287,7 +288,7 @@ describe('transcript.log — an observing node logs a peer frame INCREMENT, neve
     for (const f of frames) { await t.log(editEv('176209', prev, f)); prev = f; }
     await settle();
 
-    const text = fileEndingIn(files, 'transcript.md');
+    const text = fileEndingIn(files, 'transcript.kg.md');
     expect(text).toContain('verla');
     expect(text.split('Buen lugar random para').length - 1).toBe(1);   // added once, not re-snapshotted
     expect(text).not.toContain('edited #');                            // no frame is an entry
@@ -375,7 +376,7 @@ describe('spine — the emitting node records every byte the model emitted, in o
     await bridge.emit(msg());
     await settle();
 
-    const text = fileEndingIn(files, 'transcript.md');
+    const text = fileEndingIn(files, 'transcript.kg.md');
     expect(text).toContain('Let me look at the config file first…');   // the interim thought SURVIVES
     expect(text).toContain('42 is the answer.');                       // and so does what replaced it
     expect(text.indexOf('Let me look')).toBeLessThan(text.indexOf('42 is the answer.'));   // in order
@@ -400,7 +401,7 @@ describe('spine — the emitting node records every byte the model emitted, in o
     const { bridge, files } = harness(brain);
     await bridge.emit(msg());
     await settle();
-    const blocks = fileEndingIn(files, 'transcript.md').split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+    const blocks = fileEndingIn(files, 'transcript.kg.md').split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
     expect(blocks.slice(-3)).toEqual([
       'An@[fam].wa (14:05) #m1: hola',
       'e@[fam].wa (14:05): (streaming) pensando… listo',
@@ -420,7 +421,7 @@ describe('spine — the emitting node records every byte the model emitted, in o
     const { bridge, files } = harness(brain);
     await bridge.emit(msg());
     await settle();
-    expect(fileEndingIn(files, 'transcript.md')).toContain('/react 👍 #m1');
+    expect(fileEndingIn(files, 'transcript.kg.md')).toContain('/react 👍 #m1');
   });
 
   it('a turn that never streams writes no train block — the file is what it always was', async () => {
@@ -428,7 +429,7 @@ describe('spine — the emitting node records every byte the model emitted, in o
     const { bridge, files } = harness(brain);
     await bridge.emit(msg());
     await settle();
-    const text = fileEndingIn(files, 'transcript.md');
+    const text = fileEndingIn(files, 'transcript.kg.md');
     expect(text).not.toContain('(streaming)');
     expect(text).toContain('e@[fam].wa (14:05): ok');
   });
@@ -444,7 +445,7 @@ describe("transcript.logStream — the operator's sequence keeps every backwards
     let prev = '';
     for (const s of states) { await t.logStream(ev, prev, s, { being: 'e' }); prev = s; }
     await settle();
-    return fileEndingIn(files, 'transcript.md').split('(streaming) ')[1];
+    return fileEndingIn(files, 'transcript.kg.md').split('(streaming) ')[1];
   };
 
   it('ab → abcd → abef → abegi → abcdefghi: the three retractions are all on the record', async () => {

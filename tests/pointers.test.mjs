@@ -12,8 +12,10 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename } from 'node:path';
-import { Room } from '../src/room-core.mjs';
+import { setRoomNode, Room } from '../src/room-core.mjs';
 import { ASK_SPINE_ENV } from '../src/shell/being.mjs';
+import { fillCardPlaceholders } from '../src/conversations-state.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const CARD = readFileSync(fileURLToPath(new URL('../config/skeletons/room/30-pointers.md', import.meta.url)), 'utf8');
 
@@ -58,7 +60,7 @@ describe('the pointers card (config/skeletons/room/30-pointers.md)', () => {
   });
 
   it('names ONLY paths a conversation folder actually has', () => {
-    const named = [...CARD.matchAll(/\.\/[A-Za-z0-9._-]+\/?/g)].map((m) => m[0]);
+    const named = [...fillCardPlaceholders(CARD, { node_name: 'kg' }).matchAll(/\.\/[A-Za-z0-9._-]+\/?/g)].map((m) => m[0]);   // as fed: this node's transcript
     expect(named.length).toBeGreaterThan(0);
     expect(named.filter((p) => !REAL_PATHS.has(p))).toEqual([]);
   });
@@ -99,7 +101,7 @@ describe('the pointers card (config/skeletons/room/30-pointers.md)', () => {
   // different types of yaml heartbeats") that is three kinds: a structural command run in the
   // being's own box, a browser turn, a pure-AI turn — never "turns only" again.
   it('names ./heartbeats/ — one file per beat, the three kinds — and the Room tree really creates it', () => {
-    expect(CARD).toMatch(/\.\/heartbeats\/ .*one <name>\.yaml per beat, three kinds:/);
+    expect(CARD).toMatch(/\.\/heartbeats\/ .*one <name>\.\{\{node_name\}\}\.yaml per beat, run\n.*only on this node \(a plain <name>\.yaml runs on every node\);\n +three kinds:/);
     expect(CARD).toMatch(/structural {2}when:\/daily: \+ command:, run as me in my box;/);
     expect(CARD).toMatch(/post: "\{stdout\}" says its output in this chat/);
     expect(CARD).toMatch(/browser {5}browser: true \+ agent: \+ prompt:/);

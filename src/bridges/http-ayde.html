@@ -342,7 +342,7 @@
   function drawRoom(room, row, keep) {
     $('rt').textContent = room.title;
     const sub = $('rs');
-    sub.replaceChildren(room.subtitle ? `${room.subtitle} · ` : '', link('Transcript', hashOf('file', room.path, 'transcript.md')), ' · ', link('Folder', hashOf('files', room.path)));
+    sub.replaceChildren(room.subtitle ? `${room.subtitle} · ` : '', link('Transcript', hashOf('file', room.path, room.transcript)), ' · ', link('Folder', hashOf('files', room.path)));
     const s = $('room-s'), stick = !keep || s.scrollHeight - s.scrollTop - s.clientHeight < 40;
     const box = $('msgs');
     box.replaceChildren();

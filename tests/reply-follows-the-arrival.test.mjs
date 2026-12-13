@@ -921,7 +921,7 @@ describe('a heartbeat `post:` in a chat both accounts are in is said ONCE by the
     expect(byConnection.primary.edits).toEqual([]);
     expect(byConnection.primary.sent.length).toBe(before.sent);          // the ear says nothing
 
-    const transcript = [...io.files.entries()].find(([p]) => p.endsWith('transcript.md') && p.includes(contact.slug))?.[1] ?? '';
+    const transcript = [...io.files.entries()].find(([p]) => p.endsWith('transcript.kg.md') && p.includes(contact.slug))?.[1] ?? '';
     expect(transcript).toContain(TEXT);
     app.stop();
   });
@@ -1028,7 +1028,7 @@ describe('a scheduled send with NO arrival since boot: the chat is placed at reg
     expect(byConnection.secondary.edits).toEqual([]);
     expect(byConnection.primary.sent).toEqual([]);
     expect(byConnection.primary.streams).toEqual([]);
-    const transcript = [...io.files.entries()].find(([p]) => p.endsWith('transcript.md') && p.includes(SLUG))?.[1] ?? '';
+    const transcript = [...io.files.entries()].find(([p]) => p.endsWith('transcript.kg.md') && p.includes(SLUG))?.[1] ?? '';
     expect(transcript).toContain('Porque ningún primo hasta 40 lo divide.');
     expect(lines.some((l) => l.includes('el-porque: ok in'))).toBe(true);
     app.stop();

@@ -4,6 +4,8 @@
 import { describe, it, expect } from 'vitest';
 import { createSpine } from '../src/spine/spine.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
+import { setRoomNode } from '../src/room-core.mjs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 const norm = (p) => String(p).split(String.fromCharCode(92)).join('/');
 const body = (files, suffix) => [...files.entries()].find(([p]) => norm(p).endsWith(suffix))?.[1] ?? null;
@@ -33,7 +35,7 @@ function build({ pin = true } = {}) {
     gating: { async decide(_t, ev) { return { mode: 'accum', receives: true, mayReply: !ev.body.startsWith('amb'), sendToEgpt: 'mode' }; }, surfaces: () => true },
     sender: { open() { return { update() {}, fail() {}, async finish() {} }; } },
     transcript, heartbeats: { runDue() {} },
-    readTranscript: async (chatId) => body(files, `slug-${chatId}/transcript.md`),
+    readTranscript: async (chatId) => body(files, `slug-${chatId}/transcript.kg.md`),
     clock: { now: () => 1000 },
   });
   spine.start();
@@ -48,7 +50,7 @@ describe('a pinned being\'s room transcript', () => {
     await h.emit('A', 'hi A');
     await h.emit('B', 'amb2');
     await h.emit('B', 'hi B');
-    const room = blocks(body(h.files, 'agents/wren/transcript.md'));
+    const room = blocks(body(h.files, 'agents/wren/transcript.kg.md'));
     expect(room.filter((b) => !b.startsWith('[ '))).toEqual([
       'An@[A].wa (10:00): amb1',
       'An@[A].wa (10:00): hi A',
@@ -58,17 +60,17 @@ describe('a pinned being\'s room transcript', () => {
       expect.stringMatching(/^wren@\[B\]\.wa \(15:00\): answer to hi B/),
     ]);
     // the chats keep their own record
-    expect(blocks(body(h.files, 'slug-A/transcript.md')).some((b) => b.includes('hi A'))).toBe(true);
-    expect(blocks(body(h.files, 'slug-A/transcript.md')).some((b) => b.includes('hi B'))).toBe(false);
+    expect(blocks(body(h.files, 'slug-A/transcript.kg.md')).some((b) => b.includes('hi A'))).toBe(true);
+    expect(blocks(body(h.files, 'slug-A/transcript.kg.md')).some((b) => b.includes('hi B'))).toBe(false);
   });
 
   it('starts over after the room\'s transcript rolls (rethread)', async () => {
     const h = build();
     await h.emit('A', 'hi A');
-    const path = [...h.files.keys()].find((p) => norm(p).endsWith('agents/wren/transcript.md'));
+    const path = [...h.files.keys()].find((p) => norm(p).endsWith('agents/wren/transcript.kg.md'));
     h.files.set(path, '---\nthread_id: null\n---\n\n');
     await h.emit('A', 'again');
-    const room = blocks(body(h.files, 'agents/wren/transcript.md'));
+    const room = blocks(body(h.files, 'agents/wren/transcript.kg.md'));
     expect(room[0]).toBe('An@[A].wa (10:00): again');
   });
 

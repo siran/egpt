@@ -20,10 +20,11 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import * as YAML from 'yaml';
-import { Room, ROOM_MEMBER_STATES, normalizeMemberState, isMemberStateAlias } from '../src/room-core.mjs';
+import { setRoomNode, Room, ROOM_MEMBER_STATES, normalizeMemberState, isMemberStateAlias } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { ROOMS_FILE } from '../src/rooms-file.mjs';
 import { rmSync as _rmRooms } from 'node:fs';
+setRoomNode('kg');   // this node's file names (boot sets it from node_name)
 
 class TmpRoom extends Room {
   constructor(dir) { super(); this._dir = dir; }
@@ -181,7 +182,7 @@ describe('an operator-named room after the move — ONE folder, ONE roster, ONE 
 
   it('the whole tree follows the new baseDir', () => {
     for (const [getter, leaf] of Object.entries({
-      transcriptPath: 'transcript.md', mediaDir: 'media', filesDir: 'files',
+      transcriptPath: 'transcript.kg.md', mediaDir: 'media', filesDir: 'files',
       directivesDir: 'directives', scriptsDir: 'scripts', transcriptsDir: 'transcripts',
     })) expect(acim[getter]).toBe(join(EGPT_HOME, 'rooms', NAME, leaf));
   });

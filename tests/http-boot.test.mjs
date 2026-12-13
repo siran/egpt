@@ -170,7 +170,7 @@ describe('limbs.http on a node with no Beeper', () => {
     for (const cwd of cwds) expect(dirname(cwd)).toBe(join(_HOME, 'conversations', 'http'));
     const slugs = cwds.map((c) => c.split(/[\\/]/).at(-1));
     for (const slug of slugs) expect(slug).toMatch(/^contoso-[0-9a-f]{16}$/);
-    const [ta, tb] = slugs.map((slug) => io.files.get(join(convDir(slug), 'transcript.md')) ?? '');
+    const [ta, tb] = slugs.map((slug) => io.files.get(join(convDir(slug), 'transcript.EDW.md')) ?? '');
     const byA = [ta, tb].find((t) => t.includes('soy A'));
     const byB = [ta, tb].find((t) => t.includes('soy B'));
     expect(byA).toBeTruthy();
@@ -446,7 +446,7 @@ describe('limbs.http.ayde through boot', () => {
       const saved = join(_HOME, 'state', 'http-messages', `${slug.split('-').at(-1)}.json`);
       await vi.waitFor(async () => expect(JSON.parse(await fs.readFile(saved, 'utf8')).some((m) => m.from === 'being' && m.done && /respuesta a/.test(m.text))).toBe(true), { timeout: 5000 });
       expect((await list()).entries).toEqual([expect.objectContaining({ name: slug, section: 'chatbox:contoso', title: 'Visitor', card: null, preview: 'hola, quiero una demo' })]);
-      await fs.writeFile(join(convDir(slug), 'transcript.md'), io.files.get(join(convDir(slug), 'transcript.md')));
+      await fs.writeFile(join(convDir(slug), 'transcript.EDW.md'), io.files.get(join(convDir(slug), 'transcript.EDW.md')));
       await fs.rm(saved);
       expect((await list()).entries[0].preview).toBe('hola, quiero una demo');
       app.stop();
