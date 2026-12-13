@@ -1,6 +1,7 @@
 // transcript-play-script.test.mjs — every transcript is a play script (operator 2026-12-09): each utterance once,
 // under the name of whoever said it. Modelled on kg's live eGPT Admin transcript and wren's room (2026-12-08/09).
 import { describe, it, expect } from 'vitest';
+import { basename, dirname } from 'node:path';
 import { createSpine } from '../src/spine/spine.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { contextSinceLastTurn, joinTranscripts, transcriptEntries } from '../src/transcript-log.mjs';
@@ -20,6 +21,10 @@ function memIo(files) {
     existsSync: (p) => files.has(p),
     readFile: async (p) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p); },
     stat: async (p) => { if (!files.has(p)) throw new Error('ENOENT'); return { size: files.get(p).length }; },
+    // the stats writer (recordMemberStat, fire-and-forget) too: else it reaches the real fs and logs after the test
+    writeFile: async (p, d) => { files.set(p, String(d)); },
+    readdir: async (d) => [...files.keys()].filter((f) => dirname(f) === d).map((f) => basename(f)),
+    rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from); },
   };
 }
 
