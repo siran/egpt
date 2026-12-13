@@ -131,13 +131,6 @@ describe('boot — the sync switch', () => {
     expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
   });
 
-  it('node_name "Leo Mac": sync on, the reconcile gets the name, the files carry Leo-Mac', async () => {
-    const r = await bootAndTalk(CONFIG({ node_name: 'Leo Mac', sync: { enabled: true, nodes: { 'Leo Mac': null, nu: null } } }));
-    expect(r.live).toBe('transcript.Leo-Mac.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'Leo Mac', sync: true })]);
-    expect(r.lines.some((l) => l.includes('[sync]'))).toBe(false);
-  });
-
   it('sync asked for, node_name not in sync.nodes: stays legacy, logs why, says it in the admin chat', async () => {
     const r = await bootAndTalk(CONFIG({ sync: { enabled: true, nodes: { nu: null } } }));
     expect(r.live).toBe('transcript.md');
@@ -149,6 +142,6 @@ describe('boot — the sync switch', () => {
   it('sync asked for with a node_name that is not a sync name: stays legacy and says why', async () => {
     const r = await bootAndTalk(CONFIG({ node_name: 'kg.1', sync: { enabled: true, nodes: { 'kg.1': null } } }));
     expect(r.live).toBe('transcript.md');
-    expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits and -; spaces become -)');
+    expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits and -)');
   });
 });

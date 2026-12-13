@@ -32,7 +32,7 @@ import { join, relative, sep, isAbsolute } from 'node:path';
 import { EGPT_HOME } from "./egpt-home.mjs";
 import { homedir } from 'node:os';
 import * as YAML from 'yaml';
-import { sanitizeSlug, SLUG_MAX, nodeFileTag } from './sanitize.mjs';
+import { sanitizeSlug, SLUG_MAX } from './sanitize.mjs';
 import { readRoomConfig, setRoomConfigBlock } from './rooms-file.mjs';
 
 // ── THE surface → filesystem-root map ───────────────────────────────────────
@@ -64,44 +64,43 @@ export function setRoomNode(name, timeZone = null, { sync = false } = {}) {
   SYNC = sync === true && NODE != null;
 }
 export const roomSync = () => SYNC;
-const syncNode = () => (SYNC ? nodeFileTag(NODE) : null);   // file names carry the tag (nodeFileTag)
+const syncNode = () => (SYNC ? NODE : null);
 export const roomNode = () => NODE;   // null until boot sets it
 
-// Sync is on only when names cannot collide: sync.enabled is true, every sync.nodes key's file tag is a node name
+// Sync is on only when names cannot collide: sync.enabled is true, every sync.nodes key is a node name
 // (NODE_NAME_RE, unique ignoring case: Windows folders are), each device id is null or a Syncthing id
-// used once, and node_name's tag is one of the keys'. → { on, why }; `why` says what keeps it off (null: not enabled).
+// used once, and node_name is one of the keys. → { on, why }; `why` says what keeps it off (null: not enabled).
 export const NODE_NAME_RE = /^[A-Za-z0-9-]+$/;
 export const DEVICE_ID_RE = /^[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}$/i;
 export function syncModeOf(cfg) {
   const s = cfg?.sync;
   if (s?.enabled !== true) return { on: false, why: null };
   const off = (why) => ({ on: false, why });
-  const node = String(cfg?.node_name ?? '').trim(), tag = nodeFileTag(node);
-  if (!NODE_NAME_RE.test(tag)) return off(`node_name "${node}" is not a sync node name (letters, digits and -; spaces become -)`);
+  const node = String(cfg?.node_name ?? '').trim();
+  if (!NODE_NAME_RE.test(node)) return off(`node_name "${node}" is not a sync node name (letters, digits and -)`);
   const nodes = s.nodes;
   if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes)) return off('sync.nodes is not a map of node name → Syncthing device id');
   const names = Object.keys(nodes);
-  const bad = names.find((n) => !NODE_NAME_RE.test(nodeFileTag(n)));
-  if (bad != null) return off(`sync.nodes "${bad}" is not a node name (letters, digits and -; spaces become -)`);
-  const same = (a, b) => nodeFileTag(a).toLowerCase() === nodeFileTag(b).toLowerCase();
-  const twin = names.find((n, i) => names.findIndex((m) => same(m, n)) !== i);
-  if (twin != null) return off(`sync.nodes "${twin}" differs from another name only in case or spaces`);
+  const bad = names.find((n) => !NODE_NAME_RE.test(n));
+  if (bad != null) return off(`sync.nodes "${bad}" is not a node name (letters, digits and -)`);
+  const twin = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);
+  if (twin != null) return off(`sync.nodes "${twin}" differs from another name only in case`);
   for (const [n, id] of Object.entries(nodes)) {
     if (id == null) continue;
     if (typeof id !== 'string' || !DEVICE_ID_RE.test(id)) return off(`sync.nodes.${n}: ${JSON.stringify(id)} is not a Syncthing device id`);
     const other = names.find((m) => m !== n && typeof nodes[m] === 'string' && nodes[m].toUpperCase() === id.toUpperCase());
     if (other) return off(`sync.nodes.${n} and sync.nodes.${other} name the same device`);
   }
-  if (!names.some((n) => nodeFileTag(n) === tag)) return off(`node_name "${node}" is not in sync.nodes`);
+  if (!Object.hasOwn(nodes, node)) return off(`node_name "${node}" is not in sync.nodes`);
   return { on: true, why: null };
 }
 
 export const nodeFile = (base, ext, node = syncNode()) => (node ? `${base}.${node}.${ext}` : `${base}.${ext}`);
-// A file stem's node suffix, when its last dot-segment is the file tag of a node in `nodes`, ignoring case.
+// A file stem's node suffix, when its last dot-segment names a node in `nodes` (lowercased names).
 export function splitNodeSuffix(stem, nodes) {
   const at = stem.lastIndexOf('.');
   const node = at > 0 ? stem.slice(at + 1) : '';
-  return node && [...nodes].some((n) => nodeFileTag(n).toLowerCase() === node.toLowerCase()) ? { base: stem.slice(0, at), node } : { base: stem, node: null };
+  return node && nodes.has(node.toLowerCase()) ? { base: stem.slice(0, at), node } : { base: stem, node: null };
 }
 export const mediaIndexFile = (node = syncNode()) => nodeFile('index', 'md', node);   // media/index[.<node>].md
 // The live transcript: transcript[.<node>].md, a side room's transcript-<key>[.<node>].md.
