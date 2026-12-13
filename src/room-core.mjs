@@ -70,19 +70,19 @@ export const roomNode = () => NODE;   // null until boot sets it
 // Sync is on only when names cannot collide: sync.enabled is true, every sync.nodes key is a node name
 // (NODE_NAME_RE, unique ignoring case: Windows folders are), each device id is null or a Syncthing id
 // used once, and node_name is one of the keys. → { on, why }; `why` says what keeps it off (null: not enabled).
-export const NODE_NAME_RE = /^[A-Za-z0-9-]+$/;
+export const NODE_NAME_RE = /^[A-Za-z0-9 -]+$/;
 export const DEVICE_ID_RE = /^[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}$/i;
 export function syncModeOf(cfg) {
   const s = cfg?.sync;
   if (s?.enabled !== true) return { on: false, why: null };
   const off = (why) => ({ on: false, why });
   const node = String(cfg?.node_name ?? '').trim();
-  if (!NODE_NAME_RE.test(node)) return off(`node_name "${node}" is not a sync node name (letters, digits and -)`);
+  if (!NODE_NAME_RE.test(node)) return off(`node_name "${node}" is not a sync node name (letters, digits, spaces and -)`);
   const nodes = s.nodes;
   if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes)) return off('sync.nodes is not a map of node name → Syncthing device id');
   const names = Object.keys(nodes);
   const bad = names.find((n) => !NODE_NAME_RE.test(n));
-  if (bad != null) return off(`sync.nodes "${bad}" is not a node name (letters, digits and -)`);
+  if (bad != null) return off(`sync.nodes "${bad}" is not a node name (letters, digits, spaces and -)`);
   const twin = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);
   if (twin != null) return off(`sync.nodes "${twin}" differs from another name only in case`);
   for (const [n, id] of Object.entries(nodes)) {

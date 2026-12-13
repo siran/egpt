@@ -23,10 +23,12 @@ const _PRIVATE_HOME = vi.hoisted(() => {
   return dir;
 });
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import os from 'node:os';
 import { echoRank } from '../src/spine/echo-priority.mjs';   // pure (no EGPT_HOME) → safe to static-import
+import { GIT_BASH_CANDIDATES } from '../src/sandbox-cli-session.mjs';   // reads no EGPT_HOME at load
 
 const tmpHome = join(os.tmpdir(), `egpt-v1-boot-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 process.env.EGPT_HOME = tmpHome;
@@ -1150,6 +1152,24 @@ describe('createHeartbeatBoxRunner — a being\'s beat, boxed, handed the creden
     await run({ ns: 'room/lab', name: 'room/lab:primo', cwd: room, command: long });
     expect(JSON.parse(calls[0].args[calls[0].args.indexOf('-InnerArgs') + 1])).toEqual(['heartbeats/primo.command.sh']);
     expect(await fs.readFile(join(room, 'heartbeats', 'primo.command.sh'), 'utf8')).toBe(`${long}\n`);
+  });
+
+  // The launcher hands the inner argv to bash one element each (win32: Format-Win32Arg quotes it; Linux: execve).
+  const realBash = process.platform === 'win32' ? GIT_BASH_CANDIDATES.find((c) => existsSync(c)) : '/bin/bash';
+  it.skipIf(!realBash)('sync on under node_name "Leo Mac": heartbeats/<beat>.Leo Mac.command.sh, one argv element, and bash runs it', async () => {
+    const { setRoomNode } = await import('../src/room-core.mjs');
+    setRoomNode('Leo Mac', null, { sync: true });
+    try {
+      await fs.mkdir(join(room, 'heartbeats'), { recursive: true });
+      const { run, calls } = runner({});
+      const long = `echo ${'y'.repeat(700)}`;
+      await run({ ns: 'room/lab', name: 'room/lab:primo', cwd: room, command: long });
+      const inner = JSON.parse(calls[0].args[calls[0].args.indexOf('-InnerArgs') + 1]);
+      expect(inner).toEqual(['heartbeats/primo.Leo Mac.command.sh']);
+      const ran = spawnSync(realBash, inner, { cwd: room, encoding: 'utf8' });
+      expect(ran.status, ran.stderr).toBe(0);
+      expect(ran.stdout).toBe(`${'y'.repeat(700)}\n`);
+    } finally { setRoomNode(null); }
   });
 });
 

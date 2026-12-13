@@ -98,6 +98,34 @@ describe('sync on: legacy names become this node\'s', () => {
   });
 });
 
+describe('a node_name with a space ("Leo Mac"), as is', () => {
+  const leo = { node: 'Leo Mac', known: new Set(['leo mac', 'kg']) };
+  const named = (tree) => Object.fromEntries(Object.entries(tree).map(([k, v]) => [k.replace('.kg.', '.Leo Mac.'), v]));
+
+  it('on: every per-node file named transcript.Leo Mac.md and so on; off: back to legacy; kg\'s files never touched', () => {
+    const p = profile();
+    legacyRoom(p);
+    p.put(`${F}/transcript.kg.md`, 'kg');
+    p.put(`${F}/heartbeats/x.kg.command.sh`, 'kg');
+    const legacyTree = p.tree();
+    expect(run(p, true, leo)).toMatchObject({ moved: 11, failed: 0 });
+    expect(p.tree()).toEqual({ ...named(NAMED), [`${F}/transcript.kg.md`]: 'kg', [`${F}/heartbeats/x.kg.command.sh`]: 'kg' });
+    expect(p.exists(`${F}/transcript.Leo Mac.md`)).toBe(true);
+    expect(run(p, false, leo)).toMatchObject({ moved: 11, failed: 0 });
+    expect(p.tree()).toEqual(legacyTree);
+  });
+
+  it('recorded off, then on: a plain beat becomes <name>.Leo Mac.yaml, and back', () => {
+    const p = profile();
+    p.put(`${F}/heartbeats/morning.yaml`, 'a');
+    run(p, false, leo);
+    run(p, true, leo);
+    expect(p.tree()).toEqual({ [`${F}/heartbeats/morning.Leo Mac.yaml`]: 'a' });
+    run(p, false, leo);
+    expect(p.tree()).toEqual({ [`${F}/heartbeats/morning.yaml`]: 'a' });
+  });
+});
+
 describe('sync off: this node\'s names go back to legacy', () => {
   it('the exact inverse of sync on: archives by their thread_id, stores back beside them, local/ removed when empty', () => {
     const p = profile();

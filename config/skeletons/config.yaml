@@ -142,7 +142,7 @@ wake_up:
 
 # sync - conversation folders shared with other nodes (eGPT does not run Syncthing). OFF by default:
 # room files keep their legacy names. On, each node writes files named for it (transcript.<node>.md, ...).
-# node_name must be a key of nodes (letters, digits, -). Restart to apply; files are renamed when the mode changes.
+# node_name must be a key of nodes (letters, digits, spaces, -). Restart to apply; files are renamed when the mode changes.
 # sync:
 #   enabled: true
 #   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)

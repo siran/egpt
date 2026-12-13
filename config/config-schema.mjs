@@ -1542,7 +1542,7 @@ export const CONFIG_SCHEMA = {
     heartbeats/<name>.<node>.command.sh; CLI stores and directives backups go to local/.
 
     NAMES CANNOT COLLIDE: on only when node_name and every key of nodes match
-    ^[A-Za-z0-9-]+$ (unique ignoring case), each device id is null or a Syncthing device id
+    ^[A-Za-z0-9 -]+$ (unique ignoring case), each device id is null or a Syncthing device id
     used once, and node_name is a key. Otherwise the node stays off, logs why and posts
     system_messages.sync_refused to admin_channel.
 
