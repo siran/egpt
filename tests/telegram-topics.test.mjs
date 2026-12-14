@@ -27,6 +27,15 @@ const MAIN = `tg:${GROUP}`;
 const TOPIC = `${MAIN}/77`;                   // the first topic the fake makes
 const LINK = 'https://t.me/c/1234/77';
 
+// A wait on the node re-checks at each thing it does (an API call, a state write, a log line, a Beeper send), not on a clock.
+const waiting = new Set();
+const changed = () => { for (const check of [...waiting]) check(); };
+const until = (assert) => new Promise((resolve) => {
+  const check = async () => { try { await assert(); } catch { return; } if (waiting.delete(check)) resolve(); };
+  waiting.add(check);
+  check();
+});
+
 function fakeApi() {
   const calls = [];
   const queue = [];
@@ -58,6 +67,7 @@ function fakeApi() {
       : JSON.parse(init.body);
     const call = { method, body };
     calls.push(call);
+    changed();
     if (method === 'getUpdates') {
       if (queue.length) return queue.shift();
       return new Promise((resolve, reject) => {
@@ -67,6 +77,7 @@ function fakeApi() {
     }
     const res = answers[method](body);
     call.out = await res.json();
+    changed();
     return res;
   };
   const push = (r) => { if (parked) { const p = parked; parked = null; p(r); } else queue.push(r); };
@@ -237,9 +248,9 @@ function fakeBeeper() {
     const spy = { opts, onIncoming: opts.onIncoming, sent: [], groups: [] };
     built.push(spy);
     return {
-      async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return { messageId: 'b1', confirmedId: 'b1' }; },
+      async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); changed(); return { messageId: 'b1', confirmedId: 'b1' }; },
       startStreamMessage() { return { delivered: true, update() {}, async finish() {}, confirmedId: null }; },
-      async createGroup(o, where) { spy.groups.push({ opts: o, where }); return { success: true, chatID: '!wanew:beeper.local' }; },
+      async createGroup(o, where) { spy.groups.push({ opts: o, where }); changed(); return { success: true, chatID: '!wanew:beeper.local' }; },
       async chatRaw() { return { accountID: 'whatsapp', participants: { items: [] } }; },
       async editMessage() { return true; },
       wasSentByUs: () => false, isAlive: () => true, stop() {},
@@ -261,18 +272,18 @@ async function bootNode(config = TELEGRAM_ONLY(), { state = seeded(), beeper = n
     makeSession,
     probeEndpoint: async () => ({ ok: false, status: 0 }),
     loadState: async () => st,
-    writeState: async (s) => { st = s; },
+    writeState: async (s) => { st = s; changed(); },
     ingest: false, tickMs: 0,
-    log: { line: (s) => lines.push(s) },
+    log: { line: (s) => { lines.push(s); changed(); } },
   });
-  await vi.waitFor(() => expect(api.of('getUpdates').length).toBeGreaterThan(0));
+  await until(() => expect(api.of('getUpdates').length).toBeGreaterThan(0));
   return { app, api, lines, state: () => st };
 }
 // The node is done with a turn once the stream's last edit carries its text.
-const answered = (api, text) => vi.waitFor(() => expect(api.of('editMessageText').some((c) => c.body.text.includes(text))).toBe(true));
+const answered = (api, text) => until(() => expect(api.of('editMessageText').some((c) => c.body.text.includes(text))).toBe(true));
 const splitInto = async (n, name = 'mygroup') => {
   n.api.updates(inMain(`/e split ${name}`));
-  await vi.waitFor(() => expect(n.state().contacts.telegram[TOPIC]?.parent_chat).toBe(MAIN));
+  await until(() => expect(n.state().contacts.telegram[TOPIC]?.parent_chat).toBe(MAIN));
 };
 
 describe('a Telegram node: /split makes a topic through the shared side-group path', () => {
@@ -286,8 +297,8 @@ describe('a Telegram node: /split makes a topic through the shared side-group pa
     expect(topic.transcript).toBe('SI+Contoso-mygroup');
     expect(topic.agents.egpt.threadId).toBeTruthy();
     expect(topic.agents.egpt.threadId).not.toBe('contoso-thread');
-    await vi.waitFor(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes(LINK))).toBe(true));
-    await vi.waitFor(() => expect(sends(n.api).some((b) => b.message_thread_id === 77 && /Fork of Contoso/.test(b.text))).toBe(true));
+    await until(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes(LINK))).toBe(true));
+    await until(() => expect(sends(n.api).some((b) => b.message_thread_id === 77 && /Fork of Contoso/.test(b.text))).toBe(true));
     n.app.stop();
   });
 
@@ -317,7 +328,7 @@ describe('a Telegram node: /split makes a topic through the shared side-group pa
     n.api.updates(inTopic(77, '@e hola soy Diego', { from: DIEGO }));
     await answered(n.api, 'hola soy Diego');
     const room = Room.forChat('telegram', n.state().contacts.telegram[TOPIC].slug);
-    await vi.waitFor(async () => expect(await fs.readFile(room.transcriptPathFor('SI+Contoso-mygroup'), 'utf8')).toContain('hola soy Diego'));
+    await until(async () => expect(await fs.readFile(room.transcriptPathFor('SI+Contoso-mygroup'), 'utf8')).toContain('hola soy Diego'));
     expect(await fs.readFile(room.transcriptPath, 'utf8').catch(() => '')).not.toContain('hola soy Diego');
     n.app.stop();
   });
@@ -325,7 +336,7 @@ describe('a Telegram node: /split makes a topic through the shared side-group pa
   it('/e join is retired: it answers with /split and makes no topic', async () => {
     const n = await bootNode();
     n.api.updates(inMain('/e join mygroup'));
-    await vi.waitFor(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes('/e split mygroup'))).toBe(true));
+    await until(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes('/e split mygroup'))).toBe(true));
     expect(n.api.of('createForumTopic')).toHaveLength(0);
     expect(Object.keys(n.state().contacts.telegram)).toEqual([MAIN]);
     n.app.stop();
@@ -335,7 +346,7 @@ describe('a Telegram node: /split makes a topic through the shared side-group pa
     const n = await bootNode();
     n.api.answers.createForumTopic = () => n.api.err(400, 'Bad Request: not enough rights to create a topic');
     n.api.updates(inMain('/e split mygroup'));
-    await vi.waitFor(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes('Manage topics'))).toBe(true));
+    await until(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes('Manage topics'))).toBe(true));
     expect(Object.keys(n.state().contacts.telegram)).toEqual([MAIN]);
     n.app.stop();
   });
@@ -347,7 +358,7 @@ describe('a Telegram node: /split makes a topic through the shared side-group pa
     n.api.updates(m);
     await answered(n.api, 'esto va al grupo');
     n.api.updates(inTopic(77, '/e send', { reply_to_message: { ...m, reply_to_message: undefined } }));
-    await vi.waitFor(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes('esto va al grupo'))).toBe(true));
+    await until(() => expect(sends(n.api).some((b) => inGeneral(b) && b.text.includes('esto va al grupo'))).toBe(true));
     n.app.stop();
   });
 
@@ -355,9 +366,9 @@ describe('a Telegram node: /split makes a topic through the shared side-group pa
     const n = await bootNode();
     await splitInto(n);
     n.api.updates(inTopic(77, '/e end'));
-    await vi.waitFor(() => expect(n.api.of('closeForumTopic')).toHaveLength(1));
+    await until(() => expect(n.api.of('closeForumTopic')).toHaveLength(1));
     expect(n.api.of('closeForumTopic')[0].body).toEqual({ chat_id: String(GROUP), message_thread_id: 77 });
-    await vi.waitFor(() => expect(n.state().contacts.telegram[TOPIC]).toBeUndefined());
+    await until(() => expect(n.state().contacts.telegram[TOPIC]).toBeUndefined());
     n.app.stop();
   });
 });
@@ -386,7 +397,7 @@ describe('a Telegram node: a topic made outside /split is a fork of the chat', (
     expect(basename(turns[0].cwd)).toBe(main.slug);
     expect(turns[0].sessionId).toBe(topic.agents.egpt.threadId);
     const room = Room.forChat('telegram', main.slug);
-    await vi.waitFor(async () => expect(await fs.readFile(room.transcriptPathFor(topic.transcript), 'utf8')).toContain('hola desde un tema nuevo'));
+    await until(async () => expect(await fs.readFile(room.transcriptPathFor(topic.transcript), 'utf8')).toContain('hola desde un tema nuevo'));
     expect(await fs.readFile(room.transcriptPath, 'utf8').catch(() => '')).not.toContain('hola desde un tema nuevo');
     expect(n.lines.some((l) => l.includes(`${T585} "${OUTSIDE}" -> fork of ${MAIN}`))).toBe(true);
     n.app.stop();
@@ -396,10 +407,10 @@ describe('a Telegram node: a topic made outside /split is a fork of the chat', (
     const n = await bootNode();
     n.api.files['documents/doc585.pdf'] = 'pdf';
     n.api.updates(inTopic(585, undefined, { document: { file_id: 'doc585', file_unique_id: 'u585', file_name: 'precios.pdf', mime_type: 'application/pdf' }, caption: 'la lista de precios' }, OUTSIDE));
-    await vi.waitFor(() => expect(n.state().contacts.telegram[T585]?.parent_chat).toBe(MAIN));
+    await until(() => expect(n.state().contacts.telegram[T585]?.parent_chat).toBe(MAIN));
     const main = n.state().contacts.telegram[MAIN];
     expect(n.state().contacts.telegram[T585].slug).toBe(main.slug);
-    await vi.waitFor(async () => expect(await fs.readFile(join(tgDirOf(main.slug), 'media', 'index.md'), 'utf8').catch(() => '')).toContain('la lista de precios'));
+    await until(async () => expect(await fs.readFile(join(tgDirOf(main.slug), 'media', 'index.md'), 'utf8').catch(() => '')).toContain('la lista de precios'));
     n.app.stop();
   });
 
@@ -417,7 +428,7 @@ describe('a Telegram node: a topic made outside /split is a fork of the chat', (
   it('a topic of a group whose General chat is no conversation here is a conversation of its own, as before', async () => {
     const n = await bootNode(TELEGRAM_ONLY(), { state: emptyState() });
     n.api.updates(inTopic(585, '@e hola', {}, OUTSIDE));
-    await vi.waitFor(() => expect(n.state().contacts.telegram?.[T585]).toBeTruthy());
+    await until(() => expect(n.state().contacts.telegram?.[T585]).toBeTruthy());
     const topic = n.state().contacts.telegram[T585];
     expect(topic.parent_chat).toBeUndefined();
     expect(topic.transcript).toBeUndefined();
@@ -546,7 +557,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     const before = n.state().contacts.telegram[BASIC];
     const dirsBefore = await dirs();
     n.api.updates(...migrated());
-    await vi.waitFor(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
+    await until(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
     expect(n.state().contacts.telegram[SUPER]).toEqual(before);
     expect(n.state().contacts.telegram[BASIC]).toBeUndefined();
     n.api.updates({ message_id: 2, date: now(), chat: superChat, from: AN, text: 'seguimos aquí' });
@@ -557,7 +568,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     expect(n.state().contacts.telegram[SUPER].slug).toBe(before.slug);
     // the migrate pair made no folder; the lines after the move carry the group's title
     expect((await dirs()).filter((d) => !dirsBefore.includes(d) && d !== before.slug)).toEqual([]);
-    await vi.waitFor(async () => expect(await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /));
+    await until(async () => expect(await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /));
     const tx = await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8');
     expect(tx).toMatch(/An R@\[Contoso\]\.tg \(\d\d:\d\d\) #2: seguimos aquí/);
     expect(tx).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /);
@@ -577,10 +588,10 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     await running;
     const dirsBefore = await dirs();
     n.api.updates(...migrated());
-    await vi.waitFor(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
+    await until(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
     release();
     await answered(n.api, 'hola antes');
-    await vi.waitFor(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#49: hola antes/));
+    await until(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#49: hola antes/));
     expect(Object.keys(n.state().contacts.telegram)).toEqual([SUPER]);
     expect(await dirs()).toEqual(dirsBefore);
     n.app.stop();
@@ -594,7 +605,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     n.api.updates({ message_id: 60, date: now(), chat: basicChat, from: AN, text: 'última en el grupo viejo' });
     await answered(n.api, 'última en el grupo viejo');
     expect(n.api.of('editMessageText').find((c) => c.body.text.includes('última en el grupo viejo')).body.chat_id).toBe('-1009999');
-    await vi.waitFor(() => expect(Object.keys(n.state().contacts.telegram)).toEqual([SUPER]));
+    await until(() => expect(Object.keys(n.state().contacts.telegram)).toEqual([SUPER]));
     expect(n.state().contacts.telegram[SUPER].slug).toBe(before.slug);
     n.app.stop();
   });
@@ -607,7 +618,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     try {
       const n = await bootNode({ ...TELEGRAM_ONLY(), closed_chats: { telegram: { [BASIC]: { message: 'cerrado' } }, whatsapp: { abc: {} } } }, { state: basicSeed() });
       n.api.updates(...migrated());
-      await vi.waitFor(async () => expect(await fs.readFile(cfgPath, 'utf8')).toBe(text.replace(BASIC, SUPER)));
+      await until(async () => expect(await fs.readFile(cfgPath, 'utf8')).toBe(text.replace(BASIC, SUPER)));
       n.app.stop();
     } finally { await fs.rm(cfgPath, { force: true }); }
   });
@@ -649,11 +660,11 @@ describe('a node with Beeper and Telegram: each /split makes its room on the cha
     const n = await bootNode(MIXED(), { state, beeper });
     const LOLA = '@whatsapp_lid-1:beeper.local';
     await beeper.built[0].onIncoming('/e split viaje', { chatId: 'wachat', chatName: 'fam', chatType: 'group', network: 'whatsapp', userId: LOLA, senderName: 'Lola', authorized: false, isSender: false, msgKey: 'w1' });
-    await vi.waitFor(() => expect(beeper.built[0].groups).toHaveLength(1));
+    await until(() => expect(beeper.built[0].groups).toHaveLength(1));
     expect(beeper.built[0].groups[0].opts).toEqual({ accountID: 'whatsapp', participantIDs: [LOLA], type: 'group', title: 'SI+fam-viaje' });
-    await vi.waitFor(() => expect(n.state().contacts.whatsapp.wanew?.parent_chat).toBe('wachat'));
+    await until(() => expect(n.state().contacts.whatsapp.wanew?.parent_chat).toBe('wachat'));
     expect(n.state().contacts.whatsapp.wanew).not.toHaveProperty('link');
-    await vi.waitFor(() => expect(beeper.built[0].sent.some((s) => s.chatId === 'wanew' && /Fork of fam/.test(s.text))).toBe(true));
+    await until(() => expect(beeper.built[0].sent.some((s) => s.chatId === 'wanew' && /Fork of fam/.test(s.text))).toBe(true));
     expect(beeper.built[0].sent.filter((s) => s.chatId === 'wachat')).toEqual([]);   // a member's split: nothing said in the chat
     expect(n.api.of('createForumTopic')).toHaveLength(0);
     await splitInto(n);

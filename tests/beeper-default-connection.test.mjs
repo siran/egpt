@@ -134,6 +134,7 @@ async function bootWith(config) {
     loadState: async () => convState,
     writeState: async (s) => { convState = s; },
     io: memIo(), ingest: false, tickMs: 0,
+    now: () => Date.UTC(2026, 8, 10, 15, 0),   // pinned: two boots compared across a minute edge differ in HH:MM
     log: { line: (s) => lines.push(s) },
   });
   const byConnection = Object.fromEntries(built.map((s) => [s.connection, s]));

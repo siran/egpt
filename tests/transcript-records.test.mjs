@@ -2,6 +2,7 @@
 // the transcript service hands each record to onRecord as it lands, and transcript-log.transcriptEntries reads the
 // file back entry by entry, in the same shape the service wrote.
 import { describe, it, expect } from 'vitest';
+import { basename, dirname } from 'node:path';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
 import { transcriptEntries } from '../src/transcript-log.mjs';
@@ -13,6 +14,11 @@ const mkIo = (files) => ({
   appendFile: async (p, d) => { files.set(p, (files.get(p) ?? '') + d); },
   mkdir: async () => {},
   existsSync: (p) => files.has(p),
+  // the stats writer (recordMemberStat, fire-and-forget) too: else it reaches the real fs and logs after the test
+  readFile: async (p) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p); },
+  writeFile: async (p, d) => { files.set(p, String(d)); },
+  readdir: async (d) => [...files.keys()].filter((f) => dirname(f) === d).map((f) => basename(f)),
+  rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from); },
 });
 const identity = createIdentity({ now: () => AT, timeZone: ZONE });
 const from = (msgKey, more = {}) => ({ chatId: '!fam:beeper.com', chatName: 'Familia', network: 'whatsapp', userId: 'u1', senderName: 'Maria', msgKey, ts: AT, ...more });
