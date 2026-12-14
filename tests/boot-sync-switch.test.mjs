@@ -15,11 +15,13 @@ import { dirname, join, basename } from 'node:path';
 
 let boot, emptyState, ensureContact, getContact, Room;
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 13, 12) });   // pinned: messages 30 min back must not cross midnight
   ({ boot } = await import('../src/spine/boot.mjs'));
   ({ emptyState, ensureContact, getContact } = await import('../src/conversations-state.mjs'));
   ({ Room } = await import('../src/room-core.mjs'));
 });
 afterAll(async () => {
+  vi.useRealTimers();
   delete process.env.EGPT_HOME;
   try { await fs.rm(_PRIVATE_HOME, { recursive: true, force: true }); } catch {}
 });

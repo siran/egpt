@@ -35,6 +35,7 @@ const memIo = (files) => ({
   readFile: async (p) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p); },
   writeFile: async (p, d) => { files.set(p, d); },
   readdir: readdirOver(files),
+  rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from); },
 });
 const transcriptText = (files) => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
 const fakeContacts = { resolve: async () => 'fam-1' };
