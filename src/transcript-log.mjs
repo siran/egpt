@@ -396,11 +396,11 @@ const _isVoiceOutcome = (body) => VOICE_MARK.test(body) || VOICE_FAILED_MARK.tes
  * never logged. The caller must then change nothing: never fabricate, never emit an empty block.
  *
  * @param {string} text   transcript.md, front matter included
- * @param {string|number} msgId
+ * @param {string|number|Array<string|number>} msgId  one id, or the ids one message has gone by (display id, then the numeric one older lines carry)
  */
 export function bodyForMessageId(text, msgId) {
-  if (!text || msgId == null) return null;
-  const want = String(msgId);
+  const wants = new Set([msgId].flat().filter((x) => x != null).map(String));
+  if (!text || !wants.size) return null;
   const lines = stripFrontMatter(String(text)).split('\n');
   // THE CURRENT TEXT, NOT THE FIRST RECORDING. A being's reply is delivered by EDITING a
   // "⏳ Thinking…" placeholder in place, and a co-account peer observing that reply records the
@@ -429,7 +429,7 @@ export function bodyForMessageId(text, msgId) {
     const head = lines[i];
     if (!_ENTRY_HEAD.test(head)) continue;                            // only a real entry header
     const idm = head.match(_ID_AFTER_TS);
-    if (idm && idm[1] === want && entryBody === null) {               // the entry whose OWN id is msgId
+    if (idm && wants.has(idm[1]) && entryBody === null) {               // the entry whose OWN id is msgId
       const colon = head.indexOf(':', idm.index + idm[0].length);     // the separator after `#<id>` (or, on pre-2026-09-01 lines, after `#<id> re #<rid>`)
       if (colon >= 0) entryBody = bodyFrom(i, head.slice(colon + 1).replace(_REPLY_REF, ''));   // see _REPLY_REF: the reply reference is head, not body
       continue;
@@ -444,12 +444,12 @@ export function bodyForMessageId(text, msgId) {
     const sep = tsm ? head.indexOf(':', tsm.index + tsm[0].length) : -1;
     if (sep < 0) continue;
     const ref = idm ? null : _REPLY_REF.exec(head.slice(sep + 1));
-    if (ref && ref[1] === want) {
+    if (ref && wants.has(ref[1])) {
       const body = head.slice(sep + 1 + ref[0].length);
       if (_isVoiceOutcome(body)) { voiceBody = bodyFrom(i, body); continue; }
     }
     const em = /^edited #(\S+)$/.exec(head.slice(sep + 1).replace(_REPLY_REF, '').trim());
-    if (!em || em[1] !== want) continue;
+    if (!em || !wants.has(em[1])) continue;
     let plus = null;
     for (let j = i + 1; j < lines.length && !_ENTRY_HEAD.test(lines[j]) && !isDayBoundary(lines[j]); j++) {
       if (lines[j].startsWith('    + ')) plus = lines[j];             // the one `+` line of this block

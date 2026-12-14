@@ -116,6 +116,9 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         chatId: f.chatId, chatName: f.chatName,
         senderId: f.userId, senderName,
         msgId: f.msgKey ?? null,
+        // What the line shows for it (`#mmdd-hhmmss`, src/msg-id.mjs); msgId stays the platform id. Same for the quoted one.
+        displayId: f.displayId ?? null,
+        replyToDisplayId: f.replyToDisplayId ?? null,
         // THE CROSS-ACCOUNT IDENTITY of the same message (bridges/beeper.crossAccountMsgKey):
         // `msgId` above is this node's LOCAL id and means nothing on a co-account node — one real
         // WhatsApp message is two Matrix events with different ids — so a link between the two
@@ -200,10 +203,10 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
       // A voice note's outcome line answers its arrival: `[re #<id>]`, never the id again.
       const outcome = ev.voiceLine === 'outcome' && ev.msgId != null;
       ev.line = formatLine({
-        senderName, chatName: f.chatName, node: ev.via ?? node, body, ts, msgId: outcome ? null : ev.msgId,   // the line's entry point: the box when it carried the line
+        senderName, chatName: f.chatName, node: ev.via ?? node, body, ts, msgId: outcome ? null : (ev.displayId ?? ev.msgId),   // the line's entry point: the box when it carried the line
         // a reply reference rides only a real message line (a reaction/edit stage-
         // direction references its own target in the body, no `↩#` tag)
-        replyToId: kind !== 'text' ? null : outcome ? ev.msgId : ev.replyToId,
+        replyToId: kind !== 'text' ? null : outcome ? (ev.displayId ?? ev.msgId) : (ev.replyToDisplayId ?? ev.replyToId),
         stageDirection: kind !== 'text',
         timeZone,
       });

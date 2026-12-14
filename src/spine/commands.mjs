@@ -3589,7 +3589,7 @@ export function createCommands({
       const path = (transcriptTarget && (await transcriptTarget(scope.surface, scope.chatId, { chatName: ev.chatName }))?.path) || room.transcriptPath;
       try { text = await readFile(path, 'utf8'); } catch { text = null; }
     }
-    const body = text ? bodyForMessageId(text, ev.replyToId) : null;
+    const body = text ? bodyForMessageId(text, [ev.replyToDisplayId, ev.replyToId]) : null;
     const cleaned = body ? cleanQuotedBody(body) : null;
     if (!cleaned) { await nothingToRead(); return; }
     await radio(ev, 'say', cleaned, false);
@@ -3987,7 +3987,7 @@ export function createCommands({
     // The chat's own copy first: an edited message (every being reply) is on the record only as
     // editAction's one flattened line, so its line breaks survive nowhere else.
     const live = (await forkBridge.listMessagesRaw?.(ev.chatId, { via: ev.connection ?? null }))?.find((m) => m?.id != null && String(m.id) === String(ev.replyToId));
-    const body = htmlToMarkdown(live?.text) || (text ? bodyForMessageId(text, ev.replyToId) : null);
+    const body = htmlToMarkdown(live?.text) || (text ? bodyForMessageId(text, [ev.replyToDisplayId, ev.replyToId]) : null);
     const cleaned = body ? cleanQuotedBody(body) : null;
     if (!cleaned) { await send?.(ev.chatId, '/send: nothing to send — reply to a message that has text'); return; }
     // ORIGIN (2026-10-16): name the side group, unless send.origin is never, or auto and the group is discreet.

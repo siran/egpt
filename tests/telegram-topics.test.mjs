@@ -570,7 +570,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     expect((await dirs()).filter((d) => !dirsBefore.includes(d) && d !== before.slug)).toEqual([]);
     await until(async () => expect(await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /));
     const tx = await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8');
-    expect(tx).toMatch(/An R@\[Contoso\]\.tg \(\d\d:\d\d\) #2: seguimos aquí/);
+    expect(tx).toMatch(/An R@\[Contoso\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}[b-z]?: seguimos aquí/);
     expect(tx).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /);
     expect(tx).not.toMatch(/@\[telegram\]/);
     n.app.stop();
@@ -591,7 +591,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     await until(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
     release();
     await answered(n.api, 'hola antes');
-    await until(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#49: hola antes/));
+    await until(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#\d{4}-\d{6}[b-z]?: hola antes/));
     expect(Object.keys(n.state().contacts.telegram)).toEqual([SUPER]);
     expect(await dirs()).toEqual(dirsBefore);
     n.app.stop();
