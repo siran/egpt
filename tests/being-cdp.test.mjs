@@ -14,6 +14,7 @@ import { withInsert } from '../migrations/0038-being-scripts-reach-chrome-throug
 import { createBeingLink } from '../src/spine/being-link.mjs';
 import { browserUploadsOn } from '../src/rooms-file.mjs';
 import { createShellPort } from '../src/bridges/shell-port.mjs';
+import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 import { responseFrame, authMac, macMatches } from '../src/shell/auth.mjs';
 import { BEING_PATH, askFrame, SPINE_PORT_ENV, BEING_TOKEN_ENV, CDP_MODULE_ENV } from '../src/shell/being.mjs';
 import { slugDir } from '../src/conversations-state.mjs';
@@ -638,7 +639,7 @@ describe('being-cdp — /json and ws://…/devtools over the link, everything el
 
   async function realSpine(shared = fakeChrome('shared')) {
     const { link } = linkWith({ shared });
-    const port = createShellPort({ port: 0, token: 'shell-token', reapPort: () => 0, onBeing: link, onLog: () => {} });
+    const port = createShellPort({ port: await freeSafeHttpPort(), token: 'shell-token', reapPort: () => 0, onBeing: link, onLog: () => {} });
     const wss = port.start();
     await new Promise((r) => wss.once('listening', r));
     const m = link.forBeing(DIEGO).mint();
