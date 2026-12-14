@@ -100,6 +100,7 @@ import { createLoginLimb } from './login.mjs';
 import { readChromeCredential } from '../tools/chrome-creds.mjs';
 import { createBeingLink, readRemoteBeings } from './being-link.mjs';
 import { createReplyActions, confinedFile } from './reply-actions.mjs';
+import { createMsgIdMap } from '../msg-id.mjs';
 import { createEmail } from './email.mjs';
 import { createBookLimb } from './book.mjs';
 import { createAdvice } from './advice.mjs';
@@ -2251,7 +2252,9 @@ export async function boot({
       return r;
     },
   });
+  const msgIds = createMsgIdMap({ file: join(EGPT_HOME, 'state', 'msg-ids.jsonl'), timeZone: transcriptTimeZone, onLog: (m) => log.line?.(`[bridge] ${m}`) });
   const sharedBridgeOpts = {
+    msgIds,
     floodBan: floodBanForBridge,
     userName: cfg.whatsapp?.user_name ?? cfg.user_name ?? null,
     // Per-surface authorization (operator 2026-07-02): ids are per-surface
@@ -4087,7 +4090,7 @@ ${more}`, 'utf8');
     if (r == null) return { outcome: 'not-supported', detail: `this chat's bridge cannot change a group's ${a.what} (Telegram groups only)` };
     return r.ok ? { outcome: 'set' } : { outcome: 'failed', detail: r.reason };
   };
-  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { ban: banLimb.ban, book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
+  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, resolveMsgId: (chatId, id) => msgIds.resolve(chatId, id), peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { ban: banLimb.ban, book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
 
   // Heartbeats are DECLARATIVE now (operator 2026-07-01): the loader collects
   // them from the node config.heartbeats block + every conversation/room entity's

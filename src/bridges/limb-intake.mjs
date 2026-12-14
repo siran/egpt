@@ -186,7 +186,7 @@ export async function startVoiceNote({
  * Telegram: the reply's inlined copy). `send` returns { confirmedId } (a value or a promise).
  */
 export async function readBack({
-  text, replyToId, ownerSent, replyWake, readTranscript, chatId, title, network, msgId,
+  text, replyToId, replyToDisplayId = null, ownerSent, replyWake, readTranscript, chatId, title, network, msgId,
   quoted = () => null, send, sendMedia, editMessage, synthesize = null, voice = null, onLog = () => {},
 }) {
   const bareReply = (text || '').trim().toLowerCase();
@@ -196,7 +196,7 @@ export async function readBack({
   const isReplyWakeWord = (w) => bareReply === `@${String(w).toLowerCase()}` || bareReply === String(w).toLowerCase();
   if (!(replyToId && ownerSent() && replyWake.some(isReplyWakeWord))) return { text };
   const doc = await readTranscript(chatId, { chatName: title, network });
-  const t = transcriptionForNoteId(doc, replyToId);
+  const t = transcriptionForNoteId(doc, [replyToDisplayId, replyToId]);
   if (t) {
     const sent = await send(chatId, `${ECHO_MARKER} ${t}`, { replyToMessageID: replyToId });
     const confirmedId = sent ? await sent.confirmedId : null;
@@ -213,7 +213,7 @@ export async function readBack({
   // '🔊 reading…' ack (OUR OWN message) replies to the quoted text first and is EDITED, never deleted
   // (operator 2026-10-27): to '🔊' once the audio lands below it, or to say it could not be read.
   // E's own lines carry no id in transcript.md (record-first), so `quoted()` supplies their text.
-  const quotedText = bodyForMessageId(doc, replyToId) ?? quoted() ?? null;
+  const quotedText = bodyForMessageId(doc, [replyToDisplayId, replyToId]) ?? quoted() ?? null;
   if (quotedText && _MEDIA_MARK.test(quotedText)) {
     // A MEDIA-ANNOUNCEMENT line, not prose: never synthesized. The bare token becomes a vision
     // instruction and falls through to a normal turn. THE TOKEN IS KEPT AT THE HEAD (operator

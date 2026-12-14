@@ -129,6 +129,7 @@ export function startTelegramBridge({
   wakeWordsIn = async () => null,   // (network, chatId) => that chat's sets when it overrides a being's handles (boot)
   addressWithoutAt = true,
   nodeName = '',
+  msgIds = null,             // src/msg-id.mjs: the `#mmdd-hhmmss` display ids; null = platform ids shown
   personaStamps = () => [],  // [{ being, bodyEmoji, label }]: reads a being off its stamp (stampedBeing)
   resumedAt = () => null,
   onIncoming,
@@ -299,6 +300,8 @@ export function startTelegramBridge({
   // being. The spine decides the rest — only a being it addresses wakes, never its author or a being on
   // by mode, and the wake counts toward the loop guard. `recorded`: the being's reply line is already
   // the record. A line naming nobody (a status, a ✓) and a line no being stamped are never handed.
+  // What a being sees for a message: its display id (minted from `tsMs` when given), else the platform id.
+  const shownId = (chatId, id, tsMs = null) => (id == null ? id : tsMs != null ? msgIds?.assign(chatId, id, tsMs) : msgIds?.displayOf(chatId, id)) ?? id;
   async function echo(chatId, msgKey, text) {
     const fromBeing = stampedBeing(text, personaStamps());
     if (!fromBeing || msgKey == null) return;
@@ -336,7 +339,7 @@ export function startTelegramBridge({
     const { replyToNode, replyToBeing } = authorOf(ours, target);
     for (const emoji of fresh) {
       log(`reaction ${emoji} by ${name} → #${msgKey} [${title}]`);
-      hand(reactionAction({ emoji, targetId: msgKey, snippet: stripNodeSignature(target) }), {
+      hand(reactionAction({ emoji, targetId: shownId(chatId, msgKey), snippet: stripNodeSignature(target) }), {
         chatId, chatName: title, chatType, network: 'telegram',
         userId, username: r.user?.username, firstName: name, senderName: name,
         isSender: false, authorized: !!userId && !!isAllowedUser(userId, 'telegram'),
@@ -362,7 +365,7 @@ export function startTelegramBridge({
       try { if (await onMessageEdit(chatId, msgKey, cur, prev)) return; }
       catch (e) { log(`onMessageEdit threw — ${e?.message ?? e}`); }
     }
-    const body = editAction({ targetId: msgKey, oldText: prev, newText: cur });
+    const body = editAction({ targetId: msgIds?.assign(chatId, msgKey, (Number(m.date) || 0) * 1000 || now()) ?? msgKey, oldText: prev, newText: cur });
     if (isLiveStreamFrame(body)) return;
     const userId = String(m.from?.id ?? '');
     const editor = nameOf(m.from, userId) || 'someone';
@@ -420,6 +423,7 @@ export function startTelegramBridge({
     const senderName = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || (m.from?.username ? `@${m.from.username}` : userId);
     const tsMs = (Number(m.date) || 0) * 1000 || now();
     const msgKey = m.message_id != null ? String(m.message_id) : null;
+    const displayId = shownId(chatId, msgKey, tsMs);
     const authorized = !!userId && !!isAllowedUser(userId, 'telegram');
     // In a topic, quoting the topic's creation message is quoting nothing.
     const quoted = m.reply_to_message && !(thread != null && m.reply_to_message.message_id === thread) ? m.reply_to_message : null;
@@ -468,7 +472,7 @@ export function startTelegramBridge({
     // BARE NAME REPLY (contract 8.4) — the shared readback; Telegram inlines the quoted text.
     if (replyToId) {
       const r = await readBack({
-        text, replyToId, ownerSent: () => authorized, replyWake, readTranscript, chatId, title, network: 'telegram', msgId: msgKey,
+        text, replyToId, replyToDisplayId: shownId(chatId, replyToId), ownerSent: () => authorized, replyWake, readTranscript, chatId, title, network: 'telegram', msgId: msgKey,
         quoted: () => quotedText || null,
         send: (c, t, o) => send(t, { chatId: c, ...o }), sendMedia, editMessage, synthesize, voice,
         onLog: log,
@@ -487,7 +491,7 @@ export function startTelegramBridge({
       isTranscriptFromVoice: isVoice && !pending,
       // what a restart resumes a pending note from (spine/background.mjs)
       ...(pending ? { voiceLine: 'arrival', voicePath: path, voiceMedia: meta ? { ...meta, localPath: path } : null, voiceListening: listening } : {}),
-      msgKey,
+      msgKey, displayId, replyToDisplayId: replyToId ? shownId(chatId, replyToId) : null,
       msgTs: tsMs,
     };
     log(`incoming [${title}] ${senderName}: ${JSON.stringify(text.slice(0, 60))} (atE=${st.atEAnywhere}${replyToBot ? ' replyToBot' : ''}${replyToId ? ` ↩${replyToId}` : ''}${backlog ? ' backlog' : ''}${isVoice ? ' voice' : ''})`);

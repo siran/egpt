@@ -617,6 +617,7 @@ export async function startBeeperBridge(opts = {}) {
     // An injection seam, not an operator knob: nothing in config sets it; a test drives it to 0 to
     // prove the refresh actually happens. Justification for the 15m default lives at the constant.
     participantsTtlMs = 15 * 60_000,
+    msgIds = null,   // src/msg-id.mjs map: mints the `#mmdd-hhmmss` display id; null = platform ids shown as before
     stateDir = join(EGPT_HOME, 'state'),   // profile-aware default (boot injects it; a caller that omits it still lands in THIS node's profile, never ~/.egpt)
     // TRANSCRIPT READ SEAM (operator 2026-07-20): the bare-@e-reply-to-voice-note
     // shortcut REUSES the target note's already-made arrival transcription by looking it
@@ -1172,6 +1173,8 @@ export async function startBeeperBridge(opts = {}) {
   // unique. A bare-id set would collide across chats and silently drop
   // the second chat's message.
   const msgKeyOf = (chatID, id) => `${chatID}|${id}`;
+  // What a being sees for a message: its display id, else the platform id (a message from before the map).
+  const shownId = (chatID, id) => msgIds?.displayOf(chatID, id) ?? id;
   const _sentIds = new Set();
   const _processedIds = new Set();   // incoming ids already handled (message.upserted re-fires on receipts/edits)
   const _seenPath = join(stateDir, 'beeper-seen.jsonl');
@@ -1945,7 +1948,7 @@ export async function startBeeperBridge(opts = {}) {
         onLog(`beeper: reaction ${emoji} by ${name} → #${msg.id} [${info.title}] — a mouth's own — dropped`);
         continue;
       }
-      const body = reactionAction({ emoji, targetId: msg.id, snippet });
+      const body = reactionAction({ emoji, targetId: shownId(msg.chatID, msg.id), snippet });
       onLog(`beeper: reaction ${emoji} by ${name} → #${msg.id} [${info.title}]`);
       const from = {
         chatId: msg.chatID, chatName: info.title,
@@ -1977,7 +1980,7 @@ export async function startBeeperBridge(opts = {}) {
     if (_ourStreamIds.has(key)) { _seenText.set(key, cur); return; }
     if (!_seenText.has(key)) { _seenText.set(key, cur); _capMap(_seenText, REACTION_CAP); return; }   // first sight → baseline, never surfaced
     const prev = _seenText.get(key);
-    const body = editAction({ targetId: msg.id, oldText: prev, newText: cur });
+    const body = editAction({ targetId: shownId(msg.chatID, msg.id), oldText: prev, newText: cur });
     // A PEER NODE's LIVE STREAM FRAME is transient, not history — the same predicate the
     // transcript uses to keep it off the record (isLiveStreamFrame). `_ourStreamIds` above
     // holds only OUR OWN stream ids, so a peer spine's frames on this shared account fall
@@ -2056,7 +2059,7 @@ export async function startBeeperBridge(opts = {}) {
       isReaction: false, isStageDirection: true, isTranscriptFromVoice: false,
       msgKey: msg.id || null,
     };
-    try { await onIncoming?.(deletionAction({ targetId: msg.id, snippet: stripNodeSignature(_seenText.get(key) ?? '') }), from); }
+    try { await onIncoming?.(deletionAction({ targetId: shownId(msg.chatID, msg.id), snippet: stripNodeSignature(_seenText.get(key) ?? '') }), from); }
     catch (e) { onLog(`beeper: deletion onIncoming threw — ${e?.message ?? e}`); }
   }
 
@@ -2091,6 +2094,7 @@ export async function startBeeperBridge(opts = {}) {
     // → non-private id, NEVER the saved contact label) so a later reaction/edit
     // resolves to who the person IS, not the operator's private annotation.
     { const sn = senderDisplay(msg); if (msg.senderID && sn) _idToName.set(msg.senderID, sn); }
+    msgIds?.assign(chatID, msg.id, _msgTimestampMs(msg));   // first: reactions/edits below name it by its display id
     // REACTIONS (Phase 2): handle BEFORE echo/dedup — a reaction rides the TARGET
     // message's re-upsert, and that target may be E's OWN message (an echo) or an
     // already-processed message (deduped); both must still surface the reaction.
@@ -2283,7 +2287,7 @@ export async function startBeeperBridge(opts = {}) {
     // E's own lines carry no id in transcript.md, so the quoted text falls back to _seenText.
     {
       const r = await readBack({
-        text, replyToId, ownerSent: () => !!msg.isSender || isAllowedUser(msg.senderID, acct), replyWake: wake.replyWakeWords,
+        text, replyToId, replyToDisplayId: shownId(chatID, replyToId), ownerSent: () => !!msg.isSender || isAllowedUser(msg.senderID, acct), replyWake: wake.replyWakeWords,
         readTranscript, chatId: chatID, title: info.title, network: acct, msgId: msg.id,
         quoted: () => _seenText.get(msgKeyOf(chatID, replyToId)),
         send: sendMessage, sendMedia, editMessage, synthesize, voice,
@@ -2337,6 +2341,8 @@ export async function startBeeperBridge(opts = {}) {
       // whether a 🎧 may be up on it
       ...(_voicePending ? { voiceLine: 'arrival', voicePath: _voicePath, voiceMedia: typeof onMedia === 'function' ? mediaMeta(msg, info, _voiceAtt, _voicePath, null) : null, voiceListening: _voiceListening } : {}),
       msgKey: msg.id || null,
+      displayId: shownId(chatID, msg.id),   // the envelope's `#id`; msgKey stays the platform id every send/react uses
+      replyToDisplayId: replyToId ? shownId(chatID, replyToId) : null,
       // THE CROSS-ACCOUNT IDENTITY of this message (crossAccountMsgKey, above): the content hash
       // and the message's OWN timestamp — the only two fields the co-account node's view of this
       // same real message shares with ours. `msgKey` one line up is the LOCAL id and cannot cross.

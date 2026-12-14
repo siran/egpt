@@ -23,6 +23,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { startBeeperBridge, newerMsgId, transcriptionForNoteId, crossAccountMsgKey, LISTENING_REACTION } from '../src/bridges/beeper.mjs';
 import { createFloodBan } from '../src/flood-ban.mjs';
+import { createMsgIdMap } from '../src/msg-id.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { encodeMesh } from '../src/mesh/relay.mjs';
 import { surfaceOf, createIdentity } from '../src/spine/identity.mjs';
@@ -4965,6 +4966,8 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
   // boot's bridges keep their seen-ids in the profile's state/, which outlives a run: ids are unique per run.
   const RUN = Math.random().toString(36).slice(2, 8);
   const I = (id) => `${id}-${RUN}`;
+  // …and a transcript line names a message by its display id (src/msg-id.mjs), found in the profile's map.
+  const D = (id) => { try { return readFileSync(join(EGPT_HOME, 'state', 'msg-ids.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).reverse().find((o) => o.p === I(id))?.d ?? I(id); } catch { return I(id); } };
   // One real message as each account's Desktop delivers it: its own id, the same timestamp.
   const voiceNote = (id, chatID, att, ts, over = {}) => ({ id, chatID, type: 'VOICE', text: null, attachments: [att], isSender: false, senderName: 'Fiona', senderID: 'fiona', timestamp: ts, ...over });
   const textFrom = (id, chatID, text, ts, over = {}) => ({ id, chatID, text, isSender: false, senderName: 'Fiona', senderID: 'fiona', timestamp: ts, ...over });
@@ -4977,8 +4980,8 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
     const node = await bootKg();
     try {
       upsert(fake, voiceNote(I('fv-note-1'), FIONA_CHAT, voiceAtt('bytes of the fiona note'), Date.now()));
-      await waitFor(() => node.transcriptWith(`[re #${I('fv-note-1')}] (voice transcription`));
-      expect(node.transcriptWith(`#${I('fv-note-1')}:`)).toContain(`#${I('fv-note-1')}: (voice note`);   // its arrival, then its transcription (2026-10-16)
+      await waitFor(() => node.transcriptWith(`[re #${D('fv-note-1')}] (voice transcription`));
+      expect(node.transcriptWith(`#${D('fv-note-1')}:`)).toContain(`#${D('fv-note-1')}: (voice note`);   // its arrival, then its transcription (2026-10-16)
       upsert(fake, replyE(I('fv-reply-1'), FIONA_CHAT, I('fv-note-1')));
       await waitFor(() => fake.posts.some(isReveal));
       const reveal = fake.posts.filter(isReveal);
@@ -4994,7 +4997,7 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
     const node = await bootKg();
     try {
       upsert(fake, textFrom(I('fv-text-1'), FIONA_CHAT, 'nos vemos a las cinco', Date.now()));
-      await waitFor(() => node.transcriptWith(`#${I('fv-text-1')}:`));
+      await waitFor(() => node.transcriptWith(`#${D('fv-text-1')}:`));
       upsert(fake, replyE(I('fv-reply-2'), FIONA_CHAT, I('fv-text-1')));
       await waitFor(() => fake.posts.some((p) => p.attachment));
       expect(node.spoken).toEqual(['nos vemos a las cinco']);
@@ -5014,7 +5017,7 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
       const att = voiceAtt('bytes of the shared note');
       upsert(fake, voiceNote(I('sh-note-ear'), SHARED_ON_EAR, att, ts));
       upsert(node.mouth, voiceNote(I('sh-note-mouth'), SHARED_ON_MOUTH, att, ts, { senderID: 'fiona-as-rodz-sees-her' }));
-      await waitFor(() => node.transcriptWith(`[re #${I('sh-note-ear')}] (voice transcription`));
+      await waitFor(() => node.transcriptWith(`[re #${D('sh-note-ear')}] (voice transcription`));
       await waitFor(() => node.lines.some((l) => /voice transcribed \[shared-as-rodz-sees-it\]/.test(l)));
       // The operator's `e`, as each account sees it: his own send on the ear, a member's message on the
       // mouth — under an id on allowed_users, so the mouth's own bridge runs the reply gate too.
@@ -5038,10 +5041,10 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
     const ts = Date.now();
     upsert(fake, textFrom(I(`${tag}-text-ear`), SHARED_ON_EAR, 'llego tarde', ts));
     upsert(node.mouth, textFrom(I(`${tag}-text-mouth`), SHARED_ON_MOUTH, 'llego tarde', ts, { senderID: 'fiona-as-rodz-sees-her' }));
-    await waitFor(() => node.transcriptWith(`#${I(`${tag}-text-ear`)}:`));
+    await waitFor(() => node.transcriptWith(`#${D(`${tag}-text-ear`)}:`));
     upsert(fake, replyE(I(`${tag}-reply-ear`), SHARED_ON_EAR, I(`${tag}-text-ear`)));
     upsert(node.mouth, replyE(I(`${tag}-reply-mouth`), SHARED_ON_MOUTH, I(`${tag}-text-mouth`), { isSender: false, senderID: mouthSeesOperatorAs }));
-    await waitFor(() => node.lines.some((l) => l.includes(`#${I(`${tag}-reply-mouth`)}`) || l.includes(`↩${I(`${tag}-text-mouth`)}`)));
+    await waitFor(() => node.lines.some((l) => l.includes(`#${D(`${tag}-reply-mouth`)}`) || l.includes(`↩${I(`${tag}-text-mouth`)}`)));
     await waitFor(() => fake.posts.some((p) => p.attachment));
     const ack = fake.posts.find((p) => p.text === '🔊 reading…');
     await waitFor(() => fake.edits.some((e) => e.messageID === ack.confirmedID && e.text === '🔊'));
@@ -5792,5 +5795,42 @@ describe('the whole node — limbs.beeper.<account>.networks scopes what that ac
       fake.emit(said('wa-2', WA, 'whatsapp', 'whatsapp sin filtro'));
       await waitFor(() => node.recorded('whatsapp sin filtro') && node.recorded('telegram sin filtro'));
     } finally { node.app.stop(); }
+  });
+});
+
+describe('display message ids on the bridge', () => {
+  const T0 = Date.UTC(2026, 11, 14, 18, 18, 35);   // 14:18:35 America/Caracas
+  const mkMap = () => createMsgIdMap({ file: join(stateDir, 'msg-ids.jsonl'), timeZone: 'America/Caracas' });
+
+  it('envelope id from the message timestamp; ear and mouth copies agree; same-second suffix; reaction names the display id', async () => {
+    const { incoming } = await startBridge({ msgIds: mkMap() });
+    fake.emit({ type: 'message.upserted', entries: [
+      liveMsg({ id: '97872', chatID: CHAT('ear'), timestamp: T0, text: 'uno' }),
+      liveMsg({ id: '55', chatID: CHAT('mouth'), timestamp: T0, text: 'uno' }),
+      liveMsg({ id: '97873', chatID: CHAT('ear'), timestamp: T0 + 400, text: 'dos' }),
+    ] });
+    await waitFor(() => incoming.length === 3);
+    const by = (k) => incoming.find((i) => i.from.msgKey === k).from;
+    expect(by('97872').displayId).toBe('1214-141835');
+    expect(by('55').displayId).toBe('1214-141835');
+    expect(by('97873').displayId).toBe('1214-141835b');
+    expect(by('97872').msgKey).toBe('97872');   // the platform id stays what sends use
+    const before = incoming.length;
+    fake.emit({ type: 'message.upserted', entries: [
+      { id: '97872', chatID: CHAT('ear'), type: 'TEXT', text: 'uno', senderName: 'An', timestamp: T0,
+        reactions: [{ participantID: 'bea@beeper.local', emoji: true, reactionKey: '👍' }] },
+    ] });
+    await waitFor(() => incoming.length > before);
+    expect(incoming[incoming.length - 1].text).toMatch(/^reacted 👍 to #1214-141835 /);
+  });
+
+  it('a restart keeps the id (and the suffix) of a message the bridge sees again', async () => {
+    const first = await startBridge({ msgIds: mkMap() });
+    fake.emit({ type: 'message.upserted', entries: [liveMsg({ id: 'a', chatID: CHAT('c'), timestamp: T0 }), liveMsg({ id: 'b', chatID: CHAT('c'), timestamp: T0 })] });
+    await waitFor(() => first.incoming.length === 2);
+    first.bridge.stop();
+    const map = mkMap();
+    expect(map.resolve(shortChatId(CHAT('c')), '1214-141835b')).toBe('b');
+    expect(map.displayOf(shortChatId(CHAT('c')), 'a')).toBe('1214-141835');
   });
 });

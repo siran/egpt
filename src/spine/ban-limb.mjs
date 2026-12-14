@@ -17,7 +17,7 @@ export function createBanLimb({ floodBan, wasSentByUs = () => false, ownAccounts
     },
     async ban(a, ev, being) {
       const rec = seen.get(`${ev.chatId}${SEP}${a.targetId}`);
-      const refuse = (why) => { say(`ban refused (${being}, #${a.targetId}): ${why}`); return { outcome: 'refused', detail: why }; };
+      const refuse = (why) => { say(`ban refused (${being}, #${a.shownId ?? a.targetId}): ${why}`); return { outcome: 'refused', detail: why }; };
       if (!rec) return refuse('no recent line with that id in this chat');
       const who = rec.senderName || rec.senderId;
       if (rec.authorized || rec.isSender) return refuse(`${who} is the operator or an allowed user`);
@@ -29,7 +29,7 @@ export function createBanLimb({ floodBan, wasSentByUs = () => false, ownAccounts
       if (!ok) return refuse(`${who} is on media_flood.never_ban`);
       const e = floodBan.list().find((b) => b.surface === rec.surface && b.chatId === ev.chatId && b.senderId === rec.senderId);
       const mins = e ? Math.max(1, Math.round((e.until - now()) / 60_000)) : (a.minutes ?? '?');
-      say(`ban: ${who} in ${chatName ?? ev.chatId} muted ${mins}m by ${being} — ${a.reason ?? 'no reason'} (#${a.targetId})`);
+      say(`ban: ${who} in ${chatName ?? ev.chatId} muted ${mins}m by ${being} — ${a.reason ?? 'no reason'} (#${a.shownId ?? a.targetId})`);
       return { outcome: 'banned' };
     },
   };

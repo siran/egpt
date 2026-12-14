@@ -1652,8 +1652,8 @@ export function createSpine({
             if (got.blocks.length) recent = got;
           }
           if (text && ev.replyToId != null) {
-            const body = bodyForMessageId(text, ev.replyToId);
-            if (body) quoted = { id: ev.replyToId, body };
+            const body = bodyForMessageId(text, [ev.replyToDisplayId, ev.replyToId]);
+            if (body) quoted = { id: ev.replyToDisplayId ?? ev.replyToId, body };
           }
         } catch (e) { note(`prompt-context ${to}/${ev.chatId}: ${e?.message ?? e}`); }
       }

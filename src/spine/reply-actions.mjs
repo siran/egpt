@@ -521,7 +521,7 @@ export function confinedFile(convDir, path) {
 // wake = spine.wakeOnBackground, which carries the outcome back to the being as a turn.
 // onUndeliverable({ being, chatId, what, reason }) (2026-10-19): a limb that said nothing anywhere —
 // boot posts it to log_to_group, once (the sender's own hook, for the reply).
-export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, onReacted = null, bodyEmojiOf = () => null, labelOf = () => null, resolveConvDir = async () => null, askAdvice = null, limbs = {}, actionsOf = () => null, handlesOf = () => null, wake = null, onUndeliverable = async () => {}, ffmpegCommand = null, transcode = transcodeToOpus, onLog = () => {} } = {}) {
+export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, onReacted = null, bodyEmojiOf = () => null, labelOf = () => null, resolveConvDir = async () => null, askAdvice = null, resolveMsgId = null, limbs = {}, actionsOf = () => null, handlesOf = () => null, wake = null, onUndeliverable = async () => {}, ffmpegCommand = null, transcode = transcodeToOpus, onLog = () => {} } = {}) {
   if (!bridge) throw new Error('createReplyActions: bridge is required');
   const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onReacted, onLog });
   const lost = async (out, ev, being, what, why = null) => {
@@ -609,6 +609,13 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
   // to a return value (operator 2026-09-01) so the caller can record in the transcript what the
   // limb DID rather than what was merely attempted — see execute's `ran`.
   async function runOne(a, ev, being, confineEv = null) {
+    // A target is named as the being saw it (`#mmdd-hhmmss`, or an older numeric id); the platform is told its own id.
+    if (a.targetId != null && resolveMsgId) {
+      const pid = resolveMsgId(ev.chatId, a.targetId);
+      if (pid == null) { onLog(`${a.type}: #${a.targetId} is not a message this chat knows — dropped`); await lost(outbound(being, ev.chatId), ev, being, `/${a.type} #${a.targetId}`, 'no such message id in this chat'); return false; }
+      a = { ...a, targetId: pid, shownId: a.targetId };
+    }
+    const shown = a.shownId ?? a.targetId;
     switch (a.type) {
       case 'react': {
         // The target is named by the EAR's id, so the key is read off the ear's own copy — and only
@@ -620,11 +627,11 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
         if (!out.reacts()) {
           const text = `${a.emoji} (${labelOf(being) ?? being})`;
           const ok = await out.say(async (on, room, replyTo) => { const r = await on.send?.(room, text, { replyTo }); return !(r?.blocked || r == null); }, { msgId: a.targetId, text, what: 'react' });
-          if (!ok) { onLog(`react: ${text} → #${a.targetId} not delivered`); await lost(out, ev, being, `/react #${a.targetId}`); }
+          if (!ok) { onLog(`react: ${text} → #${shown} not delivered`); await lost(out, ev, being, `/react #${shown}`); }
           return !!ok;
         }
         const ok = await out.react(a.targetId, a.emoji, out.keyOf(a.targetId, 'react'));
-        if (!ok) onLog(`react: ${a.emoji} → #${a.targetId} failed`);
+        if (!ok) onLog(`react: ${a.emoji} → #${shown} failed`);
         return !!ok;
       }
       case 'reply': {
@@ -635,7 +642,7 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
         const tag = { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), persona: being };
         const send = async (on, room, replyTo) => { const r = await on.send?.(room, a.text, { replyTo, ...tag }); return !(r?.blocked || r == null); };
         const ok = await out.say(send, { msgId: a.targetId, keyOf: out.keyOf(a.targetId, 'reply'), text: a.text, tag });
-        if (!ok) { onLog(`reply: → #${a.targetId} not delivered`); await lost(out, ev, being, `/reply #${a.targetId}`); }
+        if (!ok) { onLog(`reply: → #${shown} not delivered`); await lost(out, ev, being, `/reply #${shown}`); }
         return ok;
       }
       case 'ask': {
@@ -672,9 +679,9 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
         // null id, which is refused. No `text` is handed over: a peer mouth has no verb that edits.
         const out = outbound(being, ev.chatId);
         const edit = async (on, room, id) => {
-          if (id == null || !(await on.wasSentByUs?.(room, id))) { onLog(`edit: #${a.targetId} is not one of our messages — rejected (fail-closed)`); return false; }
+          if (id == null || !(await on.wasSentByUs?.(room, id))) { onLog(`edit: #${shown} is not one of our messages — rejected (fail-closed)`); return false; }
           const ok = await on.editOwn?.(room, id, a.text, { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), persona: being });
-          if (!ok) onLog(`edit: #${a.targetId} failed`);
+          if (!ok) onLog(`edit: #${shown} failed`);
           return !!ok;
         };
         return out.say(edit, { msgId: a.targetId, keyOf: out.keyOf(a.targetId, 'edit'), what: 'edit' });
