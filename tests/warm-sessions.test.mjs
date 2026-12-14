@@ -954,3 +954,13 @@ describe('memoryNow — the memory signal', () => {
     expect(reads).toBe(0);
   });
 });
+
+describe('warm pool — evict() hands back the session close()', () => {
+  it('returns what close() returned (warm-cli: its process exit), undefined for a key not open', async () => {
+    const exited = Promise.resolve('exited');
+    const pool = createWarmPool({ makeSession: () => ({ close: () => exited, turn: async () => ({ text: 'ok' }) }) });
+    await pool.run('k', 'a');
+    expect(pool.evict('k')).toBe(exited);
+    expect(pool.evict('k')).toBeUndefined();
+  });
+});

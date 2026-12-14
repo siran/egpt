@@ -1674,7 +1674,7 @@ export function createBrainPool({
     // re-derivation); a no-op if the conversation never opened one.
     evict(being, ev) {
       const k = lastKeyByConv.get(`${being}:${ev?.surface}:${ev?.chatId}`);
-      if (k) pool.evict?.(k);
+      if (k) return pool.evict?.(k);
     },
 
     // A key adopted from the daemon after a spine restart (boot, src/cli-host.mjs): where it last ran,

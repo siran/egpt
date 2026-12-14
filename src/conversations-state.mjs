@@ -14,16 +14,16 @@
 // explicit read/write helpers at the bottom that take paths. Easy to
 // test, easy to call from any host.
 
-import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir, truncate } from 'node:fs/promises';
+import { existsSync, openSync, readSync, closeSync } from 'node:fs';
+import { join, dirname, relative, extname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { sanitizeSlug, sanitizeName, SLUG_MAX } from './sanitize.mjs';
 import { parseFrontMatter, renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
-import { Room, sideTranscriptKey, isSyncArtifact } from './room-core.mjs';
+import { Room, sideTranscriptKey, isSyncArtifact, transcriptFile } from './room-core.mjs';
 import { mergeRoomBeings, persistRoomBeings, mergeAgentBeings, persistAgentBeings, roomsPathBeside, agentsPathBeside } from './rooms-file.mjs';
 import { EGPT_HOME } from './egpt-home.mjs';
 import { makeSerialByKey } from './serial-by-key.mjs';
@@ -470,6 +470,34 @@ export async function resolveStatFilename({ dir, idField, id, name, io = {}, ren
   }
 }
 
+// A CONVERSATION FOLDER BY CHAT ID, the way resolveStatFilename finds a stats file by its body id: the folder name is
+// a title and drifts (a rename, another node's rename applied by sync), the transcript's front-matter chat_id does not.
+const LIVE_TRANSCRIPT = /^transcript(\.[A-Za-z0-9 -]+)?\.md$/;   // transcript.md, transcript.<node>.md (room-core NODE_NAME_RE)
+const ARCHIVED = /-archived-\d{10}$/;                            // a reset's archived copy, beside the live folder before 2026-08-15
+function readHeadSync(path, bytes = 16384) {
+  let fd;
+  try { fd = openSync(path, 'r'); const buf = Buffer.alloc(bytes); return buf.toString('utf8', 0, readSync(fd, buf, 0, bytes, 0)); }
+  catch { return ''; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+// The chat ids a folder's live transcripts name: `own` (this node's file), `others` (any other node's).
+export function folderChatIds(dir) {
+  const ownName = transcriptFile();
+  const idOf = (name) => parseFrontMatter(readHeadSync(join(dir, name))).chat_id ?? null;
+  let names = [];
+  try { names = readdirSync(dir); } catch { return { own: null, others: [] }; }
+  const others = names.filter((n) => n !== ownName && LIVE_TRANSCRIPT.test(n) && !isSyncArtifact(n)).map(idOf).filter(Boolean);
+  return { own: names.includes(ownName) ? idOf(ownName) : null, others: [...new Set(others)] };
+}
+// The folder under `dir` whose live transcript names one of `ids`, else null; this node's own transcript wins over another
+// node's. Never a reset's archived copy, nor a name no slug could be; `skip(name)` → not taken.
+export async function findChatFolder({ dir, ids, skip = () => false }) {
+  let names;
+  try { names = (await readdir(dir, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name); } catch { return null; }
+  const seen = names.filter((n) => !ARCHIVED.test(n) && sanitizeSlug(n, SLUG_MAX) === n && !skip(n)).map((n) => [n, folderChatIds(join(dir, n))]);
+  return (seen.find(([, c]) => ids.has(c.own)) ?? seen.find(([, c]) => c.others.some((id) => ids.has(id))))?.[0] ?? null;
+}
+
 // The per-CONTACT stats file under state/stats/<surface>/ — one file per sender holding that
 // sender's rollup ACROSS ALL chats on the surface. Named by the sender's push name / number
 // when known (operator 2026-07-04), else the sanitized sender id. Async resolver — see statsPath.
@@ -863,23 +891,126 @@ export async function recordAgentTurn(surface, chatId, being, t, { io = {}, stat
   return chatOk && rollOk;
 }
 
-// Move a contact's on-disk slug folder old→new (transcript.md, media/, identity
-// files all ride along). Used by the placeholder self-heal (ensureContact +
-// migratePlaceholderSlugs). Idempotent + safe: no-op if the source is missing
-// or the target already exists (NEVER clobbers — a name collision must not eat a
-// transcript). Returns true only when a move actually happened.
-export async function renameSlugDir(surface, oldSlug, newSlug, reason = 'name changed') {
-  if (!oldSlug || !newSlug || oldSlug === newSlug) return false;
-  const from = slugDir(surface, oldSlug);
-  const to = slugDir(surface, newSlug);
-  if (!existsSync(from) || existsSync(to)) return false;
-  try {
-    await mkdir(dirname(to), { recursive: true });
-    await rename(from, to);
-    await appendRenameLog(Room.forChat(surface, newSlug), oldSlug, newSlug, reason);
-    return true;
+// state/folder-moves/: a journal entry <id>.json per folder move (contacts.resolve), a merge's <id>/dropped/ beside it.
+// Node-local, outside the synced tree; src/tools/folder-moves-undo.mjs reads it.
+export const FOLDER_MOVES_DIR = join(EGPT_HOME, 'state', 'folder-moves');
+export const folderMoveId = (ms, surface, chatId) => `${new Date(ms).toISOString().replace(/[-:.]/g, '')}-${surface}-${sanitizeStatKey(chatId)}`;
+
+// <name>.old<ext>, else .old-2, .old-3…: the name a kept-both entry takes (`present`: folded names already there).
+export function oldName(name, present, fold) {
+  const ext = extname(name), base = name.slice(0, name.length - ext.length);
+  for (let n = 1; ; n++) {
+    const alt = `${base}.old${n > 1 ? `-${n}` : ''}${ext}`;
+    if (!present.has(fold(alt))) return alt;
   }
-  catch (e) { console.error(`!! renameSlugDir(${oldSlug} -> ${newSlug}): ${e?.message ?? e}`); return false; }
+}
+const moverFs = (io) => ({ rename: io.rename ?? rename, lstat: io.lstat ?? lstat, readdir: io.readdir ?? readdir, mkdir: io.mkdir ?? mkdir, rmdir: io.rmdir ?? rmdir, readFile: io.readFile ?? readFile, appendFile: io.appendFile ?? appendFile, truncate: io.truncate ?? truncate });
+const lstatOr = (f, p) => f.lstat(p).catch((e) => { if (e?.code === 'ENOENT') return null; throw e; });
+const sha256Of = async (f, p) => createHash('sha256').update(await f.readFile(p)).digest('hex');
+const isDir = (s) => s.isDirectory() && !s.isSymbolicLink();
+
+// THE folder mover (contacts.resolve). Onto a free name: a rename. Onto an existing folder: a merge by mergeMemory's rules
+// (claude-memory.mjs): an identical file stays behind, a clash keeps both, the other one as <name>.old<ext> (sourceKeeps); an
+// append-only log's target also gets the source's lines it lacks (linesToAppend). The source goes
+// whole into `stage` first, so a folder a process holds fails (EBUSY) before anything moves, and what stays there is its
+// skeleton and its identical files, which restoreSlugDir renames back. `refuse(folderChatIds(target))` → a reason: refused.
+// Throws; a merge failing midway is put back first. → { kind: none|rename|merge, from, to, stage, moved, dropped, clashes }
+export async function renameSlugDir(surface, oldSlug, newSlug, { io = {}, stage = null, refuse = () => null, platform = process.platform } = {}) {
+  const f = moverFs(io);
+  const fold = platform === 'linux' ? (s) => s : (s) => s.toLowerCase();
+  const r = { kind: 'rename', from: slugDir(surface, oldSlug), to: slugDir(surface, newSlug), stage: null, moved: [], dropped: [], clashes: [] };
+  const missing = (e) => { if (e?.code === 'ENOENT') return { ...r, kind: 'none' }; throw e; };
+  if (fold(r.from) === fold(r.to) || !(await lstatOr(f, r.to))) return f.rename(r.from, r.to).then(() => r, missing);
+  const why = refuse(folderChatIds(r.to));
+  if (why) throw Object.assign(new Error(why), { code: 'ECHAT' });
+  await f.mkdir(dirname(stage), { recursive: true });
+  try { await f.rename(r.from, stage); } catch (e) { await f.rmdir(dirname(stage)).catch(() => {}); return missing(e); }
+  Object.assign(r, { kind: 'merge', stage });
+  try { await mergeInto(f, fold, stage, r.to, r.from, r); }
+  catch (e) {
+    await restoreSlugDir(r, { io }).then(() => f.rmdir(dirname(stage)).catch(() => {}), (u) => { e.partial = r; e.message += ` — not put back (${u?.message ?? u}), see ${stage}`; });
+    throw e;
+  }
+  return r;
+}
+async function mergeInto(f, fold, src, dst, orig, r) {
+  const present = new Set((await f.readdir(dst)).map(fold));
+  for (const name of await f.readdir(src)) {
+    const [s, d, o] = [join(src, name), join(dst, name), join(orig, name)];
+    const a = await f.lstat(s), b = present.has(fold(name)) ? await lstatOr(f, d) : null;
+    if (b && isDir(a) && isDir(b)) { await mergeInto(f, fold, s, d, o, r); continue; }
+    const sha = a.isFile() ? await sha256Of(f, s) : null;
+    if (b && sha && b.isFile() && sha === await sha256Of(f, d)) { r.dropped.push({ src: o, sha256: sha, copy: s }); continue; }
+    if (!b) { await f.rename(s, d); r.moved.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}) }); present.add(fold(name)); continue; }
+    const old = join(dst, oldName(name, present, fold));
+    present.add(fold(basename(old)));
+    const keeps = a.isFile() && b.isFile() ? await sourceKeeps(f, s, a, d, b, appendOnly(name, o)) : a.mtimeMs > b.mtimeMs;
+    if (typeof keeps === 'string') {
+      const length = (await f.lstat(d)).size;
+      await f.rename(s, old);
+      try { if (keeps) await f.appendFile(d, keeps); } catch (e) { await f.rename(old, s); throw e; }
+      r.clashes.push({ src: o, dst: old, ...(sha ? { sha256: sha } : {}), appended: { to: d, length, sha256: await sha256Of(f, d) } });
+    } else if (keeps) {
+      const bSha = b.isFile() ? await sha256Of(f, d) : null;
+      await f.rename(d, old);
+      try { await f.rename(s, d); } catch (e) { await f.rename(old, d); throw e; }
+      r.clashes.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}), displaced: { from: d, to: old, ...(bSha ? { sha256: bSha } : {}) } });
+    } else {
+      await f.rename(s, old);
+      r.clashes.push({ src: o, dst: old, ...(sha ? { sha256: sha } : {}) });
+    }
+  }
+}
+
+// A clash: whether the source keeps the name. One a prefix of the other (a replica sync delivered before more was appended):
+// the longer. Otherwise an append-only log (`lines`) stays the target's, → the lines to append to it; else the newer, a tie
+// keeps the target's.
+async function sourceKeeps(f, s, a, d, b, lines) {
+  const [x, y] = [Buffer.from(await f.readFile(s)), Buffer.from(await f.readFile(d))];
+  const [short, long] = x.length < y.length ? [x, y] : [y, x];
+  if (long.subarray(0, short.length).equals(short)) return x.length > y.length;
+  return lines ? linesToAppend(basename(s), x.toString('utf8'), y.toString('utf8')) : a.mtimeMs > b.mtimeMs;
+}
+const APPEND_ONLY = [/^transcript.*\.md$/, /^renames.*\.log$/, /^admin-access.*\.log$/];
+const appendOnly = (name, path) => APPEND_ONLY.some((re) => re.test(name)) || (/^index.*\.md$/.test(name) && basename(dirname(path)) === 'media');
+// The source's body lines the target lacks, in the source's order (a transcript's front matter skipped), blank lines kept only
+// between kept ones and at the end as the source ends; '' when it has none to add.
+function linesToAppend(name, source, target) {
+  const have = new Set(target.split('\n'));
+  const body = name.startsWith('transcript') ? stripFrontMatter(source) : source;
+  const out = [];
+  for (const line of body.split('\n')) {
+    if (line.trim() !== '') { if (!have.has(line)) out.push(line); }
+    else if (out.length && out.at(-1) !== '') out.push('');
+  }
+  while (out.at(-1) === '') out.pop();
+  if (!out.length) return '';
+  return `${!target || target.endsWith('\n') ? '' : '\n'}${out.join('\n')}${body.endsWith('\n\n') ? '\n\n' : '\n'}`;
+}
+
+// Undo renameSlugDir's report: a rename moves back whole; a merge renames its stage back to the source, then moves each
+// moved or kept-both entry back, a target file it made <name>.old back to its name, a log it appended to back to its length.
+// Checks first, touching nothing on a refusal: the source exists again, an entry is gone, a moved or appended file changed
+// since. `dryRun`: the checks alone.
+export async function restoreSlugDir(r, { io = {}, dryRun = false } = {}) {
+  if (r.kind === 'none') return;
+  const f = moverFs(io);
+  if (await lstatOr(f, r.from)) throw new Error(`${r.from} exists again`);
+  if (r.kind === 'merge' && !(await lstatOr(f, r.stage))) throw new Error(`${r.stage} is gone`);
+  const back = r.kind === 'merge' ? [...r.moved, ...r.clashes] : [{ src: r.from, dst: r.to }];
+  for (const m of [...back, ...back.map((x) => x.displaced && { dst: x.displaced.to, sha256: x.displaced.sha256 }).filter(Boolean), ...back.map((x) => x.appended && { dst: x.appended.to, sha256: x.appended.sha256 }).filter(Boolean)]) {
+    if (!(await lstatOr(f, m.dst))) throw new Error(`${m.dst} is gone`);
+    if (m.sha256 && await sha256Of(f, m.dst) !== m.sha256) throw new Error(`${m.dst} changed since the move`);
+  }
+  for (const d of r.dropped) if (await sha256Of(f, d.copy).catch(() => null) !== d.sha256) throw new Error(`${d.copy} is gone or changed`);
+  if (dryRun) return;
+  if (r.kind === 'merge') await f.rename(r.stage, r.from);
+  for (const m of back.reverse()) {
+    await f.mkdir(dirname(m.src), { recursive: true });
+    await f.rename(m.dst, m.src);
+    if (m.displaced) await f.rename(m.displaced.to, m.displaced.from);
+    if (m.appended) await f.truncate(m.appended.to, m.appended.length);
+  }
 }
 
 // Append a rename record into the conversation folder (operator 2026-06-14:

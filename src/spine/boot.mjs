@@ -61,6 +61,7 @@ import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
   CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, residentsOf, answersIn, resolveTarget, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
   aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry, aliasContact, getBeing, recentContacts, sanitizeSlug, statsSettled,
+  folderChatIds, FOLDER_MOVES_DIR,
 } from '../conversations-state.mjs';
 import { createStopGuard, STOP_FILE, stopFilePresent, writeStopFile, anyChannel, pauseNotice, normalizeLine } from '../stop-guard.mjs';
 import { createFloodBan } from '../flood-ban.mjs';
@@ -708,7 +709,11 @@ export function chatIdForEntity(state, ns) {
     return { surface, chatId: jid };
   }
   if (fixedSlugFor(surface, slug) === slug) return { surface, chatId: slug };
-  return null;
+  // a folder no entry names (renamed underneath, e.g. by sync): the chat its transcript names
+  let ids = { own: null, others: [] };
+  try { ids = folderChatIds(slugDir(surface, slug)); } catch { /* an unsafe surface */ }
+  const hit = [ids.own, ...ids.others].map((id) => id && getContact(state, surface, id)).find(Boolean);
+  return hit ? { surface, chatId: hit.jid } : null;
 }
 
 // A HEARTBEAT COMMAND A BEING WROTE RUNS BOXED OR NOT AT ALL (operator 2026-09-27: "a heartbeat of a
@@ -1489,6 +1494,9 @@ export async function boot({
   // through here, so the pushedName refresh + rename self-heal (move the slug dir
   // old→new + write renames.log) run for KNOWN chats too, not just new ones.
   const contacts = createContacts({ loadState: _loadState, writeState: _writeState, io, onLog: (m) => log.line?.(`[contacts] ${m}`),
+    movesDir: FOLDER_MOVES_DIR, rekeyBeats: (from, to) => heartbeatLoader.rekey(from, to),
+    // a turn in flight or queued, or background work, keeps the folder: never evicted mid-turn
+    warm: { keyOf: (being, ev) => brain.warmKey(being, ev), busy: (key) => pool.pending(key) > 0 || pool.background(key).length > 0, evict: (being, ev) => brain.evict(being, ev) },
     // a chatbox's unique_title (its config block): a chat_title another chat holds refuses a new chat instead of suffixing it
     uniqueTitleOf: (surface, chatId) => surface === 'http' && chatboxesOf(getConfig())[httpClientOf(chatId)]?.unique_title === true });
 

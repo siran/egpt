@@ -827,7 +827,9 @@ export function createWarmCliSession(options = {}) {
     get reconfigurable() { return RECONFIGURABLE; },
     // The adopted turn still running, or null.
     get orphan() { return orphan; },
+    // → a promise of the process's exit (3 s at most, never rejects): its cwd is free once it resolves
     close() {
+      const p = proc;
       link?.revoke();
       closed = true;
       settleInjections(pending, 'the session was closed before the CLI ingested it');
@@ -836,6 +838,8 @@ export function createWarmCliSession(options = {}) {
       try { proc?.stdin?.end(); } catch { /* already closing */ }
       try { proc?.kill?.(); } catch { /* */ }
       proc = null;
+      if (!p || typeof p.once !== 'function' || p.exitCode != null || p.signalCode != null) return Promise.resolve();
+      return new Promise((resolve) => { const t = setTimeout(resolve, 3_000); t.unref?.(); p.once('exit', () => { clearTimeout(t); resolve(); }); });
     },
     get sessionId() { return sessionId; },
     // Background tasks still running — the pool will not idle-evict while this is > 0. The CLI's own

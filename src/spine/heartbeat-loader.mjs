@@ -619,6 +619,23 @@ function _normalizeEntry({ name, source, cwd, raw, isAlive, aliveFallbackMs, ali
   return { name, source, everyMs: ms, rawFrequency: raw.frequency, action };
 }
 
+// The fire ledger and the pause file, both keyed by the full beat name <ns>:<name>.
+export const beatStateFiles = (egptHome) => ({ ledger: join(egptHome, 'state', 'heartbeats-daily.json'), paused: join(egptHome, 'state', 'heartbeats-paused.json') });
+// A renamed conversation's rows, <from>:* → <to>:*, in place. A row already under the new name is kept (paused stays
+// paused); with `later`, the later fire wins, so no beat fires twice. → { before, after } of each touched key (null: absent).
+export function rekeyBeatRows(map, fromNs, toNs, { later = false } = {}) {
+  const before = {}, after = {};
+  for (const k of Object.keys(map).filter((x) => x.startsWith(`${fromNs}:`))) {
+    const to = `${toNs}${k.slice(fromNs.length)}`;
+    Object.assign(before, { [k]: map[k], [to]: map[to] ?? null });
+    const keep = map[to] != null && !(later && String(map[k]) > String(map[to])) ? map[to] : map[k];
+    delete map[k];
+    map[to] = keep;
+    Object.assign(after, { [k]: null, [to]: keep });
+  }
+  return { before, after };
+}
+
 /**
  * @param {object} deps
  * @param {object} deps.resolver                        the config RESOLVER (src/spine/config-resolver.mjs) — THE walk; supplies the node rung (heartbeats + default_time_zone), every entity's UNION-merged heartbeats block, the aggregate paths and the staleness probe
@@ -667,8 +684,7 @@ export function createHeartbeatLoader({
   // procCwd (the checkout).
   const aliveCwd = egptHome;
   const readonlyPath = resolver.paths.heartbeats;
-  const ledgerPath = join(egptHome, 'state', 'heartbeats-daily.json');
-  const pausedPath = join(egptHome, 'state', 'heartbeats-paused.json');
+  const { ledger: ledgerPath, paused: pausedPath } = beatStateFiles(egptHome);
 
   let _entries = null;    // set by collect(), consumed by activate()
   let _registry = null;   // bound in wrapRegistry() — the real registry reload replaces entries on
@@ -1153,5 +1169,15 @@ export function createHeartbeatLoader({
     return _beatView(e);
   }
 
-  return { collect, wrapRegistry, activate, reload, beats, pause, runNow };
+  // A conversation folder renamed (contacts.resolve): its ledger and pause rows follow, in the copies that are the authority.
+  async function rekey(fromNs, toNs) {
+    _ledger ??= await _readJson(ledgerPath, 'daily ledger');
+    _paused ??= await _readJson(pausedPath, 'paused beats');
+    const ledger = rekeyBeatRows(_ledger, fromNs, toNs, { later: true }), paused = rekeyBeatRows(_paused, fromNs, toNs);
+    if (Object.keys(ledger.before).length) await _writeLedger();
+    if (Object.keys(paused.before).length) await _writeJson(pausedPath, _paused, 'paused beats');
+    return { ledger, paused };
+  }
+
+  return { collect, wrapRegistry, activate, reload, beats, pause, runNow, rekey };
 }
