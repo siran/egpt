@@ -8,6 +8,7 @@ import { gzipSync, deflateRawSync } from 'node:zlib';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
   SYNCTHING_VERSION, SYNCTHING_ASSETS, GUI_ADDRESS, FOLDER_ID, OPTIONS, createSyncthing, stignoreOf, peersOf, firstConfigOf,
 } from '../src/tools/syncthing.mjs';
@@ -141,6 +142,15 @@ describe('sync: the .stignore at the conversations root', () => {
     await w.st.start();
     expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['whatsapp/eGPT Admin']));
     expect(w.logs[0]).toBe('sync.chats: "nope" is not <surface>/<folder>; not shared');
+  });
+  // Live on kg 2026-12-14: Syncthing hides .stignore on Windows, and writeFileSync's truncating open of a hidden file is EPERM.
+  it.runIf(process.platform === 'win32')('rewrites it when Syncthing has hidden it (Windows)', async () => {
+    const w = world({ chats: ['test/sync-pilot', 'whatsapp/eGPT sync test'] });
+    mkdirSync(w.root, { recursive: true });
+    writeFileSync(join(w.root, '.stignore'), stignoreOf(['test/sync-pilot']));
+    execFileSync('attrib', ['+h', join(w.root, '.stignore')]);
+    await w.st.start();
+    expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['test/sync-pilot', 'whatsapp/eGPT sync test']));
   });
 });
 
