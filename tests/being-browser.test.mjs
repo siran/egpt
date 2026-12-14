@@ -36,6 +36,7 @@ import { createSandboxCliSession } from '../src/sandbox-cli-session.mjs';
 import { createCommands } from '../src/spine/commands.mjs';
 import { fakePipeChrome } from './fake-pipe-chrome.mjs';
 import { askSpine, dialSpine } from '../src/tools/ask-spine.mjs';
+import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLIENT = join(REPO, 'src', 'tools', 'ask-spine.mjs');
@@ -540,7 +541,7 @@ describe('ask-spine: the client a boxed being runs, against a real in-process sp
   async function spine(startBrowser, linkOpts = {}) {
     const logs = [];
     const link = createBeingLink({ port: 0, startBrowser, onLog: (m) => logs.push(m), ...linkOpts });
-    const port = createShellPort({ port: 0, token: SHELL_TOKEN, reapPort: () => 0, onBeing: link, onLog: () => {} });
+    const port = createShellPort({ port: await freeSafeHttpPort(), token: SHELL_TOKEN, reapPort: () => 0, onBeing: link, onLog: () => {} });
     const wss = port.start();
     await new Promise((r) => wss.once('listening', r));
     const live = wss.address().port;
@@ -628,7 +629,7 @@ describe('ask-spine: the client a boxed being runs, against a real in-process sp
   });
 
   it('a spine that never answers: exit 1 at the deadline', async () => {
-    const silent = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    const silent = new WebSocketServer({ port: await freeSafeHttpPort(), host: '127.0.0.1' });
     await new Promise((r) => silent.once('listening', r));
     const p = silent.address().port;
     const r = await askSpine({ argv: ['browser', 'start'], env: { [BEING_TOKEN_ENV]: 'x', [SPINE_PORT_ENV]: String(p) }, timeoutMs: 200 });
@@ -833,7 +834,7 @@ describe('the link: browser login runs /login\'s own limb for the being\'s group
 describe('ask-spine: browser login over a real in-process spine', () => {
   async function spine(requestLogin) {
     const link = createBeingLink({ port: 0, startBrowser: async () => ({ ok: true }), chromeClientFor: async () => ({ client: { channel: () => ({}) } }), requestLogin, readGroups: async () => ({ acim: ['acim'] }) });
-    const port = createShellPort({ port: 0, token: SHELL_TOKEN, reapPort: () => 0, onBeing: link, onLog: () => {} });
+    const port = createShellPort({ port: await freeSafeHttpPort(), token: SHELL_TOKEN, reapPort: () => 0, onBeing: link, onLog: () => {} });
     const wss = port.start();
     await new Promise((r) => wss.once('listening', r));
     const live = wss.address().port;
@@ -909,7 +910,7 @@ describe('phone <cap> [json-args]: the wire, the link, the client', () => {
   describe('the client, against a real in-process spine', () => {
     async function spine(phone) {
       const link = createBeingLink({ port: 0, startBrowser: async () => ({ ok: true }), phone });
-      const port = createShellPort({ port: 0, token: SHELL_TOKEN, reapPort: () => 0, onBeing: link, onLog: () => {} });
+      const port = createShellPort({ port: await freeSafeHttpPort(), token: SHELL_TOKEN, reapPort: () => 0, onBeing: link, onLog: () => {} });
       const wss = port.start();
       await new Promise((r) => wss.once('listening', r));
       const m = link.forBeing(E_IN_ACIM).mint();
