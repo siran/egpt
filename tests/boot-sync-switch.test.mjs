@@ -157,3 +157,51 @@ describe('boot — the sync switch', () => {
     expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits, spaces and -)');
   });
 });
+
+// config sync's Syncthing (src/tools/syncthing.mjs, tested there): made and started only with sync on, stopped with the node.
+describe('boot — Syncthing follows the sync switch', () => {
+  const bootWith = async (config) => {
+    const made = [], lines = [];
+    const createSyncthing = (o) => { const s = { o, started: 0, stopped: 0, start: async () => { s.started++; }, stop: () => { s.stopped++; } }; made.push(s); return s; };
+    const app = await boot({
+      readConfig: config, startBridge: fakeTransport().start, createSyncthing, reconcileRooms: () => {},
+      makeSession: () => ({ sessionId: 's', async turn() { return { text: '', sessionId: 's' }; }, close() {} }),
+      probeEndpoint: async () => ({ ok: false, status: 0 }), loadState: async () => emptyState(), writeState: async () => {},
+      io: memIo(), ingest: false, tickMs: 0, log: { line: (l) => lines.push(l) },
+    });
+    return { app, made, lines };
+  };
+
+  it('sync on: one Syncthing for the conversations root with sync.nodes, addresses and chats; node.stop() stops it', async () => {
+    const sync = { enabled: true, nodes: { kg: null, nu: null }, addresses: { nu: 'tcp://nu.example.org:22000' }, chats: ['whatsapp/eGPT Admin'] };
+    const { app, made } = await bootWith(CONFIG({ sync }));
+    expect(made).toHaveLength(1);
+    expect(made[0].o).toMatchObject({ egptHome: _PRIVATE_HOME, root: join(_PRIVATE_HOME, 'conversations'), node: 'kg', nodes: sync.nodes, addresses: sync.addresses, chats: sync.chats });
+    expect(made[0].started).toBe(1);
+    app.stop();
+    expect(made[0].stopped).toBe(1);
+  });
+
+  it('sync on but sync.chats names no chat (none, empty, or only what is not <surface>/<folder>): none made, said once; `all` makes one', async () => {
+    for (const chats of [undefined, [], ['whatsapp']]) {
+      const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null }, ...(chats ? { chats } : {}) } }));
+      expect(made).toEqual([]);
+      expect(lines.filter((l) => l.startsWith('[sync] Syncthing'))).toEqual(['[sync] Syncthing not started: sync.chats lists no chat']);
+      app.stop();
+    }
+    const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null }, chats: 'all' } }));
+    expect(made).toHaveLength(1);
+    expect(made[0].started).toBe(1);
+    expect(lines.some((l) => l.includes('sync.chats lists no chat'))).toBe(false);
+    app.stop();
+  });
+
+  it('sync off, or asked for but refused: none made', async () => {
+    for (const extra of [{}, { sync: { enabled: false, nodes: { kg: null }, chats: 'all' } }, { sync: { enabled: true, nodes: { nu: null }, chats: 'all' } }]) {
+      const { app, made, lines } = await bootWith(CONFIG(extra));
+      expect(made).toEqual([]);
+      expect(lines.some((l) => l.includes('sync.chats lists no chat'))).toBe(false);
+      app.stop();
+    }
+  });
+});

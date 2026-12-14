@@ -344,6 +344,20 @@ describe('beats: renamed only when this node changes mode', () => {
     expect(r.logs.some((l) => l.includes('both.yaml: both.kg.yaml exists - kept, it runs on every node'))).toBe(true);
   });
 
+  it('a Syncthing conflict copy or temp file is never renamed, either way', () => {
+    const p = profile();
+    const stray = [
+      `${F}/heartbeats/morning.sync-conflict-20261213-101500-NUNODE7.yaml`, `${F}/transcript-SI+fam.sync-conflict-20261213-101500-NUNODE7.md`,
+      `${F}/transcripts/T1.sync-conflict-20261213-101500-NUNODE7.md`, `${F}/media/index.sync-conflict-20261213-101500-NUNODE7.md`,
+      `${F}/~syncthing~transcript.md.tmp`, `${F}/heartbeats/mine.kg.sync-conflict-20261213-101500-NUNODE7.yaml`,
+    ];
+    for (const s of stray) p.put(s, 'stray');
+    run(p, false);
+    run(p, true);
+    run(p, false);
+    expect(Object.keys(p.tree()).sort()).toEqual([...stray].sort());
+  });
+
   it('no record, sync on (kg, do, nu): a plain beat is left — it means every node', () => {
     const p = profile();
     p.put(`${F}/heartbeats/everyone.yaml`, 'a');

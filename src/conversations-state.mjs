@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { sanitizeSlug, sanitizeName, SLUG_MAX } from './sanitize.mjs';
 import { parseFrontMatter, renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
-import { Room, sideTranscriptKey } from './room-core.mjs';
+import { Room, sideTranscriptKey, isSyncArtifact } from './room-core.mjs';
 import { mergeRoomBeings, persistRoomBeings, mergeAgentBeings, persistAgentBeings, roomsPathBeside, agentsPathBeside } from './rooms-file.mjs';
 import { EGPT_HOME } from './egpt-home.mjs';
 import { makeSerialByKey } from './serial-by-key.mjs';
@@ -2184,7 +2184,7 @@ function _listRoomLayerFiles() {
   for (const dir of [ROOM_TEMPLATE_PROFILE_DIR, ROOM_TEMPLATE_SHIPPED_DIR]) {
     let names = [];
     try { names = readdirSync(dir); } catch { names = []; }
-    for (const n of names) if (/^\d+-.+\.md$/i.test(n)) seen.add(n);
+    for (const n of names) if (/^\d+-.+\.md$/i.test(n) && !isSyncArtifact(n)) seen.add(n);
   }
   return [...seen].sort((a, b) => (parseInt(a, 10) - parseInt(b, 10)) || a.localeCompare(b));
 }

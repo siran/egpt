@@ -1534,6 +1534,16 @@ export const CONFIG_SCHEMA = {
         nodes:            # node_name -> its Syncthing device id, null until known
           kg: MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD
           nu: null
+        addresses:        # optional, node_name -> where to dial it; else found on the LAN
+          nu: tcp://nu.example.org:22000
+        chats: [whatsapp/eGPT Admin]   # the <surface>/<folder>s shared; all: every chat; none: Syncthing is not started
+
+    ON with a chat in chats, the spine runs Syncthing (src/tools/syncthing.mjs: a pinned release in bin/, its home state/syncthing)
+    and shares conversations/ with every other node in nodes that has a device id: tcp 22000, local discovery
+    only (no global discovery, relays, NAT, usage or crash reporting, from its first start), REST on
+    127.0.0.1:8384 behind a key in state/syncthing/apikey (also the password of the GUI's user egpt).
+    It logs this node's device id at start. conversations/.stignore is written from chats; each chat's
+    local/, .tools/, outbox/ and directives/ stay on their node.
 
     ON, a node writes only files named for it: transcript.<node>.md, transcripts/
     transcript.<node>.<yymmddhhmm>.md, directives/config.readonly.<node>.yaml,
@@ -1553,7 +1563,7 @@ export const CONFIG_SCHEMA = {
     after a recorded off makes this node's plain beats <name>.<node>.yaml; turning off names
     them back unless a plain one exists. The mode unchanged, nothing is renamed, only logged.
     The keys of nodes are known node names too (a beat <name>.<node>.yaml runs only on <node>,
-    in either mode). eGPT does not run Syncthing. RESTART key.
+    in either mode). RESTART key.
   `,
 
   egpt_nodes: `

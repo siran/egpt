@@ -71,4 +71,12 @@ describe('room template resolution — per-file, newest mtime wins', () => {
     const feed = await readIdentityFeed('zzz-repro-no-such-identity');
     expect(feed).toContain(shippedText(SHIPPED_ONLY_LAYER));
   });
+
+  it('a Syncthing conflict copy beside a layer is never fed as one', async () => {
+    const stray = join(profileRoomDir, '30-pointers.sync-conflict-20261213-101500-NUNODE7.md');
+    await writeFile(stray, 'STRAY-LAYER-MARKER', 'utf8');
+    try {
+      expect(await readIdentityFeed('zzz-repro-no-such-identity')).not.toContain('STRAY-LAYER-MARKER');
+    } finally { await rm(stray, { force: true }); }
+  });
 });

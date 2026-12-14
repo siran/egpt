@@ -255,6 +255,17 @@ describe('node-directed beats: heartbeats/<name>.<node>.yaml runs only on that n
     expect(await readHeartbeatFiles(e.dir, nodes)).toEqual({ dojo: { body: { frequency: '1h', command: 'kg' }, file: 'dojo.kg.yaml' } });
   });
 
+  it('a Syncthing conflict copy or temp file is no beat: a shared beat runs once, a node-directed one only on its node', async () => {
+    const e = entity();
+    e.put('dojo.yaml', 'frequency: 1h\ncommand: a\n');
+    e.put('dojo.sync-conflict-20261213-101500-NUNODE7.yaml', 'frequency: 1h\ncommand: b\n');
+    e.put('mine.kg.sync-conflict-20261213-101500-NUNODE7.yaml', 'frequency: 1h\ncommand: c\n');
+    e.put('theirs.nu.sync-conflict-20261213-101500-KGNODE7.yaml', 'frequency: 1h\ncommand: d\n');
+    e.put('~syncthing~next.yaml.tmp', 'frequency: 1h\ncommand: e\n');
+    e.put('.syncthing.next.yaml.tmp', 'frequency: 1h\ncommand: f\n');
+    expect(await readHeartbeatFiles(e.dir, nodes)).toEqual({ dojo: { body: { frequency: '1h', command: 'a' }, file: 'dojo.yaml' } });
+  });
+
   it('the resolver sources a node-directed beat to its real file', async () => {
     const e = entity();
     e.put('mine.kg.yaml', 'frequency: 1h\ncommand: a\n');

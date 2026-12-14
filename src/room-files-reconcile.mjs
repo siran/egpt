@@ -24,12 +24,12 @@
 // The mode unchanged, nothing is renamed: what does not fit the mode is only logged. Was migrations 0057/0058.
 import { readdirSync, renameSync, statSync, existsSync, mkdirSync, rmdirSync, readFileSync, writeFileSync, copyFileSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
-import { nodeFile, transcriptFile, transcriptArchiveStem, yymmddhhmm, splitNodeSuffix, mediaIndexFile, cliStoreName } from './room-core.mjs';
+import { nodeFile, transcriptFile, transcriptArchiveStem, yymmddhhmm, splitNodeSuffix, mediaIndexFile, cliStoreName, isSyncArtifact } from './room-core.mjs';
 import { parseFrontMatter } from './transcript-meta.mjs';
 import { sanitizeSlug } from './sanitize.mjs';
 
 const ls = (p, dirs) => { try { return readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory() === dirs).map((d) => d.name).sort(); } catch { return []; } };
-const files = (p) => ls(p, false);
+const files = (p) => ls(p, false).filter((n) => !isSyncArtifact(n));
 const subdirs = (p) => ls(p, true);
 const dashN = (name, n) => name.replace(/(\.[^.]+)$/, `-${n}$1`);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
