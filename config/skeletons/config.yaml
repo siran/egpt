@@ -140,12 +140,14 @@ wake_up:
 # peer_nodes: [kg, do]
 # node_role: primary              # primary | secondary of a co-account pair (log_to_group audit merge); unset = single node
 
-# sync - conversation folders shared with other nodes (eGPT does not run Syncthing). OFF by default:
+# sync - conversation folders shared with other nodes through Syncthing, which the spine runs while on. OFF by default:
 # room files keep their legacy names. On, each node writes files named for it (transcript.<node>.md, ...).
 # node_name must be a key of nodes (letters, digits, spaces, -). Restart to apply; files are renamed when the mode changes.
 # sync:
 #   enabled: true
 #   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)
+#   addresses: { nu: tcp://nu.example.org:22000 }   # optional: where to dial a node (else the LAN finds it)
+#   chats: [whatsapp/eGPT Admin]   # <surface>/<folder>s shared (all: every chat; none: Syncthing not started); local/ .tools/ outbox/ directives/ stay per node
 
 # egpt_nodes - the eGPT nodes YOU run, and HOW TO REACH each one. OPTIONAL: a
 # single node needs none of this. Read by src/tools/beeper-whoami.mjs (the

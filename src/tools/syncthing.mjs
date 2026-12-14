@@ -1,0 +1,254 @@
+// src/tools/syncthing.mjs — config `sync`: the Syncthing the spine installs, configures and keeps running while sync is on
+// (room-core syncModeOf). Its file watcher is the change detection; the other sync.nodes get the change.
+//   - a pinned official release (SYNCTHING_ASSETS: SHA-256 from the release's sha256sum.txt.asc) into EGPT_HOME/bin;
+//   - home EGPT_HOME/state/syncthing; REST on GUI_ADDRESS only, its key in state/syncthing/apikey (never config or logs);
+//   - its first serve already runs OPTIONS and the GUI login (firstConfigOf, then `syncthing generate`): no window of defaults;
+//   - configured over REST on every start: OPTIONS, the peers, ONE folder (FOLDER_ID) at the conversations root;
+//   - the root's .stignore written from sync.chats (stignoreOf);
+//   - restarted with backoff while the spine runs, stopped with it; its pid in state/syncthing/syncthing.pid.
+import { spawn as nodeSpawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { join, basename, dirname } from 'node:path';
+import { procArgv } from './screen-tunnel.mjs';
+import { fileFromArchive, RESTART_MIN_MS, RESTART_MAX_MS } from './front-door.mjs';
+
+// Bump the version and every hash together, from https://github.com/syncthing/syncthing/releases (sha256sum.txt.asc).
+export const SYNCTHING_VERSION = '2.2.0';
+export const SYNCTHING_ASSETS = {
+  'linux-x64': { file: `syncthing-linux-amd64-v${SYNCTHING_VERSION}.tar.gz`, exe: 'syncthing', sha256: '7482a95771c7ac7adf1b59dd1c471ca11ab54387c35557a209d09a7b363dcda4' },
+  'linux-arm64': { file: `syncthing-linux-arm64-v${SYNCTHING_VERSION}.tar.gz`, exe: 'syncthing', sha256: 'b318c3e4952685cc339587a5039a704e5f6c74fe39dd734b5623306f83ae4a36' },
+  'darwin-x64': { file: `syncthing-macos-amd64-v${SYNCTHING_VERSION}.zip`, exe: 'syncthing', sha256: 'dbeed9ad6030fa4c1fbc8dd4871dd212711846346193e3ba8ff639575f60962f' },
+  'darwin-arm64': { file: `syncthing-macos-arm64-v${SYNCTHING_VERSION}.zip`, exe: 'syncthing', sha256: '03b1a6e64ee32d953d3f4739e6e5134eb8ad6595045a55c1961427e47f3b73c4' },
+  'win32-x64': { file: `syncthing-windows-amd64-v${SYNCTHING_VERSION}.zip`, exe: 'syncthing.exe', sha256: 'b1d231de3656f3f0160f0cac88c6652da8e568827971a7b418b2c07de3184315' },
+};
+export const GUI_ADDRESS = '127.0.0.1:8384';
+export const FOLDER_ID = 'egpt-conversations';
+export const GUI_USER = 'egpt';
+export const OPTIONS = {
+  listenAddresses: ['tcp://0.0.0.0:22000'], globalAnnounceEnabled: false, localAnnounceEnabled: true, relaysEnabled: false, natEnabled: false,
+  urAccepted: -1, crashReportingEnabled: false,
+};
+export const CONFIG_VERSION = 52;   // SYNCTHING_VERSION's config.xml version (lib/config CurrentVersion)
+// Per chat, kept on each node: node-only things, Chrome profiles, what this node delivers, the cards it seeds.
+export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives'];
+export const CHAT_RE = /^[^/\\]+\/[^/\\]+$/;
+const STABLE_MS = 60_000;
+const READY_TRIES = 120;
+
+// sync.chats → null (all), else the <surface>/<folder>s it lists.
+export function sharedChats(chats) {
+  const list = [].concat(chats ?? []).map((c) => String(c).trim());
+  return list.includes('all') ? null : list.filter((c) => CHAT_RE.test(c));
+}
+
+// sync.chats → .stignore: first match wins, so the per-chat dirs go first, then each shared chat, then everything else.
+export function stignoreOf(chats) {
+  const shared = sharedChats(chats);
+  return [
+    '// egpt writes this file from sync.chats; edits are overwritten',
+    '#escape=\\',
+    ...NODE_ONLY.map((d) => `/*/*/${d}`),
+    ...(shared ? [...shared.map((c) => `!/${c.replace(/[\\*?[\]{}]/g, '\\$&')}`), '*'] : []),
+    '',
+  ].join('\n');
+}
+
+// The config.xml written before the first serve; `syncthing generate` then adds the key pair and hashes the GUI password.
+export function firstConfigOf({ options = OPTIONS, guiAddress = GUI_ADDRESS, key }) {
+  const el = (name, value) => `        <${name}>${value}</${name}>`;
+  return [
+    `<configuration version="${CONFIG_VERSION}">`,
+    '    <gui enabled="true" tls="false">',
+    el('address', guiAddress), el('user', GUI_USER), el('apikey', key),
+    '    </gui>',
+    '    <options>',
+    ...Object.entries(options).flatMap(([k, v]) => [].concat(v).map((x) => el(k === 'listenAddresses' ? 'listenAddress' : k, x))),
+    '    </options>',
+    '</configuration>',
+    '',
+  ].join('\n');
+}
+
+// sync.nodes minus this node, those with a device id: [{ deviceID, name, addresses }] (sync.addresses.<node>, else dynamic).
+export function peersOf({ node, nodes = {}, addresses = {} }) {
+  return Object.entries(nodes ?? {}).filter(([name, id]) => name !== node && id)
+    .map(([name, id]) => ({ deviceID: String(id).toUpperCase(), name, addresses: [].concat(addresses?.[name] ?? 'dynamic').map(String) }));
+}
+
+/**
+ * @param {object} o  egptHome; root (the conversations folder); node (node_name); nodes, addresses, chats (config sync); log(line)
+ * Seams (tests): spawn, fetch, platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout, guiAddress, options.
+ */
+export function createSyncthing({
+  egptHome, root, node, nodes = {}, addresses = {}, chats = [], log = () => {},
+  spawn = nodeSpawn, fetch = globalThis.fetch, platform = process.platform, arch = process.arch,
+  argvOf = procArgv, kill = (pid) => process.kill(pid), onExit = (fn) => process.once('exit', fn),
+  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, guiAddress = GUI_ADDRESS, options = OPTIONS,
+}) {
+  const asset = SYNCTHING_ASSETS[`${platform}-${arch}`] ?? null;
+  const bin = join(egptHome, 'bin', `syncthing-${SYNCTHING_VERSION}${platform === 'win32' ? '.exe' : ''}`);
+  const home = join(egptHome, 'state', 'syncthing');
+  const pidFile = join(home, 'syncthing.pid');
+  const keyFile = join(home, 'apikey');
+  const configFile = join(home, 'config.xml');
+  const stignore = join(root, '.stignore');
+  const peers = peersOf({ node, nodes, addresses });
+  let child = null, stopped = false, backoff = RESTART_MIN_MS, retry = null, stable = null, key = null, saidId = false;
+
+  async function install() {
+    if (existsSync(bin)) return bin;
+    if (!asset) throw new Error(`no Syncthing release for ${platform}-${arch} (${Object.keys(SYNCTHING_ASSETS).join(', ')}): put one at ${bin}`);
+    log(`fetching Syncthing ${SYNCTHING_VERSION} (${asset.file}) into ${bin}`);
+    const r = await fetch(`https://github.com/syncthing/syncthing/releases/download/v${SYNCTHING_VERSION}/${asset.file}`);
+    if (!r.ok) throw new Error(`could not fetch ${asset.file} (${r.status})`);
+    const archive = Buffer.from(await r.arrayBuffer());
+    const sha = createHash('sha256').update(archive).digest('hex');
+    if (sha !== asset.sha256) throw new Error(`${asset.file}: SHA-256 ${sha} is not the pinned ${asset.sha256}; not installed`);
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(`${bin}.tmp`, fileFromArchive(archive, asset.exe), { mode: 0o755 });
+    renameSync(`${bin}.tmp`, bin);
+    return bin;
+  }
+
+  function apiKey() {
+    try { const k = readFileSync(keyFile, 'utf8').trim(); if (k) return k; } catch {}
+    const k = randomBytes(24).toString('base64url');
+    writeFileSync(keyFile, k, { mode: 0o600 });
+    return k;
+  }
+
+  // Before the first serve. A generate that leaves no GUI password removes the file, so the next attempt writes it again.
+  async function firstConfig(exe) {
+    if (existsSync(configFile)) return;
+    writeFileSync(configFile, firstConfigOf({ options, guiAddress, key }));
+    try {
+      await new Promise((done, fail) => {
+        const c = spawn(exe, ['generate', '--home', home, '--gui-password', '-'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, STNOUPGRADE: '1' } });
+        c.stdout?.on('data', said);
+        c.stderr?.on('data', said);
+        c.on('error', fail);
+        c.on('exit', (code) => (code === 0 ? done() : fail(new Error(`syncthing generate exited ${code}`))));
+        c.stdin?.end(`${key}\n`);
+      });
+      if (!/<password>\$2[aby]\$/.test(readFileSync(configFile, 'utf8'))) throw new Error('syncthing generate set no GUI password');
+    } catch (e) { rmSync(configFile, { force: true }); throw e; }
+  }
+
+  async function rest(method, path, body) {
+    const r = await fetch(`http://${guiAddress}${path}`, {
+      method, headers: { 'X-API-Key': key, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${String(await r.text()).trim().slice(0, 200)}`);
+    return method === 'GET' ? r.json() : null;
+  }
+
+  // Waits for the REST API, then sets the same config every start; a change Syncthing applies only on restart, restarts it.
+  async function configure(c) {
+    let status = null;
+    for (let i = 0; !status && child === c; i++) {
+      try { status = await rest('GET', '/rest/system/status'); }
+      catch (e) { if (i >= READY_TRIES) throw e; await new Promise((done) => later(done, 1000)); }
+    }
+    if (!status) return;
+    const me = status.myID;
+    if (!saidId) {
+      saidId = true;
+      const said = nodes?.[node];
+      log(`this node's Syncthing id: ${me}${said && String(said).toUpperCase() !== me ? ` (sync.nodes.${node} says ${said})` : ''}`);
+    }
+    await rest('PATCH', '/rest/config/options', options);
+    await rest('PUT', '/rest/config/devices', [{ deviceID: me, name: node }, ...peers]);
+    await rest('PUT', `/rest/config/folders/${FOLDER_ID}`, {
+      id: FOLDER_ID, label: 'eGPT conversations', path: root, type: 'sendreceive',
+      devices: [me, ...peers.map((p) => p.deviceID)].map((deviceID) => ({ deviceID })), fsWatcherEnabled: true, versioning: { type: '' },
+    });
+    if ((await rest('GET', '/rest/config/restart-required')).requiresRestart) {
+      log('restarting it for its new config');
+      return rest('POST', '/rest/system/restart');
+    }
+    // A login on the GUI, so another local account cannot drive it; last, as Syncthing then restarts its REST listener.
+    const gui = await rest('GET', '/rest/config/gui');
+    if (gui.user !== GUI_USER || !gui.password) await rest('PATCH', '/rest/config/gui', { user: GUI_USER, password: key });
+  }
+
+  function reapStale() {
+    let pid = null;
+    try { pid = Number(readFileSync(pidFile, 'utf8')) || null; } catch {}
+    if (pid && argvOf(pid).some((a) => basename(a).startsWith('syncthing'))) {
+      try { kill(pid); log(`stopped the syncthing (pid ${pid}) a previous spine left running`); } catch (e) { log(`could not stop the old syncthing pid ${pid}: ${e?.message ?? e}`); }
+    }
+    rmSync(pidFile, { force: true });
+  }
+
+  function again(why) {
+    if (stopped) return;
+    log(`${why}; again in ${Math.round(backoff / 1000)}s`);
+    retry = later(attempt, backoff);
+    backoff = Math.min(backoff * 2, RESTART_MAX_MS);
+  }
+
+  // Syncthing's lines without its timestamp (the node log stamps its own).
+  function said(chunk) {
+    for (const raw of String(chunk).split(/\r?\n/)) {
+      const line = raw.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?\s+/, '').trim();
+      if (line) log(line.slice(0, 400));
+    }
+  }
+
+  async function attempt() {
+    retry = null;
+    if (stopped) return;
+    let exe;
+    try { exe = await install(); } catch (e) { again(`not installed: ${e?.message ?? e}`); return; }
+    try { await firstConfig(exe); } catch (e) { again(`no first config: ${e?.message ?? e}`); return; }
+    if (stopped) return;
+    const env = { ...process.env, STGUIADDRESS: guiAddress, STGUIAPIKEY: key, STNOUPGRADE: '1', STMONITORED: 'yes' };
+    const c = spawn(exe, ['serve', '--no-browser', '--home', home], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
+    child = c;
+    let ended = false;
+    const end = (why) => {
+      if (ended) return;
+      ended = true;
+      cancel(stable);
+      if (child === c) child = null;
+      again(why);
+    };
+    c.stdout?.on('data', said);
+    c.stderr?.on('data', said);
+    c.on('exit', (code, signal) => end(`exited (${signal ?? code})`));
+    c.on('error', (e) => end(`could not run ${exe}: ${e?.message ?? e}`));
+    if (c.pid) writeFileSync(pidFile, String(c.pid));
+    log(`running ${exe}: ${root} shared with ${peers.map((p) => p.name).join(', ') || 'no device yet'} (pid ${c.pid})`);
+    stable = later(() => { if (child === c) backoff = RESTART_MIN_MS; }, STABLE_MS);
+    try { await configure(c); } catch (e) { log(`not configured: ${e?.message ?? e}`); }
+  }
+
+  function stop() {
+    stopped = true;
+    cancel(retry);
+    cancel(stable);
+    const c = child;
+    child = null;
+    if (c?.pid) { try { kill(c.pid); } catch {} }
+    rmSync(pidFile, { force: true });
+  }
+
+  return {
+    bin, home,
+    async start() {
+      mkdirSync(home, { recursive: true });
+      mkdirSync(root, { recursive: true });
+      for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>/<folder>; not shared`);
+      const text = stignoreOf(chats);
+      if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) writeFileSync(stignore, text);
+      key = apiKey();
+      reapStale();
+      onExit(stop);
+      return attempt();
+    },
+    stop,
+    isRunning: () => !!child,
+  };
+}

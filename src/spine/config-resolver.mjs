@@ -69,7 +69,7 @@ import { join, dirname, relative, sep } from 'node:path';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { CONTACT_BOOKKEEPING_KEYS, residentsOf, defaultBeingOf } from '../conversations-state.mjs';
-import { HEARTBEATS_DIR, splitNodeSuffix } from '../room-core.mjs';
+import { HEARTBEATS_DIR, splitNodeSuffix, isSyncArtifact } from '../room-core.mjs';
 
 // The two top rungs, named the way they are written into `source:` — profile-relative.
 export const NODE_FILE = 'config/config.yaml';
@@ -113,7 +113,7 @@ export async function readHeartbeatFiles(dir, { onLog = () => {}, io = {}, own =
   const out = {};
   for (const f of names.sort()) {
     const m = /^(.+)\.yaml$/.exec(f);
-    if (!m) continue;
+    if (!m || isSyncArtifact(f)) continue;
     const { base, node } = splitNodeSuffix(m[1], known);
     if (node ? !own.has(node.toLowerCase()) : out[base]) continue;
     try { out[base] = { body: YAML.parse(await readFile(join(folder, f), 'utf8')), file: f }; }

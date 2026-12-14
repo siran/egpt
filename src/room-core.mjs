@@ -95,6 +95,10 @@ export function syncModeOf(cfg) {
   return { on: true, why: null };
 }
 
+// What Syncthing leaves beside a synced file (src/tools/syncthing.mjs): a conflict copy <stem>.sync-conflict-<stamp>-<device><ext>,
+// or one being pulled. A walker that acts on a folder's files skips them.
+export const isSyncArtifact = (name) => name.includes('.sync-conflict-') || name.startsWith('~syncthing~') || name.startsWith('.syncthing.');
+
 export const nodeFile = (base, ext, node = syncNode()) => (node ? `${base}.${node}.${ext}` : `${base}.${ext}`);
 // A file stem's node suffix, when its last dot-segment names a node in `nodes` (lowercased names).
 export function splitNodeSuffix(stem, nodes) {

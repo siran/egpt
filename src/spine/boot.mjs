@@ -138,6 +138,7 @@ import { isBrainFailureResult } from '../brain-errors.mjs';
 import { createBrowserScreens } from '../tools/browser-screens.mjs';
 import { createScreenTunnel } from '../tools/screen-tunnel.mjs';
 import { createFrontDoor, frontDoorOf, upstreamOf } from '../tools/front-door.mjs';
+import { createSyncthing, sharedChats } from '../tools/syncthing.mjs';
 import { logLine, languagePack, fill } from '../tools/template.mjs';
 
 // STRAY WHISPER-SERVER REAP (operator 2026-07-10): dropping `local` from a
@@ -1194,6 +1195,7 @@ export async function boot({
 
   ingest = true,                      // watch EGPT_HOME/state/ingest for /restart, /upgrade, /rewind (tests pass false)
   reconcileRooms = ingest ? reconcileRoomFiles : null,   // room file names follow the sync switch (src/room-files-reconcile.mjs); real node only unless a test injects it
+  createSyncthing: createSyncthingFn = ingest ? createSyncthing : null,   // config sync's Syncthing (src/tools/syncthing.mjs); real node only unless a test injects it
   exit = (code) => process.exit(code),// how a lifecycle command leaves (the daemon respawns on 42/43/44)
   setInterval: setIntervalFn = globalThis.setInterval,       // the spine tick-timer seam; injected so a test can observe the effective cadence
   clearInterval: clearIntervalFn = globalThis.clearInterval,
@@ -2737,6 +2739,14 @@ ${more}`, 'utf8');
     ? createFrontDoorFn({ egptHome: EGPT_HOME, ...frontDoorCfg, upstream: upstreamOf(appBlock.bind, appBlock.port), log: (m) => log.line?.(`[caddy] ${m}`) })
     : null;
   frontDoor?.start().catch((e) => log.line?.(`[caddy] not started: ${e?.message ?? e}`));
+  // config sync: a Syncthing shares the conversation folders while sync is on and sync.chats names one. Not awaited: a first start fetches it.
+  const syncChats = sharedChats(cfg.sync?.chats);
+  const syncShares = syncChats === null || syncChats.length > 0;
+  if (syncMode.on && !syncShares) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
+  const syncthing = syncMode.on && syncShares && createSyncthingFn
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, node: node_name, nodes: cfg.sync.nodes, addresses: cfg.sync.addresses, chats: cfg.sync.chats, log: (m) => log.line?.(`[sync] ${m}`) })
+    : null;
+  syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   // /<handle> secret: with limbs.http.public_url the http limb serves the page; else a cloudflared quick tunnel (the browser
   // screens' tools/screen-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
   const secretLog = (m) => log.line?.(`[secrets] ${m}`);
@@ -4883,6 +4893,7 @@ ${more}`, 'utf8');
       for (const w of peerLiveness.values()) w.stop();   // stop probing the peer spines
       lagProbe.stop();
       frontDoor?.stop();
+      syncthing?.stop();
       spine.stop();
       return Promise.all([background?.flush(), statsSettled()]);   // the last state/background.json and state/stats writes: await them before removing the profile
     },
