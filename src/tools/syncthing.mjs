@@ -8,7 +8,7 @@
 //   - restarted with backoff while the spine runs, stopped with it; its pid in state/syncthing/syncthing.pid.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync, rmSync, openSync, writeSync, ftruncateSync, closeSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { procArgv } from './screen-tunnel.mjs';
 import { fileFromArchive, RESTART_MIN_MS, RESTART_MAX_MS } from './front-door.mjs';
@@ -40,6 +40,13 @@ const READY_TRIES = 120;
 export function sharedChats(chats) {
   const list = [].concat(chats ?? []).map((c) => String(c).trim());
   return list.includes('all') ? null : list.filter((c) => CHAT_RE.test(c));
+}
+
+// Syncthing hides .stignore on Windows, where a truncating open of a hidden file is EPERM: an existing one is rewritten in place.
+function rewriteFile(path, text) {
+  if (!existsSync(path)) return writeFileSync(path, text);
+  const fd = openSync(path, 'r+'), bytes = Buffer.from(text);
+  try { writeSync(fd, bytes, 0, bytes.length, 0); ftruncateSync(fd, bytes.length); } finally { closeSync(fd); }
 }
 
 // sync.chats → .stignore: first match wins, so the per-chat dirs go first, then each shared chat, then everything else.
@@ -242,7 +249,7 @@ export function createSyncthing({
       mkdirSync(root, { recursive: true });
       for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>/<folder>; not shared`);
       const text = stignoreOf(chats);
-      if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) writeFileSync(stignore, text);
+      if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) rewriteFile(stignore, text);
       key = apiKey();
       reapStale();
       onExit(stop);
