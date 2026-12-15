@@ -14,7 +14,7 @@
 // explicit read/write helpers at the bottom that take paths. Easy to
 // test, easy to call from any host.
 
-import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir, truncate } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir } from 'node:fs/promises';
 import { existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, relative, extname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { sanitizeSlug, sanitizeName, SLUG_MAX } from './sanitize.mjs';
 import { parseFrontMatter, renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
-import { Room, sideTranscriptKey, isSyncArtifact, transcriptFile } from './room-core.mjs';
+import { Room, sideTranscriptKey, isSyncArtifact, transcriptFile, splitNodeSuffix } from './room-core.mjs';
 import { mergeRoomBeings, persistRoomBeings, mergeAgentBeings, persistAgentBeings, roomsPathBeside, agentsPathBeside } from './rooms-file.mjs';
 import { EGPT_HOME } from './egpt-home.mjs';
 import { makeSerialByKey } from './serial-by-key.mjs';
@@ -904,18 +904,19 @@ export function oldName(name, present, fold) {
     if (!present.has(fold(alt))) return alt;
   }
 }
-const moverFs = (io) => ({ rename: io.rename ?? rename, lstat: io.lstat ?? lstat, readdir: io.readdir ?? readdir, mkdir: io.mkdir ?? mkdir, rmdir: io.rmdir ?? rmdir, readFile: io.readFile ?? readFile, appendFile: io.appendFile ?? appendFile, truncate: io.truncate ?? truncate });
+const moverFs = (io) => ({ rename: io.rename ?? rename, lstat: io.lstat ?? lstat, readdir: io.readdir ?? readdir, mkdir: io.mkdir ?? mkdir, rmdir: io.rmdir ?? rmdir, readFile: io.readFile ?? readFile });
 const lstatOr = (f, p) => f.lstat(p).catch((e) => { if (e?.code === 'ENOENT') return null; throw e; });
 const sha256Of = async (f, p) => createHash('sha256').update(await f.readFile(p)).digest('hex');
 const isDir = (s) => s.isDirectory() && !s.isSymbolicLink();
 
 // THE folder mover (contacts.resolve). Onto a free name: a rename. Onto an existing folder: a merge by mergeMemory's rules
-// (claude-memory.mjs): an identical file stays behind, a clash keeps both, the other one as <name>.old<ext> (sourceKeeps); an
-// append-only log's target also gets the source's lines it lacks (linesToAppend). The source goes
+// (claude-memory.mjs): an identical file stays behind, a clash keeps both, the other one as <name>.old<ext> (sourceKeeps). A
+// node-named file (<base>.<node>.<ext>, `nodes`: { known, own }) is never merged: this node's newer copy keeps the name, another
+// node's stays the target's, and the losing copy stays in the journal dir. The source goes
 // whole into `stage` first, so a folder a process holds fails (EBUSY) before anything moves, and what stays there is its
 // skeleton and its identical files, which restoreSlugDir renames back. `refuse(folderChatIds(target))` → a reason: refused.
 // Throws; a merge failing midway is put back first. → { kind: none|rename|merge, from, to, stage, moved, dropped, clashes }
-export async function renameSlugDir(surface, oldSlug, newSlug, { io = {}, stage = null, refuse = () => null, platform = process.platform } = {}) {
+export async function renameSlugDir(surface, oldSlug, newSlug, { io = {}, stage = null, refuse = () => null, nodes = null, platform = process.platform } = {}) {
   const f = moverFs(io);
   const fold = platform === 'linux' ? (s) => s : (s) => s.toLowerCase();
   const r = { kind: 'rename', from: slugDir(surface, oldSlug), to: slugDir(surface, newSlug), stage: null, moved: [], dropped: [], clashes: [] };
@@ -926,79 +927,64 @@ export async function renameSlugDir(surface, oldSlug, newSlug, { io = {}, stage 
   await f.mkdir(dirname(stage), { recursive: true });
   try { await f.rename(r.from, stage); } catch (e) { await f.rmdir(dirname(stage)).catch(() => {}); return missing(e); }
   Object.assign(r, { kind: 'merge', stage });
-  try { await mergeInto(f, fold, stage, r.to, r.from, r); }
+  try { await mergeInto(f, fold, stage, r.to, r.from, r, nodes); }
   catch (e) {
     await restoreSlugDir(r, { io }).then(() => f.rmdir(dirname(stage)).catch(() => {}), (u) => { e.partial = r; e.message += ` — not put back (${u?.message ?? u}), see ${stage}`; });
     throw e;
   }
   return r;
 }
-async function mergeInto(f, fold, src, dst, orig, r) {
+async function mergeInto(f, fold, src, dst, orig, r, nodes) {
   const present = new Set((await f.readdir(dst)).map(fold));
   for (const name of await f.readdir(src)) {
     const [s, d, o] = [join(src, name), join(dst, name), join(orig, name)];
     const a = await f.lstat(s), b = present.has(fold(name)) ? await lstatOr(f, d) : null;
-    if (b && isDir(a) && isDir(b)) { await mergeInto(f, fold, s, d, o, r); continue; }
+    if (b && isDir(a) && isDir(b)) { await mergeInto(f, fold, s, d, o, r, nodes); continue; }
     const sha = a.isFile() ? await sha256Of(f, s) : null;
     if (b && sha && b.isFile() && sha === await sha256Of(f, d)) { r.dropped.push({ src: o, sha256: sha, copy: s }); continue; }
     if (!b) { await f.rename(s, d); r.moved.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}) }); present.add(fold(name)); continue; }
+    const node = nodes && sha && b.isFile() ? splitNodeSuffix(basename(name, extname(name)), nodes.known).node : null;
+    if (node) {
+      if (nodes.own.has(node.toLowerCase()) && a.mtimeMs > b.mtimeMs) await displaceTarget(f, r, { s, d, o, sha }, join(dirname(r.stage), 'displaced', `${r.clashes.length + 1}-${name}`));
+      else r.dropped.push({ src: o, sha256: sha, copy: s, lost: true });
+      continue;
+    }
     const old = join(dst, oldName(name, present, fold));
     present.add(fold(basename(old)));
-    const keeps = a.isFile() && b.isFile() ? await sourceKeeps(f, s, a, d, b, appendOnly(name, o)) : a.mtimeMs > b.mtimeMs;
-    if (typeof keeps === 'string') {
-      const length = (await f.lstat(d)).size;
-      await f.rename(s, old);
-      try { if (keeps) await f.appendFile(d, keeps); } catch (e) { await f.rename(old, s); throw e; }
-      r.clashes.push({ src: o, dst: old, ...(sha ? { sha256: sha } : {}), appended: { to: d, length, sha256: await sha256Of(f, d) } });
-    } else if (keeps) {
-      const bSha = b.isFile() ? await sha256Of(f, d) : null;
-      await f.rename(d, old);
-      try { await f.rename(s, d); } catch (e) { await f.rename(old, d); throw e; }
-      r.clashes.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}), displaced: { from: d, to: old, ...(bSha ? { sha256: bSha } : {}) } });
-    } else {
+    if (a.isFile() && b.isFile() ? await sourceKeeps(f, s, a, d, b) : a.mtimeMs > b.mtimeMs) await displaceTarget(f, r, { s, d, o, sha }, old);
+    else {
       await f.rename(s, old);
       r.clashes.push({ src: o, dst: old, ...(sha ? { sha256: sha } : {}) });
     }
   }
 }
 
+// The source takes the target's name; the target's copy goes to `to` (<name>.old, or the journal dir for a node-named file).
+async function displaceTarget(f, r, { s, d, o, sha }, to) {
+  const bSha = (await f.lstat(d)).isFile() ? await sha256Of(f, d) : null;
+  await f.mkdir(dirname(to), { recursive: true });
+  await f.rename(d, to);
+  try { await f.rename(s, d); } catch (e) { await f.rename(to, d); throw e; }
+  r.clashes.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}), displaced: { from: d, to, ...(bSha ? { sha256: bSha } : {}) } });
+}
 // A clash: whether the source keeps the name. One a prefix of the other (a replica sync delivered before more was appended):
-// the longer. Otherwise an append-only log (`lines`) stays the target's, → the lines to append to it; else the newer, a tie
-// keeps the target's.
-async function sourceKeeps(f, s, a, d, b, lines) {
+// the longer. Otherwise the newer; a tie keeps the target's.
+async function sourceKeeps(f, s, a, d, b) {
   const [x, y] = [Buffer.from(await f.readFile(s)), Buffer.from(await f.readFile(d))];
   const [short, long] = x.length < y.length ? [x, y] : [y, x];
-  if (long.subarray(0, short.length).equals(short)) return x.length > y.length;
-  return lines ? linesToAppend(basename(s), x.toString('utf8'), y.toString('utf8')) : a.mtimeMs > b.mtimeMs;
-}
-const APPEND_ONLY = [/^transcript.*\.md$/, /^renames.*\.log$/, /^admin-access.*\.log$/];
-const appendOnly = (name, path) => APPEND_ONLY.some((re) => re.test(name)) || (/^index.*\.md$/.test(name) && basename(dirname(path)) === 'media');
-// The source's body lines the target lacks, in the source's order (a transcript's front matter skipped), blank lines kept only
-// between kept ones and at the end as the source ends; '' when it has none to add.
-function linesToAppend(name, source, target) {
-  const have = new Set(target.split('\n'));
-  const body = name.startsWith('transcript') ? stripFrontMatter(source) : source;
-  const out = [];
-  for (const line of body.split('\n')) {
-    if (line.trim() !== '') { if (!have.has(line)) out.push(line); }
-    else if (out.length && out.at(-1) !== '') out.push('');
-  }
-  while (out.at(-1) === '') out.pop();
-  if (!out.length) return '';
-  return `${!target || target.endsWith('\n') ? '' : '\n'}${out.join('\n')}${body.endsWith('\n\n') ? '\n\n' : '\n'}`;
+  return long.subarray(0, short.length).equals(short) ? x.length > y.length : a.mtimeMs > b.mtimeMs;
 }
 
 // Undo renameSlugDir's report: a rename moves back whole; a merge renames its stage back to the source, then moves each
-// moved or kept-both entry back, a target file it made <name>.old back to its name, a log it appended to back to its length.
-// Checks first, touching nothing on a refusal: the source exists again, an entry is gone, a moved or appended file changed
-// since. `dryRun`: the checks alone.
+// moved or kept-both entry back, and a target copy it displaced back to its name. Checks first, touching nothing on a refusal:
+// the source exists again, an entry is gone, a moved file changed since. `dryRun`: the checks alone.
 export async function restoreSlugDir(r, { io = {}, dryRun = false } = {}) {
   if (r.kind === 'none') return;
   const f = moverFs(io);
   if (await lstatOr(f, r.from)) throw new Error(`${r.from} exists again`);
   if (r.kind === 'merge' && !(await lstatOr(f, r.stage))) throw new Error(`${r.stage} is gone`);
   const back = r.kind === 'merge' ? [...r.moved, ...r.clashes] : [{ src: r.from, dst: r.to }];
-  for (const m of [...back, ...back.map((x) => x.displaced && { dst: x.displaced.to, sha256: x.displaced.sha256 }).filter(Boolean), ...back.map((x) => x.appended && { dst: x.appended.to, sha256: x.appended.sha256 }).filter(Boolean)]) {
+  for (const m of [...back, ...back.map((x) => x.displaced && { dst: x.displaced.to, sha256: x.displaced.sha256 }).filter(Boolean)]) {
     if (!(await lstatOr(f, m.dst))) throw new Error(`${m.dst} is gone`);
     if (m.sha256 && await sha256Of(f, m.dst) !== m.sha256) throw new Error(`${m.dst} changed since the move`);
   }
@@ -1009,8 +995,8 @@ export async function restoreSlugDir(r, { io = {}, dryRun = false } = {}) {
     await f.mkdir(dirname(m.src), { recursive: true });
     await f.rename(m.dst, m.src);
     if (m.displaced) await f.rename(m.displaced.to, m.displaced.from);
-    if (m.appended) await f.truncate(m.appended.to, m.appended.length);
   }
+  if (r.stage) await f.rmdir(join(dirname(r.stage), 'displaced')).catch(() => {});
 }
 
 // Append a rename record into the conversation folder (operator 2026-06-14:
@@ -1382,6 +1368,7 @@ export const CONTACT_BOOKKEEPING_KEYS = new Set([
   'slug', 'pushedName', 'firstSeenAt', 'aliasOf', 'jids', 'agents',
   'conversation_path', 'home_dir',
   'closed',   // closed_chats' marker (src/spine/closed-chats.mjs)
+  'leftovers_from',   // an old folder still to merge into this one (contacts.resolve)
 ]);
 
 const _obj = (v) => (v && typeof v === 'object' && !Array.isArray(v)) ? v : null;

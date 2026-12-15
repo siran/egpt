@@ -1497,6 +1497,7 @@ export async function boot({
     movesDir: FOLDER_MOVES_DIR, rekeyBeats: (from, to) => heartbeatLoader.rekey(from, to),
     // a turn in flight or queued, or background work, keeps the folder: never evicted mid-turn
     warm: { keyOf: (being, ev) => brain.warmKey(being, ev), busy: (key) => pool.pending(key) > 0 || pool.background(key).length > 0, evict: (being, ev) => brain.evict(being, ev) },
+    nodeNames: () => ({ known: knownNodeNames(getConfig()), own: ownNodeNamesOf(getConfig()) }),
     // a chatbox's unique_title (its config block): a chat_title another chat holds refuses a new chat instead of suffixing it
     uniqueTitleOf: (surface, chatId) => surface === 'http' && chatboxesOf(getConfig())[httpClientOf(chatId)]?.unique_title === true });
 

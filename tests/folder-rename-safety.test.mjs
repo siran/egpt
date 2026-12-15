@@ -146,7 +146,7 @@ describe('(A) eGPT renames onto a folder that already exists', () => {
     expect(await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('crew');
 
     expect(existsSync(dir('fam'))).toBe(false);
-    expect(readFileSync(join(dir('crew'), 'transcript.md'), 'utf8')).toMatch(/NEW SIDE\nOLD SIDE\n$/);
+    expect(readFileSync(join(dir('crew'), 'transcript.md'), 'utf8')).toMatch(/NEW SIDE\n$/);
     expect(readFileSync(join(dir('crew'), 'transcript.old.md'), 'utf8')).toContain('OLD SIDE');
     expect(readFileSync(join(dir('crew'), 'files', 'same.txt'), 'utf8')).toBe('S');
     expect(readFileSync(join(dir('crew'), 'files', 'only-old.txt'), 'utf8')).toBe('O');
@@ -157,8 +157,8 @@ describe('(A) eGPT renames onto a folder that already exists', () => {
     expect(entry.files.clashes).toEqual([expect.objectContaining({ src: join(dir('fam'), 'transcript.md'), dst: join(dir('crew'), 'transcript.old.md') })]);
   });
 
-  // Node A renamed X → Y; sync delivered into Y an OLDER replica of this node's live file, which kept growing in X.
-  const clash = (source, target, { sourceAge, targetAge }, name = 'transcript.do.md') => {
+  // Two copies of one file name, with set ages; `named` is what keeps the name in the target after the merge.
+  const clash = (source, target, { sourceAge, targetAge }, name) => {
     const [src, dst] = [join(dir('fam'), name), join(dir('crew'), name)];
     put(join(dir('fam'), 'transcript.md'), transcriptOf(CHAT));
     put(join(dir('crew'), 'transcript.md'), transcriptOf(CHAT));
@@ -166,83 +166,86 @@ describe('(A) eGPT renames onto a folder that already exists', () => {
     put(dst, target);
     utimesSync(src, new Date(Date.now() - sourceAge), new Date(Date.now() - sourceAge));
     utimesSync(dst, new Date(Date.now() - targetAge), new Date(Date.now() - targetAge));
-    return { src, named: () => readFileSync(dst, 'utf8'), old: () => readFileSync(join(dir('crew'), name.replace(/(\.\w+)$/, '.old$1')), 'utf8') };
+    return { src, dst, named: () => readFileSync(dst, 'utf8'), old: () => readFileSync(join(dir('crew'), name.replace(/(\.\w+)$/, '.old$1')), 'utf8') };
   };
+  const again = () => {
+    rmSync(_HOME, { recursive: true, force: true });
+    state = recordThread(ensureContact(emptyState(), SURFACE, CHAT, { pushedName: 'fam' }).state, SURFACE, CHAT, TID, undefined, 'egpt');
+  };
+  const NODES = { known: new Set(['kg', 'nu']), own: new Set(['kg']) };
   const [REPLICA, LIVE] = ['line 1\nline 2\n', 'line 1\nline 2\nline 3\n'];
+  const oldsIn = (d) => readdirSync(d).filter((n) => n.includes('.old'));
 
-  it('a clash where one file is a prefix of the other (append-only): the longer keeps the name, whatever the mtimes', async () => {
-    const c = clash(LIVE, REPLICA, { sourceAge: 3600_000, targetAge: 0 });   // the live one even looks older
-    expect(await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('crew');
-    expect([c.named(), c.old()]).toEqual([LIVE, REPLICA]);
+  it('this node\'s file (transcript.kg.md): the newer copy keeps the name, the replica goes to the journal dir, no .old', async () => {
+    const c = clash(LIVE, REPLICA, { sourceAge: 0, targetAge: 3600_000 }, 'transcript.kg.md');
+    expect(await contacts({ nodeNames: () => NODES }).resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('crew');
+    expect(c.named()).toBe(LIVE);
+    expect(oldsIn(dir('crew'))).toEqual([]);
     const [entry] = await listFolderMoves();
-    expect(entry.files.clashes).toContainEqual(expect.objectContaining({ src: c.src, dst: join(dir('crew'), 'transcript.do.md'), displaced: expect.objectContaining({ from: join(dir('crew'), 'transcript.do.md'), to: join(dir('crew'), 'transcript.do.old.md') }) }));
+    const { displaced } = entry.files.clashes.find((x) => x.dst === c.dst);
+    expect(displaced.to.startsWith(join(FOLDER_MOVES_DIR, entry.id))).toBe(true);
+    expect(readFileSync(displaced.to, 'utf8')).toBe(REPLICA);
+    expect(displaced.sha256).toBe(createHash('sha256').update(REPLICA).digest('hex'));
+
+    again();
+    const t = clash(REPLICA, LIVE, { sourceAge: 0, targetAge: 3600_000 }, 'renames.kg.log');   // the target's is older: still newer wins
+    utimesSync(t.dst, new Date(), new Date());
+    utimesSync(t.src, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000));
+    await contacts({ nodeNames: () => NODES }).resolve(SURFACE, CHAT, { chatName: 'crew' });
+    expect(t.named()).toBe(LIVE);
+    expect(oldsIn(dir('crew'))).toEqual([]);
+    const [e2] = await listFolderMoves();
+    expect(e2.files.dropped).toContainEqual(expect.objectContaining({ src: t.src, lost: true, sha256: createHash('sha256').update(REPLICA).digest('hex') }));
   });
 
-  it('…and the reverse: the longer one in the target keeps the name, the moved prefix is the .old', async () => {
-    const c = clash(REPLICA, LIVE, { sourceAge: 0, targetAge: 3600_000 });
-    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
-    expect([c.named(), c.old()]).toEqual([LIVE, REPLICA]);
-  });
-
-  it('any other file, two different contents: the newer mtime keeps the name, whichever side; a tie keeps the target\'s', async () => {
-    const newerSource = clash('mine\n', 'theirs\n', { sourceAge: 0, targetAge: 3600_000 }, 'notes.txt');
-    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
-    expect([newerSource.named(), newerSource.old()]).toEqual(['mine\n', 'theirs\n']);
-    rmSync(_HOME, { recursive: true, force: true });
-    state = recordThread(ensureContact(emptyState(), SURFACE, CHAT, { pushedName: 'fam' }).state, SURFACE, CHAT, TID, undefined, 'egpt');
-    const newerTarget = clash('mine\n', 'theirs\n', { sourceAge: 3600_000, targetAge: 0 }, 'notes.txt');
-    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
-    expect([newerTarget.named(), newerTarget.old()]).toEqual(['theirs\n', 'mine\n']);
-    rmSync(_HOME, { recursive: true, force: true });
-    state = recordThread(ensureContact(emptyState(), SURFACE, CHAT, { pushedName: 'fam' }).state, SURFACE, CHAT, TID, undefined, 'egpt');
-    const tie = clash('mine\n', 'theirs\n', { sourceAge: 1000, targetAge: 1000 }, 'notes.txt');
-    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
-    expect([tie.named(), tie.old()]).toEqual(['theirs\n', 'mine\n']);
-  });
-
-  // A rename held while the old folder got a fresh transcript (a writer recreated it): the history must stay the live file.
-  const HEAD = transcriptOf(CHAT, ''), HISTORY = `${HEAD}msg 1\n\nmsg 2\n\nmsg 3\n\n`;
-  const FRESH = renderFrontMatter({ name: 'crew', surface: SURFACE, slug: 'fam', chat_id: CHAT });
-  const fragment = (body) => {
-    put(join(dir('crew'), 'transcript.md'), HISTORY);
-    put(join(dir('fam'), 'transcript.md'), FRESH + body);
-    utimesSync(join(dir('crew'), 'transcript.md'), new Date(Date.now() - 600_000), new Date(Date.now() - 600_000));
-  };
-
-  it('an append-only log: the target keeps the name and gets the source\'s lines after its own; the source kept as .old', async () => {
-    fragment('msg 4\n\nmsg 5\n\n');
-    expect(await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('crew');
-    expect(readFileSync(join(dir('crew'), 'transcript.md'), 'utf8')).toBe(`${HISTORY}msg 4\n\nmsg 5\n\n`);
-    expect(readFileSync(join(dir('crew'), 'transcript.old.md'), 'utf8')).toBe(`${FRESH}msg 4\n\nmsg 5\n\n`);
-  });
-
-  it('…lines the target already has are not appended again', async () => {
-    fragment('msg 3\n\nmsg 4\n\n');
-    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
-    expect(readFileSync(join(dir('crew'), 'transcript.md'), 'utf8')).toBe(`${HISTORY}msg 4\n\n`);
-  });
-
-  it('…undone byte-exact: the target cut back to its length, the source back in place; refused if the target grew since', async () => {
-    fragment('msg 4\n\n');
-    const before = tree(CONVS);
-    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
+  it('another node\'s file (media/index.nu.md): the target keeps the name, whatever the mtimes; the moved copy stays in the stage', async () => {
+    const c = clash('mine\n', 'from nu\n', { sourceAge: 0, targetAge: 3600_000 }, join('media', 'index.nu.md'));
+    await contacts({ nodeNames: () => NODES }).resolve(SURFACE, CHAT, { chatName: 'crew' });
+    expect(c.named()).toBe('from nu\n');
+    expect(oldsIn(join(dir('crew'), 'media'))).toEqual([]);
     const [entry] = await listFolderMoves();
-    const grown = join(dir('crew'), 'transcript.md');
-    writeFileSync(grown, `${readFileSync(grown, 'utf8')}msg 6\n\n`);
-    expect((await undo(entry)).refused).toEqual([expect.stringMatching(/transcript\.md changed since the move/)]);
-    writeFileSync(grown, `${HISTORY}msg 4\n\n`);
-    expect((await undo(entry)).refused).toEqual([]);
-    const { 'crew/renames.log': log, ...now } = tree(CONVS);
-    expect(now).toEqual(before);
+    const lost = entry.files.dropped.find((x) => x.src === c.src);
+    expect(readFileSync(lost.copy, 'utf8')).toBe('mine\n');
   });
 
-  it('a displaced target file undone: both back under their own names, the tree exact', async () => {
-    clash(LIVE, REPLICA, { sourceAge: 0, targetAge: 3600_000 });
+  it('node-named clashes undone byte-exact, the journal dir emptied', async () => {
+    clash(LIVE, REPLICA, { sourceAge: 0, targetAge: 3600_000 }, 'transcript.kg.md');
+    put(join(dir('fam'), 'transcript-side.nu.md'), 'mine\n');
+    put(join(dir('crew'), 'transcript-side.nu.md'), 'from nu\n');
     const before = tree(CONVS);
-    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
+    await contacts({ nodeNames: () => NODES }).resolve(SURFACE, CHAT, { chatName: 'crew' });
     expect((await undo((await listFolderMoves())[0])).refused).toEqual([]);
     const { 'crew/renames.log': log, ...now } = tree(CONVS);
     expect(now).toEqual(before);
+    expect(readdirSync(FOLDER_MOVES_DIR).filter((n) => !n.endsWith('.json'))).toEqual([]);
+  });
+
+  it('legacy (not node-named): one a prefix of the other → the longer keeps the name, whatever the mtimes', async () => {
+    const c = clash(LIVE, REPLICA, { sourceAge: 3600_000, targetAge: 0 }, 'history.txt');
+    await contacts({ nodeNames: () => NODES }).resolve(SURFACE, CHAT, { chatName: 'crew' });
+    expect([c.named(), c.old()]).toEqual([LIVE, REPLICA]);
+    again();
+    const r = clash(REPLICA, LIVE, { sourceAge: 0, targetAge: 3600_000 }, 'history.txt');
+    await contacts({ nodeNames: () => NODES }).resolve(SURFACE, CHAT, { chatName: 'crew' });
+    expect([r.named(), r.old()]).toEqual([LIVE, REPLICA]);
+  });
+
+  it('legacy, two different contents: the newer mtime keeps the name, whichever side; a tie keeps the target\'s; undone exactly', async () => {
+    const newerSource = clash('mine\n', 'theirs\n', { sourceAge: 0, targetAge: 3600_000 }, 'notes.txt');
+    const before = tree(CONVS);
+    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
+    expect([newerSource.named(), newerSource.old()]).toEqual(['mine\n', 'theirs\n']);
+    expect((await undo((await listFolderMoves())[0])).refused).toEqual([]);
+    const { 'crew/renames.log': log, ...now } = tree(CONVS);
+    expect(now).toEqual(before);
+    again();
+    const newerTarget = clash('mine\n', 'theirs\n', { sourceAge: 3600_000, targetAge: 0 }, 'notes.txt');
+    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
+    expect([newerTarget.named(), newerTarget.old()]).toEqual(['theirs\n', 'mine\n']);
+    again();
+    const tie = clash('mine\n', 'theirs\n', { sourceAge: 1000, targetAge: 1000 }, 'notes.txt');
+    await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' });
+    expect([tie.named(), tie.old()]).toEqual(['theirs\n', 'mine\n']);
   });
 
   it('refused when the target holds another chat\'s transcript: both folders untouched, held and retried', async () => {
@@ -317,6 +320,36 @@ describe('every adoption carries its side effects', () => {
     expect(warm.released).toEqual([]);
     expect(tree(CONVS)).toEqual(before);
     expect(logs.some((l) => /kept old folder.*a turn is running in the folder/.test(l))).toBe(true);
+  });
+
+  it('case B held by a busy session: the registry takes the found folder at once, the leftovers merge on the retry; both steps undo', async () => {
+    syncedRename();
+    const was = { convs: tree(CONVS), state: structuredClone(state) };
+    let t = 1000;
+    const warm = warmOf({ busy: true });
+    const c = contacts({ warm, now: () => t });
+
+    expect(await c.resolve(SURFACE, CHAT)).toBe('crew');
+    expect((await c.transcriptTarget(SURFACE, CHAT)).path).toBe(join(dir('crew'), 'transcript.md'));
+    expect(getContact(state, SURFACE, CHAT).entry).toMatchObject({ slug: 'crew', leftovers_from: 'fam' });
+    expect(readFileSync(join(dir('fam'), 'local', 'clone.txt'), 'utf8')).toBe('node-only\n');
+    expect(warm.released).toEqual([]);
+
+    warm.busy = () => false;
+    expect(await c.resolve(SURFACE, CHAT)).toBe('crew');   // within the hold: the leftovers still wait
+    expect(existsSync(dir('fam'))).toBe(true);
+    t += RENAME_RETRY_MS;
+    expect(await c.resolve(SURFACE, CHAT)).toBe('crew');
+    expect(existsSync(dir('fam'))).toBe(false);
+    expect(readFileSync(join(dir('crew'), 'local', 'clone.txt'), 'utf8')).toBe('node-only\n');
+    expect(getContact(state, SURFACE, CHAT).entry).not.toHaveProperty('leftovers_from');
+
+    const moves = await listFolderMoves();
+    expect(moves.map((m) => [m.kind, m.leftovers, m.files.kind])).toEqual([['adopt-by-id', 'deferred', 'none'], ['merge', 'merged', 'merge']]);
+    for (const m of [...moves].reverse()) expect((await undo(m)).refused).toEqual([]);
+    const { 'crew/renames.log': log, ...now } = tree(CONVS);
+    expect(now).toEqual(was.convs);
+    expect(state).toEqual(was.state);
   });
 
   it('a being pinned to another folder keeps its session', async () => {

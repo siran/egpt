@@ -23,8 +23,9 @@ export const RENAME_RETRY_MS = 5 * 60_000;
 
 // jsonlStoreRoot / claudeProjectsRoot: the CLI roots a renamed folder's memory follows in (tests point them at a fixture).
 // rekeyBeats(fromNs, toNs): the heartbeat loader's rekey. warm: { keyOf: brain.warmKey, busy(key), evict: brain.evict } (boot).
-// movesDir: the folder-moves journal (boot: FOLDER_MOVES_DIR; null: none kept).
-export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false, jsonlStoreRoot = null, claudeProjectsRoot = null, now = () => Date.now(), renameRetryMs = RENAME_RETRY_MS, rekeyBeats = null, warm = null, movesDir = null } = {}) {
+// nodeNames() → { known, own } (node-names.mjs): node-named files a merge never merges. movesDir: the folder-moves journal (boot:
+// FOLDER_MOVES_DIR; null: none kept).
+export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false, jsonlStoreRoot = null, claudeProjectsRoot = null, now = () => Date.now(), renameRetryMs = RENAME_RETRY_MS, rekeyBeats = null, warm = null, nodeNames = () => null, movesDir = null } = {}) {
   if (typeof loadState !== 'function' || typeof writeState !== 'function') {
     throw new Error('createContacts: loadState + writeState are required');
   }
@@ -69,6 +70,11 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     let state = reslug(ens.state, surface, ens.jid, ens.renamedTo ?? ens.slug, to);
     if (!ens.renamedTo) state = patchContact(state, surface, ens.jid, { pushedName: to });
     return { ...ens, state, slug: to, changed: true, renamedFrom: ens.renamedFrom ?? ens.slug, renamedTo: to };
+  };
+  // The old folder whose leftovers still wait to merge into the chat's (`leftovers_from`), set or cleared (null).
+  const withLeftovers = (state, surface, jid, from) => {
+    const { leftovers_from: _, ...e } = state.contacts[surface][jid];
+    return { ...state, contacts: { ...state.contacts, [surface]: { ...state.contacts[surface], [jid]: from ? { ...e, leftovers_from: from } : e } } };
   };
   // The entries of `surface` a move changed, as they were and are.
   const entriesChanged = (a, b, surface) => {
@@ -123,7 +129,8 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           const seen = ensureContact(st, surface, current(surface, chatId), ctxOf(surface, chatName, seed, chatId));
           if (!seen.changed) {
             const at = await foundAt(st, surface, seen.jid, seen.slug);
-            if (!at || heldAt(surface, seen.jid, at)) { if (seen.refused) refusal(seen); return seen.slug ?? null; }
+            const leftovers = !!seen.entry?.leftovers_from && !heldAt(surface, seen.jid, seen.slug);
+            if ((!at || heldAt(surface, seen.jid, at)) && !leftovers) { if (seen.refused) refusal(seen); return seen.slug ?? null; }
           }
           if (seen.renamedTo && held(surface, seen) && !keepFolder(st, seen, surface, current(surface, chatId)).changed) return seen.renamedFrom;
         } catch { /* the locked path below reports it */ }
@@ -157,6 +164,8 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
         // that folder is the chat's, adopted through the rename below, so everything that follows a rename follows it.
         const byId = ens.isNew ? null : await foundAt(state, surface, ens.jid, ens.renamedFrom ?? ens.slug);
         if (byId && byId !== ens.renamedTo) ens = adopt(ens, surface, byId);
+        // the old folder's leftovers, left behind when the found folder was adopted while the old one was held: merged now
+        if (!ens.renamedTo && ens.entry?.leftovers_from) ens = { ...ens, renamedFrom: ens.entry.leftovers_from, renamedTo: ens.slug, leftovers: true };
         let { state: next, changed, slug } = ens;
         let journal = null;
         if (ens.renamedFrom && ens.renamedTo) {
@@ -168,8 +177,8 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
             const other = [own, ...others].find((x) => x && !ids.has(x) && (x === own || getContact(state, surface, x)));
             return other ? `"${ens.renamedTo}" holds another chat's transcript (${other})` : null;
           };
-          const reason = byId ? 'found by chat id' : 'name changed';
-          let failed = held(surface, ens) ? { code: 'HELD' } : null, files = null, memory = [];
+          const reason = byId || ens.leftovers ? 'found by chat id' : 'name changed';
+          let failed = held(surface, ens) ? { code: 'HELD' } : null, files = null, memory = [], deferred = false;
           // a warm CLI holds the folder as its cwd: released (its exit awaited) first, its next turn spawns in the new folder and
           // resumes by id; never mid-turn — then the move is held like any busy folder
           const here = !failed && warm ? warmIn(state, surface, ids, ens.renamedFrom) : [];
@@ -177,7 +186,7 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           for (const [being, ev] of here ?? []) {
             try { await warm.evict(being, ev); } catch (e) { onLog(`warm session ${being} ${surface}/${ev.chatId} not released: ${e?.message ?? e}`); }
           }
-          if (!failed) { try { files = await renameSlugDir(surface, ens.renamedFrom, ens.renamedTo, { io, stage: join(movesDir ?? FOLDER_MOVES_DIR, id, 'dropped'), refuse }); } catch (e) { failed = e; } }
+          if (!failed) { try { files = await renameSlugDir(surface, ens.renamedFrom, ens.renamedTo, { io, stage: join(movesDir ?? FOLDER_MOVES_DIR, id, 'dropped'), refuse, nodes: nodeNames() }); } catch (e) { failed = e; } }
           if (!failed) {
             renameHeld.delete(`${surface}\0${ens.jid}`);
             onLog(`re-slugged "${ens.renamedFrom}" → "${ens.renamedTo}" (${reason}${files.kind === 'merge' ? ', merged into the existing folder' : ''})`);
@@ -187,33 +196,39 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
               try { await appendFile(Room.forChat(surface, ens.renamedTo).renamesLogPath, renameLogLine(ens.renamedFrom, ens.renamedTo, reason), 'utf8'); }
               catch (e) { onLog(`renames.log "${ens.renamedTo}": ${e?.message ?? e}`); }
             }
-            // Claude Code keys auto-memory by cwd: the memory of every thread that ran in the folder follows it.
-            const threadIds = threadFolders(state).filter((t) => t.surface === surface && t.slug === ens.renamedFrom).map((t) => t.threadId);
-            memory = await followMemory({ fromCwd: slugDir(surface, ens.renamedFrom), toCwd: newDir, threadIds, jsonlStoreRoot, claudeProjectsRoot, io, onLog });
+            if (ens.leftovers) { next = withLeftovers(next, surface, ens.jid, null); changed = true; }
           } else {
-            // Folder didn't move → entry and its forks stay on it (slug + path); a sighting after renameRetryMs retries.
+            // Found by chat id: the registry takes the found folder now, so every writer writes there; only the old folder's
+            // leftovers wait (leftovers_from). Otherwise the entry and its forks stay on the old folder. Either way a sighting
+            // after renameRetryMs retries.
+            deferred = !!ens.leftovers || (!!byId && failed.code !== 'ECHAT' && failed.code !== 'HELD');
             if (failed.code !== 'HELD') {
               renameHeld.set(`${surface}\0${ens.jid}`, { to: ens.renamedTo, until: now() + renameRetryMs });
-              onLog(`re-slug rename "${ens.renamedFrom}"→"${ens.renamedTo}" failed, kept old folder (tried again in ${Math.round(renameRetryMs / 60_000)} min): ${failed.message ?? failed}`);
+              onLog(`re-slug rename "${ens.renamedFrom}"→"${ens.renamedTo}" failed, ${deferred ? 'the found folder adopted, the old one\'s leftovers wait' : 'kept old folder'} (tried again in ${Math.round(renameRetryMs / 60_000)} min): ${failed.message ?? failed}`);
             }
-            slug = ens.renamedFrom;
-            ({ next, changed } = keepFolder(state, ens, surface, chatId));
+            if (byId && deferred) { next = withLeftovers(next, surface, ens.jid, ens.renamedFrom); changed = true; }
+            else if (!deferred) { slug = ens.renamedFrom; ({ next, changed } = keepFolder(state, ens, surface, chatId)); }
           }
           // Its config/rooms.yaml row (members, radio, heartbeats, …) and its beats' ledger and pause rows are keyed by the slug too.
           const [from, to] = [ens.renamedFrom, ens.renamedTo].map((s) => Room.forChat(surface, s).ns());
           let row = null, beats = null;
-          if (slug === ens.renamedTo) {
+          if (slug === ens.renamedTo && !(failed && ens.leftovers)) {
+            // Claude Code keys auto-memory by cwd: the memory of every thread that ran in the folder follows it.
+            const threadIds = threadFolders(state).filter((t) => t.surface === surface && t.slug === ens.renamedFrom).map((t) => t.threadId);
+            memory = await followMemory({ fromCwd: slugDir(surface, ens.renamedFrom), toCwd: newDir, threadIds, jsonlStoreRoot, claudeProjectsRoot, io, onLog });
             try { row = await renameRow(from, to); if (row) onLog(`rooms.yaml row "${from}" → "${to}"${row.before?.to ? ' (merged)' : ''}`); }
             catch (e) { onLog(`rooms.yaml row "${from}" not moved: ${e?.message ?? e}`); }
             try { beats = await rekeyBeats?.(from, to) ?? null; }
             catch (e) { onLog(`heartbeat rows "${from}" not moved: ${e?.message ?? e}`); }
           }
-          if (!failed || failed.partial) {
+          if (!failed || failed.partial || (deferred && byId)) {
+            const none = { kind: 'none', from: slugDir(surface, ens.renamedFrom), to: newDir, stage: null, moved: [], dropped: [], clashes: [] };
             journal = {
               id, at: new Date(now()).toISOString(), surface, chat_id: ens.jid,
-              kind: byId ? 'adopt-by-id' : (files ?? failed.partial).kind === 'merge' ? 'merge' : 'rename',
-              from: ens.renamedFrom, to: ens.renamedTo, ...(failed ? { error: failed.message } : {}),
-              files: files ?? failed.partial,
+              kind: byId ? 'adopt-by-id' : (files ?? failed.partial ?? none).kind === 'merge' ? 'merge' : 'rename',
+              from: ens.renamedFrom, to: ens.renamedTo, ...(failed ? { error: failed.message ?? String(failed.code) } : {}),
+              ...(deferred && byId ? { leftovers: 'deferred' } : ens.leftovers ? { leftovers: 'merged' } : {}),
+              files: files ?? failed.partial ?? none,
               registry: entriesChanged(state, next, surface),
               rooms_row: row && typeof row === 'object' ? { from, to, ...row } : null,
               heartbeats: beats, memory,

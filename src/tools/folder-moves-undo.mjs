@@ -99,7 +99,8 @@ export async function undoFolderMove(entry, { dryRun = true, loadState = () => r
 export function describeMove(e) {
   const f = e.files ?? {};
   const parts = [
-    f.kind === 'none' ? 'no folder moved' : f.kind === 'rename' ? 'folder renamed' : `${f.moved.length} moved, ${f.dropped.length} identical dropped, ${f.clashes.length} kept both`,
+    f.kind === 'none' ? 'no folder moved' : f.kind === 'rename' ? 'folder renamed' : `${f.moved.length} moved, ${f.dropped.length} left in the stage, ${f.clashes.length} name clash(es)`,
+    e.leftovers ? `old folder's leftovers ${e.leftovers}` : null,
     `${Object.keys(e.registry?.after ?? {}).length} registry entr(ies)`,
     e.rooms_row ? `rooms.yaml row${e.rooms_row.before?.to ? ' merged' : ''}` : null,
     `${Object.keys(e.heartbeats?.ledger?.after ?? {}).length + Object.keys(e.heartbeats?.paused?.after ?? {}).length} heartbeat row(s)`,
