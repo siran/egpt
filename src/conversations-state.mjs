@@ -489,6 +489,13 @@ export function folderChatIds(dir) {
   const others = names.filter((n) => n !== ownName && LIVE_TRANSCRIPT.test(n) && !isSyncArtifact(n)).map(idOf).filter(Boolean);
   return { own: names.includes(ownName) ? idOf(ownName) : null, others: [...new Set(others)] };
 }
+// The ids a transcript of this chat may name: its own, its aliases', its forks'.
+export const chatIdsOf = (state, surface, jid) => new Set([jid, ...Object.entries(state.contacts?.[surface] ?? {}).filter(([, e]) => e?.aliasOf === jid || e?.parent_chat === jid).map(([id]) => id)]);
+// A chat id a live transcript in `dir` names that is not in `ids` (another chat's, e.g. arrived by sync), else null.
+export function otherChatIn(dir, ids) {
+  const { own, others } = folderChatIds(dir);
+  return [own, ...others].find((x) => x && !ids.has(x)) ?? null;
+}
 // The folder under `dir` whose live transcript names one of `ids`, else null; this node's own transcript wins over another
 // node's. Never a reset's archived copy, nor a name no slug could be; `skip(name)` → not taken.
 export async function findChatFolder({ dir, ids, skip = () => false }) {
@@ -1188,15 +1195,17 @@ function _firstSeenMs(jid, entry, firstSeenOf) {
 // (`!room:beeper.com`, `n@s.whatsapp.net`) is the same for every chat, so it is left out.
 // A slug's cap: the historic 80, except an http conversation's, named by the chatbox's chat_title (up to SLUG_MAX).
 const _capOf = (surface) => (surface === 'http' ? SLUG_MAX : 80);
-function _slugFor(state, surface, jid, base) {
-  if (!_slugHeld(state, surface, base, jid)) return base;
+// `taken(slug)`: held besides the registry (ensureContact: a folder on disk holding another chat).
+function _slugFor(state, surface, jid, base, taken = () => false) {
+  const held = (s) => _slugHeld(state, surface, s, jid) || taken(s);
+  if (!held(base)) return base;
   const own = String(jid).startsWith('!') ? String(jid).slice(1).split(':')[0] : String(jid).split('@')[0];
   const id = own.replace(/[^A-Za-z0-9]/g, '');
   let slug = base;
   for (let n = Math.min(6, id.length); n <= Math.min(id.length, 20); n++) {
     const tag = id.slice(-n);
     slug = `${sanitizeSlug(base, _capOf(surface) - 1 - tag.length)}-${tag}`;
-    if (!_slugHeld(state, surface, slug, jid)) break;
+    if (!held(slug)) break;
   }
   return slug;
 }
@@ -1892,7 +1901,12 @@ export function ensureContact(state, surface, jid, ctx = {}) {
     if (!viaAlias && !fixed && !isForkEntry(cur) && title) {
       // ctx.uniqueTitle (an http chatbox's unique_title): a rename onto another chat's folder keeps the current one.
       // A folder that is already this title's suffixed form (made without the flag) is this chat's own: no refusal.
-      const wanted = _slugFor(state, surface, resolved.primaryJid, title);
+      let wanted = _slugFor(state, surface, resolved.primaryJid, title);
+      // a new name only (never the chat's own folder): ctx.folderHeld(slug, ids) is a folder on disk holding another chat
+      if (ctx.folderHeld && wanted !== cur.slug) {
+        const ids = chatIdsOf(state, surface, resolved.primaryJid), own = String(cur.slug).toLowerCase();
+        wanted = _slugFor(state, surface, resolved.primaryJid, title, (s) => s.toLowerCase() !== own && ctx.folderHeld(s, ids));
+      }
       const held = ctx.uniqueTitle === true && surface === 'http' && wanted !== cur.slug && title.toLowerCase() !== String(cur.slug).toLowerCase() && _slugHolder(state, surface, title, resolved.primaryJid);
       const candidate = held ? cur.slug : wanted;
       if (held) refused = { title, holder: held[0] };
@@ -1940,7 +1954,7 @@ export function ensureContact(state, surface, jid, ctx = {}) {
   // ctx.uniqueTitle (an http chatbox's unique_title): a title another chat holds refuses this chat (nothing created).
   const taken = ctx.uniqueTitle === true && !fixed && surface === 'http' && _slugHolder(state, surface, baseSlug, jid);
   if (taken) return { state, surface, jid, slug: null, entry: null, isNew: false, changed: false, refused: { title: baseSlug, holder: taken[0] } };
-  const candidateSlug = fixed || _slugFor(state, surface, jid, baseSlug);
+  const candidateSlug = fixed || _slugFor(state, surface, jid, baseSlug, ctx.folderHeld ? (s) => ctx.folderHeld(s, chatIdsOf(state, surface, jid)) : undefined);
 
   // 3. Brand-new contact — the SLIM shape (operator 2026-07-02). The
   //    lifecycle timestamps (firstSeenAt/threadCreatedAt/identityInjectedAt) live in the

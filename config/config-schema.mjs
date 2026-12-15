@@ -1536,7 +1536,7 @@ export const CONFIG_SCHEMA = {
           nu: null
         addresses:        # optional, node_name -> where to dial it; else found on the LAN
           nu: tcp://nu.example.org:22000
-        chats: [whatsapp/eGPT Admin]   # the <surface>/<folder>s shared; all: every chat; none: Syncthing is not started
+        chats: [whatsapp/eGPT Admin, telegram]   # what is shared: <surface>/<folder> one chat, <surface> its every chat, all every chat; none: Syncthing is not started
 
     ON with a chat in chats, the spine runs Syncthing (src/tools/syncthing.mjs: a pinned release in bin/, its home state/syncthing)
     and shares conversations/ with every other node in nodes that has a device id: tcp 22000, local discovery
@@ -1555,6 +1555,11 @@ export const CONFIG_SCHEMA = {
     ^[A-Za-z0-9 -]+$ (unique ignoring case), each device id is null or a Syncthing device id
     used once, and node_name is a key. Otherwise the node stays off, logs why and posts
     system_messages.sync_refused to admin_channel.
+
+    FOLDERS BY CHAT ID: a folder whose transcript names another chat is never a name a chat takes
+    (it gets the -<id tail> suffix); a chat's folder found holding another chat's transcript is left
+    as it is and posts system_messages.folder_mixed to admin_channel. After a chat's folder is adopted
+    by chat id (another node renamed it), a title rename back to the old name waits 30 min.
 
     When the mode differs from the one recorded in state/room-files-mode.json (no record: once),
     the start renames the room files, the pointers card and the super identity to the mode's
@@ -4177,6 +4182,13 @@ export const CONFIG_SCHEMA = {
         (goes to admin_channel, once at start)
         {node}  this node's name (node_name)
         {why}  what keeps sync off (config sync)
+      folder_mixed
+        "{node} · ⚠ two chats in one folder, {folder}: {chat} and {other}. Nothing was moved; separate them by hand."
+        (goes to admin_channel, once per pair of chats while the node runs)
+        {node}  this node's name (node_name)
+        {folder}  <surface>/<folder>
+        {chat}  the chat whose folder it is
+        {other}  the other chat its transcripts name
       background_unanswered
         "{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed."
         {node}  this node's name (node_name)

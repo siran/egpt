@@ -147,7 +147,7 @@ wake_up:
 #   enabled: true
 #   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)
 #   addresses: { nu: tcp://nu.example.org:22000 }   # optional: where to dial a node (else the LAN finds it)
-#   chats: [whatsapp/eGPT Admin]   # <surface>/<folder>s shared (all: every chat; none: Syncthing not started); local/ .tools/ outbox/ directives/ stay per node
+#   chats: [whatsapp/eGPT Admin, telegram]   # shared: <surface>/<folder> one chat, <surface> its every chat, all every chat (none: Syncthing not started); local/ .tools/ outbox/ directives/ stay per node
 
 # egpt_nodes - the eGPT nodes YOU run, and HOW TO REACH each one. OPTIONAL: a
 # single node needs none of this. Read by src/tools/beeper-whoami.mjs (the
@@ -600,6 +600,7 @@ networks:
 #   drain_waiting: "{node} · restart waiting {elapsed} for {details}. Send /restart force to proceed."   # {node} {elapsed} {details}
 #   config_refused: "{node} · config.yaml change refused, the running config stays: {error}"   # {node} {error}
 #   sync_refused: "{node} · sync stays off, room files keep their legacy names: {why}"   # {node} {why}
+#   folder_mixed: "{node} · ⚠ two chats in one folder, {folder}: {chat} and {other}. Nothing was moved; separate them by hand."   # {node} {folder} {chat} {other}
 #   background_unanswered: "{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed."   # {node} {being} {chat} {what} {elapsed}
 #   login_captcha: "login {site}: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login {site}. (screenshot {bytes}B captured; image delivery pending)"   # {site} {bytes}
 #   compacted: "🗜️ {who}{where} compacted its context{was}. The full history stays in its transcript.md."   # {node} {label} {chat} {tokens} {who} {where} {was}

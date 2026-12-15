@@ -15,7 +15,7 @@ import { join, relative } from 'node:path';
 import { rename as fsRename } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
-import { createContacts, RENAME_RETRY_MS } from '../src/spine/contacts.mjs';
+import { createContacts, RENAME_RETRY_MS, ADOPT_HOLD_MS } from '../src/spine/contacts.mjs';
 import { emptyState, ensureContact, recordThread, slugDir, claudeProjects, getContact, conversationPathOf, FOLDER_MOVES_DIR } from '../src/conversations-state.mjs';
 import { renderFrontMatter } from '../src/transcript-meta.mjs';
 import { createHeartbeatLoader } from '../src/spine/heartbeat-loader.mjs';
@@ -211,12 +211,12 @@ describe('(A) eGPT renames onto a folder that already exists', () => {
     }
   });
 
-  it('refused when the target holds another chat\'s transcript: both folders untouched, held and retried', async () => {
+  it('refused when another chat\'s transcript lands in the target after the name was chosen: both folders untouched, held', async () => {
     put(join(dir('fam'), 'transcript.md'), transcriptOf(CHAT));
-    put(join(dir('crew'), 'transcript.md'), transcriptOf(OTHER));
-    const before = tree(CONVS);
-    expect(await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('fam');
-    expect(tree(CONVS)).toEqual(before);
+    const warm = { keyOf: (being, ev) => `${being}:claude:${ev.surface}:fam`, busy: () => false, evict: async () => put(join(dir('crew'), 'transcript.md'), transcriptOf(OTHER)) };
+    expect(await contacts({ warm }).resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('fam');
+    expect(readFileSync(join(dir('fam'), 'transcript.md'), 'utf8')).toBe(transcriptOf(CHAT));
+    expect(readdirSync(dir('crew'))).toEqual(['transcript.md']);
     expect(getContact(state, SURFACE, CHAT).slug).toBe('fam');
     expect(logs.some((l) => /kept old folder/.test(l) && /another chat's transcript \(!other:beeper\.com\)/.test(l))).toBe(true);
     expect(await listFolderMoves()).toEqual([]);
@@ -255,6 +255,113 @@ describe('(A) eGPT renames onto a folder that already exists', () => {
     expect(await contacts({ io }).resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('fam');
     expect(tree(CONVS)).toEqual(before);
     expect(readdirSync(FOLDER_MOVES_DIR)).toEqual([]);
+  });
+});
+
+// Another node's folder with a different chat, arrived by sync, is never a name to take: the chat gets the id-tail suffix.
+describe('a folder on disk holding another chat holds its name', () => {
+  const NEW = '!newchat:beeper.com';
+  const theirs = (file = 'transcript.nu.md') => put(join(dir('crew'), file), transcriptOf(OTHER));
+
+  it('a new chat titled like it: the suffixed name; the folder untouched', async () => {
+    for (const file of ['transcript.nu.md', 'transcript.md']) {
+      rmSync(CONVS, { recursive: true, force: true });
+      theirs(file);
+      const before = tree(dir('crew'));
+      expect(await contacts().resolve(SURFACE, NEW, { chatName: 'crew' })).toBe('crew-ewchat');
+      expect(tree(dir('crew'))).toEqual(before);
+    }
+  });
+
+  it('a folder of the same chat (its transcript names it) is not held', async () => {
+    put(join(dir('crew'), 'transcript.nu.md'), transcriptOf(NEW));
+    expect(await contacts().resolve(SURFACE, NEW, { chatName: 'crew' })).toBe('crew');
+  });
+
+  it('a known chat renamed onto it: the suffixed name, a plain rename; the folder untouched', async () => {
+    put(join(dir('fam'), 'transcript.md'), transcriptOf(CHAT));
+    theirs();
+    const before = tree(dir('crew'));
+    expect(await contacts().resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('crew-enamed');
+    expect(existsSync(dir('fam'))).toBe(false);
+    expect(readFileSync(join(dir('crew-enamed'), 'transcript.md'), 'utf8')).toBe(transcriptOf(CHAT));
+    expect(tree(dir('crew'))).toEqual(before);
+  });
+
+  it('read once per RENAME_RETRY_MS while it holds the name; the name is taken once it is free', async () => {
+    let t = 0;
+    const c = contacts({ now: () => t });
+    theirs();
+    expect(await c.resolve(SURFACE, NEW, { chatName: 'crew' })).toBe('crew-ewchat');
+    rmSync(dir('crew'), { recursive: true });
+    expect(await c.resolve(SURFACE, NEW, { chatName: 'crew' })).toBe('crew-ewchat');
+    t = RENAME_RETRY_MS;
+    expect(await c.resolve(SURFACE, NEW, { chatName: 'crew' })).toBe('crew');
+  });
+
+  it('regression: a title another registered chat holds is suffixed as before; a free one is taken bare', async () => {
+    state = ensureContact(state, SURFACE, OTHER, { pushedName: 'crew' }).state;
+    expect(await contacts().resolve(SURFACE, NEW, { chatName: 'crew' })).toBe('crew-ewchat');
+    expect(await contacts().resolve(SURFACE, CHAT, { chatName: 'free' })).toBe('free');
+  });
+});
+
+// Two chats already in one folder (e.g. both nodes had it before sync): said once, nothing moved or deleted for it.
+describe('a chat\'s folder found holding another chat', () => {
+  it('on an adoption by chat id: logged, one line to the admin channel; a later move of the same pair says nothing', async () => {
+    syncedRename();
+    put(join(dir('crew'), 'transcript.nu.md'), transcriptOf(OTHER));
+    const said = [];
+    const c = contacts({ onMixedFolder: (m) => said.push(m) });
+    expect(await c.resolve(SURFACE, CHAT)).toBe('crew');
+    expect(readFileSync(join(dir('crew'), 'transcript.nu.md'), 'utf8')).toBe(transcriptOf(OTHER));
+    expect(said).toEqual([{ surface: SURFACE, slug: 'crew', chatId: CHAT, other: OTHER }]);
+    expect(logs.filter((l) => /two chats in one folder "whatsapp\/crew"/.test(l))).toHaveLength(1);
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'crew2' })).toBe('crew2');
+    expect(said).toHaveLength(1);
+  });
+
+  it('a steady chat is not checked: no adoption, no rename, nothing said', async () => {
+    put(join(dir('fam'), 'transcript.md'), transcriptOf(CHAT));
+    put(join(dir('fam'), 'transcript.nu.md'), transcriptOf(OTHER));
+    const said = [];
+    expect(await contacts({ onMixedFolder: (m) => said.push(m) }).resolve(SURFACE, CHAT, { chatName: 'fam' })).toBe('fam');
+    expect(said).toEqual([]);
+  });
+});
+
+// This node's Beeper may still show the old title after another node's rename was adopted by chat id.
+describe('no renaming back for ADOPT_HOLD_MS after an adoption by chat id', () => {
+  it('a title rename back to the old name is held, logged once; after the hold it is allowed', async () => {
+    syncedRename();
+    let t = 0;
+    const c = contacts({ now: () => t });
+    expect(await c.resolve(SURFACE, CHAT)).toBe('crew');
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'fam' })).toBe('crew');
+    t = ADOPT_HOLD_MS - 1;
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'fam' })).toBe('crew');
+    expect(existsSync(dir('fam'))).toBe(false);
+    expect(getContact(state, SURFACE, CHAT).slug).toBe('crew');
+    expect(logs.filter((l) => /not renamed back/.test(l))).toHaveLength(1);
+    t = ADOPT_HOLD_MS;
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'fam' })).toBe('fam');
+    expect(existsSync(dir('crew'))).toBe(false);
+  });
+
+  it('within the hold: another name is taken, and the other node\'s rename back (found by chat id) is adopted', async () => {
+    syncedRename();
+    const c = contacts({ now: () => 0 });
+    expect(await c.resolve(SURFACE, CHAT)).toBe('crew');
+    await fsRename(dir('crew'), dir('fam'));
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'fam' })).toBe('fam');
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'third' })).toBe('third');
+  });
+
+  it('regression: without an adoption a title rename back is immediate', async () => {
+    put(join(dir('fam'), 'transcript.md'), transcriptOf(CHAT));
+    const c = contacts({ now: () => 0 });
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'crew' })).toBe('crew');
+    expect(await c.resolve(SURFACE, CHAT, { chatName: 'fam' })).toBe('fam');
   });
 });
 

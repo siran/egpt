@@ -130,18 +130,33 @@ describe('sync: the .stignore at the conversations root', () => {
     expect(stignoreOf([]).split('\n').slice(-3)).toEqual(['/*/*/directives', '*', '']);
   });
 
-  it('glob characters in a folder name are escaped; what is not <surface>/<folder> is left out', () => {
-    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'whatsapp', 'a/b/c', 'a\\b']).split('\n').slice(6, -1))
+  it('glob characters in a folder name are escaped; what is not <surface> or <surface>/<folder> is left out', () => {
+    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'a/b/c', 'a\\b', 'x/']).split('\n').slice(6, -1))
       .toEqual(['!/telegram/Fam \\[2\\] \\{x\\}', '!/app/egpt', '*']);
   });
 
+  it('a surface shares every chat of it, after the node-only dirs; no surface is left out by name', () => {
+    expect(stignoreOf(['whatsapp'])).toBe([
+      '// egpt writes this file from sync.chats; edits are overwritten',
+      '#escape=\\',
+      '/*/*/local',
+      '/*/*/.tools',
+      '/*/*/outbox',
+      '/*/*/directives',
+      '!/whatsapp',
+      '*',
+      '',
+    ].join('\n'));
+    expect(stignoreOf(['whatsapp', 'telegram/Fam', 'matrix']).split('\n').slice(6, -1)).toEqual(['!/whatsapp', '!/telegram/Fam', '!/matrix', '*']);
+  });
+
   it('start writes it, rewrites it when it differs, and says which chats it left out', async () => {
-    const w = world({ chats: ['whatsapp/eGPT Admin', 'nope'] });
+    const w = world({ chats: ['whatsapp/eGPT Admin', 'a/b/c'] });
     mkdirSync(w.root, { recursive: true });
     writeFileSync(join(w.root, '.stignore'), 'hand edit\n');
     await w.st.start();
     expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['whatsapp/eGPT Admin']));
-    expect(w.logs[0]).toBe('sync.chats: "nope" is not <surface>/<folder>; not shared');
+    expect(w.logs[0]).toBe('sync.chats: "a/b/c" is not <surface>, <surface>/<folder> or all; not shared');
   });
   // Live on kg 2026-12-14: Syncthing hides .stignore on Windows, and writeFileSync's truncating open of a hidden file is EPERM.
   it.runIf(process.platform === 'win32')('rewrites it when Syncthing has hidden it (Windows)', async () => {
