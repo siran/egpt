@@ -4283,10 +4283,14 @@ ${more}`, 'utf8');
     }
     log.line?.(`${what}: NO CONNECTION HOLDS ${chatId} — asked ${[...connectionOfBridge.values()].map((c) => `'${c}'`).join(', ')}; its sends will fail until the chat is reachable`);
   };
-  const placeHeartbeatChat = async ({ ns, name }) => {
+  const placeHeartbeatChat = async ({ ns, name, to }) => {
     if (connectionOfBridge.size < 2) return;
-    const target = chatIdForEntity(await _loadState(), ns);
-    if (target) await placeChat(target.chatId, `[heartbeat] ${name}`);
+    const state = await _loadState();
+    const own = chatIdForEntity(state, ns);
+    if (!to) { if (own) await placeChat(own.chatId, `[heartbeat] ${name}`); return; }
+    // A `to:` beat says everything in the TARGET (a /split, a /join room …), whose id no arrival has recorded.
+    const hit = own ? resolveTarget(state, to, own.surface, { skip: MSG_SKIP_SURFACES }) : null;
+    if (hit && !hit.error) await placeChat(hit.jid, `[heartbeat] ${name} to ${hit.name}`);
   };
 
   // closed_chats: the notice at boot and on every live swap, the reminder from spine classify.
