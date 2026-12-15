@@ -68,7 +68,7 @@ import { writeFile as fsWriteFile, mkdir as fsMkdir, readdir as fsReaddir, readF
 import { join, dirname, relative, sep } from 'node:path';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
-import { CONTACT_BOOKKEEPING_KEYS, residentsOf, defaultBeingOf } from '../conversations-state.mjs';
+import { CONTACT_BOOKKEEPING_KEYS, residentsOf, defaultBeingOf, folderChatIds, getContact } from '../conversations-state.mjs';
 import { HEARTBEATS_DIR, splitNodeSuffix, isSyncArtifact } from '../room-core.mjs';
 
 // The two top rungs, named the way they are written into `source:` — profile-relative.
@@ -236,6 +236,14 @@ export function createConfigResolver({
     }
     return index;
   }
+  // A folder no entry's slug names (renamed underneath, e.g. by sync): the entry of the chat its transcript names, unless
+  // that entry's own folder is walked too (one entity per entry: its beats never register twice).
+  function _entryByChatId(state, ns, dir, walked) {
+    const surface = ns.slice(0, ns.indexOf('/'));
+    const { own, others } = folderChatIds(dir);
+    const entry = [own, ...others].map((id) => id && getContact(state, surface, id)?.entry).find(Boolean);
+    return entry?.slug && !walked.has(`${surface}/${entry.slug}`) ? entry : undefined;
+  }
 
   /** Scan every rung and load the resolved set into memory. Never throws. */
   async function collect() {
@@ -252,6 +260,7 @@ export function createConfigResolver({
     catch (e) { onLog(`listEntityDirs: ${e?.message ?? e}`); }
 
     const entities = new Map();
+    const walked = new Set(dirs.map((d) => d.ns));
     for (const { dir, ns } of dirs) {
       let folder = {};
       try { folder = (await readEntityConfig(dir, ns)) ?? {}; }
@@ -259,7 +268,8 @@ export function createConfigResolver({
       if (!isPlainObject(folder)) folder = {};
       folder = _registryConfig(folder);   // the room rung carries per-being state now — see _registryConfig
 
-      const entryRung = _registryConfig(index.get(ns));
+      const entry = index.get(ns) ?? _entryByChatId(registryState, ns, dir, walked);
+      const entryRung = _registryConfig(entry);
       // The room rung's provenance is the shared registry file now, not a
       // per-room config.yaml (operator 2026-08-24).
       const folderFile = 'config/rooms.yaml';
@@ -278,7 +288,7 @@ export function createConfigResolver({
       const heartbeats = {}, heartbeatSource = {};
       // NO BEATS where the conversation's own agent says `heartbeats: false` (operator 2026-10-15):
       // neither the rungs nor the folder's heartbeats/ files are read.
-      const owner = defaultBeingOf(index.get(ns));
+      const owner = defaultBeingOf(entry);
       const beatsOff = !!owner && node.config.agents?.[owner]?.heartbeats === false;
       for (const [rung, file] of beatsOff ? [] : [[entryRung, REGISTRY_FILE], [folder, folderFile]]) {
         for (const [name, raw] of Object.entries(isPlainObject(rung.heartbeats) ? rung.heartbeats : {})) {

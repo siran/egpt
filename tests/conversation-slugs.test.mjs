@@ -314,14 +314,19 @@ describe('renameRoomRow', () => {
 
   it('re-keys the row in place, comments kept', async () => {
     const { box, deps } = file('rooms:\n  # the family group\n  whatsapp/Fam-2609201419:\n    members: [ a ] # roster\n  room/radio:\n    radio: {}\n');
-    expect(await renameRoomRow('whatsapp/Fam-2609201419', 'whatsapp/Fam', deps)).toBe(true);
+    expect(await renameRoomRow('whatsapp/Fam-2609201419', 'whatsapp/Fam', deps)).toEqual({ before: { from: { members: ['a'] }, to: null }, after: { members: ['a'] } });
     expect(box.text).toBe('rooms:\n  # the family group\n  whatsapp/Fam:\n    members: [ a ] # roster\n  room/radio:\n    radio: {}\n');
   });
 
-  it('never onto an existing row, and a missing row or file is a no-op', async () => {
+  it('onto an existing row: merged, the existing row\'s blocks kept, the moved row\'s others added', async () => {
+    const { box, deps } = file('rooms:\n  whatsapp/a: { x: 1, z: 3 }\n  whatsapp/b: { x: 0, y: 2 }\n');
+    expect(await renameRoomRow('whatsapp/a', 'whatsapp/b', deps)).toEqual({ before: { from: { x: 1, z: 3 }, to: { x: 0, y: 2 } }, after: { x: 0, y: 2, z: 3 } });
+    expect(box.text).toBe('rooms:\n  whatsapp/b: { x: 0, y: 2, z: 3 }\n');
+  });
+
+  it('a missing row or file is a no-op', async () => {
     const text = 'rooms:\n  whatsapp/a: { x: 1 }\n  whatsapp/b: { y: 2 }\n';
     const { box, deps } = file(text);
-    expect(await renameRoomRow('whatsapp/a', 'whatsapp/b', deps)).toBe(false);
     expect(await renameRoomRow('whatsapp/zz', 'whatsapp/c', deps)).toBe(false);
     expect(box.text).toBe(text);
     expect(await renameRoomRow('whatsapp/a', 'whatsapp/c', { path: 'x', read: async () => { throw Object.assign(new Error('nope'), { code: 'ENOENT' }); } })).toBe(false);

@@ -104,8 +104,10 @@ export function createWarmPool({
     if (!e) return;
     _s.delete(key);
     if (e.idleTimer) clearTimeout(e.idleTimer);
-    try { e.session.close(); } catch { /* already closing */ }
+    let closed;
+    try { closed = e.session.close(); } catch { /* already closing */ }
     onLog(`warm: evicted ${key} (${why}); size=${_size()}`);
+    return closed;   // the session's close(): warm-cli's resolves on its process's exit
   }
 
   // WHY THE ENTRY IS BEING THROWN AWAY, and it is NOT always "the turn failed" (operator
@@ -443,7 +445,7 @@ export function createWarmPool({
   function busy(key) { return _s.get(key)?.busy === true; }
   // Runs on `key` not yet settled (in flight + queued). A run's caller resumes already uncounted.
   function pending(key) { return _s.get(key)?.runs ?? 0; }
-  function evict(key) { _evict(key, 'manual'); }
+  function evict(key) { return _evict(key, 'manual'); }
   function close() { for (const k of [..._s.keys()]) _evict(k, 'pool close'); }
   function stats() { return { size: _s.size, max, keys: [..._s.keys()] }; }
 

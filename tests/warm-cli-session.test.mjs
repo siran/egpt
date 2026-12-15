@@ -3,7 +3,7 @@
 // session id, streams text deltas, and fails the in-flight turn on an error
 // result or a mid-turn process crash. Uses an injectable fake `claude` that
 // speaks stream-json — no real CLI / network.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { createWarmCliSession, renderToolUse, redactSecrets } from '../src/warm-cli-session.mjs';
 import { isDeadSessionError } from '../src/brain-errors.mjs';
@@ -1381,5 +1381,40 @@ describe('warm-cli-session — is_error marks the turn failed', () => {
     expect(r.text).toBe('Ahora responde 403.\nRequire all denied');
     expect(r).not.toHaveProperty('failed');
     b.close();
+  });
+});
+
+describe('close(): a promise of the process exit (the folder mover awaits it — the cwd is free once it resolves)', () => {
+  it('resolves when the process exits', async () => {
+    const f = fakeClaude();
+    const s = createWarmCliSession({ spawn: f.spawn });
+    await s.turn('ONE');
+    let done = false;
+    const closed = s.close().then(() => { done = true; });
+    await new Promise((r) => setImmediate(r));
+    expect(done).toBe(false);
+    f.getProc().emit('exit', 0, null);
+    await closed;
+    expect(done).toBe(true);
+  });
+
+  it('a process that never exits: resolves after 3 s, never rejects', async () => {
+    const f = fakeClaude();
+    const s = createWarmCliSession({ spawn: f.spawn });
+    await s.turn('ONE');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let done = false;
+      const closed = s.close().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await closed;
+      expect(done).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('no process (never spawned): resolves at once', async () => {
+    await expect(createWarmCliSession({ spawn: fakeClaude().spawn }).close()).resolves.toBeUndefined();
   });
 });

@@ -163,17 +163,38 @@ export async function removeRoomRow(ns, { reg = registryOf(ns), path = registryP
   await write(path, String(doc), 'utf8');
 }
 
-/** Re-key one row in place (its folder was renamed), comments kept. Never onto an existing row. */
+/**
+ * Re-key one row in place (its folder was renamed), comments kept. Onto an existing row: a merge, the existing row's
+ * blocks kept and the moved row's others added. → false when no row moved, else { before: { from, to }, after } (rows).
+ */
 export async function renameRoomRow(fromNs, toNs, { reg = registryOf(fromNs), path = registryPath(reg), read = readFile, write = writeFile } = {}) {
   let text = '';
   try { text = await read(path, 'utf8'); } catch { return false; }
   const doc = YAML.parseDocument(text || '');
   const rows = doc.get(reg.root) ?? doc.contents;   // the wrapped `rooms:` map, or a bare one
-  if (!YAML.isMap(rows) || !rows.has(String(fromNs)) || rows.has(String(toNs))) return false;
+  if (!YAML.isMap(rows) || !rows.has(String(fromNs))) return false;
+  const before = { from: rows.get(String(fromNs))?.toJSON?.() ?? rows.get(String(fromNs)) ?? null, to: rows.get(String(toNs))?.toJSON?.() ?? rows.get(String(toNs)) ?? null };
   const pair = rows.items.find((p) => String(YAML.isScalar(p.key) ? p.key.value : p.key) === String(fromNs));
-  if (YAML.isScalar(pair.key)) pair.key.value = String(toNs); else pair.key = String(toNs);
+  const onto = rows.get(String(toNs));
+  if (!rows.has(String(toNs))) { if (YAML.isScalar(pair.key)) pair.key.value = String(toNs); else pair.key = String(toNs); }
+  else {
+    if (!YAML.isMap(onto) || !YAML.isMap(pair.value)) return false;
+    for (const p of pair.value.items) if (!onto.has(YAML.isScalar(p.key) ? p.key.value : p.key)) onto.items.push(p);
+    rows.delete(String(fromNs));
+  }
   await write(path, String(doc), 'utf8');
-  return true;
+  return { before, after: rows.get(String(toNs))?.toJSON?.() ?? null };
+}
+
+/** Set one whole row, or drop it (null): a folder move undone (src/tools/folder-moves-undo.mjs). */
+export async function putRoomRow(ns, row, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
+  await ensureDir(dirname(path), { recursive: true });
+  let text = '';
+  try { text = await read(path, 'utf8'); } catch { /* new file */ }
+  const doc = YAML.parseDocument(text || `${reg.root}:\n`);
+  if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
+  if (row == null) doc.deleteIn([reg.root, String(ns)]); else doc.setIn([reg.root, String(ns)], row);
+  await write(path, String(doc), 'utf8');
 }
 
 /** Drop ONE block from one room's row, leaving the row and its siblings alone. */
