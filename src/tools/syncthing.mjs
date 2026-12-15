@@ -4,7 +4,7 @@
 //   - home EGPT_HOME/state/syncthing; REST on GUI_ADDRESS only, its key in state/syncthing/apikey (never config or logs);
 //   - its first serve already runs OPTIONS and the GUI login (firstConfigOf, then `syncthing generate`): no window of defaults;
 //   - configured over REST on every start: OPTIONS, the peers, ONE folder (FOLDER_ID) at the conversations root;
-//   - the root's .stignore written from sync.chats (stignoreOf);
+//   - the root's .stignore written from sync.chats (stignoreOf): <surface>/<folder>, <surface> (its every chat) or all;
 //   - restarted with backoff while the spine runs, stopped with it; its pid in state/syncthing/syncthing.pid.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -32,11 +32,11 @@ export const OPTIONS = {
 export const CONFIG_VERSION = 52;   // SYNCTHING_VERSION's config.xml version (lib/config CurrentVersion)
 // Per chat, kept on each node: node-only things, Chrome profiles, what this node delivers, the cards it seeds.
 export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives'];
-export const CHAT_RE = /^[^/\\]+\/[^/\\]+$/;
+export const CHAT_RE = /^[^/\\]+(\/[^/\\]+)?$/;   // <surface>/<folder> or <surface>
 const STABLE_MS = 60_000;
 const READY_TRIES = 120;
 
-// sync.chats → null (all), else the <surface>/<folder>s it lists.
+// sync.chats → null (all), else the <surface>/<folder>s and <surface>s it lists.
 export function sharedChats(chats) {
   const list = [].concat(chats ?? []).map((c) => String(c).trim());
   return list.includes('all') ? null : list.filter((c) => CHAT_RE.test(c));
@@ -49,7 +49,7 @@ function rewriteFile(path, text) {
   try { writeSync(fd, bytes, 0, bytes.length, 0); ftruncateSync(fd, bytes.length); } finally { closeSync(fd); }
 }
 
-// sync.chats → .stignore: first match wins, so the per-chat dirs go first, then each shared chat, then everything else.
+// sync.chats → .stignore: first match wins, so the per-chat dirs go first, then each shared chat or surface, then everything else.
 export function stignoreOf(chats) {
   const shared = sharedChats(chats);
   return [
@@ -247,7 +247,7 @@ export function createSyncthing({
     async start() {
       mkdirSync(home, { recursive: true });
       mkdirSync(root, { recursive: true });
-      for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>/<folder>; not shared`);
+      for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>, <surface>/<folder> or all; not shared`);
       const text = stignoreOf(chats);
       if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) rewriteFile(stignore, text);
       key = apiKey();

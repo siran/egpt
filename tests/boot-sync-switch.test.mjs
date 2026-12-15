@@ -182,18 +182,20 @@ describe('boot — Syncthing follows the sync switch', () => {
     expect(made[0].stopped).toBe(1);
   });
 
-  it('sync on but sync.chats names no chat (none, empty, or only what is not <surface>/<folder>): none made, said once; `all` makes one', async () => {
-    for (const chats of [undefined, [], ['whatsapp']]) {
+  it('sync on but sync.chats names no chat (none, empty, or only what is not <surface>, <surface>/<folder> or all): none made, said once; `all` or a surface makes one', async () => {
+    for (const chats of [undefined, [], ['a/b/c']]) {
       const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null }, ...(chats ? { chats } : {}) } }));
       expect(made).toEqual([]);
       expect(lines.filter((l) => l.startsWith('[sync] Syncthing'))).toEqual(['[sync] Syncthing not started: sync.chats lists no chat']);
       app.stop();
     }
-    const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null }, chats: 'all' } }));
-    expect(made).toHaveLength(1);
-    expect(made[0].started).toBe(1);
-    expect(lines.some((l) => l.includes('sync.chats lists no chat'))).toBe(false);
-    app.stop();
+    for (const chats of ['all', ['whatsapp']]) {
+      const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null }, chats } }));
+      expect(made).toHaveLength(1);
+      expect(made[0].started).toBe(1);
+      expect(lines.some((l) => l.includes('sync.chats lists no chat'))).toBe(false);
+      app.stop();
+    }
   });
 
   it('sync off, or asked for but refused: none made', async () => {

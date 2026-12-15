@@ -1495,6 +1495,11 @@ export async function boot({
   // old→new + write renames.log) run for KNOWN chats too, not just new ones.
   const contacts = createContacts({ loadState: _loadState, writeState: _writeState, io, onLog: (m) => log.line?.(`[contacts] ${m}`),
     movesDir: FOLDER_MOVES_DIR, rekeyBeats: (from, to) => heartbeatLoader.rekey(from, to),
+    // two chats found in one folder: once to admin_channel, like sync_refused
+    onMixedFolder: ({ surface, slug, chatId, other }) => {
+      const line = logMsg('folder_mixed', { folder: `${surface}/${slug}`, chat: chatId, other });
+      if (line) Promise.resolve().then(() => noticeToChannel({ configKey: 'admin_channel', text: line, what: 'sync', tag: 'contacts' })).catch((e) => log.line?.(`[contacts] ${e?.message ?? e}`));
+    },
     // a turn in flight or queued, or background work, keeps the folder: never evicted mid-turn
     warm: { keyOf: (being, ev) => brain.warmKey(being, ev), busy: (key) => pool.pending(key) > 0 || pool.background(key).length > 0, evict: (being, ev) => brain.evict(being, ev) },
     // a chatbox's unique_title (its config block): a chat_title another chat holds refuses a new chat instead of suffixing it
