@@ -5,9 +5,9 @@
 // keeps both, the old one as <name>.old<ext>. The .jsonl stays put (resume finds it by id; a warm session may
 // hold it open).
 import { readdir, lstat, mkdir, rename, readFile, rmdir, unlink, symlink, realpath, readlink, copyFile } from 'node:fs/promises';
-import { join, dirname, relative } from 'node:path';
+import { join, dirname, extname, relative } from 'node:path';
 import { createHash } from 'node:crypto';
-import { claudeProjects, oldName } from './conversations-state.mjs';
+import { claudeProjects } from './conversations-state.mjs';
 
 const fsOf = (io = {}) => ({
   readdir: io.readdir ?? readdir, lstat: io.lstat ?? lstat, mkdir: io.mkdir ?? mkdir, rename: io.rename ?? rename,
@@ -26,6 +26,13 @@ async function identical(f, a, b) {
     const [sa, sb] = [await f.lstat(a), await f.lstat(b)];
     return sa.isFile() && sb.isFile() && Buffer.from(await f.readFile(a)).equals(Buffer.from(await f.readFile(b)));
   } catch { return false; }
+}
+function oldName(name, present, fold) {
+  const ext = extname(name), base = name.slice(0, name.length - ext.length);
+  for (let n = 1; ; n++) {
+    const alt = `${base}.old${n > 1 ? `-${n}` : ''}${ext}`;
+    if (!present.has(fold(alt))) return alt;
+  }
 }
 const sha256Of = async (f, p) => { try { return (await f.lstat(p)).isFile() ? createHash('sha256').update(await f.readFile(p)).digest('hex') : null; } catch { return null; } };
 // junction on Windows (no admin needed, absolute target); a relative symlink elsewhere

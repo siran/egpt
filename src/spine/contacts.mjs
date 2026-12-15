@@ -23,9 +23,8 @@ export const RENAME_RETRY_MS = 5 * 60_000;
 
 // jsonlStoreRoot / claudeProjectsRoot: the CLI roots a renamed folder's memory follows in (tests point them at a fixture).
 // rekeyBeats(fromNs, toNs): the heartbeat loader's rekey. warm: { keyOf: brain.warmKey, busy(key), evict: brain.evict } (boot).
-// nodeNames() → { known, own } (node-names.mjs): node-named files a merge never merges. movesDir: the folder-moves journal (boot:
-// FOLDER_MOVES_DIR; null: none kept).
-export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false, jsonlStoreRoot = null, claudeProjectsRoot = null, now = () => Date.now(), renameRetryMs = RENAME_RETRY_MS, rekeyBeats = null, warm = null, nodeNames = () => null, movesDir = null } = {}) {
+// movesDir: the folder-moves journal (boot: FOLDER_MOVES_DIR; null: none kept).
+export function createContacts({ loadState, writeState, io = {}, onLog = () => {}, uniqueTitleOf = () => false, jsonlStoreRoot = null, claudeProjectsRoot = null, now = () => Date.now(), renameRetryMs = RENAME_RETRY_MS, rekeyBeats = null, warm = null, movesDir = null } = {}) {
   if (typeof loadState !== 'function' || typeof writeState !== 'function') {
     throw new Error('createContacts: loadState + writeState are required');
   }
@@ -186,7 +185,7 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           for (const [being, ev] of here ?? []) {
             try { await warm.evict(being, ev); } catch (e) { onLog(`warm session ${being} ${surface}/${ev.chatId} not released: ${e?.message ?? e}`); }
           }
-          if (!failed) { try { files = await renameSlugDir(surface, ens.renamedFrom, ens.renamedTo, { io, stage: join(movesDir ?? FOLDER_MOVES_DIR, id, 'dropped'), refuse, nodes: nodeNames() }); } catch (e) { failed = e; } }
+          if (!failed) { try { files = await renameSlugDir(surface, ens.renamedFrom, ens.renamedTo, { io, stage: join(movesDir ?? FOLDER_MOVES_DIR, id, 'dropped'), refuse }); } catch (e) { failed = e; } }
           if (!failed) {
             renameHeld.delete(`${surface}\0${ens.jid}`);
             onLog(`re-slugged "${ens.renamedFrom}" → "${ens.renamedTo}" (${reason}${files.kind === 'merge' ? ', merged into the existing folder' : ''})`);

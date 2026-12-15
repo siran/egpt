@@ -16,14 +16,14 @@
 
 import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir } from 'node:fs/promises';
 import { existsSync, openSync, readSync, closeSync } from 'node:fs';
-import { join, dirname, relative, extname, basename } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { sanitizeSlug, sanitizeName, SLUG_MAX } from './sanitize.mjs';
 import { parseFrontMatter, renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
-import { Room, sideTranscriptKey, isSyncArtifact, transcriptFile, splitNodeSuffix } from './room-core.mjs';
+import { Room, sideTranscriptKey, isSyncArtifact, transcriptFile } from './room-core.mjs';
 import { mergeRoomBeings, persistRoomBeings, mergeAgentBeings, persistAgentBeings, roomsPathBeside, agentsPathBeside } from './rooms-file.mjs';
 import { EGPT_HOME } from './egpt-home.mjs';
 import { makeSerialByKey } from './serial-by-key.mjs';
@@ -896,27 +896,18 @@ export async function recordAgentTurn(surface, chatId, being, t, { io = {}, stat
 export const FOLDER_MOVES_DIR = join(EGPT_HOME, 'state', 'folder-moves');
 export const folderMoveId = (ms, surface, chatId) => `${new Date(ms).toISOString().replace(/[-:.]/g, '')}-${surface}-${sanitizeStatKey(chatId)}`;
 
-// <name>.old<ext>, else .old-2, .old-3…: the name a kept-both entry takes (`present`: folded names already there).
-export function oldName(name, present, fold) {
-  const ext = extname(name), base = name.slice(0, name.length - ext.length);
-  for (let n = 1; ; n++) {
-    const alt = `${base}.old${n > 1 ? `-${n}` : ''}${ext}`;
-    if (!present.has(fold(alt))) return alt;
-  }
-}
 const moverFs = (io) => ({ rename: io.rename ?? rename, lstat: io.lstat ?? lstat, readdir: io.readdir ?? readdir, mkdir: io.mkdir ?? mkdir, rmdir: io.rmdir ?? rmdir, readFile: io.readFile ?? readFile });
 const lstatOr = (f, p) => f.lstat(p).catch((e) => { if (e?.code === 'ENOENT') return null; throw e; });
 const sha256Of = async (f, p) => createHash('sha256').update(await f.readFile(p)).digest('hex');
 const isDir = (s) => s.isDirectory() && !s.isSymbolicLink();
 
-// THE folder mover (contacts.resolve). Onto a free name: a rename. Onto an existing folder: a merge by mergeMemory's rules
-// (claude-memory.mjs): an identical file stays behind, a clash keeps both, the other one as <name>.old<ext> (sourceKeeps). A
-// node-named file (<base>.<node>.<ext>, `nodes`: { known, own }) is never merged: this node's newer copy keeps the name, another
-// node's stays the target's, and the losing copy stays in the journal dir. The source goes
-// whole into `stage` first, so a folder a process holds fails (EBUSY) before anything moves, and what stays there is its
-// skeleton and its identical files, which restoreSlugDir renames back. `refuse(folderChatIds(target))` → a reason: refused.
-// Throws; a merge failing midway is put back first. → { kind: none|rename|merge, from, to, stage, moved, dropped, clashes }
-export async function renameSlugDir(surface, oldSlug, newSlug, { io = {}, stage = null, refuse = () => null, nodes = null, platform = process.platform } = {}) {
+// THE folder mover (contacts.resolve). Onto a free name: a rename. Onto an existing folder: a merge, files never mixed — the
+// same path in both is the same file, the newer copy keeps the name (a tie: the target's) and the other stays in the journal
+// dir. The source goes whole into `stage` first, so a folder a process holds fails (EBUSY) before anything moves, and what
+// stays there is its skeleton and its losing copies (`dropped`), which restoreSlugDir renames back; a losing target copy goes
+// to displaced/ beside it. `refuse(folderChatIds(target))` → a reason: refused. Throws; a merge failing midway is put back
+// first. → { kind: none|rename|merge, from, to, stage, moved, dropped, clashes }
+export async function renameSlugDir(surface, oldSlug, newSlug, { io = {}, stage = null, refuse = () => null, platform = process.platform } = {}) {
   const f = moverFs(io);
   const fold = platform === 'linux' ? (s) => s : (s) => s.toLowerCase();
   const r = { kind: 'rename', from: slugDir(surface, oldSlug), to: slugDir(surface, newSlug), stage: null, moved: [], dropped: [], clashes: [] };
@@ -927,68 +918,42 @@ export async function renameSlugDir(surface, oldSlug, newSlug, { io = {}, stage 
   await f.mkdir(dirname(stage), { recursive: true });
   try { await f.rename(r.from, stage); } catch (e) { await f.rmdir(dirname(stage)).catch(() => {}); return missing(e); }
   Object.assign(r, { kind: 'merge', stage });
-  try { await mergeInto(f, fold, stage, r.to, r.from, r, nodes); }
+  try { await mergeInto(f, stage, r.to, r.from, r); }
   catch (e) {
     await restoreSlugDir(r, { io }).then(() => f.rmdir(dirname(stage)).catch(() => {}), (u) => { e.partial = r; e.message += ` — not put back (${u?.message ?? u}), see ${stage}`; });
     throw e;
   }
   return r;
 }
-async function mergeInto(f, fold, src, dst, orig, r, nodes) {
-  const present = new Set((await f.readdir(dst)).map(fold));
+async function mergeInto(f, src, dst, orig, r) {
   for (const name of await f.readdir(src)) {
     const [s, d, o] = [join(src, name), join(dst, name), join(orig, name)];
-    const a = await f.lstat(s), b = present.has(fold(name)) ? await lstatOr(f, d) : null;
-    if (b && isDir(a) && isDir(b)) { await mergeInto(f, fold, s, d, o, r, nodes); continue; }
+    const a = await f.lstat(s), b = await lstatOr(f, d);
+    if (b && isDir(a) && isDir(b)) { await mergeInto(f, s, d, o, r); continue; }
     const sha = a.isFile() ? await sha256Of(f, s) : null;
-    if (b && sha && b.isFile() && sha === await sha256Of(f, d)) { r.dropped.push({ src: o, sha256: sha, copy: s }); continue; }
-    if (!b) { await f.rename(s, d); r.moved.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}) }); present.add(fold(name)); continue; }
-    const node = nodes && sha && b.isFile() ? splitNodeSuffix(basename(name, extname(name)), nodes.known).node : null;
-    if (node) {
-      if (nodes.own.has(node.toLowerCase()) && a.mtimeMs > b.mtimeMs) await displaceTarget(f, r, { s, d, o, sha }, join(dirname(r.stage), 'displaced', `${r.clashes.length + 1}-${name}`));
-      else r.dropped.push({ src: o, sha256: sha, copy: s, lost: true });
-      continue;
-    }
-    const old = join(dst, oldName(name, present, fold));
-    present.add(fold(basename(old)));
-    if (a.isFile() && b.isFile() ? await sourceKeeps(f, s, a, d, b) : a.mtimeMs > b.mtimeMs) await displaceTarget(f, r, { s, d, o, sha }, old);
-    else {
-      await f.rename(s, old);
-      r.clashes.push({ src: o, dst: old, ...(sha ? { sha256: sha } : {}) });
-    }
+    if (!b) { await f.rename(s, d); r.moved.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}) }); continue; }
+    if (!(a.mtimeMs > b.mtimeMs)) { r.dropped.push({ src: o, copy: s, ...(sha ? { sha256: sha } : {}) }); continue; }
+    const to = join(dirname(r.stage), 'displaced', `${r.clashes.length + 1}-${name}`), bSha = b.isFile() ? await sha256Of(f, d) : null;
+    await f.mkdir(dirname(to), { recursive: true });
+    await f.rename(d, to);
+    try { await f.rename(s, d); } catch (e) { await f.rename(to, d); throw e; }
+    r.clashes.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}), displaced: { from: d, to, ...(bSha ? { sha256: bSha } : {}) } });
   }
 }
 
-// The source takes the target's name; the target's copy goes to `to` (<name>.old, or the journal dir for a node-named file).
-async function displaceTarget(f, r, { s, d, o, sha }, to) {
-  const bSha = (await f.lstat(d)).isFile() ? await sha256Of(f, d) : null;
-  await f.mkdir(dirname(to), { recursive: true });
-  await f.rename(d, to);
-  try { await f.rename(s, d); } catch (e) { await f.rename(to, d); throw e; }
-  r.clashes.push({ src: o, dst: d, ...(sha ? { sha256: sha } : {}), displaced: { from: d, to, ...(bSha ? { sha256: bSha } : {}) } });
-}
-// A clash: whether the source keeps the name. One a prefix of the other (a replica sync delivered before more was appended):
-// the longer. Otherwise the newer; a tie keeps the target's.
-async function sourceKeeps(f, s, a, d, b) {
-  const [x, y] = [Buffer.from(await f.readFile(s)), Buffer.from(await f.readFile(d))];
-  const [short, long] = x.length < y.length ? [x, y] : [y, x];
-  return long.subarray(0, short.length).equals(short) ? x.length > y.length : a.mtimeMs > b.mtimeMs;
-}
-
 // Undo renameSlugDir's report: a rename moves back whole; a merge renames its stage back to the source, then moves each
-// moved or kept-both entry back, and a target copy it displaced back to its name. Checks first, touching nothing on a refusal:
-// the source exists again, an entry is gone, a moved file changed since. `dryRun`: the checks alone.
+// moved entry back, and a target copy it displaced back to its name. Checks first, touching nothing on a refusal: the source
+// exists again, an entry is gone, a moved or kept copy changed since. `dryRun`: the checks alone.
 export async function restoreSlugDir(r, { io = {}, dryRun = false } = {}) {
   if (r.kind === 'none') return;
   const f = moverFs(io);
   if (await lstatOr(f, r.from)) throw new Error(`${r.from} exists again`);
   if (r.kind === 'merge' && !(await lstatOr(f, r.stage))) throw new Error(`${r.stage} is gone`);
   const back = r.kind === 'merge' ? [...r.moved, ...r.clashes] : [{ src: r.from, dst: r.to }];
-  for (const m of [...back, ...back.map((x) => x.displaced && { dst: x.displaced.to, sha256: x.displaced.sha256 }).filter(Boolean)]) {
+  for (const m of [...back, ...back.map((x) => x.displaced && { dst: x.displaced.to, sha256: x.displaced.sha256 }).filter(Boolean), ...r.dropped.map((x) => ({ dst: x.copy, sha256: x.sha256 }))]) {
     if (!(await lstatOr(f, m.dst))) throw new Error(`${m.dst} is gone`);
     if (m.sha256 && await sha256Of(f, m.dst) !== m.sha256) throw new Error(`${m.dst} changed since the move`);
   }
-  for (const d of r.dropped) if (await sha256Of(f, d.copy).catch(() => null) !== d.sha256) throw new Error(`${d.copy} is gone or changed`);
   if (dryRun) return;
   if (r.kind === 'merge') await f.rename(r.stage, r.from);
   for (const m of back.reverse()) {
