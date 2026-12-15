@@ -459,28 +459,6 @@ function _lastDailySlot(daily, timeZone, nowMs) {
   return nowMs >= today.at ? today : _dailySlotOn({ ...today.ymd, day: today.ymd.day - 1 }, daily, timeZone);
 }
 
-// ── usage/rate-limit failure (pure) ─────────────────────────────────────────
-// "You've hit your 5-hour limit · resets 12:20am (America/New_York)" → { limit: true, at } with `at` the
-// next such wall-clock instant after nowMs, or null when the reset time cannot be read (caller falls back).
-const _LIMIT_RE = /\b(?:hit your[^.·]*limit|usage limit|rate[ -]limit)/i;
-const _RESET_RE = /resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\s*\(([^)]+)\)/i;
-export function parseLimitReset(text, nowMs) {
-  const s = String(text ?? '');
-  if (!_LIMIT_RE.test(s)) return { limit: false, at: null };
-  const m = s.match(_RESET_RE);
-  if (!m) return { limit: true, at: null };
-  const h12 = +m[1], minute = m[2] ? +m[2] : 0;
-  const tz = resolveTimeZone(m[4].trim());
-  if (!tz || h12 < 1 || h12 > 12 || minute > 59) return { limit: true, at: null };
-  const hour = (h12 % 12) + (m[3].toLowerCase() === 'p' ? 12 : 0);
-  const today = _dailySlotOn(_zonedParts(nowMs, tz), { hour, minute }, tz);
-  const at = today.at > nowMs ? today.at : _dailySlotOn({ ...today.ymd, day: today.ymd.day + 1 }, { hour, minute }, tz).at;
-  return { limit: true, at };
-}
-// The re-fire lands this long after the stated reset, and this long after the failure when the text has no reset time.
-const _LIMIT_RETRY_MARGIN_MS = 60_000;
-const _LIMIT_RETRY_FALLBACK_MS = 60 * 60_000;
-
 // (parseHeartbeatsBlock lived here — a config.yaml TEXT → its heartbeats: map. The
 // resolver parses each entity file ONCE into its whole doc now (parseEntityConfig) and
 // hands this loader the block already layered across the rungs, so the block-specific
@@ -666,6 +644,7 @@ export function rekeyBeatRows(map, fromNs, toNs, { later = false } = {}) {
  * @param {() => number} [deps.now]                     clock for the stale-`when` check at load time AND for each run's elapsed time
  * @param {(cmd:string, opts:object) => any} deps.spawn                        child_process.spawn seam (shell:true)
  * @param {(t:{being:string, ns:string, prompt:string, name:string, beingWritten?:boolean, silent?:boolean, to?:string}) => Promise<{text?:string}>} [deps.dispatchTurn]   an `agent:` beat's TURN, injected by boot (ns → the conversation, then brainpool.turn). The loader never imports the brain: it hands over the being, the entity and the framed prompt and lets boot run it through the ONE turn path. It RETURNS the turn result; the loader puts a prefix of `text` in the run's outcome line. `silent` → boot posts the reply to eGPT Admin, not the entity's chat.
+ * @param {(p:{name:string, reason:string}) => any} [deps.onFailed]   called once per failed run (any beat kind), after its FAILED line; boot posts it to log_to_group.
  * @param {(p:{ns:string, name:string, text:string, silent?:boolean, to?:string}) => Promise<any>} [deps.dispatchPost]   a `post:` beat's message — AND every beat's firing announcement — into its entity's chat, injected by boot. `silent` → boot posts to eGPT Admin, not the entity's chat. Throws → the run logs FAILED (an announce failure only logs).
  * @param {(p:{ns:string, name:string}) => Promise<any>} [deps.placeChat]   boot's seeding of which connection holds an entity's chat, asked once per entity when a beat that SENDS into it (post:, agent:) is registered — so a scheduled send finds the holder a message arrival would have recorded
  * @param {(p:{ns:string, name:string, cwd:string, command:string, scriptPath?:string}) => Promise<any>} [deps.spawnBoxed]   a BEING-WRITTEN command beat's runner, injected by boot (createHeartbeatBoxRunner): refuses (rejects) unless the conversation runs boxed, else resolves the child of setup/sandbox-logon-launcher.ps1 running the command as the conversation's pool account. `scriptPath` marks a script_path: beat, refused when there is no sandbox credential for its textecute (every boxed beat is handed it when there is). The loader never spawns a being's command itself.
@@ -696,6 +675,7 @@ export function createHeartbeatLoader({
   procCwd = process.cwd(),
   io = {},
   onLog = () => {},
+  onFailed,
 } = {}) {
   const writeFile = io.writeFile ?? fsWriteFile;
   const mkdir = io.mkdir ?? fsMkdir;
@@ -719,7 +699,6 @@ export function createHeartbeatLoader({
   let _paused = null;     // full beat name → { at, by? }: state/heartbeats-paused.json, read once at activate, then authoritative
   const _last = new Map();     // full beat name → its last run's { ts, ok, ms, summary }
   const _running = new Set();  // full beat names with a run still going
-  const _retries = new Map();  // full daily beat name → epoch ms of its one pending usage-limit retry (survives a reload, not a restart)
   const _isPaused = (name) => !!_paused?.[name];
   const _placed = new Set();   // entity ns whose chat placeChat has already been asked about — once per process
   const _loggedOnce = new Set();   // keys _logOnce has already said — once per process, across every reload
@@ -821,6 +800,12 @@ export function createHeartbeatLoader({
   // launcher's child — the command running as the conversation's pool account, in its room. That
   // child is watched EXACTLY like one spawned here (same outcome line, same post:, same overlap
   // release); a refusal is a FAILED run carrying boot's reason. None of the operator's env reaches it.
+  // A failed run: its ONE outcome line, plus a report to the operator's log channel (onFailed, injected by boot).
+  function _failed(entry, el, reason) {
+    onLog(`${entry.name}: FAILED in ${el} — ${reason}`);
+    try { Promise.resolve(onFailed?.({ name: entry.name, reason: String(reason) })).catch(() => {}); } catch { /* best effort */ }
+  }
+
   function _spawnAction(entry, stats, startedMs, onSettle) {
     const { queueDepth = 0, oldestMs = 0 } = stats?.() ?? {};
     const childEnv = { ...env, EGPT_HOME: egptHome, EGPT_QUEUE_DEPTH: String(queueDepth), EGPT_QUEUE_OLDEST_MS: String(oldestMs) };
@@ -842,7 +827,8 @@ export function createHeartbeatLoader({
         }
       }
       const el = _elapsed(now() - startedMs);
-      onLog(failure ? `${entry.name}: FAILED in ${el} — ${failure}` : `${entry.name}: ok in ${el}${posted ? ` — ${posted}` : ''}`);
+      if (failure) _failed(entry, el, failure);
+      else onLog(`${entry.name}: ok in ${el}${posted ? ` — ${posted}` : ''}`);
       onSettle?.(!failure, String(failure ?? posted));
     };
     const watch = (child) => {
@@ -873,7 +859,7 @@ export function createHeartbeatLoader({
   // onSettle ALWAYS runs, so the overlap guard below cannot get stuck closed. Either way it
   // logs the run's ONE outcome line; on success with a prefix of the dispatcher's reply,
   // which is the only trace a turn otherwise leaves (its output is the script's business).
-  async function _dispatchTurn(entry, startedMs, onSettle, retry = false) {
+  async function _dispatchTurn(entry, startedMs, onSettle) {
     const { being, script, prompt: line, cwd, ns, beingWritten, browser, silent, to } = entry.action;
     let ok = false, summary = '';
     try {
@@ -891,7 +877,7 @@ export function createHeartbeatLoader({
       onLog(`${entry.name}: ok in ${_elapsed(now() - startedMs)}${summary ? ` — ${summary}` : ''}`);
     } catch (e) {
       summary = String(e?.message ?? e);
-      onLog(`${entry.name}: FAILED in ${_elapsed(now() - startedMs)} — ${summary}${_planRetry(entry, summary, retry)}`);
+      _failed(entry, _elapsed(now() - startedMs), summary);
     } finally {
       onSettle?.(ok, summary);
     }
@@ -932,30 +918,14 @@ export function createHeartbeatLoader({
   // The firing announcement goes out HERE, fire-and-forget BEFORE the action, for every beat that
   // sends into a chat — so it precedes the output (a command settles only after its child exits; a
   // turn's reply only after it resolves) without awaiting it and stalling the spawn.
-  // A daily turn that failed on a usage/rate limit is re-fired ONCE after the reset the error states (60 min after
-  // the failure when it states none), through the daily beat's own tick. Never for a retry itself, and never when the
-  // next scheduled fire comes first — that fire supersedes it. Returns the text the FAILED line appends.
-  function _planRetry(entry, why, isRetry) {
-    if (!entry.daily || isRetry) return '';
-    const t = now();
-    const { limit, at } = parseLimitReset(why, t);
-    if (!limit) return '';
-    const retryAt = at != null ? at + _LIMIT_RETRY_MARGIN_MS : t + _LIMIT_RETRY_FALLBACK_MS;
-    if (_nextDailyMs(entry, t) <= retryAt) return ' — usage limit; the next scheduled fire comes first, no retry';
-    _retries.set(entry.name, retryAt);
-    const iso = new Date(retryAt).toISOString();
-    onLog(`${entry.name}: usage limit — retry scheduled for ${iso}`);
-    return ` — retry scheduled for ${iso}`;
-  }
-
-  function _fire(entry, stats, retry = false) {
+  function _fire(entry, stats) {
     const a = entry.action;
     onLog(a.kind === 'turn' ? `${entry.name}: fire turn — ${a.being} ${a.script ?? `prompt: ${_replyPrefix(a.prompt)}`}` : `${entry.name}: fire ${a.beingWritten ? 'boxed ' : ''}command — ${a.command}`);
     if (_sendsToChat(a) && typeof dispatchPost === 'function') _announce(entry);
     const startedMs = now();
     _running.add(entry.name);
     const settled = (ok, summary) => { _running.delete(entry.name); _last.set(entry.name, { ts: startedMs, ok, ms: now() - startedMs, summary }); };
-    if (a.kind === 'turn') { _dispatchTurn(entry, startedMs, settled, retry); return; }
+    if (a.kind === 'turn') { _dispatchTurn(entry, startedMs, settled); return; }
     _spawnAction(entry, stats, startedMs, settled);
   }
 
@@ -1037,13 +1007,8 @@ export function createHeartbeatLoader({
   function _makeDailyBeat(entry, stats) {
     return async (nowTick) => {
       const slot = _lastDailySlot(entry.daily, entry.timeZone, nowTick);
-      const due = nowTick - slot.at <= _WHEN_GRACE_MS && _ledger[entry.name] !== slot.date;
-      const retryAt = _retries.get(entry.name);
-      if (retryAt != null && (due || nowTick >= retryAt)) {
-        _retries.delete(entry.name);   // the scheduled fire supersedes it; otherwise this is its one run
-        if (!due && !_isPaused(entry.name) && !_running.has(entry.name)) { onLog(`${entry.name}: retrying after the usage limit`); _fire(entry, stats, true); return; }
-      }
-      if (!due) return;
+      if (nowTick - slot.at > _WHEN_GRACE_MS) return;
+      if (_ledger[entry.name] === slot.date) return;
       if (_isPaused(entry.name)) return;
       _ledger[entry.name] = slot.date;
       await _writeLedger();
