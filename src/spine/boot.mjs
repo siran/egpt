@@ -4321,6 +4321,7 @@ ${more}`, 'utf8');
     spawn: spawnFn, env: process.env, egptHome: EGPT_HOME, procCwd: process.cwd(),
     io: { writeFile, mkdir, readFile },   // readFile: an `agent:` beat reads its own *.x.md fresh on each run
     onLog: (m) => log.line?.(`[heartbeat] ${m}`),
+    onFailed: ({ name, reason }) => logToGroup(`⚠️ ${getConfig()?.node_name ?? '?'} · beat ${name} failed — ${reason.split('\n')[0].trim().slice(0, 120)}`),
   });
 
   // Hand the loader the real registry the spine ticks, so its reload() (called via
