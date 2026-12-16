@@ -757,6 +757,32 @@ describe('a chat the mouth is not in is known per chat, not per being', () => {
   });
 });
 
+describe('the per-chat can-mark verdict survives a restart', () => {
+  it('REPRODUCE: a fresh createTurns over the same store knows the chat is no-mouth — the first line after the restart gets the ⏳', async () => {
+    const saved = [];
+    const store = { load: () => saved.at(-1) ?? {}, save: (o) => saved.push(o) };
+    const first = createTurns({ brain: {}, bridge: fakeBridge(), peerMouth: { route: async () => null, mouthIsElsewhere: () => true }, verdictStore: store });
+    const ev = { chatId: '!g', msgId: 'm1' };
+    first.canMarkNow('egpt', ev);
+    await flush(); await flush();
+    expect(saved).toEqual([{ '!g': false }]);
+    const second = createTurns({ brain: {}, bridge: fakeBridge(), peerMouth: { route: async () => null, mouthIsElsewhere: () => true }, verdictStore: store });
+    expect(second.canMarkNow('egpt', ev)).toBe(false);
+    const fresh = createTurns({ brain: {}, bridge: fakeBridge(), peerMouth: { route: async () => null, mouthIsElsewhere: () => true } });
+    expect(fresh.canMarkNow('egpt', ev)).toBe(true);     // no store: the optimistic guess
+  });
+
+  it('a stored false is corrected by the background probe (the mouth was added to the group)', async () => {
+    const saved = [];
+    const bridge = fakeBridge();
+    const t = createTurns({ brain: {}, bridge, peerMouth: { route: async () => ({ connection: 'secondary', bridge, chatId: '!m' }), mouthIsElsewhere: () => true }, verdictStore: { load: () => ({ '!g': false }), save: (o) => saved.push(o) } });
+    expect(t.canMarkNow('egpt', { chatId: '!g' })).toBe(false);
+    await flush(); await flush();
+    expect(saved).toEqual([{ '!g': true }]);
+    expect(t.canMarkNow('egpt', { chatId: '!g' })).toBe(true);
+  });
+});
+
 // The per-chat answer itself: makeOutbound canMark over boot's facade and the real peer mouth.
 describe('canMark — can this chat carry a temporary mark', () => {
   const port = (name, extra = {}) => ({ name, async react() { return true; }, async unreact() { return true; }, async send() { return { ok: true }; }, ...extra });

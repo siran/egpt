@@ -3796,7 +3796,12 @@ ${more}`, 'utf8');
   // Without it the ack went out on this account while the reply came out of the peer's.
   // shellAwareBridgeOf: its reactions route as rawBridgeOf's do, and it also knows the console's chats (reactsAsBeing).
   // The emoji train's frames, read live (dispatch.thinking_frames / thinking_frame_ms, 2026-11-04).
-  const turns = createTurns({ brain, bridge, bridgeOf: shellAwareBridgeOf, peerMouth, onReacted: (r) => appReacted(r), log, thinkingFrames: () => getConfig()?.dispatch?.thinking_frames ?? THINKING_FRAMES, thinkingFrameMs: () => getConfig()?.dispatch?.thinking_frame_ms ?? THINKING_FRAME_MS });
+  const markVerdictFile = join(EGPT_HOME, 'state', 'mark-verdicts.json');
+  const verdictStore = {
+    load: () => { try { return JSON.parse(readFileSync(markVerdictFile, 'utf8')); } catch { return {}; } },
+    save: (o) => { const tmp = `${markVerdictFile}.${process.pid}.tmp`; mkdir(join(EGPT_HOME, 'state'), { recursive: true }).then(() => writeFile(tmp, JSON.stringify(o), 'utf8')).then(() => rename(tmp, markVerdictFile)).catch(() => {}); },
+  };
+  const turns = createTurns({ brain, bridge, bridgeOf: shellAwareBridgeOf, peerMouth, verdictStore, onReacted: (r) => appReacted(r), log, thinkingFrames: () => getConfig()?.dispatch?.thinking_frames ?? THINKING_FRAMES, thinkingFrameMs: () => getConfig()?.dispatch?.thinking_frame_ms ?? THINKING_FRAME_MS });
 
   // operator slash commands (Self DM / authorized) — lifecycle wired now; reuses
   // the same exit codes the daemon respawns on.
