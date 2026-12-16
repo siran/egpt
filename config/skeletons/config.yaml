@@ -141,8 +141,9 @@ wake_up:
 # node_role: primary              # primary | secondary of a co-account pair (log_to_group audit merge); unset = single node
 
 # sync - conversation folders shared with other nodes through Syncthing, which the spine runs while on. OFF by default.
-# Independent of it, and always on: each node writes files named for it (transcript.<node>.md, ...) when node_name is
-# node_name is URL-like (lowercase letters, digits, single hyphens, at most 32; the config is refused otherwise).
+# Independent of it, and always on: each node writes files named for it (transcript.<node>.md, ...).
+# The name is URL-like (lowercase letters, digits, single hyphens, at most 32); node_name and the keys of nodes are cleaned to
+# it ("Leo Mac" -> leo-mac), never refused. Two keys that clean to one name keep the legacy file names for that boot.
 # With sync on, node_name must also be a key of nodes. Restart to apply.
 # sync:
 #   enabled: true

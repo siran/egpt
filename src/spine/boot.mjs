@@ -56,7 +56,7 @@ import { reapPort } from '../tools/reap-port.mjs';
 // re-implemented — a second probe here would be a second thing to get wrong about what a 401 means.
 import { probe as probeBeeperEndpoint } from '../tools/beeper-whoami.mjs';
 import { entityOfFolder } from './box-as.mjs';
-import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, namesModeOf, NODE_NAME_RE, nodeFile } from '../room-core.mjs';
+import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, namesModeOf, syncNamesOf, nodeFile } from '../room-core.mjs';
 import { reconcileRoomFiles } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
@@ -1155,11 +1155,8 @@ export function assertConfig(cfg) {
     throw new Error(`boot: no node_name — every frame a spine commits to a surface carries an invisible structural signature encoded from it, and a node that cannot identify itself must not post (${CONFIG_FILE}). Set \`node_name: <short node id>\` (e.g. \`node_name: kg\`). See config/skeletons/config.yaml.`);
   }
 
-  // BOOT ASSERTION (operator 2026-12-16): node_name is URL-like — lowercase letters, digits and single hyphens, up to 32 —
-  // because it is part of room file names, sync device names and node-tagged frames. A name that is not one refuses the config.
-  if (!NODE_NAME_RE.test(nodeName)) {
-    throw new Error(`boot: node_name "${nodeName}" is not URL-like — use lowercase letters, digits and single hyphens, at most 32 (e.g. \`node_name: kg\`) (${CONFIG_FILE}). It is part of every node-named room file.`);
-  }
+  // node_name is URL-like for FILE NAMES (operator 2026-12-16), but a name that is not never refuses the config
+  // ("no puedes dejar un nodo caido"): namesModeOf cleans it (cleanNodeName) and says so at boot.
 
   // BOOT ASSERTION (operator 2026-07-11, adapted 2026-07-24): a node that echoes MUST appear in its own
   // candidate set. echoRank returns the rank-0 never-post sentinel (note-independent) when node_name
@@ -1343,11 +1340,13 @@ export async function boot({
   // names mode changed (state/room-files-mode.json).
   const namesMode = namesModeOf(cfg);
   const syncMode = syncModeOf(cfg);
-  setRoomNode(node_name, transcriptTimeZone, { sync: namesMode.on });
+  const fileNode = namesMode.node ?? node_name;   // the cleaned node_name: what names this node's files and Syncthing devices
+  setRoomNode(fileNode, transcriptTimeZone, { sync: namesMode.on });
+  if (namesMode.note) log.line?.(`[room-files] ${namesMode.note}`);
   if (namesMode.why) log.line?.(`[room-files] names stay legacy: ${namesMode.why}`);
   if (syncMode.why) log.line?.(`[sync] stays off: ${syncMode.why}`);
   if (reconcileRooms) {
-    try { reconcileRooms({ egptHome: EGPT_HOME, node: node_name, sync: namesMode.on, known: knownNodeNames(cfg), timeZone: transcriptTimeZone, log: (m) => log.line?.(`[room-files] ${m}`) }); }
+    try { reconcileRooms({ egptHome: EGPT_HOME, node: fileNode, sync: namesMode.on, known: knownNodeNames(cfg), timeZone: transcriptTimeZone, log: (m) => log.line?.(`[room-files] ${m}`) }); }
     catch (e) { log.line?.(`[room-files] ${e?.message ?? e}`); }
   }
 
@@ -2786,7 +2785,7 @@ ${more}`, 'utf8');
   const syncShares = syncChats === null || syncChats.length > 0;
   if (syncMode.on && !syncShares) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
   const syncthing = syncMode.on && syncShares && createSyncthingFn
-    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, node: node_name, nodes: cfg.sync.nodes, addresses: cfg.sync.addresses, chats: cfg.sync.chats, log: (m) => log.line?.(`[sync] ${m}`) })
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   // /<handle> secret: with limbs.app.public_url the app limb serves the page, else with limbs.http.public_url the http limb; else, the last resort, a localhost.run tunnel over ssh
@@ -4475,9 +4474,12 @@ ${more}`, 'utf8');
   // (config-swap.mjs RESTART_KEYS) leave the running config in place for the drained /restart,
   // gated by the NEW file's auto_restart_on_config_change; anything else is swapped in now, and what
   // boot built from it is rebuilt: the node's wake words, the shell header, the heartbeat set.
+  let saidNameNote = namesMode.note;   // the cleaning line, once per distinct note (boot said its own)
   const applyConfig = () => {
     const next = readConfig() ?? {};
     try { assertConfig(next); } catch (e) { return { error: e?.message ?? String(e) }; }
+    // A node_name that is not URL-like never refuses a reload: it is cleaned (namesModeOf), said once per change.
+    { const note = namesModeOf(next).note; if (note && note !== saidNameNote) log.line?.(`[room-files] ${note} (restart to apply)`); saidNameNote = note; }
     const restart = restartKeysChanged(cfg, next);
     if (restart.length) return { restart, autoRestart: next.auto_restart_on_config_change === true };
     const changed = changedKeys(cfg, next);

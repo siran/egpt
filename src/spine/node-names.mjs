@@ -13,6 +13,7 @@
 // import cycle back through boot.mjs.
 import { agentPaths } from '../mesh/relay.mjs';
 import { surfaceOf } from './identity.mjs';
+import { cleanNodeName } from '../room-core.mjs';
 
 /** @returns {Set<string>} lowercased node_name ∪ node_alias (empty/absent entries dropped) */
 export function ownNodeNames({ nodeName = null, nodeAlias = [] } = {}) {
@@ -25,7 +26,10 @@ export function ownNodeNames({ nodeName = null, nodeAlias = [] } = {}) {
 
 /** Read the own-names set straight off a config object (cfg.node_name / cfg.node_alias). */
 export function ownNodeNamesOf(cfg) {
-  return ownNodeNames({ nodeName: cfg?.node_name ?? null, nodeAlias: cfg?.node_alias ?? [] });
+  const own = ownNodeNames({ nodeName: cfg?.node_name ?? null, nodeAlias: cfg?.node_alias ?? [] });
+  // The file-name form too (room-core cleanNodeName): a node_name "Leo Mac" names its files `leo-mac`.
+  if (String(cfg?.node_name ?? '').trim()) own.add(cleanNodeName(cfg.node_name));
+  return own;
 }
 
 // ── THE ROUTING TABLE ───────────────────────────────────────────────────────
@@ -141,7 +145,7 @@ export function knownNodeNames(cfg) {
   const synced = cfg?.sync?.nodes && typeof cfg.sync.nodes === 'object' && !Array.isArray(cfg.sync.nodes) ? Object.keys(cfg.sync.nodes) : [];
   for (const p of [...(Array.isArray(cfg?.peer_nodes) ? cfg.peer_nodes : []), ...synced]) {
     const s = String(p ?? '').trim().toLowerCase();
-    if (s) out.add(s);
+    if (s) { out.add(s); out.add(cleanNodeName(s)); }
   }
   for (const r of agentRoutes(cfg)) out.add(r.node);
   return out;

@@ -128,6 +128,9 @@ export const CONFIG_SCHEMA = {
     Name this node uses on the bus (e.g. home, chr1).
     Takes effect on the next shell restart.
 
+    It also names this node's room files (transcript.<node>.md, see sync), in a URL-like form: a
+    name with other characters is cleaned for that ("Leo Mac" -> leo-mac), never refused.
+
     REQUIRED (operator 2026-07-26: "spine doesn't boot without the invisible
     ones"). node_name IS the STRUCTURAL node signature: every frame a spine
     commits to a surface carries it TAG-ENCODED into invisible characters
@@ -1556,17 +1559,25 @@ export const CONFIG_SCHEMA = {
     It logs this node's device id at start. conversations/.stignore is written from chats; each chat's
     local/, .tools/, outbox/ and directives/ stay on their node.
 
-    ON, a node writes only files named for it: transcript.<node>.md, transcripts/
+    A node ALWAYS writes only files named for it (sync on or off): transcript.<node>.md, transcripts/
     transcript.<node>.<yymmddhhmm>.md, directives/config.readonly.<node>.yaml,
     renames.<node>.log, media/index.<node>.md (media named by an 8-hex fingerprint of the
     bytes, the index line carries #<msgId>), admin-access.<node>.log,
     heartbeats/<name>.<node>.command.sh; CLI stores and directives backups go to local/.
 
-    NODE NAMES ARE URL-LIKE (operator 2026-12-16): node_name must be lowercase letters and digits
-    with single hyphens between, at most 32 (^[a-z0-9]+(-[a-z0-9]+)*$); another name refuses the
-    config at boot. Sync is on only when every key of nodes is such a name, each device id is null
-    or a Syncthing device id used once, and node_name is a key. Otherwise the node stays off, logs why and posts
-    system_messages.sync_refused to admin_channel.
+    NODE NAMES ARE URL-LIKE, AND CLEANED, NEVER FATAL (operator 2026-12-16: "no puedes dejar un
+    nodo caido"): in file names and sync, node_name and every key of nodes are lowercase letters and
+    digits with single hyphens between, at most 32 (^[a-z0-9]+(-[a-z0-9]+)*$). One that is not is
+    CLEANED: lowercased, every other character becomes -, repeated - collapse, - trimmed at both
+    ends, cut to 32; nothing left = "node". "Leo Mac" -> leo-mac, "kg.1" -> kg-1, EDW -> edw.
+    The cleaned name is used for files and Syncthing devices; boot and a reload log ONE line when
+    cleaning changed node_name, and never refuse. (node_name itself, on the bus and in the
+    echo peer set, stays as written.) Two keys of nodes that clean to the same name (EDW and edw)
+    keep the LEGACY file names for that boot (and sync stays off): the log says which. Sync is on
+    only when no two keys clean to one name, each device id is null or a Syncthing device id used
+    once, and the cleaned node_name is a (cleaned) key. Otherwise sync stays off, the log says why
+    and system_messages.sync_refused goes to admin_channel; the node-named files stay on, except
+    for the name clash above.
 
     FOLDERS BY CHAT ID: a folder whose transcript names another chat is never a name a chat takes
     (it gets the -<id tail> suffix); a chat's folder found holding another chat's transcript is left
