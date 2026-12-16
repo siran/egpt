@@ -17,7 +17,7 @@ beforeEach(async () => { home = await mkdtemp(join(tmpdir(), 'egpt-http-secrets-
 afterEach(async () => { while (live.length) await live.pop()(); await rm(home, { recursive: true, force: true }); });
 
 // The page tests below run on the NODE scope (an operator's `secret node` session); the group scope has its own describe at the end.
-async function limb({ claim = true, confirm = claim, session = { isOperator: true, node: true }, ...opts } = {}) {
+async function limb({ claim = true, session = { isOperator: true, node: true }, ...opts } = {}) {
   const port = await freeSafeHttpPort();
   const audits = [];
   const sessions = createSecretSessions({ now: () => clock, onOpened: (s) => audits.push({ action: 'opened', who: s.who }) });
@@ -34,11 +34,8 @@ async function limb({ claim = true, confirm = claim, session = { isOperator: tru
     if (set) cookie = { Cookie: set.split(';')[0] };
     return r;
   };
-  const confirmIt = (code) => sessions.confirm({ chatId: '!c', operator: '@op', code });
-  const codeOf = () => sessions.check(token).code;
-  if (claim) await claimIt();
-  if (confirm) { confirmIt(codeOf()); audits.length = 0; }
-  return { port, token, sessions, audits, at, get, post, claimIt, confirmIt, codeOf, as: (c) => { cookie = c; }, cookieOf: () => cookie };
+  if (claim) { await claimIt(); audits.length = 0; }
+  return { port, token, sessions, audits, at, get, post, claimIt, as: (c) => { cookie = c; }, cookieOf: () => cookie };
 }
 
 describe('the secrets page route', () => {
@@ -186,22 +183,20 @@ describe('the claim: the first browser to open the link owns it', () => {
     expect(l.audits).toEqual([]);   // a GET (a link-preview bot) claims nothing
   });
 
-  it('the claim sets the owner cookie and shows the code, and the page opens only once the chat confirms it', async () => {
+  it('the claim sets the owner cookie and the form opens at once, with nothing to confirm in chat', async () => {
     const l = await limb({ claim: false });
     const r = await l.claimIt();
     expect(r.status).toBe(303);
     expect(r.headers.get('location')).toBe(`/ayde/secret/${l.token}`);
     const set = r.headers.get('set-cookie');
     expect(set).toMatch(/^secret_session=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Strict; Path=\/ayde\/secret\/[A-Za-z0-9_-]{43}; Max-Age=900$/);
-    expect(l.audits).toEqual([]);   // claimed, not confirmed: nothing is opened yet
-    expect((await l.get('/api/list')).status).toBe(403);
-    expect(await (await l.get('')).text()).toContain(l.codeOf());
-    l.confirmIt(l.codeOf());
     expect(l.audits).toEqual([{ action: 'opened', who: 'ana' }]);
     expect(logLine({}, 'secret_opened', { node: 'HQ', ...l.audits[0] })).toBe("🔐 HQ · secrets page opened by ana's link");
     const page = await l.get('');
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('id="secret"');
+    const html = await page.text();
+    expect(html).toContain('id="secret"');
+    expect(html).not.toMatch(/Waiting for confirmation|secret confirm/);
     expect((await l.get('/api/list')).status).toBe(200);
   });
 
@@ -266,12 +261,11 @@ describe('the page lock (http-secrets-crypto.mjs)', () => {
 describe('the scope of a secrets session', () => {
   const folders = () => ({ 'whatsapp:!A': join(home, 'conversations', 'whatsapp', 'group-a'), 'whatsapp:!B': join(home, 'conversations', 'whatsapp', 'group-b') });
   const chatFolder = ({ surface, chatId }) => folders()[`${surface}:${chatId}`] ?? null;
-  // A confirmed browser of its own on the shared limb: its session opened as the command would, its cookie its own.
+  // A browser of its own on the shared limb: its session opened as the command would, its cookie its own.
   async function client(l, openArgs) {
     const { token } = l.sessions.open({ who: 'u', operator: '@u', ...openArgs });
     const r = await fetch(l.at(token, '/claim'), { method: 'POST', redirect: 'manual' });
     const cookie = { Cookie: r.headers.get('set-cookie').split(';')[0] };
-    l.sessions.confirm({ chatId: openArgs.chatId, operator: '@u', code: l.sessions.check(token).code });
     return {
       token,
       get: (sub) => fetch(l.at(token, sub), { headers: cookie }),

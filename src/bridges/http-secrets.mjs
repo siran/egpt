@@ -1,18 +1,20 @@
 // http-secrets.mjs — the operator's secrets page (/<handle> secret): the node's and the team's secrets (secrets.mjs, the
-// secrets/managed/ folder), edited from a browser. It is reached one of two ways, both serving the same routes under
-// <base>secret/<session token>/:
-//   - THE TUNNEL (default): a random *.trycloudflare.com link, like #45's browser screens. cloudflared (screen-tunnel.mjs) is
+// secrets/managed/ folder), edited from a browser. It is reached one of three ways, all serving the same routes under
+// <base>secret/<session token>/ (operator 2026-12-15: "No necesitamos cf. Una página local https que guarde el secreto."):
+//   - limbs.app.public_url (first choice): the app limb's own server (behind its HTTPS front door) serves it at /secret/<token>/…,
+//     ahead of and apart from the device auth (the app's /app/* routes still need a device). No tunnel, no DNS wait.
+//   - THE TUNNEL (the last resort, discouraged, a node with no public HTTPS): a random *.lhr.life link, localhost.run over the system ssh
+//     (ssh-tunnel.mjs; it terminates TLS, so it sees what is typed, unlike the node's own HTTPS). ssh is
 //     pointed at THE DOOR (createSecretsDoor), a loopback listener that serves nothing but /secret/…: not the http limb,
 //     not ayde, not the chatbox. The tunnel opens with the first session and closes when the last one ends or expires.
-//   - limbs.http.public_url: the http limb mounts the same page at <ayde.path>/secret/…, behind the site's own proxy.
-// Auth is the session token, NOT ayde's Basic login, and a link alone does nothing: the session is bound to the chat and
-// the operator that ran /secret, and activates only when that operator types the page's one-time code there:
+//   - limbs.http.public_url (second): the http limb mounts the same page at <ayde.path>/secret/…, behind the site's own proxy.
+// Auth is the session token, NOT ayde's Basic login (operator 2026-12-15: "don't be paranoid, nothing to confirm, show the form"):
+// the 32-byte token in the link is the secret, and the first browser to press Open owns the session:
 //   <token>/claim         POST, once: the first browser to press Open gets the owner cookie (secret_session, HttpOnly, Secure,
-//                         SameSite=Strict, Path=<prefix>, a hash of it kept here) AND the page then shows a one-time code;
-//                         until then <token>[/] shows only an Open button (link-preview bots GET it), every other route is 404
-//   <token>[/]            owner, not yet confirmed: "waiting for confirmation in chat" and the code, nothing else works;
-//                         confirmed: the page (http-secrets.html; ?name=<secret> opens on that one)
-//   /<handle> secret confirm <code>   typed in the chat /secret was run in, by the operator who ran it (sessions.confirm)
+//                         SameSite=Strict, Path=<prefix>, a hash of it kept here) and the form opens at once; until then <token>[/]
+//                         shows only an Open button (link-preview bots GET it), every other route is 404
+//   <token>[/]            owner: the page (http-secrets.html; ?name=<secret> opens on that one); any other browser: 404
+//   /<handle> secret confirm <code>   no longer needed (the chat says so); kept so the old habit does not error
 //   <token>/page.js       its script;  <token>/crypto.js  http-secrets-crypto.mjs: what locks a value in the browser
 //   <token>/api/list      {who, expires, secrets: [{name, locked, created_by, created_at, changed_by, changed_at}]}
 //   <token>/api/secret?name=<name>   {secret: {name, value (as stored), locked, …meta}, history: [{stamp, kind, fingerprint, …}]}
@@ -28,28 +30,24 @@
 // nothing revealed; wrong-token hits are logged and rate-limited. Every save, rename, purge is audited (audit(), never the value).
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { chatSecretsDir, getSecret, listSecrets, saveSecret, secretHistory, purgeHistory, MAX_SECRET_BYTES } from '../secrets.mjs';
 
 export const SECRET_SESSION_MS = 15 * 60_000;
 export const SECRET_KEY = 'secrets';        // the tunnel's key (its entry under state/secret-link)
-const MAX_CODE_TRIES = 5, MISS_LIMIT = 20, MISS_WINDOW_MS = 60_000;
+const MISS_LIMIT = 20, MISS_WINDOW_MS = 60_000;
 const file = (name) => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 const COOKIE = 'secret_session';
 const sha = (v) => createHash('sha256').update(String(v)).digest();
-const same = (a, b) => timingSafeEqual(sha(a), sha(b));
 const CLAIM_PAGE = (action) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Secrets</title>
-<form method="post" action="${action}"><p>The first browser to open this link owns it. Then you confirm it in the chat.</p><button type="submit">Open</button></form></html>
-`;
-const WAIT_PAGE = (code) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="3"><title>Secrets</title>
-<p>Waiting for confirmation in chat.</p><p>In the chat where you asked for this link, type:</p><p><code>secret confirm ${code}</code></p><p>(after the same /&lt;handle&gt; you used for <code>secret</code>). This page opens by itself once you do.</p></html>
+<form method="post" action="${action}"><p>The first browser to open this link owns it.</p><button type="submit">Open</button></form></html>
 `;
 const PAGE = file('http-secrets.html'), SCRIPT = file('http-secrets.js'), CRYPTO = file('http-secrets-crypto.mjs');
 
 /**
- * The sessions of the secrets page. A session: { who, operator, chatId, scope, expires, claim?, code?, confirmed, tries }.
+ * The sessions of the secrets page. A session: { who, operator, chatId, scope, expires, claim?, confirmed }. confirmed: its browser claimed it (activate()).
  * scope: { surface, chatId, title } (that chat's group's secrets) or null (the node's: only open({ node: true, isOperator: true }) makes one).
- * onOpened(session): a session was confirmed. onEnd(session, remaining): it ended or expired; remaining = sessions left.
+ * onOpened(session): a session's browser claimed it. onEnd(session, remaining): it ended or expired; remaining = sessions left.
  */
 export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SESSION_MS, timer = setTimeout, untimer = clearTimeout, onOpened = () => {}, onEnd = () => {} } = {}) {
   const live = new Map();   // token → session
@@ -62,13 +60,13 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
   };
   const sweep = () => { const n = now(); for (const [t, s] of [...live]) if (s.expires <= n) end(t); };
   return {
-    // → { token, expires (ms) }. who: its name in the page and the audit; operator + chatId: who may confirm it, and where.
+    // → { token, expires (ms) }. who: its name in the page and the audit; operator + chatId: who asked, and where.
     // surface, title: where the chat is and what it is called. isOperator: the asker is the node's operator; node: asks for the node
     // scope, refused otherwise.
     open({ who, operator, chatId, surface = 'whatsapp', title = null, isOperator = false, node = false }) {
       if (node && !isOperator) throw new Error("the node's secrets are for the operator only");
       const token = randomBytes(32).toString('base64url'), expires = now() + ttlMs;
-      const s = { who: String(who), operator: String(operator), chatId: String(chatId), scope: node ? null : { surface: String(surface), chatId: String(chatId), title: title ? String(title) : null }, expires, confirmed: false, tries: 0 };
+      const s = { who: String(who), operator: String(operator), chatId: String(chatId), scope: node ? null : { surface: String(surface), chatId: String(chatId), title: title ? String(title) : null }, expires, confirmed: false };
       s.timer = timer(() => end(token), ttlMs); s.timer?.unref?.();
       live.set(token, s);
       return { token, expires };
@@ -84,20 +82,13 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
       }
       return hit;
     },
-    // → { ok: true, who } or { error }: the code of the session this operator asked for in THIS chat, once its page was opened.
-    confirm({ chatId, operator, code }) {
-      sweep();
-      for (const [t, s] of live) {
-        if (s.chatId !== String(chatId) || s.operator !== String(operator) || !s.code || s.confirmed) continue;
-        if (!same(s.code, String(code ?? '').trim())) {
-          if (++s.tries >= MAX_CODE_TRIES) { end(t); return { error: 'too many wrong codes: the session is closed, ask for a new link' }; }
-          return { error: 'that is not the code on the page' };
-        }
-        s.confirmed = true;
-        try { onOpened(s); } catch { /* an audit line must not undo the confirmation */ }
-        return { ok: true, who: s.who };
-      }
-      return { error: 'no secrets page is waiting for a code from you in this chat (open its link first, or ask for /secret again)' };
+    // The browser claimed the session: the page is open. Once.
+    activate(token) {
+      const s = live.get(token);
+      if (!s || s.confirmed) return false;
+      s.confirmed = true;
+      try { onOpened(s); } catch { /* an audit line must not undo the claim */ }
+      return true;
     },
     end,
     count: () => { sweep(); return live.size; },
@@ -133,18 +124,14 @@ export function createSecretsPage({ home, sessions, chatFolder = async () => nul
       if (route !== 'claim' || req.method !== 'POST') return fail(res, 404, 'not found');
       const cookie = randomBytes(32).toString('base64url');
       session.claim = sha(cookie);
-      session.code = String(randomInt(0, 100_000_000)).padStart(8, '0');   // shown to the owner of this browser, typed in the chat by the operator
+      sessions.activate(token);
       const maxAge = Math.max(1, Math.ceil((session.expires - now()) / 1000));
-      log(`secrets page opened in a browser for ${session.who}'s link; waiting for the code in chat`);
+      log(`secrets page opened in a browser for ${session.who}'s link`);
       res.writeHead(303, { ...headers('text/plain'), Location: `${prefix}${url.search}`, 'Set-Cookie': `${COOKIE}=${cookie}; HttpOnly; Secure; SameSite=Strict; Path=${prefix}; Max-Age=${maxAge}` });
       return res.end();
     }
     const given = /(?:^|;\s*)secret_session=([^;]*)/.exec(req.headers.cookie ?? '')?.[1];
     if (!given || !timingSafeEqual(sha(given), session.claim)) return fail(res, 404, 'not found');   // claimed by another browser, or a second claim
-    if (!session.confirmed) {   // the owner's browser, the operator has not typed the code: accepts nothing
-      if (route === '' && req.method === 'GET') return text(res, 'text/html; charset=utf-8', WAIT_PAGE(session.code), "default-src 'none'");
-      return fail(res, 403, 'waiting for confirmation in chat');
-    }
     const method = (m) => (req.method === m ? true : (json(res, 405, { error: 'method not allowed' }, { ...headers('application/json; charset=utf-8'), Allow: m }), false));
     if (route === '' || route === 'page.js' || route === 'crypto.js') {
       if (!method('GET')) return;
@@ -238,17 +225,23 @@ export function createSecretsDoor({ page, json, host = '127.0.0.1' }) {
 }
 
 /**
- * What /<handle> secret calls: open(…) → { url, expires, via }, confirm(…). With a publicUrl (limbs.http.public_url) the link is
+ * What /<handle> secret calls: open(…) → { url, expires, via }. With an appUrl (limbs.app.public_url) the link is <appUrl>/secret/<token>, served by the app limb. Else with a publicUrl (limbs.http.public_url) it is
  * the site's own, <publicUrl>/<path>/secret/<token>, served by the http limb; without, a tunnel to the door. Wire
  * createSecretSessions' onEnd to `ended`: the last session closes the tunnel and the door.
  */
-export function createSecretLink({ sessions, door, tunnel, httpLimb = () => false }) {
+export function createSecretLink({ sessions, door, tunnel, httpLimb = () => false, appLimb = () => false }) {
   return {
     // publicUrl, path: limbs.http.public_url and ayde.path, read by the caller from the live config.
-    async open({ who, operator, chatId, surface, title = null, isOperator = false, node = false, name, publicUrl = '', path = 'ayde' }) {
+    // appUrl: limbs.app.public_url, preferred (the app limb serves /secret/<token>); then publicUrl; else the tunnel. `via` says which.
+    async open({ who, operator, chatId, surface, title = null, isOperator = false, node = false, name, publicUrl = '', path = 'ayde', appUrl = '' }) {
       const { token, expires } = sessions.open({ who, operator, chatId, surface, title, isOperator, node });
       const q = name ? `?name=${encodeURIComponent(name)}` : '';
       try {
+        const app = String(appUrl ?? '').trim().replace(/\/+$/, '');
+        if (app) {
+          if (!appLimb()) throw new Error('limbs.app.public_url is set but the app limb is not running here (limbs.app.port): unset it to use another link');
+          return { url: `${app}/secret/${token}${q}`, expires, via: 'app_public_url' };
+        }
         const site = String(publicUrl ?? '').trim().replace(/\/+$/, '');
         if (site) {
           if (!httpLimb()) throw new Error('limbs.http.public_url is set but this node has no http limb (limbs.http.port): unset it to use a tunnel');
@@ -259,7 +252,6 @@ export function createSecretLink({ sessions, door, tunnel, httpLimb = () => fals
         return { url: `${t.url}/secret/${token}${q}`, expires, via: 'tunnel' };
       } catch (e) { sessions.end(token); throw e; }
     },
-    confirm: (o) => sessions.confirm(o),
     ended(_session, remaining) { if (remaining === 0) { tunnel?.close(SECRET_KEY); Promise.resolve(door?.stop()).catch(() => {}); } },
   };
 }

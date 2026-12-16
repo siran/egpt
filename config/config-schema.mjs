@@ -901,10 +901,10 @@ export const CONFIG_SCHEMA = {
                           socket's address
         public_url        optional, no default: the site's public address (https://example.org).
                           Set: /<handle> secret answers with <public_url><ayde path>/secret/<session>
-                          (this limb serves the page, behind the site's proxy). Unset: it answers with
-                          a temporary cloudflared tunnel to a listener serving only that page, closed
-                          with the session; no limb needed. Either way the page waits for
-                          /<handle> secret confirm <code> typed in that chat. The page is that GROUP's
+                          (this limb serves the page, behind the site's proxy). limbs.app.public_url beats it. With neither,
+                          the last resort (discouraged): a localhost.run tunnel over the system ssh
+                          to a listener serving only that page, closed with the session. The first
+                          browser to press Open owns the page; nothing to confirm in chat. The page is that GROUP's
                           secrets (<its conversation folder>/secrets/, the whole group sees them, a
                           locked value needs its password); the node's own (secrets/managed/) open
                           only with /<handle> secret node, for the operator
@@ -1249,6 +1249,10 @@ export const CONFIG_SCHEMA = {
                     answered, is a line of <EGPT_HOME>/state/phone-audit.jsonl (being, cap, ts, ok; no data).
         public_url  optional: the URL /<handle> pair names. Default with front_door: https://<domain>
                     (:<port> when not 443); else unset.
+                    Set explicitly it is also where /<handle> secret's page lives: this limb's server
+                    answers /secret/<session>/... (apart from the device auth: the page has its own, the
+                    session token and the code typed in chat; /app/* still needs a device), and the link is
+                    <public_url>/secret/<session>. It beats limbs.http.public_url and the tunnel. Live.
         front_door  optional, no default: { caddy: { domain, port: 443, email: null, bin: null } }, the
                     limb's HTTPS door kept by the spine (src/tools/front-door.mjs). Its Caddy: bin (an
                     absolute path) when set; else /usr/local/bin/caddy when it runs and is the pinned

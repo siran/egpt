@@ -241,6 +241,7 @@ export async function startAppBridge({
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
   uiDir = UI_DIR,             // the web UI's files
+  secretsPage = null,         // the secrets page (http-secrets.mjs createSecretsPage, base '/'): (req, res, url, [token, …]) → handled?; /secret/… is served before, and without, the device auth: its own auth is the session token + the chat's code. Falsy return: not served here (404)
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
   batchIdleMs = BATCH_IDLE_MS,   // a batch's wait for its next file
@@ -991,6 +992,10 @@ export async function startAppBridge({
 
   async function serve(req, res) {
     const url = new URL(req.url, 'http://app');
+    if (secretsPage && url.pathname.startsWith('/secret/')) {   // BEFORE the device auth, on purpose: the page has its own (session token, claim cookie, the code typed in chat)
+      if (secretsPage.enabled?.() !== false) return secretsPage(req, res, url, url.pathname.slice('/secret/'.length).split('/'));
+      return json(res, 404, { error: 'not found' });
+    }
     if (!url.pathname.startsWith('/app/')) return json(res, 404, { error: 'not found' });
     const [what, id, action, ...more] = url.pathname.slice(5).split('/');
     const route = `${req.method} ${what}`;

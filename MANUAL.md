@@ -494,34 +494,41 @@ eGPT); beings boxed in that conversation can read the folder, as the whole group
 (`secret` is in the default list), and gets the same page. To make it
 operator-only, set `public_commands:` without `secret`, in config.yaml or per
 chat in conversations.yaml. Never from a website chatbox (surface `http`),
-whatever `public_commands` says. Nothing to configure: like a browser
-screen's link, it is a temporary public address (a random
-`*.trycloudflare.com`, through cloudflared) that exists only while the session
-does. The command answers in the chat where you typed it, and only there, with
-`https://<random>.trycloudflare.com/secret/<token>` (with a name: it opens on
-that secret).
+whatever `public_commands` says. The command answers in the chat where you typed
+it, and only there, with a link `<https address>/secret/<token>` (with a name: it
+opens on that secret). Where that address comes from, in this order:
 
-- **The link serves only the secrets page.** cloudflared is pointed at a
-  dedicated listener on 127.0.0.1 that answers `/secret/<token>/…` and 404 to
-  everything else: not ayde, not the chatbox, nothing else of the http limb.
-- **It lives as long as the session:** 15 minutes, as many saves as you like.
-  The tunnel opens with the first session and closes when the last one expires
-  or is ended (**End session** on the page); no session, no tunnel. cloudflared
-  is fetched once into `~/.egpt/bin` (a pinned release, linux-amd64 or
-  windows-amd64, its SHA-256 checked before it is written).
-- **Opening the link is not enough:** the first browser to press Open owns the
-  session (cookie HttpOnly, Secure, SameSite=Strict) and the page then shows a
-  one-time 8-digit code, "waiting for confirmation in chat". The page accepts
-  nothing until you type `/<handle> secret confirm <code>` in the same chat,
-  as the same person who ran `secret`. Five wrong codes end the session. If
-  someone else opened your link first, you cannot see the code: ask for a new
-  link. The log channel gets a `secret_opened` line when it is confirmed.
+1. **`limbs.app.public_url` (first choice):** the node's own HTTPS, the app limb
+   behind its front door (e.g. Caddy). The link is
+   `<limbs.app.public_url>/secret/<token>`, served by the app limb's own server.
+   The page does not use the app's device login (its own auth is the 32-byte
+   session token and the claim cookie below); the app's `/app/*` routes are
+   unchanged and still need a paired device. No third party, no DNS wait.
+2. **`limbs.http.public_url`:** your own site. With it (`public_url:
+   https://example.org`, and the http limb on) the link is
+   `<public_url>/ayde/secret/<token>`, served by the http limb behind your proxy
+   (`<ayde.path>`, default `/ayde`).
+3. **A temporary tunnel (last resort, discouraged),** for a node with no HTTPS of
+   its own: localhost.run over the system `ssh` (`ssh -R 80:127.0.0.1:<port>
+   nokey@localhost.run`; a random `https://<random>.lhr.life`), no account and no
+   download. Its host key is pinned (own `known_hosts` under
+   `state/secret-link/`, never disabled: a changed key means no tunnel). It
+   terminates TLS, so localhost.run can see what you type, including unlocked
+   values: prefer 1 or 2.
+
+- **The tunnel serves only the secrets page.** ssh is pointed at a dedicated
+  listener on 127.0.0.1 that answers `/secret/<token>/…` and 404 to everything
+  else: not ayde, not the chatbox, nothing else of the http limb.
+- **It lives as long as the session:** 15 minutes, as many saves as you like. A
+  tunnel (3) opens with the first session and closes when the last one expires
+  or is ended (**End session** on the page); no session, no tunnel.
+- **Who can open it:** nothing to confirm in chat. The first browser to press
+  Open owns the session (cookie HttpOnly, Secure, SameSite=Strict) and sees the
+  form at once; any other browser gets "not found" (ask for a new link if
+  someone opened yours first; a link-preview bot's GET shows only the Open
+  button). `/<handle> secret confirm <code>` is no longer needed; it only says so.
+  The log channel gets a `secret_opened` line when the browser opens it.
   Wrong-token requests are logged and rate-limited (20 a minute).
-- **`limbs.http.public_url` (optional):** your own site instead of the tunnel.
-  With it (`public_url: https://example.org`, and the http limb on) the link is
-  `<public_url>/ayde/secret/<token>`, served by the http limb behind your proxy
-  (`<ayde.path>`, default `/ayde`); the claim and confirmation are the same. Unset
-  (the default): the tunnel.
 
 The page has `secret` (a password), `name` and `value`, the list of names (plain
 or locked, last change) and the history of the selected one.

@@ -139,6 +139,7 @@ import { isSilenceReply, mentionStatus } from '../auto-mode.mjs';
 import { isBrainFailureResult } from '../brain-errors.mjs';
 import { createBrowserScreens } from '../tools/browser-screens.mjs';
 import { createScreenTunnel } from '../tools/screen-tunnel.mjs';
+import { createSshTunnel } from '../tools/ssh-tunnel.mjs';
 import { createFrontDoor, frontDoorOf, upstreamOf } from '../tools/front-door.mjs';
 import { createSyncthing, sharedChats } from '../tools/syncthing.mjs';
 import { logLine, languagePack, fill } from '../tools/template.mjs';
@@ -2393,7 +2394,12 @@ export async function boot({
   // A chat's group folder for its secrets: the folder a turn of that chat runs in (the contact's slug; a Telegram topic, a /split and a
   // /join room share their group's slug), read from the registry on each request so a folder rename is followed. Never creates one.
   const secretChatFolder = async ({ surface, chatId }) => { const c = getContact(await _loadState(), surface, chatId); return c?.slug ? slugDir(surface, c.slug) : null; };
+  const secretLog = (m) => log.line?.(`[secrets] ${m}`);
   const secretSessions = createSecretSessions({ now, onOpened: (s) => onSecret({ action: 'opened', who: s.who }), onEnd: secretLinkEnds });
+  // One page (base '/', routes /secret/<token>/…) for the tunnel's door and the app limb's server; the http limb mounts its own, under ayde.path.
+  const secretPage = createSecretsPage({ home: EGPT_HOME, sessions: secretSessions, chatFolder: secretChatFolder, base: '/', json: httpJson, readBody: httpReadBody, audit: onSecret, now, log: secretLog });
+  // The app limb serves it only while limbs.app.public_url is set (read live), the same condition /secret uses to give that link.
+  const secretOnApp = Object.assign((...a) => secretPage(...a), { enabled: () => !!String(getConfig().limbs?.app?.public_url ?? '').trim() });
   const httpPort = await (async () => {
     const block = cfg.limbs?.http;
     if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
@@ -2742,6 +2748,7 @@ ${more}`, 'utf8');
       notesDir: join(EGPT_HOME, 'notes'),
       phone: appPhone,
       operatorName: appBlock.operator_name,
+      secretsPage: secretOnApp,
       rate: appBlock.rate,
       onLog: alog,
     }, { start: startAppBridge });
@@ -2763,13 +2770,12 @@ ${more}`, 'utf8');
     ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, node: node_name, nodes: cfg.sync.nodes, addresses: cfg.sync.addresses, chats: cfg.sync.chats, log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
-  // /<handle> secret: with limbs.http.public_url the http limb serves the page; else a cloudflared quick tunnel (the browser
-  // screens' tools/screen-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
-  const secretLog = (m) => log.line?.(`[secrets] ${m}`);
-  const secretDoor = createSecretsDoor({ page: createSecretsPage({ home: EGPT_HOME, sessions: secretSessions, chatFolder: secretChatFolder, base: '/', json: httpJson, readBody: httpReadBody, audit: onSecret, now, log: secretLog }), json: httpJson });
+  // /<handle> secret: with limbs.app.public_url the app limb serves the page, else with limbs.http.public_url the http limb; else, the last resort, a localhost.run tunnel over ssh
+  // (tools/ssh-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
+  const secretDoor = createSecretsDoor({ page: secretPage, json: httpJson });
   const secretLink = createSecretLink({
-    sessions: secretSessions, door: secretDoor, httpLimb: () => !!httpPort,
-    tunnel: createScreenTunnel({ egptHome: EGPT_HOME, stateDir: 'secret-link', screens: secretScreens({ door: secretDoor, sessions: secretSessions }), graceMs: 10_000, idleMs: 60_000, log: secretLog }),
+    sessions: secretSessions, door: secretDoor, httpLimb: () => !!httpPort, appLimb: () => !!appPort,
+    tunnel: createSshTunnel({ egptHome: EGPT_HOME, stateDir: 'secret-link', screens: secretScreens({ door: secretDoor, sessions: secretSessions }), graceMs: 10_000, idleMs: 60_000, log: secretLog }),
   });
   const limbPorts = [telegramPort, httpPort, appPort].filter(Boolean);
   // Bridge instances, keyed by ENDPOINT — the (base_url, token) pair, not the token alone

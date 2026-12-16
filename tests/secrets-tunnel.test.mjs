@@ -1,8 +1,8 @@
-// secrets-tunnel.test.mjs — /<handle> secret over a cloudflared quick tunnel (tools/screen-tunnel.mjs, the one the browser
-// screens use): the tunnel opens with the first session and closes with the last (end, expiry, five wrong codes); the
-// tunnel's door serves ONLY /secret/<token>/… (nothing else of this node is reachable through the public URL); the
-// claim stays inactive until the chat confirms; wrong-token hits are rate-limited, logged, nosniff; and the cloudflared
-// download is pinned and checksummed for linux-amd64 and windows-amd64.
+// secrets-tunnel.test.mjs — /<handle> secret over the last-resort tunnel (tools/ssh-tunnel.mjs: localhost.run over ssh; a fake ssh
+// here): the tunnel opens with the first session and closes with the last (end, expiry); the tunnel's door serves ONLY
+// /secret/<token>/… (nothing else of this node is reachable through the public URL); the claim opens the page for its browser
+// alone; wrong-token hits are rate-limited, logged, nosniff; and the cloudflared download of the browser screens' tunnel
+// (screen-tunnel.mjs, unchanged) stays pinned and checksummed for linux-amd64 and windows-amd64.
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { existsSync, writeSync } from 'node:fs';
@@ -10,6 +10,7 @@ import { request } from 'node:http';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createSshTunnel } from '../src/tools/ssh-tunnel.mjs';
 import { createScreenTunnel, CLOUDFLARED_VERSION, CLOUDFLARED_ASSETS } from '../src/tools/screen-tunnel.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens, SECRET_KEY } from '../src/bridges/http-secrets.mjs';
 import { startHttpBridge, json, readBody } from '../src/bridges/http.mjs';
@@ -32,8 +33,6 @@ const raw = (port, path, { method = 'GET', headers = {}, body } = {}) => new Pro
 
 // The whole thing, with a fake cloudflared: spawn records the args and prints a URL; timers by hand.
 async function world({ audits = [], logs = [] } = {}) {
-  await mkdir(join(home, 'bin'), { recursive: true });
-  await writeFile(join(home, 'bin', 'cloudflared'), '');
   const procs = new Map(), spawns = [], kills = [];
   let pid = 700, expire = new Map(), clock = 1_000_000, ticks = [];
   let link = null;
@@ -45,17 +44,16 @@ async function world({ audits = [], logs = [] } = {}) {
   });
   const page = createSecretsPage({ home, sessions, base: '/', json, readBody, audit: (a) => audits.push(a), now: () => clock, log: (m) => logs.push(m) });
   const door = createSecretsDoor({ page, json });
-  const tunnel = createScreenTunnel({
-    egptHome: home, stateDir: 'secret-link', platform: 'linux', arch: 'x64', screens: secretScreens({ door, sessions }), graceMs: 10_000, idleMs: 60_000, pollMs: 5_000,
+  const tunnel = createSshTunnel({
+    egptHome: home, stateDir: 'secret-link', platform: 'linux', screens: secretScreens({ door, sessions }), graceMs: 10_000, idleMs: 60_000, pollMs: 5_000,
     spawn: (bin, args, opts) => {
       const p = ++pid;
       procs.set(p, [bin, ...args]); spawns.push(args);
-      writeSync(opts.stdio[1], `INF |  https://quick-${p}.trycloudflare.com  |\nINF Registered tunnel connection connIndex=0\n`);
+      writeSync(opts.stdio[1], `Welcome to localhost.run!\n\n** your connection id is 1.2.3.4:5 **\n\nabc${p}.app.lhr.life tunneled with tls termination, https://abc${p}.app.lhr.life\n`);
       return { pid: p, on() {}, unref() {} };
     },
     argvOf: (p) => procs.get(p) ?? [], kill: (p) => { kills.push(p); procs.delete(p); },
     setInterval: (fn) => { const t = { fn }; ticks.push(t); return t; }, clearInterval: (t) => { ticks = ticks.filter((x) => x !== t); },
-    fetch: async () => { throw new Error('no network in tests'); },
   });
   link = createSecretLink({ sessions, door, tunnel, httpLimb: () => false });
   cleanup.push(() => door.stop());
@@ -68,8 +66,9 @@ describe('the tunnel lives as long as the session', () => {
   it('opens with the first session, pointed at the door (loopback), under its own state dir; the link is <tunnel>/secret/<token>', async () => {
     const w = await world();
     const r = await w.ask();
-    expect(w.spawns).toEqual([['tunnel', '--no-autoupdate', '--url', `http://localhost:${w.door.port}`]]);
-    expect(r.url).toMatch(/^https:\/\/quick-\d+\.trycloudflare\.com\/secret\/[A-Za-z0-9_-]{43}$/);
+    expect(w.spawns).toHaveLength(1);
+    expect(w.spawns[0]).toContain(`80:127.0.0.1:${w.door.port}`);
+    expect(r.url).toMatch(/^https:\/\/abc\d+\.app\.lhr\.life\/secret\/[A-Za-z0-9_-]{43}$/);
     expect(r.via).toBe('tunnel');
     expect(existsSync(join(home, 'state', 'secret-link', SECRET_KEY, 'tunnel.pid'))).toBe(true);
     expect(existsSync(join(home, 'state', 'browser-screens'))).toBe(false);   // the screens' dir is not shared
@@ -109,7 +108,7 @@ describe('the tunnel lives as long as the session', () => {
     const r = await w.ask(), token = w.tokenOf(r);
     const s = w.sessions.check(token);
     const cookie = 'owner-cookie';
-    s.claim = createHash('sha256').update(cookie).digest(); s.code = '11112222'; s.confirmed = true;
+    s.claim = createHash('sha256').update(cookie).digest(); s.confirmed = true;
     const res = await raw(w.door.port, `/secret/${token}/api/end`, { method: 'POST', headers: { Cookie: `secret_session=${cookie}` } });
     expect(res.status).toBe(200);
     expect(w.tunnel.isOpen(SECRET_KEY)).toBe(false);
@@ -179,68 +178,42 @@ describe('only the secrets page is reachable through the tunnel (the door)', () 
   });
 });
 
-describe('the claim stays inactive until the chat confirms', () => {
+describe('the claim opens the page for its browser alone (nothing to confirm in chat)', () => {
   async function opened() {
     const w = await world();
     const r = await w.ask('ana'), token = w.tokenOf(r), at = (sub = '') => `/secret/${token}${sub}`;
     const claim = await raw(w.door.port, at('/claim'), { method: 'POST' });
     const cookie = { Cookie: claim.headers['set-cookie'][0].split(';')[0] };
-    return { w, token, at, claim, cookie, code: w.sessions.check(token).code };
+    return { w, token, at, claim, cookie };
   }
 
-  it('the claim answers 303 with the owner cookie and the page then says "waiting for confirmation in chat" with a random 8-digit code; nothing else works', async () => {
-    const { w, token, at, claim, cookie, code } = await opened();
+  it('the claim answers 303 with the owner cookie and the form opens at once, no code on it; the audit line says who', async () => {
+    const { w, at, claim, cookie } = await opened();
     expect(claim.status).toBe(303);
     expect(claim.headers['set-cookie'][0]).toMatch(/HttpOnly; Secure; SameSite=Strict/);
-    expect(code).toMatch(/^\d{8}$/);
+    expect(w.audits).toEqual([{ action: 'opened', who: 'ana' }]);
     const page = await raw(w.door.port, at(''), { headers: cookie });
     expect(page.status).toBe(200);
-    expect(page.body).toMatch(/Waiting for confirmation in chat/);
-    expect(page.body).toContain(`secret confirm ${code}`);
-    expect(page.body).not.toMatch(/id="value"|api\//);
-    for (const sub of ['/api/list', '/api/secret?name=a', '/page.js', '/crypto.js']) expect((await raw(w.door.port, at(sub), { headers: cookie })).status, sub).toBe(403);
-    for (const sub of ['/api/save', '/api/purge', '/api/end']) expect((await raw(w.door.port, at(sub), { method: 'POST', headers: cookie, body: JSON.stringify({ name: 'a', value: 'v' }) })).status, sub).toBe(403);
-    expect(existsSync(join(home, 'secrets', 'managed', 'a'))).toBe(false);
-    expect(w.audits).toEqual([]);
-    expect(w.sessions.check(token).confirmed).toBe(false);
-  });
-
-  it('codes are random per session', async () => {
-    const codes = new Set();
-    for (let i = 0; i < 6; i++) { const { code } = await opened(); codes.add(code); }
-    expect(codes.size).toBeGreaterThan(1);
-  });
-
-  it('a second browser claiming first/after gets nothing; the one that did not claim cannot confirm for it', async () => {
-    const { w, at } = await opened();
-    expect((await raw(w.door.port, at('/claim'), { method: 'POST' })).status).toBe(404);   // already claimed
-    expect((await raw(w.door.port, at(''), { headers: { Cookie: 'secret_session=guess' } })).status).toBe(404);
-    expect((await raw(w.door.port, at('/api/list'))).status).toBe(404);
-  });
-
-  it('the operator\'s confirm (right code, same chat, same operator) opens the page and the API; the audit line says who', async () => {
-    const { w, at, cookie, code } = await opened();
-    expect(w.sessions.confirm({ chatId: '!c', operator: '@ana', code })).toEqual({ ok: true, who: 'ana' });
-    expect(w.audits).toEqual([{ action: 'opened', who: 'ana' }]);
+    expect(page.body).toContain('id="secret"');
+    expect(page.body).not.toMatch(/Waiting for confirmation|secret confirm/);
     expect((await raw(w.door.port, at('/api/list'), { headers: cookie })).status).toBe(200);
-    expect((await raw(w.door.port, at(''), { headers: cookie })).body).toContain('id="secret"');
     const save = await raw(w.door.port, at('/api/save'), { method: 'POST', headers: cookie, body: JSON.stringify({ name: 'gh.token', value: 'v1' }) });
     expect(save.status).toBe(200);
     expect(await readFile(join(home, 'secrets', 'managed', 'gh.token'), 'utf8')).toBe('v1\n');
   });
 
-  it('a wrong code, another chat or another operator confirms nothing', async () => {
-    const { w, at, cookie, code } = await opened();
-    expect(w.sessions.confirm({ chatId: '!c', operator: '@ana', code: '00000000' }).error).toMatch(/not the code/);
-    expect(w.sessions.confirm({ chatId: '!other', operator: '@ana', code }).error).toMatch(/no secrets page is waiting/);
-    expect(w.sessions.confirm({ chatId: '!c', operator: '@bo', code }).error).toMatch(/no secrets page is waiting/);
-    expect((await raw(w.door.port, at('/api/list'), { headers: cookie })).status).toBe(403);
+  it('a second browser claiming after, or without the cookie, gets nothing', async () => {
+    const { w, at } = await opened();
+    expect((await raw(w.door.port, at('/claim'), { method: 'POST' })).status).toBe(404);   // already claimed
+    expect((await raw(w.door.port, at(''), { headers: { Cookie: 'secret_session=guess' } })).status).toBe(404);
+    expect((await raw(w.door.port, at('/api/list'))).status).toBe(404);
+    expect((await raw(w.door.port, at('/api/save'), { method: 'POST', body: JSON.stringify({ name: 'a', value: 'v' }) })).status).toBe(404);
+    expect(existsSync(join(home, 'secrets', 'managed', 'a'))).toBe(false);
   });
 
-  it('an unconfirmed session expires with the 15 minutes and nothing can then confirm it', async () => {
-    const { w, token, code } = await opened();
+  it('an unclaimed session expires with the 15 minutes and closes the tunnel', async () => {
+    const { w, token } = await opened();
     w.advance(15 * 60_000);
-    expect(w.sessions.confirm({ chatId: '!c', operator: '@ana', code }).error).toMatch(/no secrets page is waiting/);
     expect(w.sessions.check(token)).toBeNull();
     expect(w.tunnel.isOpen(SECRET_KEY)).toBe(false);
   });
@@ -268,7 +241,6 @@ describe('wrong tokens: logged, rate-limited; every answer nosniff', () => {
     const r = await w.ask(), token = w.tokenOf(r);
     const claim = await raw(w.door.port, `/secret/${token}/claim`, { method: 'POST' });
     const cookie = { Cookie: claim.headers['set-cookie'][0].split(';')[0] };
-    w.sessions.confirm({ chatId: '!c', operator: '@ana', code: w.sessions.check(token).code });
     for (const [sub, h] of [['', {}], ['/page.js', cookie], ['/crypto.js', cookie], ['/api/list', cookie], ['/api/nope', cookie], ['/api/list', {}], ['/claim', {}]]) {
       const res = await raw(w.door.port, `/secret/${token}${sub}`, { headers: h });
       expect(res.headers['x-content-type-options'], sub).toBe('nosniff');
