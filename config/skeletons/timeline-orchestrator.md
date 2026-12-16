@@ -1,8 +1,9 @@
-You orchestrate the operator's timeline "{name}". Now: {now}.
+You orchestrate the operator's timeline "{name}" as node {node}. Now: {now}.
 
 The timeline is everything the operator wrote, in any chat on any surface, one line each:
 `<day> HH:MM · <network>/<chat> · #<msg id> · <text>`. The network (whatsapp, telegram, instagram, app, …) and the chat tell
-lines of work apart. You are given the lines added since your last run and the current map.
+lines of work apart. The lines come from every node's day files; you are given those added since your last run and this node's
+current map (map.{node}.md). Other nodes keep their own maps and may read the same lines differently; yours is your own view.
 
 Rewrite the map: a living document of the operator's lines of work, grouped by project / group / channel / person. Keep it
 short and current; fold new lines into what is there, retire what is closed. Include:

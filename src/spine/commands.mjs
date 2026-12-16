@@ -23,7 +23,7 @@ import { loadPermissionLevel, ACCESS_LEVELS, isAccessLevel } from './permission-
 // over a single already-extracted token is the house single-token lookup (src/spine/mesh.mjs's
 // findAgentByToken, src/spine/heartbeat-loader.mjs's `agent:`); `addressableTokens` LISTS the
 // valid handles in the not-hosted log line. See agentsCmd's HANDLE → KEY block.
-import { addressed, addressableTokens, addressingView, adminChatIdsOf, agentsInChat, fallbackWake, isKnownSender, mayWake, wakeTokens, voiceWakeTokens } from './router.mjs';
+import { addressed, addressableTokens, addressingView, adminChatIdsOf, agentsInChat, fallbackWake, isKnownSender, isOwner, mayWake, wakeTokens, voiceWakeTokens } from './router.mjs';
 import { superChannelAlive, resolveMode } from './gating.mjs';
 import { stat as fsStat, readFile as fsReadFile, writeFile as fsWriteFile, mkdir as fsMkdir, readdir as fsReaddir, rm as fsRm, rename as fsRename } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
@@ -996,12 +996,25 @@ export function createCommands({
     const browserMatch = /^\/browser\b[ \t]*(.*)$/i.exec(line);
     if (browserMatch) { await send?.(ev.chatId, await browserCmd(ev, browserMatch[1].trim())); return; }
 
-    // /timelines [<name>] [update] — bare: every node answers with its own; /<handle> timelines: only that node (and always, even
-    // with none). A <name> filters (a node without it stays silent); `update` runs the orchestrator(s) now.
+    // /timelines [on|off | <name>] [update] — bare: every node answers with its own; /<handle> timelines: only that node (and always,
+    // even when off). on|off write timelines_enabled (config, live at once); a <name> filters (a node without it stays silent);
+    // `update` runs the orchestrator(s) now. ADMIN ONLY (operator 2026-12-16): the node's admin chat(s), from the owner.
     const timelinesMatch = /^\/timelines(?:\s+(.*))?$/i.exec(line);
     if (timelinesMatch) {
       if (!timelines) { if (ev.commandBeing) await send?.(ev.chatId, 'timelines are not available on this node'); return NO_AUDIT; }
+      const here = shortChatId(ev.chatId);
+      if (!commandChatIds(ev.surface ?? 'whatsapp').some((id) => shortChatId(id) === here) || !isOwner(ev, cfg() ?? {})) {
+        await send?.(ev.chatId, 'timelines commands work only in the admin chat, from the owner');
+        return 'timelines refused';
+      }
       const words = (timelinesMatch[1] ?? '').trim().split(/\s+/).filter(Boolean);
+      const switchTo = words.length === 1 ? { on: true, off: false }[words[0].toLowerCase()] : undefined;
+      if (switchTo !== undefined) {
+        cfg().timelines_enabled = switchTo;
+        await writeConfigKey(configPath, 'timelines_enabled', switchTo);
+        await send?.(ev.chatId, timelines.toggled(switchTo));
+        return `timelines ${switchTo ? 'on' : 'off'}`;
+      }
       const update = words.some((w) => w.toLowerCase() === 'update');
       const name = words.filter((w) => w.toLowerCase() !== 'update').join(' ') || null;
       const own = { name, always: !ev.commandAllNodes };

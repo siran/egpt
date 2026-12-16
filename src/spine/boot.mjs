@@ -60,7 +60,7 @@ import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT
 import { reconcileRoomFiles } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
-  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
+  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, defaultBeingOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
   aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry, aliasContact, getBeing, recentContacts, sanitizeSlug, statsSettled,
   folderChatIds, FOLDER_MOVES_DIR,
 } from '../conversations-state.mjs';
@@ -3945,30 +3945,40 @@ ${more}`, 'utf8');
   }) : null;
   const browserScreens = createBrowserScreens({ egptHome: EGPT_HOME, log: (m) => log.line?.(`[chrome] ${m}`) });
   // THE OPERATOR'S TIMELINES (src/spine/timelines.mjs). Capture is fed by the spine's ingestion point (any surface; the operator is
-  // router.isOwner, which every bridge's authorized/isSender flags feed). The orchestrator's TURN runs as `orchestrator.agent` in the
-  // conversation of its `to` chat (a scheduled turn needs a conversation to live in; where `to` names none, the node's admin chat
-  // hosts it and nothing is posted), on `orchestrator.configuration` when it names one; its DIGEST is said into `to` as that being,
+  // router.isOwner, which every bridge's authorized/isSender flags feed). The orchestrator's TURN runs as the timeline's `agent` (else
+  // the group conversation's default being, else this node's first local being) in the conversation of its `group` chat (where the
+  // group names none, the node's admin chat hosts the turn and nothing is posted); its DIGEST is said into the group as that being,
   // recorded in that chat's transcript, through the same placement heartbeats use (heartbeatSay).
   const timelineChat = async (to) => {
     const state = await _loadState();
     const hit = resolveTarget(state, to, 'whatsapp', { skip: MSG_SKIP_SURFACES });
     return hit.error ? null : { surface: hit.surface, chatId: hit.jid, name: hit.name, state };
   };
+  const timelineBeing = (agent, chat) => {
+    const agents = getConfig()?.agents ?? {};
+    const hit = agent ? addressed(agent, agents, { addressWithoutAt: true })[0] : null;
+    if (hit) return isLocalAgent(hit.name, hit.agent) ? hit.name : null;
+    const own = chat ? defaultBeingOf(getContact(chat.state, chat.surface, chat.chatId)?.entry) : null;
+    return own ?? Object.keys(agents).find((k) => isLocalAgent(k, agents[k])) ?? null;
+  };
   const timelines = createTimelines({
-    getConfig, dir: join(EGPT_HOME, 'timelines'), node: fileNode, timeZone: transcriptTimeZone, now,
+    getConfig, dir: join(EGPT_HOME, 'timelines'), conversationsDir: CONVERSATIONS_ROOT, node: fileNode, timeZone: transcriptTimeZone, now,
     isOperator: (ev) => isOwner(ev, getConfig()),
     onLog: (m) => log.line?.(`[timelines] ${m}`),
-    turn: async ({ name, agent, configuration, to, prompt }) => {
-      const agents = getConfig()?.agents ?? {};
-      const hit = addressed(agent, agents, { addressWithoutAt: true })[0];
-      const being = hit && isLocalAgent(hit.name, hit.agent) ? hit.name : null;
-      if (!being) throw new Error(`orchestrator.agent "${agent}" is no being on this node`);
-      let chat = await timelineChat(to);
+    notify: async (text) => {
+      const admin = await resolveAdminChat();
+      if (!admin.chatId) return;
+      await sayOnce({ being: null, chatId: admin.chatId, text, opts: { systemLine: true }, what: 'timelines' });
+    },
+    turn: async ({ agent, configuration, group, prompt }) => {
+      let chat = await timelineChat(group);
+      const being = timelineBeing(agent, chat);
+      if (!being) throw new Error(`timelines: no being on this node to orchestrate${agent ? ` ("${agent}" is none here)` : ''}`);
       if (!chat) {
         const admin = await resolveAdminChat();
         const state = await _loadState();
         const surface = admin.chatId ? Object.keys(state.contacts ?? {}).find((s) => getContact(state, s, admin.chatId)) : null;
-        if (!surface) throw new Error(`chat "${to}" not found and no admin chat to host the turn`);
+        if (!surface) throw new Error(`chat "${group}" not found and no admin chat to host the turn`);
         chat = { surface, chatId: admin.chatId };
       }
       const ev = await services.identity.spineEvent(chat.surface, chat.chatId);
@@ -3977,11 +3987,10 @@ ${more}`, 'utf8');
       if (isBrainFailureResult(res)) throw new Error(`the turn failed: ${text.slice(0, 200)}`);
       return { text, being };
     },
-    post: async ({ name, to, text }) => {
-      const chat = await timelineChat(to);
+    post: async ({ name, group, text }) => {
+      const chat = await timelineChat(group);
       if (!chat) return false;
-      const agents = getConfig()?.agents ?? {};
-      const being = addressed(getConfig()?.timelines?.[name]?.orchestrator?.agent ?? '', agents, { addressWithoutAt: true })[0]?.name ?? null;
+      const being = timelineBeing(getConfig()?.timelines?.[name]?.agent, chat);
       const tag = being ? { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), agentSigOpen: agentSignatureOpenOf(being), agentSigClose: agentSignatureCloseOf(being), persona: being } : {};
       const ev = await services.identity.spineEvent(chat.surface, chat.chatId);
       await heartbeatSay({ being, ns: chat.name, ev, text, tag, recordAs: being ?? 'system', what: 'timeline' });
@@ -4579,6 +4588,7 @@ ${more}`, 'utf8');
   await heartbeatLoader.activate({ stats: spine.stats, tickMs: effectiveTickMs });
 
   spine.start();
+  setTimeout(() => timelines.startBackfills(), 60_000).unref?.();   // a pending timeline backfill resumes a minute after boot, gently
   lagProbe.start();
   spine.tick();   // fire the first beat immediately so alive.txt exists at once
   announceClosed();
