@@ -457,7 +457,12 @@ write it; a sandboxed being cannot.
 ### Timelines — `/timelines`, `/<handle> timelines`
 
 Everything the operator writes, in any chat on any surface (Beeper's networks, the Telegram bot, the app, a chatbox, the
-console), is appended, with no model involved, to `~/.egpt/timelines/<name>/<YYYY-MM-DD>.<node>.md`:
+console), is appended, with no model involved, to `<timeline folder>/<YYYY-MM-DD>.<node>.md`. The timeline folder is
+`timeline/` inside the conversation folder of its `group` chat (default "eGPT Timelines"), found by the chat id stored the first
+time the group name resolves, so a rename breaks nothing; until the group exists it is `~/.egpt/timelines/<name>/`, and its files
+move into the group folder once when the group appears. As part of a conversation folder it syncs through `sync.chats` like any
+other (the day files, `map.<node>.md` and `state.<node>.json` are per node). While timelines are on, each node also has a
+heartbeat `timeline-<name>` every 3h that runs the update and posts the digest; `/timelines off` removes it:
 
     14:05 · whatsapp/Team Room · #1216-140501 · need the quote by friday
 
@@ -470,7 +475,7 @@ The network in each line tells the surfaces apart. Config (`timelines:`, see `co
         orchestrator: { agent: e, configuration: opus-xhigh, every: 3h, to: "An timeline" }
 
 With an `orchestrator`, every `every` a turn of that being reads the lines added since its last run plus
-`~/.egpt/timelines/<name>/map.md`, rewrites `map.md` (lines of work by project / group / channel / person, open loops, what
+`map.<node>.md` in the timeline folder, rewrites it (lines of work by project / group / channel / person, open loops, what
 waits on whom, pending decisions, what changed) and posts a short digest to `to`. The turn lives in that chat's conversation;
 if the chat does not exist the digest is logged and not posted. The prompt is `config/skeletons/timeline-orchestrator.md`.
 Only lines the node receives are captured (a chat set to `off` is not).

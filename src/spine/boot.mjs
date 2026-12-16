@@ -3949,10 +3949,18 @@ ${more}`, 'utf8');
   // the group conversation's default being, else this node's first local being) in the conversation of its `group` chat (where the
   // group names none, the node's admin chat hosts the turn and nothing is posted); its DIGEST is said into the group as that being,
   // recorded in that chat's transcript, through the same placement heartbeats use (heartbeatSay).
-  const timelineChat = async (to) => {
+  const timelineChat = async (to, chatId = null) => {
     const state = await _loadState();
+    const surfaceOf = chatId ? Object.keys(state.contacts ?? {}).find((s) => getContact(state, s, chatId)) : null;   // the stored id, not the title
+    if (surfaceOf) return { surface: surfaceOf, chatId, name: getContact(state, surfaceOf, chatId).slug, state };
     const hit = resolveTarget(state, to, 'whatsapp', { skip: MSG_SKIP_SURFACES });
     return hit.error ? null : { surface: hit.surface, chatId: hit.jid, name: hit.name, state };
+  };
+  // The group's conversation: by its stored chat id, else by name (the one time it is resolved). Its folder and entity.
+  const timelineLocate = async ({ chatId = null, group }) => {
+    const chat = await timelineChat(group, chatId);
+    const slug = chat ? getContact(chat.state, chat.surface, chat.chatId)?.slug : null;
+    return slug ? { chatId: chat.chatId, dir: Room.forChat(chat.surface, slug).baseDir(), ns: `${chat.surface}/${slug}` } : null;
   };
   const timelineBeing = (agent, chat) => {
     const agents = getConfig()?.agents ?? {};
@@ -3962,7 +3970,7 @@ ${more}`, 'utf8');
     return own ?? Object.keys(agents).find((k) => isLocalAgent(k, agents[k])) ?? null;
   };
   const timelines = createTimelines({
-    getConfig, dir: join(EGPT_HOME, 'timelines'), conversationsDir: CONVERSATIONS_ROOT, node: fileNode, timeZone: transcriptTimeZone, now,
+    getConfig, dir: join(EGPT_HOME, 'timelines'), locate: timelineLocate, reloadBeats: () => heartbeatLoader.reload({ force: true }), conversationsDir: CONVERSATIONS_ROOT, node: fileNode, timeZone: transcriptTimeZone, now,
     isOperator: (ev) => isOwner(ev, getConfig()),
     onLog: (m) => log.line?.(`[timelines] ${m}`),
     notify: async (text) => {
@@ -3970,8 +3978,8 @@ ${more}`, 'utf8');
       if (!admin.chatId) return;
       await sayOnce({ being: null, chatId: admin.chatId, text, opts: { systemLine: true }, what: 'timelines' });
     },
-    turn: async ({ agent, configuration, group, prompt }) => {
-      let chat = await timelineChat(group);
+    turn: async ({ agent, configuration, group, chatId, prompt }) => {
+      let chat = await timelineChat(group, chatId);
       const being = timelineBeing(agent, chat);
       if (!being) throw new Error(`timelines: no being on this node to orchestrate${agent ? ` ("${agent}" is none here)` : ''}`);
       if (!chat) {
@@ -3987,8 +3995,8 @@ ${more}`, 'utf8');
       if (isBrainFailureResult(res)) throw new Error(`the turn failed: ${text.slice(0, 200)}`);
       return { text, being };
     },
-    post: async ({ name, group, text }) => {
-      const chat = await timelineChat(group);
+    post: async ({ name, group, chatId, text }) => {
+      const chat = await timelineChat(group, chatId);
       if (!chat) return false;
       const being = timelineBeing(getConfig()?.timelines?.[name]?.agent, chat);
       const tag = being ? { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), agentSigOpen: agentSignatureOpenOf(being), agentSigClose: agentSignatureCloseOf(being), persona: being } : {};
@@ -4406,6 +4414,7 @@ ${more}`, 'utf8');
   const heartbeatLoader = createHeartbeatLoader({
     resolver: configResolver, aliveMs, aliveCommand, now, dispatchTurn: dispatchHeartbeatTurn, dispatchPost: dispatchHeartbeatPost, placeChat: placeHeartbeatChat,
     spawnBoxed: spawnHeartbeatBoxed,
+    extraBeats: () => timelines.beats(),   // the timelines' 3h update, a function the spine owns
     // `browser: true` beats start the browser through /chrome's own launch path first — the one the
     // being link's `browser start` takes (commands.startBrowser).
     startBrowser: async (ns) => { const t = chatIdForEntity(await _loadState(), ns); return t ? commands.startBrowser(await commands.browserConversationOf(t.surface, t.chatId)) : { ok: false, detail: `no conversation for ${ns}` }; },

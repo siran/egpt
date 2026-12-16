@@ -316,7 +316,7 @@ describe('orchestrator', () => {
     expect(o.turns[0].prompt).toContain('(no map yet');
     expect(readFileSync(join(o.dir, 'an', 'map.kg.md'), 'utf8')).toBe('MAP v1\n');
     expect(existsSync(join(o.dir, 'an', 'map.md'))).toBe(false);
-    expect(o.posts).toEqual([{ name: 'an', group: GROUP, text: '2 things changed; Eve waits on you.' }]);
+    expect(o.posts).toEqual([{ name: 'an', group: GROUP, chatId: null, text: '2 things changed; Eve waits on you.' }]);
     expect((await o.tl.prepare(o.t)).skip).toMatch(/no new lines/);
     await say(o.tl, 1); await o.tl.flush();
     await (await o.tl.prepare(o.t)).run();
@@ -486,5 +486,104 @@ describe('/timelines commands — admin chat, owner only', () => {
     expect(kg.sent[0]).toBe('timelines · kg:\n• an: no new lines since the last run');
     expect(off.sent[0]).toBe('timelines · xx: off');
     expect(kg.runs).toEqual([]);
+  });
+});
+
+describe('the timeline is a conversation folder', () => {
+  const GROUP = 'eGPT Timelines', CHAT = 'DBjoBlCK8IV77nX3MHAI';
+  function lay({ exists = true, cfg = CFG } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'tlf-')), conv = mkdtempSync(join(tmpdir(), 'tlfc-'));
+    const groupDir = join(conv, 'whatsapp', 'egpt-timelines');
+    const w = { now: T, exists, renamed: false, byGroup: 0, byId: 0 };
+    const locate = async ({ chatId, group }) => {
+      if (chatId) { w.byId++; return chatId === CHAT && w.exists ? { chatId, dir: groupDir, ns: 'whatsapp/egpt-timelines' } : null; }
+      w.byGroup++;
+      return w.exists && !w.renamed && group === GROUP ? { chatId: CHAT, dir: groupDir, ns: 'whatsapp/egpt-timelines' } : null;
+    };
+    const turns = [], posts = [], logs = [], reloads = [];
+    const tl = createTimelines({
+      getConfig: () => cfg, dir, locate, reloadBeats: () => reloads.push(1), conversationsDir: conv, node: 'kg', timeZone: null, now: () => w.now,
+      isOperator: (ev) => isOwner(ev, cfg), onLog: (m) => logs.push(m), io: { sleep: async () => {} },
+      turn: async (t) => { turns.push(t); return { text: '<map>M</map><digest>D</digest>' }; }, post: async (p) => { posts.push(p); return true; },
+    });
+    const wait = () => { w.now += 61_000; };
+    return { tl, dir, conv, groupDir, w, wait, turns, posts, logs, reloads, cfg };
+  }
+  const op = (text, key) => build(SURFACES['Beeper whatsapp'], text, { msgKey: key });
+  const names = (d) => { try { return readdirSync(d).sort(); } catch { return null; } };
+
+  it('writes day files into <conversation folder>/timeline/, found by the stored chat id — a group rename breaks nothing', async () => {
+    const o = lay();
+    await o.tl.capture(op('one', 'a1')); await o.tl.flush();
+    expect(names(join(o.groupDir, 'timeline'))).toEqual(['2026-12-16.kg.md']);
+    expect(o.w.byGroup).toBe(1);
+    expect(JSON.parse(readFileSync(join(o.dir, 'an', 'chat.kg.json'), 'utf8'))).toEqual({ chatId: CHAT });
+    o.w.renamed = true; o.wait();                                   // the title no longer resolves; the id does
+    await o.tl.capture(op('two', 'a2')); await o.tl.flush();
+    expect(readFileSync(join(o.groupDir, 'timeline', '2026-12-16.kg.md'), 'utf8').split('\n').filter(Boolean)).toHaveLength(2);
+    expect(o.w.byGroup).toBe(1);                                    // never a title lookup again
+    expect(o.w.byId).toBeGreaterThan(0);
+    expect((await o.tl.stateOf('an')).chatId).toBe(CHAT);
+  });
+
+  it('until the group exists it writes the fallback; when it appears the files move once and the log says so', async () => {
+    const o = lay({ exists: false });
+    await o.tl.capture(op('early', 'b1')); await o.tl.flush();
+    const s = await o.tl.stateOf('an'); s.cursors = { '2026-12-16.kg.md': 5 };
+    expect(names(join(o.dir, 'an'))).toEqual(['2026-12-16.kg.md']);
+    o.w.exists = true; o.wait();
+    await o.tl.capture(op('late', 'b2')); await o.tl.flush();
+    expect(names(join(o.dir, 'an'))).toEqual(['chat.kg.json']);
+    const day = readFileSync(join(o.groupDir, 'timeline', '2026-12-16.kg.md'), 'utf8');
+    expect(day).toMatch(/early/); expect(day).toMatch(/late/);
+    expect(o.logs.filter((l) => /moved 1 files/.test(l))).toHaveLength(1);
+    await o.tl.capture(op('again', 'b3')); await o.tl.flush();
+    expect(o.logs.filter((l) => /moved/.test(l))).toHaveLength(1);
+  });
+
+  it('the backfill writes into the group folder', async () => {
+    const o = lay();
+    mkdirSync(join(o.conv, 'whatsapp', 'team'), { recursive: true });
+    writeFileSync(join(o.conv, 'whatsapp', 'team', 'transcript.kg.md'), '---\nname: Team\nsurface: whatsapp\nchat_id: c1\n---\n\n[ 2026-12-14 ]\n\nAn@[Team].wa (08:05) #1: back then\n');
+    expect(await o.tl.backfill(o.tl.list()[0])).toMatchObject({ done: true, lines: 1 });
+    expect(readFileSync(join(o.groupDir, 'timeline', '2026-12-14.kg.md'), 'utf8')).toMatch(/back then/);
+    expect(existsSync(join(o.groupDir, 'timeline', 'state.kg.json'))).toBe(true);
+    expect(names(join(o.dir, 'an'))).toEqual(['chat.kg.json']);
+  });
+
+  it('the orchestrator reads and writes the group folder, and its turn and digest address the stored chat id', async () => {
+    const o = lay();
+    await o.tl.capture(op('plan', 'c1')); await o.tl.flush();
+    const [b] = await o.tl.beats();
+    expect(await b.run()).toBe('1 lines');
+    expect(readFileSync(join(o.groupDir, 'timeline', 'map.kg.md'), 'utf8')).toBe('M\n');
+    expect(o.turns[0]).toMatchObject({ group: GROUP, chatId: CHAT });
+    expect(o.posts).toEqual([{ name: 'an', group: GROUP, chatId: CHAT, text: 'D' }]);
+  });
+
+  describe('the beat', () => {
+    it('appears while timelines are on (every 3h, in the group\'s entity), is gone when off', async () => {
+      const cfg = { ...CFG };
+      const o = lay({ cfg });
+      expect(await o.tl.beats()).toMatchObject([{ name: 'timeline-an', frequency: '3h', ns: 'whatsapp/egpt-timelines' }]);
+      cfg.timelines_enabled = false;
+      expect(await o.tl.beats()).toEqual([]);
+      o.tl.toggled(false); o.tl.toggled(true); o.tl.stopBackfills();
+      expect(o.reloads).toHaveLength(2);                              // on and off both reload the loader's beats
+    });
+    it('without the group it is a node-level beat; with nothing new it is a quiet ok', async () => {
+      const o = lay({ exists: false });
+      const [b] = await o.tl.beats();
+      expect(b.ns).toBeUndefined();
+      expect(await b.run()).toBe('no new lines since the last run');
+      expect(o.turns).toEqual([]);
+    });
+    it('a failed orchestration throws, so the loader reports it; nothing retries', async () => {
+      const cfg = CFG, dir = mkdtempSync(join(tmpdir(), 'tlx-'));
+      const tl = createTimelines({ getConfig: () => cfg, dir, node: 'kg', now: () => T, isOperator: () => true, turn: async () => ({ text: 'no map' }), onLog: () => {} });
+      await tl.capture(ident.build({ body: 'hi', from: from({ isSender: true, authorized: true, msgKey: 'z' }) })); await tl.flush();
+      const [b] = await tl.beats();
+      await expect(b.run()).rejects.toThrow(/no <map>/);
+    });
   });
 });
