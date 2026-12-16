@@ -142,7 +142,7 @@ async function bootTeam(client = { team_group: GROUP, team_name: 'Equipo Contoso
   let st = state;
   const app = await boot({
     readConfig: () => ({
-      node_name: 'EDW', user_name: 'John',
+      node_name: 'edw', user_name: 'John',
       conversation_defaults: { allowed_users: ['owner-1'] },
       ...(block
         ? { limbs: { telegram: { main: { account: 'edw_bot' } }, http: { port, chatboxes: ['contoso_marketer'] } }, contoso_marketer: { client_name: 'contoso', being: 'ed', title: 'Contoso', ...client } }
@@ -167,7 +167,7 @@ async function bootTeam(client = { team_group: GROUP, team_name: 'Equipo Contoso
   const post = (body) => fetch(`${url}messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
   const messages = async (session, identity) => (await fetch(`${url}messages?session=${encodeURIComponent(session)}${identity ? `&identity=${encodeURIComponent(identity)}` : ''}`).then((r) => r.json())).messages;
   const slugOf = (turn) => turn.cwd.split(/[\\/]/).at(-1);
-  const transcript = (slug) => io.files.get(join(_HOME, 'conversations', 'http', slug, 'transcript.md')) ?? '';
+  const transcript = (slug) => io.files.get(join(_HOME, 'conversations', 'http', slug, 'transcript.edw.md')) ?? '';
   // Each message posted in the topic, as its last edit left it: { id, text }.
   const inThread = () => api.of('sendMessage').filter((c) => c.body.chat_id === String(GROUP) && c.body.message_thread_id === 77).map((c) => {
     const id = c.out.result.message_id;
@@ -461,13 +461,14 @@ describe('the visitor ends the conversation (POST end)', () => {
     const chatId = `http:${slug}`;
     const dir = join(_HOME, 'conversations', 'http', slug);
     await vi.waitFor(() => expect(getContact(n.state(), 'http', chatId).entry.agents.ed.threadId).toBe('sess-1'), { timeout: 5000 });
-    await vi.waitFor(async () => expect(await fs.readFile(join(dir, 'transcript.md'), 'utf8')).toMatch(/thread_id: sess-1[\s\S]*respuesta a/), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await fs.readFile(join(dir, 'transcript.edw.md'), 'utf8')).toMatch(/thread_id: sess-1[\s\S]*respuesta a/), { timeout: 5000 });
 
     const r = await fetch(`${n.url}end`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: a.session }) });
     expect(r.status).toBe(200);
     expect(getContact(n.state(), 'http', chatId).entry.agents.ed).toMatchObject({ threadId: null, mode: 'mention', allowed_users: ['*'] });
-    expect(await fs.readFile(join(dir, 'transcripts', 'sess-1.md'), 'utf8')).toContain('hola, quiero una demo');
-    const fresh = await fs.readFile(join(dir, 'transcript.md'), 'utf8');
+    const archive = (await fs.readdir(join(dir, 'transcripts'))).find((f) => /^transcript\.edw\.\d{10}\.md$/.test(f));   // names on: the roll is transcript.<node>.<yymmddhhmm>.md
+    expect(await fs.readFile(join(dir, 'transcripts', archive), 'utf8')).toContain('hola, quiero una demo');
+    const fresh = await fs.readFile(join(dir, 'transcript.edw.md'), 'utf8');
     expect(fresh).toContain('rethreaded — fresh session from here; nothing above this line is in context');
     expect(fresh).not.toContain('quiero una demo');
     expect(await n.messages(a.session)).toEqual([]);
@@ -864,7 +865,7 @@ describe('a signed visitor (identity)', () => {
     const identity = signed({ ...JP, user_id: 4711 });
     const i = await n.post({ kind: 'init', identity });
     expect(i.session).toEqual(expect.any(String));
-    const folders = () => [...n.io.files.keys()].filter((f) => /[\\/]conversations[\\/]http[\\/][^\\/]+[\\/]transcript\.md$/.test(f));
+    const folders = () => [...n.io.files.keys()].filter((f) => /[\\/]conversations[\\/]http[\\/][^\\/]+[\\/]transcript\.edw\.md$/.test(f));
     await vi.waitFor(() => expect(folders()).toHaveLength(1), { timeout: 5000 });
     const slug = folders()[0].split(/[\\/]/).at(-2);
     await vi.waitFor(() => expect(n.transcript(slug)).toContain('(opened the chatbox, signed in as {"abrin":"IEV","user_type":"P","short_name":"Juan Pérez","username":"jperez","user_id":4711})'), { timeout: 5000 });
@@ -956,7 +957,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     expect(n.turns).toEqual([]);
     const all = await n.messages(a.session, identity);
     expect(all.map((m) => m.from)).toEqual(['visitor', 'being']);
-    const slug = [...n.io.files.keys()].find((f) => /transcript\.md$/.test(f)).split(/[\\/]/).at(-2);
+    const slug = [...n.io.files.keys()].find((f) => /transcript\.edw\.md$/.test(f)).split(/[\\/]/).at(-2);
     const t = n.transcript(slug);
     expect(t.indexOf('abre mis notas')).toBeGreaterThan(-1);
     expect(t.indexOf(FAIL)).toBeGreaterThan(t.indexOf('abre mis notas'));

@@ -4958,7 +4958,7 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
     });
     await waitFor(() => fake.subscribed() > earBase && mouth.subscribed() > mouthBase);
     await waitFor(() => fake.accountsGets() > 0 && mouth.accountsGets() > 0);
-    const transcriptWith = (needle) => [...io.files].find(([p, t]) => /transcript\.md$/.test(p) && t.includes(needle))?.[1] ?? null;
+    const transcriptWith = (needle) => [...io.files].find(([p, t]) => /transcript\.kg\.md$/.test(p) && t.includes(needle))?.[1] ?? null;
     const close = async () => { app.stop(); transcriptor.close(); synthesizer.close(); await mouth.close(); };
     return { mouth, lines, heard, spoken, transcriptWith, close };
   }

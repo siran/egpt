@@ -56,7 +56,7 @@ const P = {
   room40:        join(HOME, 'config', 'skeletons', 'room', '40-rules.md'),
   ingestDir:     join(HOME, 'state', 'ingest'),
   oldIngestDir:  join(HOME, 'ingest'),                    // the RETIRED location
-  transcript:    join(HOME, 'conversations', 'whatsapp', SLUG, 'transcript.md'),
+  transcript:    join(HOME, 'conversations', 'whatsapp', SLUG, 'transcript.kg.md'),
   directives:    join(HOME, 'conversations', 'whatsapp', SLUG, 'directives'),
   logsDir:       join(HOME, 'config', 'logs'),
 };
@@ -263,6 +263,7 @@ describe('GUARD 1 — boot reads the canonical layout (real constants, hermetic 
       contacts,
       io: {
         copyFile: async (_src, dst) => { cap.copyDest = dst; },
+        createReadStream: () => [Buffer.from('bytes')],   // names on: the saved file is named by a fingerprint of its bytes
         mkdir: async () => {},
         appendFile: async (p) => { cap.indexPath = p; },
       },
@@ -275,7 +276,7 @@ describe('GUARD 1 — boot reads the canonical layout (real constants, hermetic 
 
     await media.save({ ...base, kind: 'image', mime: 'image/jpeg', fileName: 'pic.jpg', localPath: '/tmp/pic.jpg' });
     expect(cap.copyDest.startsWith(mediaDir)).toBe(true);                 // saved file under <conv>/media
-    expect(cap.indexPath).toBe(join(mediaDir, 'index.md'));
+    expect(cap.indexPath).toBe(join(mediaDir, 'index.kg.md'));
 
     await media.save({ ...base, kind: 'video', mime: 'video/mp4', fileName: 'clip.mp4', localPath: '/tmp/clip.mp4' });
     expect(cap.frameOutDir).toBe(mediaDir);                              // keyframes under <conv>/media
@@ -306,7 +307,7 @@ describe('GUARD 1 — boot reads the canonical layout (real constants, hermetic 
     // …beside the room's config.readonly.yaml (operator 2026-09-24), which the turn writes there
     // too: how the beings here are configured (src/spine/being-config-card.mjs), not a layer.
     expect((await fs.readdir(P.directives)).sort())
-      .toEqual(['10-actions.md', '30-pointers.md', '40-rules.md', '50-extra.md', 'config.readonly.yaml']);
+      .toEqual(['10-actions.md', '30-pointers.md', '40-rules.md', '50-extra.md', 'config.readonly.kg.yaml']);
     // …and the OLD folder is not created beside it.
     expect(existsSync(join(HOME, 'conversations', 'whatsapp', SLUG, 'identity.d'))).toBe(false);
   });

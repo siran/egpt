@@ -23,7 +23,7 @@ system_messages:
   public_error: "{being} en {chat}: {text}"
   drain_waiting: "{node} · el reinicio lleva {elapsed} esperando {details}. Envía /restart force para continuar."
   config_refused: "{node} · cambio de config.yaml rechazado, la configuración en ejecución se mantiene: {error}"
-  sync_refused: "{node} · la sincronización sigue apagada, los archivos de las salas mantienen sus nombres de siempre: {why}"
+  sync_refused: "{node} · la sincronización sigue apagada: {why}"
   folder_mixed: "{node} · ⚠ dos chats en una carpeta, {folder}: {chat} y {other}. No se movió nada; sepáralos a mano."
   background_unanswered: "{node} · {being} en {chat}: la(s) tarea(s) en segundo plano {what} llevan {elapsed} en ejecución, el ser no respondió si todavía se necesitan."
   login_captcha: "login {site}: un CAPTCHA bloquea el inicio de sesión — resuélvelo en el Chrome del cerebro y vuelve a ejecutar /login {site}. (captura de {bytes}B tomada; envío de la imagen pendiente)"

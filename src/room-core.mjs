@@ -53,9 +53,9 @@ export const AGENTS_ROOT = join(EGPT_HOME, 'agents');
 export const HEARTBEATS_DIR = 'heartbeats';
 
 // ── THIS NODE's files (operator 2026-12-12; opt-in 2026-12-13) ──────────────
-// THE ONE SWITCH. Sync on (config `sync`, syncModeOf): conversation folders are shared between nodes,
-// so a file a node writes for itself is <base>.<node>.<ext>, an archive transcript.<node>.<yymmddhhmm>.md,
-// and node-only things live in local/. Off (the default): the legacy names. Every name below takes
+// THE ONE SWITCH, now independent of Syncthing and on by default (namesModeOf; operator 2026-12-16). Names on:
+// conversation folders may be shared between nodes (config `sync`, syncModeOf), so a file a node writes for itself is <base>.<node>.<ext>, an archive transcript.<node>.<yymmddhhmm>.md,
+// and node-only things live in local/. Off (only a node_name that cannot be a file name): the legacy names. Every name below takes
 // `node`: null is the legacy name. Boot sets all three once (node_name, default_time_zone, sync: restart keys).
 let NODE = null, ZONE = null, SYNC = false;
 export function setRoomNode(name, timeZone = null, { sync = false } = {}) {
@@ -68,21 +68,22 @@ const syncNode = () => (SYNC ? NODE : null);
 export const roomNode = () => NODE;   // null until boot sets it
 
 // Sync is on only when names cannot collide: sync.enabled is true, every sync.nodes key is a node name
-// (NODE_NAME_RE, unique ignoring case: Windows folders are), each device id is null or a Syncthing id
+// (NODE_NAME_RE), each device id is null or a Syncthing id
 // used once, and node_name is one of the keys. → { on, why }; `why` says what keeps it off (null: not enabled).
-export const NODE_NAME_RE = /^[A-Za-z0-9 -]+$/;
+// A node name is URL-like (operator 2026-12-16): lowercase letters and digits, single hyphens between, at most 32.
+export const NODE_NAME_RE = /^(?=.{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const DEVICE_ID_RE = /^[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}$/i;
 export function syncModeOf(cfg) {
   const s = cfg?.sync;
   if (s?.enabled !== true) return { on: false, why: null };
   const off = (why) => ({ on: false, why });
   const node = String(cfg?.node_name ?? '').trim();
-  if (!NODE_NAME_RE.test(node)) return off(`node_name "${node}" is not a sync node name (letters, digits, spaces and -)`);
+  if (!NODE_NAME_RE.test(node)) return off(`node_name "${node}" is not a sync node name (lowercase letters, digits and single hyphens)`);
   const nodes = s.nodes;
   if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes)) return off('sync.nodes is not a map of node name → Syncthing device id');
   const names = Object.keys(nodes);
   const bad = names.find((n) => !NODE_NAME_RE.test(n));
-  if (bad != null) return off(`sync.nodes "${bad}" is not a node name (letters, digits, spaces and -)`);
+  if (bad != null) return off(`sync.nodes "${bad}" is not a node name (lowercase letters, digits and single hyphens)`);
   const twin = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);
   if (twin != null) return off(`sync.nodes "${twin}" differs from another name only in case`);
   for (const [n, id] of Object.entries(nodes)) {
@@ -92,6 +93,16 @@ export function syncModeOf(cfg) {
     if (other) return off(`sync.nodes.${n} and sync.nodes.${other} name the same device`);
   }
   if (!Object.hasOwn(nodes, node)) return off(`node_name "${node}" is not in sync.nodes`);
+  return { on: true, why: null };
+}
+
+// THE NAMES SWITCH (operator 2026-12-16): independent of Syncthing, ALWAYS ON by default. A node names the files it
+// writes for itself with its node_name whenever that is a name file names can hold (NODE_NAME_RE); sync only decides
+// whether Syncthing shares the folders. → { on, why }: `why` says what keeps the names off (a node_name with other characters).
+export function namesModeOf(cfg) {
+  const node = String(cfg?.node_name ?? '').trim();
+  if (!node) return { on: false, why: null };
+  if (!NODE_NAME_RE.test(node)) return { on: false, why: `node_name "${node}" is not a URL-like node name (lowercase letters, digits and single hyphens, up to 32)` };
   return { on: true, why: null };
 }
 

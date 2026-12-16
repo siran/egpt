@@ -115,7 +115,7 @@ async function bootWith(cfg, makeSession = REPLY_SESSION) {
   });
   const sentTo = (room) => built.flatMap((b) => b.sent).filter((s) => s.chatId === room);
   const allSent = () => built.flatMap((b) => b.sent);
-  const transcript = () => [...io.files].filter(([p]) => p.endsWith('transcript.md')).map(([, t]) => t).join('\n');
+  const transcript = () => [...io.files].filter(([p]) => p.endsWith('transcript.kg.md')).map(([, t]) => t).join('\n');
   return { app, built, lines, sentTo, allSent, transcript };
 }
 

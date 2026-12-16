@@ -55,7 +55,7 @@ import { reapPort } from '../tools/reap-port.mjs';
 // re-implemented — a second probe here would be a second thing to get wrong about what a 401 means.
 import { probe as probeBeeperEndpoint } from '../tools/beeper-whoami.mjs';
 import { entityOfFolder } from './box-as.mjs';
-import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, nodeFile } from '../room-core.mjs';
+import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, namesModeOf, NODE_NAME_RE, nodeFile } from '../room-core.mjs';
 import { reconcileRoomFiles } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
@@ -1153,6 +1153,12 @@ export function assertConfig(cfg) {
     throw new Error(`boot: no node_name — every frame a spine commits to a surface carries an invisible structural signature encoded from it, and a node that cannot identify itself must not post (${CONFIG_FILE}). Set \`node_name: <short node id>\` (e.g. \`node_name: kg\`). See config/skeletons/config.yaml.`);
   }
 
+  // BOOT ASSERTION (operator 2026-12-16): node_name is URL-like — lowercase letters, digits and single hyphens, up to 32 —
+  // because it is part of room file names, sync device names and node-tagged frames. A name that is not one refuses the config.
+  if (!NODE_NAME_RE.test(nodeName)) {
+    throw new Error(`boot: node_name "${nodeName}" is not URL-like — use lowercase letters, digits and single hyphens, at most 32 (e.g. \`node_name: kg\`) (${CONFIG_FILE}). It is part of every node-named room file.`);
+  }
+
   // BOOT ASSERTION (operator 2026-07-11, adapted 2026-07-24): a node that echoes MUST appear in its own
   // candidate set. echoRank returns the rank-0 never-post sentinel (note-independent) when node_name
   // isn't in the set, so this node would SILENTLY never echo (and if the peer is likewise misconfigured,
@@ -1329,13 +1335,17 @@ export async function boot({
   const agents = () => cfg.agents ?? {};
   for (const line of configWarnings(cfg)) log.line?.(`[boot] ${line}`);
   const node_name = String(cfg.node_name ?? '').trim();   // asserted non-empty: the structural node signature
-  // THE SYNC SWITCH (operator 2026-12-13): off unless sync.enabled and node_name is a valid sync.nodes key; it says
-  // why when it stays off. Before any room I/O, room files are renamed when the mode changed (state/room-files-mode.json).
+  // THE NAMES SWITCH (operator 2026-12-16): node-named room files are independent of Syncthing and on by default
+  // (namesModeOf); `sync` only decides whether Syncthing shares the folders (syncModeOf: off unless sync.enabled and
+  // node_name is a valid sync.nodes key, and it says why). Before any room I/O, room files are renamed when the
+  // names mode changed (state/room-files-mode.json).
+  const namesMode = namesModeOf(cfg);
   const syncMode = syncModeOf(cfg);
-  setRoomNode(node_name, transcriptTimeZone, { sync: syncMode.on });
+  setRoomNode(node_name, transcriptTimeZone, { sync: namesMode.on });
+  if (namesMode.why) log.line?.(`[room-files] names stay legacy: ${namesMode.why}`);
   if (syncMode.why) log.line?.(`[sync] stays off: ${syncMode.why}`);
   if (reconcileRooms) {
-    try { reconcileRooms({ egptHome: EGPT_HOME, node: node_name, sync: syncMode.on, known: knownNodeNames(cfg), timeZone: transcriptTimeZone, log: (m) => log.line?.(`[room-files] ${m}`) }); }
+    try { reconcileRooms({ egptHome: EGPT_HOME, node: node_name, sync: namesMode.on, known: knownNodeNames(cfg), timeZone: transcriptTimeZone, log: (m) => log.line?.(`[room-files] ${m}`) }); }
     catch (e) { log.line?.(`[room-files] ${e?.message ?? e}`); }
   }
 

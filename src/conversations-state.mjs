@@ -472,7 +472,7 @@ export async function resolveStatFilename({ dir, idField, id, name, io = {}, ren
 
 // A CONVERSATION FOLDER BY CHAT ID, the way resolveStatFilename finds a stats file by its body id: the folder name is
 // a title and drifts (a rename, another node's rename applied by sync), the transcript's front-matter chat_id does not.
-const LIVE_TRANSCRIPT = /^transcript(\.[A-Za-z0-9 -]+)?\.md$/;   // transcript.md, transcript.<node>.md (room-core NODE_NAME_RE)
+const LIVE_TRANSCRIPT = /^transcript(\.[a-z0-9-]+)?\.md$/;   // transcript.md, transcript.<node>.md (room-core NODE_NAME_RE)
 const ARCHIVED = /-archived-\d{10}$/;                            // a reset's archived copy, beside the live folder before 2026-08-15
 function readHeadSync(path, bytes = 16384) {
   let fd;
