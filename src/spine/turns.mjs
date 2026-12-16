@@ -95,8 +95,9 @@ export const THINKING_FRAME_MS = 2000;
  *        thinkingFrames / thinkingFrameMs — () => the train's frames ('random' or a list) / their interval (boot: config dispatch).
  *        onReacted — makeOutbound's: each mark and ack as it lands or comes off (boot: an app door shows them).
  *        rng — the random frame's pick.
+ *        verdictStore — { load() => {chatId: bool}, save(obj) }: the per-chat can-mark verdicts, kept across restarts (boot: state/mark-verdicts.json).
  */
-export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth = null, onReacted = null, log = null, thinkingFrames = () => THINKING_FRAMES, thinkingFrameMs = () => THINKING_FRAME_MS, rng = Math.random, setTimeout: setTimeoutFn = (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: clearTimeoutFn = (t) => globalThis.clearTimeout(t) } = {}) {
+export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth = null, onReacted = null, log = null, thinkingFrames = () => THINKING_FRAMES, thinkingFrameMs = () => THINKING_FRAME_MS, rng = Math.random, verdictStore = null, setTimeout: setTimeoutFn = (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: clearTimeoutFn = (t) => globalThis.clearTimeout(t) } = {}) {
   const note = (s) => { try { log?.line?.(s); } catch {} };
   const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onReacted, onLog: note });
 
@@ -338,10 +339,11 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   // gate and the train use is the last one seen per chat, else the sync half (a mouth account exists); the probe runs in the
   // background and corrects the next line, and a train placed on a wrong guess comes off.
   const verdicts = new Map(), probes = new Map();
-  const markKey = (to, ev) => `${to} ${ev.chatId}`;
+  try { for (const [k, v] of Object.entries(verdictStore?.load?.() ?? {})) if (typeof v === 'boolean') verdicts.set(k, v); } catch {}
+  const markKey = (to, ev) => String(ev.chatId);   // the mouth's room is a fact of the chat, not of the being
   function probeMark(to, ev) {
     const k = markKey(to, ev);
-    if (!probes.has(k)) probes.set(k, canMark(to, ev).then((v) => { verdicts.set(k, v); return v; }).finally(() => probes.delete(k)));
+    if (!probes.has(k)) probes.set(k, canMark(to, ev).then((v) => { if (verdicts.get(k) !== v) { verdicts.set(k, v); try { verdictStore?.save?.(Object.fromEntries(verdicts)); } catch {} } return v; }).finally(() => probes.delete(k)));
     return probes.get(k);
   }
   function canMarkNow(to, ev) {
