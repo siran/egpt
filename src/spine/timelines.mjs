@@ -8,9 +8,16 @@
 //   timelines:
 //     an: { who: [operator], chats: all, agent: e, group: "eGPT Timelines", configuration: opus-xhigh, names: [An] }
 //
+// WHERE IT LIVES (operator 2026-12-16: "timelines should be a conversation folder"). In the conversation folder of its `group`
+// chat: <conversation folder>/timeline/ — a subfolder, so the day files stay out of the being's transcript*.md naming. The group's
+// name is resolved ONCE to a chat id (injected `locate`: the registry's resolveTarget, then the entry's Room), the id is stored
+// (chat.<node>.json beside the fallback, and in state.<node>.json), and every later use finds the folder by that id — a renamed group
+// breaks nothing. Until the group exists the folder is <home>/timelines/<name>/; when it appears the fallback's files are moved into
+// the group folder once, and the log says so. As a conversation folder it is covered by `sync.chats` like any other.
+//
 // CAPTURE (structural, no model). The spine's one ingestion point (spine.mjs handleFast, beside transcript.log) hands every
 // recorded line here, whatever its surface. A line whose sender a timeline's `who` names, in a chat its `chats` admits, is appended to
-// <home>/timelines/<name>/<YYYY-MM-DD>.<node>.md:  `HH:MM · <network>/<chat> · #<msg id> · <text>`. The operator is the existing
+// <timeline folder>/<YYYY-MM-DD>.<node>.md:  `HH:MM · <network>/<chat> · #<msg id> · <text>`. The operator is the existing
 // operator logic (router.isOwner, injected). A failing write is logged once and never reaches ingestion.
 //
 // BACKFILL. The first time a timeline is on, a background pass reads this node's transcripts (every conversation folder's
@@ -21,10 +28,11 @@
 // ORCHESTRATOR. A turn of `agent` reads the lines added since this node's cursor (state.<node>.json: a byte offset per day file,
 // every node's day files) and this node's map.<node>.md, replies with the rewritten map and a short digest; the service writes the
 // map and posts the digest to `group`. Each node keeps its own map and cursor. The turn and the post are boot's (injected). The
-// schedule is not here: run() is what a heartbeat or `/timelines update` calls. The prompt is config/skeletons/timeline-orchestrator.md.
+// schedule is the heartbeat loader's: beats() hands it one `call` beat per timeline (every 3h, while timelines are on), which runs
+// the same update and fails loudly (the loader's onFailed → eGPT Logs). The prompt is config/skeletons/timeline-orchestrator.md.
 import { appendFile as fsAppend, mkdir as fsMkdir, readFile as fsRead, readdir as fsReaddir, writeFile as fsWrite, rename as fsRename, stat as fsStat } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hhmm } from '../dispatch-line.mjs';
 import { transcriptEntries } from '../transcript-log.mjs';
@@ -38,6 +46,9 @@ const LINE_RE = /^[0-9]{2}:[0-9]{2} · /;
 const MAX_TEXT = 2000;
 const MAX_PROMPT_LINES_BYTES = 400_000;
 const BACKFILL_PAUSE_MS = 40;
+export const TIMELINE_DIR = 'timeline';
+export const BEAT_EVERY = '3h';
+const FOLDER_TTL_MS = 60_000;
 const BACKFILL_SKIP_DIRS = new Set(['_archive', 'archive', 'test']);
 // A being speaking through the operator's own account: a node signature (rendered 🏰<node>) or its stamp (`🐶 egpt: …`).
 const NOT_THE_OPERATOR = /^\p{Extended_Pictographic}\uFE0F?\s+[^\s:]+(?:\s[^\s:]+)?:\s|🏰<[^>]*>\s*$/u;
@@ -127,17 +138,19 @@ const lineKey = (line) => { const [hm, , id, ...text] = line.split(' · '); retu
 /**
  * @param {object} o
  * @param {() => object} o.getConfig
- * @param {string} o.dir            <profile>/timelines
+ * @param {string} o.dir            <profile>/timelines — the fallback, until the group exists
+ * @param {(q:{chatId?:string|null, group?:string}) => Promise<{chatId:string, dir:string, ns?:string}|null>} [o.locate]   boot: the conversation of a chat id (or, once, of a group name) — its chat id, folder and entity ns; null = no such chat
+ * @param {() => any} [o.reloadBeats]   boot: the heartbeat loader's forced reload, after on/off
  * @param {string} [o.conversationsDir]  <profile>/conversations — the backfill's source
  * @param {string} o.node           the node's file name (cleaned node_name)
  * @param {(ev) => boolean} o.isOperator   router.isOwner bound to the config
  * @param {string|null} [o.timeZone]
  * @param {() => number} [o.now]
- * @param {(ctx:{name:string, agent:string|null, configuration:string|null, group:string, prompt:string}) => Promise<{text?:string}>} [o.turn]  boot: the orchestrator's turn
- * @param {(ctx:{name:string, group:string, text:string}) => Promise<boolean|void>} [o.post]   boot: the digest into `group` (false = no such chat)
+ * @param {(ctx:{name:string, agent:string|null, configuration:string|null, group:string, chatId:string|null, prompt:string}) => Promise<{text?:string}>} [o.turn]  boot: the orchestrator's turn
+ * @param {(ctx:{name:string, group:string, chatId:string|null, text:string}) => Promise<boolean|void>} [o.post]   boot: the digest into `group` (false = no such chat)
  * @param {(text:string) => Promise<void>} [o.notify]   boot: one line to the admin chat (the backfill's end)
  */
-export function createTimelines({ getConfig, dir, conversationsDir = null, node, isOperator, timeZone = null, now = Date.now, io = {}, turn = null, post = null, notify = null, promptFile = PROMPT_FILE, onLog = () => {} } = {}) {
+export function createTimelines({ getConfig, dir, locate = null, reloadBeats = null, conversationsDir = null, node, isOperator, timeZone = null, now = Date.now, io = {}, turn = null, post = null, notify = null, promptFile = PROMPT_FILE, onLog = () => {} } = {}) {
   const appendFile = io.appendFile ?? fsAppend, mkdir = io.mkdir ?? fsMkdir, readFile = io.readFile ?? fsRead;
   const readdir = io.readdir ?? fsReaddir, writeFile = io.writeFile ?? fsWrite, rename = io.rename ?? fsRename, stat = io.stat ?? fsStat;
   const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -150,9 +163,53 @@ export function createTimelines({ getConfig, dir, conversationsDir = null, node,
 
   const parsed = () => parseTimelines(getConfig?.() ?? {});
   const list = () => parsed().timelines;
-  const tdir = (name) => join(dir, name);
-  const stateFile = (name) => join(tdir(name), `state.${node}.json`);
-  const mapFile = (name) => join(tdir(name), `map.${node}.md`);
+  const groupOf = (name) => list().find((x) => x.name === name)?.group ?? DEFAULT_GROUP;
+  const fallbackDir = (name) => join(dir, name);
+  const pointerFile = (name) => join(fallbackDir(name), `chat.${node}.json`);
+  const folders = new Map(), resolving = new Map();   // name → { at, path }
+
+  // The timeline's folder, at use time: by the stored chat id, else the group's name resolved once; the fallback until it exists.
+  async function resolveFolder(name) {
+    let path = fallbackDir(name);
+    if (locate) {
+      try {
+        let chatId = null;
+        try { chatId = JSON.parse(await readFile(pointerFile(name), 'utf8')).chatId ?? null; } catch { /* not stored yet */ }
+        const at = await locate(chatId ? { chatId } : { group: groupOf(name) });
+        if (at?.dir) {
+          if (!chatId) { await mkdir(fallbackDir(name), { recursive: true }); await writeFile(pointerFile(name), JSON.stringify({ chatId: at.chatId }), 'utf8'); const st = states.get(name); if (st) st.chatId = at.chatId; }
+          path = join(at.dir, TIMELINE_DIR);
+          await migrate(name, path);
+        }
+      } catch (e) { onLog(`timelines ${name}: folder lookup failed, using ${path} — ${e?.message ?? e}`); }
+    }
+    folders.set(name, { at: now(), path });
+    return path;
+  }
+  function folder(name) {
+    const hit = folders.get(name);
+    if (hit && now() - hit.at < FOLDER_TTL_MS) return Promise.resolve(hit.path);
+    if (!resolving.has(name)) resolving.set(name, resolveFolder(name).finally(() => resolving.delete(name)));
+    return resolving.get(name);
+  }
+  // The fallback's files into the group folder, once: what is already there stays, and the log says what moved.
+  async function migrate(name, target) {
+    const from = fallbackDir(name);
+    let names = [];
+    try { names = (await readdir(from)).filter((f) => f !== basename(pointerFile(name))); } catch { return; }
+    const moves = [];
+    for (const f of names) { try { if ((await stat(join(from, f))).isFile()) moves.push(f); } catch { /* gone */ } }
+    if (!moves.length) return;
+    await mkdir(target, { recursive: true });
+    let moved = 0;
+    for (const f of moves) {
+      try { await stat(join(target, f)); onLog(`timelines ${name}: ${f} is in both ${from} and ${target} — left in place`); continue; } catch { /* free */ }
+      await rename(join(from, f), join(target, f)); moved++;
+    }
+    onLog(`timelines ${name}: the group exists now — moved ${moved} files from ${from} to ${target}`);
+  }
+  const stateFile = async (name) => join(await folder(name), `state.${node}.json`);
+  const mapFile = async (name) => join(await folder(name), `map.${node}.md`);
 
   // ── capture ──
   const operatorNames = (t) => new Set([t.name, operatorNameOf(getConfig?.() ?? {}), ...t.names].map(norm));
@@ -175,7 +232,7 @@ export function createTimelines({ getConfig, dir, conversationsDir = null, node,
       const file = `${dayKey(ts, timeZone)}.${node}.md`;
       const job = chain.then(async () => {
         for (const t of hit) {
-          try { await mkdir(tdir(t.name), { recursive: true }); await appendFile(join(tdir(t.name), file), `${line}\n`, 'utf8'); }
+          try { const d = await folder(t.name); await mkdir(d, { recursive: true }); await appendFile(join(d, file), `${line}\n`, 'utf8'); }
           catch (e) { if (!warned) { warned = true; onLog(`timelines: write to ${t.name} failed (logged once, ingestion unaffected): ${e?.message ?? e}`); } }
         }
         return hit.length;
@@ -193,29 +250,30 @@ export function createTimelines({ getConfig, dir, conversationsDir = null, node,
   async function stateOf(name) {
     if (states.has(name)) return states.get(name);
     let s = { cursors: {}, lastRunAt: null, lastLines: 0, lastError: null, backfill: null };
-    try { s = { ...s, ...JSON.parse(await readFile(stateFile(name), 'utf8')) }; } catch { /* none yet */ }
+    try { s = { ...s, ...JSON.parse(await readFile(await stateFile(name), 'utf8')) }; } catch { /* none yet */ }
+    try { s.chatId = JSON.parse(await readFile(pointerFile(name), 'utf8')).chatId ?? s.chatId ?? null; } catch { /* no group yet */ }
     states.set(name, s);
     return s;
   }
   async function saveState(name, s) {
-    await mkdir(tdir(name), { recursive: true });
-    const tmp = `${stateFile(name)}.tmp`;
-    await writeFile(tmp, JSON.stringify(s, null, 2), 'utf8');
-    await rename(tmp, stateFile(name));
+    const file = await stateFile(name);
+    await mkdir(await folder(name), { recursive: true });
+    await writeFile(`${file}.tmp`, JSON.stringify(s, null, 2), 'utf8');
+    await rename(`${file}.tmp`, file);
   }
 
   async function dayFiles(name) {
-    try { return (await readdir(tdir(name))).filter((f) => /^\d{4}-\d\d-\d\d\..+\.md$/.test(f)).sort(); } catch { return []; }
+    try { return (await readdir(await folder(name))).filter((f) => /^\d{4}-\d\d-\d\d\..+\.md$/.test(f)).sort(); } catch { return []; }
   }
   // The lines added since the cursor, across every node's day files (each node writes its own), in time order.
   async function newLines(name, cursors) {
-    const lines = [], next = { ...cursors };
+    const lines = [], next = { ...cursors }, d = await folder(name);
     for (const f of await dayFiles(name)) {
       let size = 0;
-      try { size = (await stat(join(tdir(name), f))).size; } catch { continue; }
+      try { size = (await stat(join(d, f))).size; } catch { continue; }
       const from = Math.min(cursors[f] ?? 0, size);
       if (size <= from) continue;
-      const buf = Buffer.from(await readFile(join(tdir(name), f)));
+      const buf = Buffer.from(await readFile(join(d, f)));
       const text = buf.subarray(from, size).toString('utf8');
       const cut = text.lastIndexOf('\n');
       if (cut < 0) continue;                       // a half-written line waits for the next run
@@ -225,7 +283,7 @@ export function createTimelines({ getConfig, dir, conversationsDir = null, node,
     return { lines: lines.sort(), next };         // stable: a backfill appends old days late, the prompt reads them in order
   }
   async function linesToday(name) {
-    const f = join(tdir(name), `${dayKey(now(), timeZone)}.${node}.md`);
+    const f = join(await folder(name), `${dayKey(now(), timeZone)}.${node}.md`);
     try { return String(await readFile(f, 'utf8')).split('\n').filter((l) => LINE_RE.test(l)).length; } catch { return 0; }
   }
 
@@ -265,14 +323,14 @@ export function createTimelines({ getConfig, dir, conversationsDir = null, node,
     }
     let added = 0;
     for (const [day, lines] of byDay) {
-      const path = join(tdir(t.name), `${day}.${node}.md`);
+      const path = join(await folder(t.name), `${day}.${node}.md`);
       const job = chain.then(async () => {
         let have = '';
         try { have = String(await readFile(path, 'utf8')); } catch { /* new day */ }
         const keys = new Set(have.split('\n').filter((l) => LINE_RE.test(l)).map(lineKey));
         const fresh = lines.filter((l) => !keys.has(lineKey(l)) && keys.add(lineKey(l)));
         if (!fresh.length) return 0;
-        await mkdir(tdir(t.name), { recursive: true });
+        await mkdir(await folder(t.name), { recursive: true });
         await appendFile(path, `${fresh.join('\n')}\n`, 'utf8');
         return fresh.length;
       });
@@ -336,22 +394,22 @@ export function createTimelines({ getConfig, dir, conversationsDir = null, node,
     const run = async () => {
       try {
         if (typeof turn !== 'function') throw new Error('no turn runner wired');
-        let map = ''; try { map = await readFile(mapFile(t.name), 'utf8'); } catch { /* first run */ }
+        let map = ''; try { map = await readFile(await mapFile(t.name), 'utf8'); } catch { /* first run */ }
         let used = lines, over = 0;
         while (used.join('\n').length > MAX_PROMPT_LINES_BYTES && used.length > 1) { used = used.slice(Math.ceil(used.length / 4)); over = lines.length - used.length; }
-        const res = await turn({ name: t.name, agent: t.agent, configuration: t.configuration, group: t.group, prompt: buildPrompt(t, map, over ? [`(… ${over} older lines omitted — too many for one run)`, ...used] : used) });
+        const res = await turn({ name: t.name, agent: t.agent, configuration: t.configuration, group: t.group, chatId: s.chatId ?? null, prompt: buildPrompt(t, map, over ? [`(… ${over} older lines omitted — too many for one run)`, ...used] : used) });
         const reply = String(res?.text ?? '');
         const newMap = tag(reply, 'map');
         if (!newMap) throw new Error('the reply had no <map>…</map> — nothing written, cursor not moved');
-        await mkdir(tdir(t.name), { recursive: true });
-        const tmp = `${mapFile(t.name)}.tmp`;
-        await writeFile(tmp, `${newMap}\n`, 'utf8');
-        await rename(tmp, mapFile(t.name));
+        await mkdir(await folder(t.name), { recursive: true });
+        const mapPath = await mapFile(t.name);
+        await writeFile(`${mapPath}.tmp`, `${newMap}\n`, 'utf8');
+        await rename(`${mapPath}.tmp`, mapPath);
         s.cursors = next; s.lastRunAt = now(); s.lastLines = lines.length; s.lastError = null;
         await saveState(t.name, s);
         const digest = tag(reply, 'digest');
         if (digest && digest !== '…') {
-          try { if ((await post?.({ name: t.name, group: t.group, text: digest })) === false) onLog(`timelines ${t.name}: chat "${t.group}" not found — digest not posted`); }
+          try { if ((await post?.({ name: t.name, group: t.group, chatId: s.chatId ?? null, text: digest })) === false) onLog(`timelines ${t.name}: chat "${t.group}" not found — digest not posted`); }
           catch (e) { onLog(`timelines ${t.name}: digest not posted — ${e?.message ?? e}`); }
         }
         return { ok: true, lines: lines.length };
@@ -401,12 +459,33 @@ export function createTimelines({ getConfig, dir, conversationsDir = null, node,
     return `timelines · ${node}:\n${rows.join('\n')}`;
   }
 
-  /** After the toggle was written to config: on starts the backfill, off halts it. Returns the reply line. */
+  // The heartbeat loader's extraBeats: one `call` beat per timeline while timelines are on, in the group's entity when it exists.
+  // The run is the update the command does, awaited; a failed run throws, so the loader reports it (and never retries).
+  async function beats() {
+    if (!parsed().enabled) return [];
+    const out = [];
+    for (const t of list()) {
+      const chatId = (await stateOf(t.name)).chatId ?? null;
+      let at = null;
+      try { at = locate ? await locate(chatId ? { chatId } : { group: t.group }) : null; } catch { /* no entity: a node-level beat */ }
+      out.push({ name: `timeline-${t.name}`, frequency: BEAT_EVERY, ...(at?.ns ? { ns: at.ns } : {}), run: async () => {
+        const p = await prepare(t);
+        if (p.skip) return p.skip;
+        const r = await p.run();
+        if (!r.ok) throw new Error(r.error);
+        return `${r.lines} lines`;
+      } });
+    }
+    return out;
+  }
+
+  /** After the toggle was written to config: on starts the backfill, off halts it; the beats follow. Returns the reply line. */
   function toggled(on) {
+    Promise.resolve(reloadBeats?.()).catch((e) => onLog(`timelines: beat reload failed — ${e?.message ?? e}`));
     if (!on) { stopBackfills(); return `timelines · ${node}: off — nothing is captured now; the files stay`; }
     startBackfills();
     return `timelines · ${node}: on — ${list().map((t) => `"${t.name}" (${what(t)})`).join('; ')}; the past is being added in the background, one line here when done`;
   }
 
-  return { capture, flush, describe, update, prepare, list, stateOf, backfill, startBackfills, stopBackfills, toggled };
+  return { capture, flush, describe, update, prepare, list, stateOf, backfill, startBackfills, stopBackfills, toggled, beats, folder };
 }

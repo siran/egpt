@@ -211,9 +211,15 @@ export const CONFIG_SCHEMA = {
     who: [operator], chats: all, nothing excluded. This block overrides it (same name) or
     adds others: a map of <name> -> one timeline. Every line the node records (any surface)
     whose sender who: names, in a chat chats: admits, is appended to
-    ~/.egpt/timelines/<name>/<YYYY-MM-DD>.<node>.md as
+    <timeline folder>/<YYYY-MM-DD>.<node>.md as
       HH:MM · <network>/<chat> · #<msg id> · <text>
-    (day boundary in default_time_zone). No model is involved; a failing write is logged
+    (day boundary in default_time_zone). The timeline folder is timeline/ inside the
+    conversation folder of the group chat (group:, default "eGPT Timelines"), found by the
+    chat id stored when the name first resolved; until the group exists it is
+    ~/.egpt/timelines/<name>/ and its files move into the group folder once. It is a part
+    of a conversation folder, so sync.chats covers it. While on, a heartbeat
+    timeline-<name> runs the update every 3h and posts the digest. No model is involved
+    in capture; a failing write is logged
     once and never touches ingestion.
 
       who             [operator] (default) | sender names / ids. operator = the node's
