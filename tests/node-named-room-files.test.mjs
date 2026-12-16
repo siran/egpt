@@ -1,5 +1,4 @@
-// Per-node room file names are OPT-IN (operator 2026-12-13): config `sync` off (the default) keeps every legacy name;
-// on, every file a node writes for itself in a conversation folder carries its node_name, so two nodes never write one file.
+// Per-node room file names are ALWAYS ON (operator 2026-12-16; they were opt-in with `sync` on 2026-12-13): every file a node writes for itself in a conversation folder carries its node_name, so two nodes never write one file.
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +13,7 @@ import { createConfigResolver, readHeartbeatFiles } from '../src/spine/config-re
 import { mediaFileName, mediaIndexLine } from '../src/media-save.mjs';
 import { readBack } from '../src/bridges/limb-intake.mjs';
 import { compactedNotice } from '../src/spine/compaction.mjs';
-import { knownNodeNames } from '../src/spine/node-names.mjs';
+import { knownNodeNames, ownNodeNamesOf } from '../src/spine/node-names.mjs';
 import { restartKeysChanged, isRestartKey } from '../src/spine/config-swap.mjs';
 
 const legacy = (name = 'kg') => core.setRoomNode(name, null);                       // what boot does with no sync key
@@ -60,16 +59,24 @@ describe('the switch: syncModeOf (config sync)', () => {
 
   it('a name that could collide keeps it off and says why', () => {
     const why = (s, n) => core.syncModeOf(cfg(s, n)).why;
-    expect(why({ enabled: true, nodes: { kg: null } }, 'k.g')).toMatch(/node_name "k\.g" is not a sync node name/);
-    expect(why({ enabled: true, nodes: { kg: null } }, 'kg_node')).toMatch(/not a sync node name/);
+    // names are CLEANED before they are compared (operator 2026-12-16): a node_name or key with other characters is not refused
+    expect(why({ enabled: true, nodes: { kg: null } }, 'k.g')).toBe('node_name "k-g" is not in sync.nodes');
     expect(why({ enabled: true, nodes: { nu: null } })).toBe('node_name "kg" is not in sync.nodes');
-    expect(why({ enabled: true, nodes: { KG: null } })).toBe('node_name "kg" is not in sync.nodes');
-    expect(why({ enabled: true, nodes: { kg: null, 'n.u': null } })).toMatch(/sync\.nodes "n\.u" is not a node name/);
-    expect(why({ enabled: true, nodes: { kg: null, nu: null, NU: null } })).toMatch(/"NU" differs from another name only in case/);
+    expect(core.syncModeOf(cfg({ enabled: true, nodes: { KG: null } }))).toEqual({ on: true, why: null });          // KG cleans to kg: the same node
+    expect(core.syncModeOf(cfg({ enabled: true, nodes: { kg: null, 'n.u': null } }))).toEqual({ on: true, why: null });   // n.u -> n-u
+    // two keys that clean to one name would write the same files: the case twin check, now on the cleaned names
+    expect(why({ enabled: true, nodes: { kg: null, nu: null, NU: null } })).toMatch(/sync\.nodes "nu" and "NU" are the same node name once cleaned \("nu"\)/);
+    expect(why({ enabled: true, nodes: { kg: null, EDW: null, edw: null } })).toMatch(/"EDW" and "edw" are the same node name once cleaned/);
+    expect(why({ enabled: true, nodes: { kg: null, 'n.u': null, 'n u': null } })).toMatch(/same node name once cleaned \("n-u"\)/);
     expect(why({ enabled: true, nodes: { kg: 'not-a-device' } })).toMatch(/sync\.nodes\.kg: "not-a-device" is not a Syncthing device id/);
     expect(why({ enabled: true, nodes: { kg: ID, nu: ID } })).toMatch(/name the same device/);
     expect(why({ enabled: true, nodes: ['kg'] })).toMatch(/sync\.nodes is not a map/);
     expect(why({ enabled: true })).toMatch(/sync\.nodes is not a map/);
+  });
+
+  it('syncNamesOf: Syncthing is given the cleaned node, nodes and addresses', () => {
+    expect(core.syncNamesOf({ node_name: 'Leo Mac', sync: { nodes: { 'Leo Mac': ID, KG: null }, addresses: { KG: 'tcp://a:1' } } }))
+      .toEqual({ node: 'leo-mac', nodes: { 'leo-mac': ID, kg: null }, addresses: { kg: 'tcp://a:1' } });
   });
 
   it('sync.enabled and sync.nodes are restart keys: the mode is set once, at boot', () => {
@@ -281,53 +288,93 @@ describe('node-directed beats: heartbeats/<name>.<node>.yaml runs only on that n
   });
 });
 
-// Operator 2026-12-13: "if the node_name has a space so be it" — used as is in every file name.
-describe('a node_name with a space ("Leo Mac")', () => {
-  const cfg = (nodes, node_name = 'Leo Mac') => ({ node_name, sync: { enabled: true, nodes } });
+// Operator 2026-12-16: the node name is URL-like; one that is not is CLEANED, never fatal ("no puedes dejar un nodo caido").
+describe('cleanNodeName / namesModeOf: a node_name that is not URL-like is cleaned', () => {
+  it('cleans: lowercase, other characters to -, repeats collapsed, edges trimmed, cut to 32, empty = node', () => {
+    const cases = { EDW: 'edw', 'Leo Mac': 'leo-mac', 'kg.1': 'kg-1', kg_1: 'kg-1', '--': 'node', '': 'node', '   ': 'node', '-kg-': 'kg', 'kg---1': 'kg-1', 'Ünï': 'n', 'a/b\\c': 'a-b-c', kg: 'kg', 'leo-mac': 'leo-mac' };
+    for (const [raw, want] of Object.entries(cases)) expect(core.cleanNodeName(raw)).toBe(want);
+    expect(core.cleanNodeName(null)).toBe('node');
+    const long = core.cleanNodeName('x'.repeat(40));
+    expect(long).toBe('x'.repeat(32));
+    expect(core.cleanNodeName(`${'x'.repeat(31)}-yyyy`)).toBe('x'.repeat(31));   // the cut lands on a hyphen: trimmed again
+    for (const raw of Object.keys(cases)) expect(core.NODE_NAME_RE.test(core.cleanNodeName(raw))).toBe(true);
+  });
 
-  it('is a sync node name; "Leo Mac" and "Leo-Mac" are two names; case twins, dots, slashes and _ are still refused', () => {
-    expect(core.syncModeOf(cfg({ 'Leo Mac': null, kg: null }))).toEqual({ on: true, why: null });
-    expect(core.syncModeOf(cfg({ 'Leo Mac': null, 'Leo-Mac': null }))).toEqual({ on: true, why: null });
-    expect(core.syncModeOf(cfg({ 'Leo Mac': null, 'leo mac': null })).why).toMatch(/"leo mac" differs from another name only in case/);
-    for (const bad of ['Leo.Mac', 'Leo/Mac', 'Leo_Mac']) {
-      expect(core.syncModeOf(cfg({ [bad]: null }, bad)).why).toBe(`node_name "${bad}" is not a sync node name (letters, digits, spaces and -)`);
-      expect(core.syncModeOf(cfg({ 'Leo Mac': null, [bad]: null })).why).toBe(`sync.nodes "${bad}" is not a node name (letters, digits, spaces and -)`);
+  it('namesModeOf: on, with the cleaned name and one note when cleaning changed it; no node_name: off', () => {
+    expect(core.namesModeOf({ node_name: 'kg' })).toEqual({ on: true, node: 'kg', note: null, why: null });
+    expect(core.namesModeOf({ node_name: 'Leo Mac' })).toEqual({ on: true, node: 'leo-mac', note: 'node_name "Leo Mac" is not URL-like; using "leo-mac"', why: null });
+    expect(core.namesModeOf({ node_name: '--' }).node).toBe('node');
+    expect(core.namesModeOf({}).on).toBe(false);
+    // a sync that is not enabled does not matter, and neither does a sync that fails for another reason: names stay on
+    expect(core.namesModeOf({ node_name: 'kg', sync: { enabled: false, nodes: { a: null, A: null } } }).on).toBe(true);
+    expect(core.namesModeOf({ node_name: 'kg', sync: { enabled: true, nodes: { nu: null } } }).on).toBe(true);
+  });
+
+  it('namesModeOf: two sync.nodes entries that clean to one name keep the LEGACY names (the "names stay legacy" branch)', () => {
+    for (const nodes of [{ EDW: null, edw: null, kg: null }, { 'Leo Mac': null, 'Leo-Mac': null }]) {
+      const m = core.namesModeOf({ node_name: 'kg', sync: { enabled: true, nodes } });
+      expect(m.on).toBe(false);
+      expect(m.node).toBe('kg');
+      expect(m.why).toMatch(/same node name once cleaned.*legacy/);
+      expect(core.syncModeOf({ node_name: 'kg', sync: { enabled: true, nodes } }).on).toBe(false);
     }
   });
 
-  it('the transcript, its archive stem, the side rooms, the media index and the other per-node files carry it as is', () => {
-    synced('Leo Mac', 'America/New_York');
-    const room = Room.forChat('whatsapp', 'x');
-    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.Leo Mac.md'));
-    expect(room.transcriptPathFor('SI+x')).toBe(join(room.baseDir(), 'transcript-SI+x.Leo Mac.md'));
-    expect(core.transcriptArchiveStem(null, AT)).toBe('transcript.Leo Mac.2612112230');
-    expect(core.transcriptArchiveStem('SI+x', AT)).toBe('transcript-SI+x.Leo Mac.2612112230');
-    expect(room.mediaIndexPath).toBe(join(room.mediaDir, 'index.Leo Mac.md'));
-    expect(room.configCardPath).toBe(join(room.directivesDir, 'config.readonly.Leo Mac.yaml'));
-    expect(room.renamesLogPath).toBe(join(room.baseDir(), 'renames.Leo Mac.log'));
-    expect(core.nodeFile('admin-access', 'log')).toBe('admin-access.Leo Mac.log');
-    expect(core.sideTranscriptKey('transcript-SI+x.Leo Mac.md')).toBe('SI+x');
-    expect(core.sideTranscriptKey('transcript-SI+x.kg.md')).toBeNull();
-    expect(core.splitNodeSuffix('morning.Leo Mac', new Set(['leo mac']))).toEqual({ base: 'morning', node: 'Leo Mac' });
+  it('knownNodeNames / ownNodeNamesOf carry the cleaned names, so beat files x.leo-mac.yaml are this node\'s', () => {
+    const cfg = { node_name: 'Leo Mac', sync: { nodes: { 'Leo Mac': null, 'Nu.2': null } } };
+    expect([...knownNodeNames(cfg)].sort()).toEqual(['leo mac', 'leo-mac', 'nu-2', 'nu.2']);
+    expect(ownNodeNamesOf(cfg).has('leo-mac')).toBe(true);
+  });
+});
+
+describe('a node_name with a hyphen ("leo-mac", what "Leo Mac" cleans to)', () => {
+  const cfg = (nodes, node_name = 'leo-mac') => ({ node_name, sync: { enabled: true, nodes } });
+
+  it('is a sync node name; uppercase, spaces, dots, slashes, _, doubled or edge hyphens and 33+ characters are cleaned into one', () => {
+    expect(core.syncModeOf(cfg({ 'leo-mac': null, kg: null }))).toEqual({ on: true, why: null });
+    // PR #166 refused each of these; they are cleaned now: the same node as its cleaned key, and as itself
+    for (const bad of ['Leo Mac', 'Leo.Mac', 'Leo/Mac', 'Leo_Mac', 'LeoMac', 'leo--mac', '-leo-', 'a'.repeat(33)]) {
+      expect(core.syncModeOf(cfg({ [bad]: null }, bad))).toEqual({ on: true, why: null });
+      expect(core.syncModeOf(cfg({ [bad]: null, nu: null }, core.cleanNodeName(bad)))).toEqual({ on: true, why: null });
+    }
+    // "Leo Mac" and "Leo-Mac" were two names before; they clean to one, so they would write the same files
+    expect(core.syncModeOf(cfg({ 'Leo Mac': null, 'Leo-Mac': null }, 'Leo Mac')).why).toMatch(/"Leo Mac" and "Leo-Mac" are the same node name once cleaned \("leo-mac"\)/);
+    expect(core.syncModeOf(cfg({ 'Leo Mac': null, 'leo mac': null }, 'Leo Mac')).why).toMatch(/same node name once cleaned/);
   });
 
-  it('a roll archives transcript.Leo Mac.<stamp>.md, its side room rides along; kg\'s files are not touched', async () => {
-    synced('Leo Mac', 'America/New_York');
+  it('the transcript, its archive stem, the side rooms, the media index and the other per-node files carry it as is', () => {
+    synced('leo-mac', 'America/New_York');
+    const room = Room.forChat('whatsapp', 'x');
+    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.leo-mac.md'));
+    expect(room.transcriptPathFor('SI+x')).toBe(join(room.baseDir(), 'transcript-SI+x.leo-mac.md'));
+    expect(core.transcriptArchiveStem(null, AT)).toBe('transcript.leo-mac.2612112230');
+    expect(core.transcriptArchiveStem('SI+x', AT)).toBe('transcript-SI+x.leo-mac.2612112230');
+    expect(room.mediaIndexPath).toBe(join(room.mediaDir, 'index.leo-mac.md'));
+    expect(room.configCardPath).toBe(join(room.directivesDir, 'config.readonly.leo-mac.yaml'));
+    expect(room.renamesLogPath).toBe(join(room.baseDir(), 'renames.leo-mac.log'));
+    expect(core.nodeFile('admin-access', 'log')).toBe('admin-access.leo-mac.log');
+    expect(core.sideTranscriptKey('transcript-SI+x.leo-mac.md')).toBe('SI+x');
+    expect(core.sideTranscriptKey('transcript-SI+x.kg.md')).toBeNull();
+    expect(core.splitNodeSuffix('morning.leo-mac', new Set(['leo-mac']))).toEqual({ base: 'morning', node: 'leo-mac' });
+  });
+
+  it('a roll archives transcript.leo-mac.<stamp>.md, its side room rides along; kg\'s files are not touched', async () => {
+    synced('leo-mac', 'America/New_York');
     const r = Room.forChat('whatsapp', 'roll-space');
     const kg = { [join(r.baseDir(), 'transcript.kg.md')]: `${head('T-A')}kg\n`, [join(r.baseDir(), 'transcript-SI+x.kg.md')]: 'kg side\n' };
     const fs = fakeFs({ [r.transcriptPath]: `${head('T-A')}main\n`, [r.transcriptPathFor('SI+x')]: 'side\n', ...kg });
-    expect(await rollTranscript('whatsapp', 'roll-space', { io: fs.io, now: () => AT })).toBe(join(r.transcriptsDir, 'transcript.Leo Mac.2612112230.md'));
-    expect(fs.files[join(r.transcriptsDir, 'transcript-SI+x.Leo Mac.2612112230.md')]).toBe('side\n');
+    expect(await rollTranscript('whatsapp', 'roll-space', { io: fs.io, now: () => AT })).toBe(join(r.transcriptsDir, 'transcript.leo-mac.2612112230.md'));
+    expect(fs.files[join(r.transcriptsDir, 'transcript-SI+x.leo-mac.2612112230.md')]).toBe('side\n');
     for (const [p, text] of Object.entries(kg)) expect(fs.files[p]).toBe(text);
   });
 
-  it('a beat x.Leo Mac.yaml runs on "Leo Mac" and is skipped on kg', async () => {
+  it('a beat x.leo-mac.yaml runs on "leo-mac" and is skipped on kg', async () => {
     const home = mkdtempSync(join(tmpdir(), 'egpt-nodebeats-'));
     const dir = join(home, 'conversations', 'whatsapp', 'b');
     mkdirSync(join(dir, 'heartbeats'), { recursive: true });
-    writeFileSync(join(dir, 'heartbeats', 'x.Leo Mac.yaml'), 'frequency: 1h\ncommand: a\n');
-    const known = new Set(['leo mac', 'kg']);
-    expect(await readHeartbeatFiles(dir, { own: new Set(['leo mac']), known })).toEqual({ x: { body: { frequency: '1h', command: 'a' }, file: 'x.Leo Mac.yaml' } });
+    writeFileSync(join(dir, 'heartbeats', 'x.leo-mac.yaml'), 'frequency: 1h\ncommand: a\n');
+    const known = new Set(['leo-mac', 'kg']);
+    expect(await readHeartbeatFiles(dir, { own: new Set(['leo-mac']), known })).toEqual({ x: { body: { frequency: '1h', command: 'a' }, file: 'x.leo-mac.yaml' } });
     expect(await readHeartbeatFiles(dir, { own: new Set(['kg']), known })).toEqual({});
   });
 });

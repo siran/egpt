@@ -34,7 +34,7 @@ const LOCKED = {
   public_error: [{ being: 'e', chat: 'c1', text: 'boom' }, 'e in c1: boom'],
   drain_waiting: [{ node: N, elapsed: '2m', details: '1 turn(s): e' }, 'HQ · restart waiting 2m for 1 turn(s): e. Send /restart force to proceed.'],
   config_refused: [{ node: N, error: 'bad yaml' }, 'HQ · config.yaml change refused, the running config stays: bad yaml'],
-  sync_refused: [{ node: N, why: 'node_name "HQ" is not in sync.nodes' }, 'HQ · sync stays off, room files keep their legacy names: node_name "HQ" is not in sync.nodes'],
+  sync_refused: [{ node: N, why: 'node_name "HQ" is not in sync.nodes' }, 'HQ · sync stays off: node_name "HQ" is not in sync.nodes'],
   folder_mixed: [{ node: N, folder: 'whatsapp/Team', chat: '!a:beeper.com', other: '!b:beeper.com' }, 'HQ · ⚠ two chats in one folder, whatsapp/Team: !a:beeper.com and !b:beeper.com. Nothing was moved; separate them by hand.'],
   background_unanswered: [{ node: N, being: 'E', chat: 'Team', what: 'build', elapsed: '40m' }, 'HQ · E in Team: background task(s) build running 40m, the being did not answer whether they are still needed.'],
   login_captcha: [{ site: 'x.com', bytes: 12 }, 'login x.com: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login x.com. (screenshot 12B captured; image delivery pending)'],

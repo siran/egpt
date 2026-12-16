@@ -40,7 +40,7 @@ const writeToken = async (connection = 'main', token = TG_TOKEN) => {
 
 const AGENTS = { egpt: { configuration: 'egpt', handles: ['e', 'egpt'] } };
 const BEEPER_ONLY = () => ({ node_name: 'kg', user_name: 'John', limbs: { beeper: { main: { account: 'you@example.com', token: 'TOK-b' } } }, agents: AGENTS });
-const TELEGRAM_ONLY = () => ({ node_name: 'EDW', user_name: 'John', limbs: { telegram: { main: { account: 'edw_bot' } } }, networks: { telegram: { allowed_users: [42] } }, agents: AGENTS });
+const TELEGRAM_ONLY = () => ({ node_name: 'edw', user_name: 'John', limbs: { telegram: { main: { account: 'edw_bot' } } }, networks: { telegram: { allowed_users: [42] } }, agents: AGENTS });
 const MIXED = () => ({ ...BEEPER_ONLY(), limbs: { ...BEEPER_ONLY().limbs, telegram: { main: { account: 'edw_bot' } } }, networks: { telegram: { allowed_users: [42] } } });
 
 function memIo() {

@@ -53,10 +53,10 @@ export const AGENTS_ROOT = join(EGPT_HOME, 'agents');
 export const HEARTBEATS_DIR = 'heartbeats';
 
 // ── THIS NODE's files (operator 2026-12-12; opt-in 2026-12-13) ──────────────
-// THE ONE SWITCH. Sync on (config `sync`, syncModeOf): conversation folders are shared between nodes,
-// so a file a node writes for itself is <base>.<node>.<ext>, an archive transcript.<node>.<yymmddhhmm>.md,
-// and node-only things live in local/. Off (the default): the legacy names. Every name below takes
-// `node`: null is the legacy name. Boot sets all three once (node_name, default_time_zone, sync: restart keys).
+// THE ONE SWITCH, now independent of Syncthing and on by default (namesModeOf; operator 2026-12-16). Names on:
+// conversation folders may be shared between nodes (config `sync`, syncModeOf), so a file a node writes for itself is <base>.<node>.<ext>, an archive transcript.<node>.<yymmddhhmm>.md,
+// and node-only things live in local/. Off (only when two sync.nodes entries clean to one name, for that boot): the legacy names. Every name below takes
+// `node`: null is the legacy name. Boot sets all three once (the cleaned node_name, default_time_zone, sync: restart keys).
 let NODE = null, ZONE = null, SYNC = false;
 export function setRoomNode(name, timeZone = null, { sync = false } = {}) {
   NODE = String(name ?? '').trim() || null;
@@ -67,28 +67,68 @@ export const roomSync = () => SYNC;
 const syncNode = () => (SYNC ? NODE : null);
 export const roomNode = () => NODE;   // null until boot sets it
 
-// Sync is on only when names cannot collide: sync.enabled is true, every sync.nodes key is a node name
-// (NODE_NAME_RE, unique ignoring case: Windows folders are), each device id is null or a Syncthing id
-// used once, and node_name is one of the keys. → { on, why }; `why` says what keeps it off (null: not enabled).
-export const NODE_NAME_RE = /^[A-Za-z0-9 -]+$/;
+// A node name is URL-like (operator 2026-12-16): lowercase letters and digits, single hyphens between, at most 32.
+// A configured node_name or sync.nodes key that is not one is never fatal ("no puedes dejar un nodo caido"): it is CLEANED
+// (cleanNodeName) and the cleaned name is what names files and Syncthing devices.
+export const NODE_NAME_RE = /^(?=.{1,32}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const DEFAULT_NODE_NAME = 'node';
+export function cleanNodeName(raw) {
+  const trim = (s) => s.replace(/^-+|-+$/g, '');
+  const out = trim(trim(String(raw ?? '').toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-{2,}/g, '-')).slice(0, 32));
+  return out || DEFAULT_NODE_NAME;
+}
 export const DEVICE_ID_RE = /^[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}$/i;
+
+// sync.nodes with its keys cleaned. → { nodes: { <cleaned>: id }, clash: why|null }; clash when two keys become the same name
+// (two nodes would write the same files), null `nodes` when sync.nodes is not a map.
+function cleanedSyncNodes(cfg) {
+  const raw = cfg?.sync?.nodes;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { nodes: null, clash: null };
+  const nodes = {}, from = {};
+  for (const [k, id] of Object.entries(raw)) {
+    const c = cleanNodeName(k);
+    if (Object.hasOwn(nodes, c)) return { nodes, clash: `sync.nodes "${from[c]}" and "${k}" are the same node name once cleaned ("${c}")` };
+    nodes[c] = id; from[c] = k;
+  }
+  return { nodes, clash: null };
+}
+
+// What Syncthing is given when sync is on: this node and sync.nodes / sync.addresses by their CLEANED names.
+export function syncNamesOf(cfg) {
+  const addresses = {};
+  const a = cfg?.sync?.addresses;
+  if (a && typeof a === 'object' && !Array.isArray(a)) for (const [k, v] of Object.entries(a)) addresses[cleanNodeName(k)] ??= v;
+  return { node: cleanNodeName(cfg?.node_name), nodes: cleanedSyncNodes(cfg).nodes ?? {}, addresses };
+}
+
+// THE NAMES SWITCH (operator 2026-12-16): independent of Syncthing, ALWAYS ON. A node names the files it writes for
+// itself with its CLEANED node_name; `sync` only decides whether Syncthing shares the folders. The one case that keeps the
+// legacy names for a boot: sync is enabled and two sync.nodes entries clean to the same name.
+// → { on, node, note, why }: `node` the cleaned name (null: no node_name), `note` a line when cleaning changed it, `why` what keeps names off.
+export function namesModeOf(cfg) {
+  const raw = String(cfg?.node_name ?? '').trim();
+  if (!raw) return { on: false, node: null, note: null, why: null };
+  const node = cleanNodeName(raw);
+  const note = node !== raw ? `node_name "${raw}" is not URL-like; using "${node}"` : null;
+  const clash = cfg?.sync?.enabled === true ? cleanedSyncNodes(cfg).clash : null;
+  return { on: !clash, node, note, why: clash ? `${clash}; file names stay legacy for this boot` : null };
+}
+
+// Sync is on only when names cannot collide: sync.enabled is true, sync.nodes has no two keys that clean to one name,
+// each device id is null or a Syncthing id used once, and node_name (cleaned) is one of the keys (cleaned).
+// → { on, why }: `why` says what keeps it off (null: not enabled).
 export function syncModeOf(cfg) {
   const s = cfg?.sync;
   if (s?.enabled !== true) return { on: false, why: null };
+  const node = cleanNodeName(cfg?.node_name);
   const off = (why) => ({ on: false, why });
-  const node = String(cfg?.node_name ?? '').trim();
-  if (!NODE_NAME_RE.test(node)) return off(`node_name "${node}" is not a sync node name (letters, digits, spaces and -)`);
-  const nodes = s.nodes;
-  if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes)) return off('sync.nodes is not a map of node name → Syncthing device id');
-  const names = Object.keys(nodes);
-  const bad = names.find((n) => !NODE_NAME_RE.test(n));
-  if (bad != null) return off(`sync.nodes "${bad}" is not a node name (letters, digits, spaces and -)`);
-  const twin = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);
-  if (twin != null) return off(`sync.nodes "${twin}" differs from another name only in case`);
+  const { nodes, clash } = cleanedSyncNodes(cfg);
+  if (!nodes) return off('sync.nodes is not a map of node name → Syncthing device id');
+  if (clash) return off(clash);
   for (const [n, id] of Object.entries(nodes)) {
     if (id == null) continue;
     if (typeof id !== 'string' || !DEVICE_ID_RE.test(id)) return off(`sync.nodes.${n}: ${JSON.stringify(id)} is not a Syncthing device id`);
-    const other = names.find((m) => m !== n && typeof nodes[m] === 'string' && nodes[m].toUpperCase() === id.toUpperCase());
+    const other = Object.keys(nodes).find((m) => m !== n && String(nodes[m] ?? '').toUpperCase() === id.toUpperCase());
     if (other) return off(`sync.nodes.${n} and sync.nodes.${other} name the same device`);
   }
   if (!Object.hasOwn(nodes, node)) return off(`node_name "${node}" is not in sync.nodes`);

@@ -2,7 +2,7 @@
 // HTTP + WS). Covers the hardening contract: room-service 👂 gating (posts_back),
 // backlog gate, persisted dedup, fail-closed network scope, echo
 // suppression.
-import { describe, it, expect, beforeAll, beforeEach, afterEach , vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest';
 // A PRIVATE profile for this file. The ROOM RUNG is now ONE shared file
 // (config/rooms.yaml), so files running in parallel against the suite's shared
 // throwaway profile would race on it. egpt-home.mjs freezes EGPT_HOME at module
@@ -4890,6 +4890,8 @@ describe('beeper bridge — 🎧 listening mark: placed where the decode runs, t
 // a group both accounts are in, which is two rooms with two ids and so two arrivals of every message.
 // contract 8.4
 describe('the whole node — replying `e` reads the message back (ear, mouth, record, workers)', () => {
+  // boot() sets the module-global room node (room-core setRoomNode); put it back so the describes after this one are not named for kg.
+  afterAll(async () => { (await import('../src/room-core.mjs')).setRoomNode(null); });
   const KEY = 'dGVzdC1rZXktdGVzdC1rZXktdGVzdC1rZXktMDA';
   const AN = '+15550000001', RODZ = '+15550000002', FIONA = '+15550000003', DON = '+15550000004';
   const FIONA_CHAT = CHAT('fiona-an-only');
@@ -4958,7 +4960,7 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
     });
     await waitFor(() => fake.subscribed() > earBase && mouth.subscribed() > mouthBase);
     await waitFor(() => fake.accountsGets() > 0 && mouth.accountsGets() > 0);
-    const transcriptWith = (needle) => [...io.files].find(([p, t]) => /transcript\.md$/.test(p) && t.includes(needle))?.[1] ?? null;
+    const transcriptWith = (needle) => [...io.files].find(([p, t]) => /transcript\.kg\.md$/.test(p) && t.includes(needle))?.[1] ?? null;
     const close = async () => { app.stop(); transcriptor.close(); synthesizer.close(); await mouth.close(); };
     return { mouth, lines, heard, spoken, transcriptWith, close };
   }
@@ -5636,7 +5638,7 @@ describe('beeper bridge — a voice note is two lines: its arrival now, its tran
     return {
       brain, at: (hh, mm) => { now = Date.UTC(2026, 9, 16, hh, mm); },
       feed: (body, from) => { pending.push(spine.handleInbound({ body, from })); },
-      text: () => [...files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '',
+      text: () => [...files.entries()].find(([p]) => /(^|[\\/])transcript(\.[a-z0-9-]+)?\.md$/.test(p))?.[1] ?? '',   // node-named when a node is set, plain when not
       settled: () => Promise.all(pending),
     };
   }

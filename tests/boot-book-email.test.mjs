@@ -140,7 +140,7 @@ describe('boot — /email and /book run for an enabled agent and wake it with th
     const attachment = raw.split(/\r\n--egpt-[^\r\n]+/).find((p) => p.includes('Content-Disposition: attachment; filename="transcript-Bea-'));
     expect(Buffer.from(attachment.slice(attachment.indexOf('\r\n\r\n') + 4).replace(/\s+/g, ''), 'base64').toString('utf8')).toContain('quiero una demo el martes 20 a las 10');
 
-    const transcript = [...io.files.entries()].find(([p]) => p.endsWith('transcript.md'))?.[1] ?? '';
+    const transcript = [...io.files.entries()].find(([p]) => p.endsWith('transcript.kg.md'))?.[1] ?? '';
     expect(transcript).toContain('/email "Lead: Bea, Colegio San José" → sent');
     expect(transcript).toContain('/book 2026-10-20 10:00 "Demo Contoso — Bea" → booked');
 

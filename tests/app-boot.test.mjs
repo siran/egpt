@@ -147,7 +147,7 @@ describe('limbs.app on a node with no Beeper', () => {
     const reply = settled(await n.messages('app:egpt'));
     expect(reply.text).toContain('hola');
     expect(reply.text).not.toMatch(/[​-‏\u{E0000}-\u{E007F}]/u);
-    const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.md')) ?? '';
+    const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.kg.md')) ?? '';
     expect(transcript).toContain('hola');
     expect(transcript).toMatch(/respuesta a/);
     n.node.stop();
@@ -185,7 +185,7 @@ describe('limbs.app on a node with no Beeper', () => {
     await n.call('POST', 'chats', { being: 'e' });
     await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' });
     await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
-    const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.md')) ?? '';
+    const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.kg.md')) ?? '';
     expect(transcript).toMatch(/^An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola$/m);
     expect(transcript).not.toContain('operator@');
     expect(n.turns[0].m).toMatch(/An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola/);
@@ -858,7 +858,7 @@ describe('guests and DMs (v1.0) through a real boot', () => {
     expect(await said(n, 'app:g.maria.egpt', 'wren')).toEqual([]);
     expect(n.turns).toHaveLength(1);
     expect(n.turns[0].cwd).toBe(join(_HOME, 'conversations', 'app', 'e.maria'));
-    expect(n.io.files.get(join(n.turns[0].cwd, 'transcript.md'))).toMatch(/^Maria@\[e\.maria\]\.app \(\d\d:\d\d\) #\S+: @wren hola$/m);
+    expect(n.io.files.get(join(n.turns[0].cwd, 'transcript.kg.md'))).toMatch(/^Maria@\[e\.maria\]\.app \(\d\d:\d\d\) #\S+: @wren hola$/m);
     // a guest's /<handle> command is no command: no pairing code, no device list
     await n.asMaria('POST', 'chats/app:g.maria.egpt/messages', { text: '/e pair guest Juan' });
     await vi.waitFor(async () => expect(await said(n, 'app:g.maria.egpt', 'e')).toHaveLength(2), BACKSTOP);
@@ -883,7 +883,7 @@ describe('guests and DMs (v1.0) through a real boot', () => {
     await vi.waitFor(() => expect(toOp.events.map((e) => e.message.text)).toEqual(['hola An']), BACKSTOP);
     expect(toMaria.events[0]).toMatchObject({ chat: { id: 'app:dm.maria', title: 'An', kind: 'dm', person: { id: 'an@kg', name: 'An' } }, message: { from: 'operator', name: 'An' } });
     expect(toOp.events[0]).toMatchObject({ chat: { id: 'app:dm.maria', title: 'Maria', kind: 'dm', person: { id: 'guest:maria', name: 'Maria' } }, message: { from: 'guest:maria', name: 'Maria' } });
-    const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'dm.maria', 'transcript.md')) ?? '';
+    const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'dm.maria', 'transcript.kg.md')) ?? '';
     await vi.waitFor(() => {
       expect(transcript()).toMatch(/^An@\[dm\.maria\]\.app \(\d\d:\d\d\) #\S+: hola Maria$/m);
       expect(transcript()).toMatch(/^Maria@\[dm\.maria\]\.app \(\d\d:\d\d\) #\S+: hola An$/m);
@@ -915,7 +915,7 @@ describe('the phone (v1.1) through a real boot', () => {
     const n = await bootApp();
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     expect((await n.call('POST', 'phone/notifications', [N, { ...N, key: 'k2', app: 'com.google.android.gm', app_label: 'Gmail', title: 'Factura', text: null }])).status).toBe(204);
-    const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'phone', 'transcript.md')) ?? '';
+    const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'phone', 'transcript.kg.md')) ?? '';
     await vi.waitFor(() => {
       expect(transcript()).toMatch(/^📱 WhatsApp@\[phone\]\.app \(\d\d:\d\d\): Ana — hola, ¿vienes\?$/m);
       expect(transcript()).toMatch(/^📱 Gmail@\[phone\]\.app \(\d\d:\d\d\): Factura$/m);

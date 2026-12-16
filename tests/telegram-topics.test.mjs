@@ -229,7 +229,7 @@ describe('telegram limb — a side room is a forum topic', () => {
 
 // ── a whole node: the shared /split + /send + /end path, through the limb ───────────────────────
 const AGENTS = { egpt: { configuration: 'egpt', handles: ['e', 'egpt'] } };
-const TELEGRAM_ONLY = () => ({ node_name: 'EDW', user_name: 'John', limbs: { telegram: { main: { account: 'edw_bot' } } }, networks: { telegram: { allowed_users: [42] } }, agents: AGENTS });
+const TELEGRAM_ONLY = () => ({ node_name: 'edw', user_name: 'John', limbs: { telegram: { main: { account: 'edw_bot' } } }, networks: { telegram: { allowed_users: [42] } }, agents: AGENTS });
 const MIXED = () => ({ ...TELEGRAM_ONLY(), node_name: 'kg', limbs: { beeper: { main: { account: 'you@example.com', token: 'TOK-b' } }, telegram: { main: { account: 'edw_bot' } } } });
 
 function seeded() {
@@ -410,7 +410,7 @@ describe('a Telegram node: a topic made outside /split is a fork of the chat', (
     await until(() => expect(n.state().contacts.telegram[T585]?.parent_chat).toBe(MAIN));
     const main = n.state().contacts.telegram[MAIN];
     expect(n.state().contacts.telegram[T585].slug).toBe(main.slug);
-    await until(async () => expect(await fs.readFile(join(tgDirOf(main.slug), 'media', 'index.md'), 'utf8').catch(() => '')).toContain('la lista de precios'));
+    await until(async () => expect(await fs.readFile(join(tgDirOf(main.slug), 'media', 'index.edw.md'), 'utf8').catch(() => '')).toContain('la lista de precios'));
     n.app.stop();
   });
 
@@ -568,8 +568,8 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     expect(n.state().contacts.telegram[SUPER].slug).toBe(before.slug);
     // the migrate pair made no folder; the lines after the move carry the group's title
     expect((await dirs()).filter((d) => !dirsBefore.includes(d) && d !== before.slug)).toEqual([]);
-    await until(async () => expect(await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /));
-    const tx = await fs.readFile(join(tgDir, before.slug, 'transcript.md'), 'utf8');
+    await until(async () => expect(await fs.readFile(join(tgDir, before.slug, 'transcript.edw.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /));
+    const tx = await fs.readFile(join(tgDir, before.slug, 'transcript.edw.md'), 'utf8');
     expect(tx).toMatch(/An R@\[Contoso\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}[b-z]?: seguimos aquí/);
     expect(tx).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ /);
     expect(tx).not.toMatch(/@\[telegram\]/);
@@ -591,7 +591,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     await until(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
     release();
     await answered(n.api, 'hola antes');
-    await until(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#\d{4}-\d{6}[b-z]?: hola antes/));
+    await until(async () => expect(await fs.readFile(join(tgDir, SLUG, 'transcript.edw.md'), 'utf8')).toMatch(/@\[Contoso\]\.tg \(\d\d:\d\d\): ↩ .*#\d{4}-\d{6}[b-z]?: hola antes/));
     expect(Object.keys(n.state().contacts.telegram)).toEqual([SUPER]);
     expect(await dirs()).toEqual(dirsBefore);
     n.app.stop();
@@ -626,7 +626,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
 
 describe('a Telegram node: a turn the spine starts names its chat like any other line', () => {
   const slug = (n) => n.state().contacts.telegram[MAIN].slug;
-  const tx = (n) => fs.readFile(join(HOME, 'conversations', 'telegram', slug(n), 'transcript.md'), 'utf8');
+  const tx = (n) => fs.readFile(join(HOME, 'conversations', 'telegram', slug(n), 'transcript.edw.md'), 'utf8');
 
   it('a heartbeat turn', async () => {
     const n = await bootNode();

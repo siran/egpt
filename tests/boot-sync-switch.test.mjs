@@ -1,5 +1,6 @@
-// boot-sync-switch.test.mjs — boot sets the room-file mode once from config `sync` (operator 2026-12-13): no sync key
-// keeps every legacy name; sync on names this node's files; sync asked for with a name that could collide stays off,
+// boot-sync-switch.test.mjs — boot sets the room-file mode once (operator 2026-12-13, 2026-12-16): the names are ALWAYS on,
+// independent of `sync` (which only starts Syncthing); a node_name that is not URL-like is cleaned, never fatal; sync.nodes
+// entries that clean to one name keep the legacy names for the boot; sync asked for with a name that could collide stays off,
 // logs why and tells the admin chat. The room files are reconciled to the mode before any room I/O.
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 
@@ -22,6 +23,8 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   vi.useRealTimers();
+  const { setRoomNode } = await import('../src/room-core.mjs');
+  setRoomNode(null);   // boot() sets the module-global room node
   delete process.env.EGPT_HOME;
   try { await fs.rm(_PRIVATE_HOME, { recursive: true, force: true }); } catch {}
 });
@@ -76,7 +79,7 @@ function fakeTransport() {
 const contextOf = (prompt) => (prompt.includes('ACCUMULATED CONTEXT') ? prompt.split('do not answer it.\n')[1].split('\n\n') : []);
 
 // Boots, asks the being twice in an accum chat whose folder also holds another node's transcript, and returns what it saw.
-async function bootAndTalk(config) {
+async function bootAndTalk(config, extra = {}) {
   const { start, built, sent } = fakeTransport();
   const io = memIo();
   const prompts = [], lines = [], reconciled = [];
@@ -91,7 +94,7 @@ async function bootAndTalk(config) {
     probeEndpoint: async () => ({ ok: false, status: 0 }),
     loadState: async () => convState, writeState: async (s) => { convState = s; },
     reconcileRooms: (args) => reconciled.push({ ...args, ioCallsBefore: io.calls.length, transcript: Room.forChat('whatsapp', 'x').transcriptPath }),
-    io, ingest: false, tickMs: 0, log: { line: (l) => lines.push(l) },
+    io, ingest: false, tickMs: 0, log: { line: (l) => lines.push(l) }, ...extra,
   });
   const spy = built[0];
   let n = 0;
@@ -110,14 +113,14 @@ async function bootAndTalk(config) {
 }
 
 describe('boot — the sync switch', () => {
-  it('no sync key: transcript.md, the legacy mode reconciled before any room I/O; the accum window reads transcript.md only', async () => {
+  it('no sync key: names ON by default (independent of Syncthing): transcript.<node>.md reconciled before any room I/O; the accum window reads only its own', async () => {
     const r = await bootAndTalk(CONFIG());
-    expect(r.live).toBe('transcript.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'kg', sync: false, ioCallsBefore: 0 })]);
-    expect(r.reconciled[0].transcript).toMatch(/[\\/]transcript\.md$/);
+    expect(r.live).toBe('transcript.kg.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'kg', sync: true, ioCallsBefore: 0 })]);
+    expect(r.reconciled[0].transcript).toMatch(/[\\/]transcript\.kg\.md$/);
     expect(r.prompts.join('\n')).not.toContain('del otro nodo');
     expect(contextOf(r.prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
-    expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.md
+    expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
     expect(r.lines.some((l) => l.includes('[sync]'))).toBe(false);
     expect(r.sent.some((s) => s.text.includes('sync stays off'))).toBe(false);
   });
@@ -133,28 +136,95 @@ describe('boot — the sync switch', () => {
     expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
   });
 
-  it('sync on under node_name "Leo Mac": transcript.Leo Mac.md, the name as is; the accum window reads it', async () => {
-    const r = await bootAndTalk(CONFIG({ node_name: 'Leo Mac', sync: { enabled: true, nodes: { 'Leo Mac': null, nu: null } } }));
-    expect(r.live).toBe('transcript.Leo Mac.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'Leo Mac', sync: true, ioCallsBefore: 0 })]);
-    expect([...r.reconciled[0].known].sort()).toEqual(['leo mac', 'nu']);
+  it('sync on under node_name "leo-mac": transcript.leo-mac.md; the accum window reads it', async () => {
+    const r = await bootAndTalk(CONFIG({ node_name: 'leo-mac', sync: { enabled: true, nodes: { 'leo-mac': null, nu: null } } }));
+    expect(r.live).toBe('transcript.leo-mac.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'leo-mac', sync: true, ioCallsBefore: 0 })]);
+    expect([...r.reconciled[0].known].sort()).toEqual(['leo-mac', 'nu']);
     expect(r.prompts.join('\n')).not.toContain('del otro nodo');
     expect(contextOf(r.prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
     expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);
   });
 
-  it('sync asked for, node_name not in sync.nodes: stays legacy, logs why, says it in the admin chat', async () => {
+  it('sync asked for, node_name not in sync.nodes: Syncthing stays off (logs why, says it in the admin chat) but the names stay on', async () => {
     const r = await bootAndTalk(CONFIG({ sync: { enabled: true, nodes: { nu: null } } }));
-    expect(r.live).toBe('transcript.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ sync: false })]);
+    expect(r.live).toBe('transcript.kg.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ sync: true })]);
     expect(r.lines).toContain('[sync] stays off: node_name "kg" is not in sync.nodes');
-    await vi.waitFor(() => expect(r.sent).toContainEqual({ chatId: '!admin:beeper.com', text: expect.stringContaining('kg · sync stays off, room files keep their legacy names: node_name "kg" is not in sync.nodes') }));
+    await vi.waitFor(() => expect(r.sent).toContainEqual({ chatId: '!admin:beeper.com', text: expect.stringContaining('kg · sync stays off: node_name "kg" is not in sync.nodes') }));
   });
 
-  it('sync asked for with a node_name that is not a sync name: stays legacy and says why', async () => {
-    const r = await bootAndTalk(CONFIG({ node_name: 'kg.1', sync: { enabled: true, nodes: { 'kg.1': null } } }));
-    expect(r.live).toBe('transcript.md');
-    expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits, spaces and -)');
+  // PR #166 had "a node_name that is not URL-like refuses the config (boot throws)" for 7 bad names; replaced (operator 2026-12-16):
+  // an invalid node_name is cleaned, never fatal.
+  it('a node_name that is not URL-like is CLEANED, never refused: boot logs one line and names the files with the cleaned name', async () => {
+    const cases = [['kg.1', 'kg-1'], ['Leo Mac', 'leo-mac'], ['KG', 'kg'], ['kg_1', 'kg-1'], ['-kg', 'kg'], ['kg--1', 'kg-1'], ['a'.repeat(33), 'a'.repeat(32)], ['--', 'node']];
+    for (const [node_name, clean] of cases) {
+      const r = await bootAndTalk(CONFIG({ node_name }));
+      expect(r.live).toBe(`transcript.${clean}.md`);
+      expect(r.reconciled).toEqual([expect.objectContaining({ node: clean, sync: true })]);
+      expect(r.lines.filter((l) => l.includes('is not URL-like'))).toEqual([`[room-files] node_name "${node_name}" is not URL-like; using "${clean}"`]);
+    }
+  });
+
+  it('an already URL-like node_name logs no cleaning line', async () => {
+    const r = await bootAndTalk(CONFIG());
+    expect(r.lines.some((l) => l.includes('is not URL-like'))).toBe(false);
+  });
+
+  it('sync on under node_name "Leo Mac" and sync.nodes "Leo Mac": cleaned in files and Syncthing (node, nodes, addresses), sync on', async () => {
+    const made = [];
+    const r = await bootAndTalk(CONFIG({ node_name: 'Leo Mac', sync: { enabled: true, chats: ['all'], nodes: { 'Leo Mac': null, Nu: null }, addresses: { Nu: 'tcp://nu:22000' } } }), {
+      createSyncthing: (o) => { made.push(o); return { start: async () => {}, stop() {} }; },
+    });
+    expect(r.live).toBe('transcript.leo-mac.md');
+    expect(r.lines.some((l) => l.startsWith('[sync] stays off'))).toBe(false);
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ node: 'leo-mac', nodes: { 'leo-mac': null, nu: null }, addresses: { nu: 'tcp://nu:22000' } });
+  });
+
+  it('two sync.nodes entries that clean to one name ("EDW" and "edw"; "Leo Mac" and "Leo-Mac"): no crash, LEGACY names for this boot, logged; Syncthing off', async () => {
+    for (const [node_name, nodes] of [['kg', { kg: null, EDW: null, edw: null }], ['Leo Mac', { 'Leo Mac': null, 'Leo-Mac': null }]]) {
+      const r = await bootAndTalk(CONFIG({ node_name, sync: { enabled: true, nodes } }));
+      expect(r.live).toBe('transcript.md');
+      expect(r.reconciled).toEqual([expect.objectContaining({ sync: false })]);
+      expect(r.lines.some((l) => /^\[room-files\] names stay legacy: sync\.nodes ".+" and ".+" are the same node name once cleaned/.test(l))).toBe(true);
+      expect(r.lines.some((l) => l.startsWith('[sync] stays off: sync.nodes'))).toBe(true);
+    }
+  });
+
+  it('a LEGACY node upgrading through boot: transcript.md, the plain config card and media index are renamed once; a second boot changes nothing', async () => {
+    const { reconcileRoomFiles } = await import('../src/room-files-reconcile.mjs');
+    const dir = join(_PRIVATE_HOME, 'conversations', 'whatsapp', 'legacy-room');
+    await fs.mkdir(join(dir, 'directives'), { recursive: true });
+    await fs.writeFile(join(dir, 'transcript.md'), '---\nname: Legacy\n---\n\nLola@[Legacy].wa (09:00) #a1: hola\n\n');
+    await fs.writeFile(join(dir, 'directives', 'config.readonly.yaml'), 'x: 1\n');
+    const ls = async () => (await fs.readdir(dir)).sort();
+    const bootOnce = async () => {
+      const lines = [];
+      const { start } = fakeTransport();
+      const app = await boot({ readConfig: CONFIG(), startBridge: start, makeSession: () => ({ close() {} }), probeEndpoint: async () => ({ ok: false, status: 0 }), loadState: async () => emptyState(), writeState: async () => {}, reconcileRooms: reconcileRoomFiles, io: memIo(), ingest: false, tickMs: 0, log: { line: (l) => lines.push(l) } });
+      app.stop();
+      return lines;
+    };
+    const first = await bootOnce();
+    expect(await ls()).toContain('transcript.kg.md');
+    expect(await ls()).not.toContain('transcript.md');
+    expect(await fs.readFile(join(dir, 'transcript.kg.md'), 'utf8')).toContain('#a1: hola');
+    expect(await fs.readdir(join(dir, 'directives'))).toEqual(['config.readonly.kg.yaml']);
+    expect(first.some((l) => l.includes('not reconciled'))).toBe(false);
+    expect(JSON.parse(await fs.readFile(join(_PRIVATE_HOME, 'state', 'room-files-mode.json'), 'utf8')).mode).toBe('sync');
+    const before = await ls();
+    const second = await bootOnce();
+    expect(await ls()).toEqual(before);
+    expect(await fs.readdir(join(dir, 'directives'))).toEqual(['config.readonly.kg.yaml']);
+    expect(second.some((l) => l.includes('not reconciled') || l.includes('left as they are'))).toBe(false);   // idempotent: nothing to move, nothing left over
+  });
+
+  it('a hot reload with an invalid node_name is not refused: assertConfig (what applyConfig runs) accepts it', async () => {
+    const { assertConfig } = await import('../src/spine/boot.mjs');
+    const ok = CONFIG()();
+    for (const node_name of ['Leo Mac', 'kg.1', '--', 'a'.repeat(40)]) expect(() => assertConfig({ ...ok, node_name, echo: false })).not.toThrow();
+    expect(() => assertConfig({ ...ok, node_name: '   ', echo: false })).toThrow(/no node_name/);   // empty stays fatal: nothing to clean
   });
 });
 

@@ -42,7 +42,7 @@ const writeTgToken = async () => {
 const AGENTS = { egpt: { configuration: 'egpt', handles: ['e', 'egpt'] } };
 const SILENT = { ingest: { show: false, auto: true } };   // the box before ingest.show / ingest.auto
 const BEEPER_ONLY = (ingest = SILENT.ingest) => ({ node_name: 'kg', user_name: 'An', limbs: { beeper: { main: { account: 'you@example.com', token: 'TOK-b' } } }, agents: AGENTS, ...(ingest ? { ingest } : {}) });
-const TELEGRAM_ONLY = (ingest = SILENT.ingest) => ({ node_name: 'EDW', user_name: 'An', limbs: { telegram: { main: { account: 'edw_bot' } } }, networks: { telegram: { allowed_users: [42] } }, agents: AGENTS, ...(ingest ? { ingest } : {}) });
+const TELEGRAM_ONLY = (ingest = SILENT.ingest) => ({ node_name: 'edw', user_name: 'An', limbs: { telegram: { main: { account: 'edw_bot' } } }, networks: { telegram: { allowed_users: [42] } }, agents: AGENTS, ...(ingest ? { ingest } : {}) });
 
 function memIo() {
   const files = new Map();
@@ -58,6 +58,7 @@ function memIo() {
     readdir: async (path) => [...files.keys()].filter((f) => dirname(f) === path).map((f) => f.slice(path.length + 1)),
     rename: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); },
     copyFile: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); },
+    createReadStream: (p) => [Buffer.from(files.get(p) ?? '')],
   };
 }
 function fakeSession(opts) {
@@ -121,7 +122,7 @@ async function drop(app, content) {
 // The turn the box handed off (the box itself does not wait for it).
 const settled = (handled) => Promise.all(handled.mock.results.map((r) => r.value));
 
-const transcriptOf = (io) => [...io.files].filter(([p]) => /transcript\.md$/.test(p)).map(([, v]) => v).join('\n');
+const transcriptOf = (io) => [...io.files].filter(([p]) => /transcript\.kg\.md$/.test(p)).map(([, v]) => v).join('\n');
 
 describe('toLine', () => {
   it('first line /to <chatId>, the rest (trimmed, multi-line, CRLF ok) is the text', () => {
@@ -432,9 +433,9 @@ describe('/file attachments', () => {
     const { app, beeper, handled } = await bootWith(BEEPER_ONLY({ auto: true }), { state: seed('whatsapp', CHAT, 'fam'), io });
     await drop(app, `/to ${CHAT}\n/file /in/foto.png\n/file /in/factura.pdf\ne, mira esto`);
     const media = beeper[0].media;
-    expect(media.map((m) => tail(m.path))).toEqual(['media/20261026-140500-an-image-ingest1.png', 'media/20261026-140500-an-document-ingest2.pdf']);
+    expect(media.map((m) => tail(m.path))).toEqual(['media/20261026-140500-an-image-79612083.png', 'media/20261026-140500-an-document-1d393b00.pdf']);
     expect(media.every((m) => io.files.has(m.path))).toBe(true);
-    expect(ingestCalls(handled)[0]?.[0].body).toBe('e, mira esto\n(image foto.png) [saved: media/20261026-140500-an-image-ingest1.png]\n(document factura.pdf) [saved: media/20261026-140500-an-document-ingest2.pdf]');
+    expect(ingestCalls(handled)[0]?.[0].body).toBe('e, mira esto\n(image foto.png) [saved: media/20261026-140500-an-image-79612083.png]\n(document factura.pdf) [saved: media/20261026-140500-an-document-1d393b00.pdf]');
     app.stop();
   });
 
@@ -444,7 +445,7 @@ describe('/file attachments', () => {
     await drop(app, `/to ${CHAT}\n/file /in/foto.png\ne, mira`);
     await replyTo(app, beeper[0].media[0]?.id, 'ok');
     await settled(handled);
-    expect(ingestCalls(handled)[0]?.[0].body).toBe('e, mira\n(image foto.png) [saved: media/20261026-140500-an-image-ingest1.png]');
+    expect(ingestCalls(handled)[0]?.[0].body).toBe('e, mira\n(image foto.png) [saved: media/20261026-140500-an-image-79612083.png]');
     app.stop();
   });
 

@@ -140,9 +140,11 @@ wake_up:
 # peer_nodes: [kg, do]
 # node_role: primary              # primary | secondary of a co-account pair (log_to_group audit merge); unset = single node
 
-# sync - conversation folders shared with other nodes through Syncthing, which the spine runs while on. OFF by default:
-# room files keep their legacy names. On, each node writes files named for it (transcript.<node>.md, ...).
-# node_name must be a key of nodes (letters, digits, spaces, -). Restart to apply; files are renamed when the mode changes.
+# sync - conversation folders shared with other nodes through Syncthing, which the spine runs while on. OFF by default.
+# Independent of it, and always on: each node writes files named for it (transcript.<node>.md, ...).
+# The name is URL-like (lowercase letters, digits, single hyphens, at most 32); node_name and the keys of nodes are cleaned to
+# it ("Leo Mac" -> leo-mac), never refused. Two keys that clean to one name keep the legacy file names for that boot.
+# With sync on, node_name must also be a key of nodes. Restart to apply.
 # sync:
 #   enabled: true
 #   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)
@@ -599,7 +601,7 @@ networks:
 #   public_error: "{being} in {chat}: {text}"   # {being} {chat} {text}
 #   drain_waiting: "{node} · restart waiting {elapsed} for {details}. Send /restart force to proceed."   # {node} {elapsed} {details}
 #   config_refused: "{node} · config.yaml change refused, the running config stays: {error}"   # {node} {error}
-#   sync_refused: "{node} · sync stays off, room files keep their legacy names: {why}"   # {node} {why}
+#   sync_refused: "{node} · sync stays off: {why}"   # {node} {why}
 #   folder_mixed: "{node} · ⚠ two chats in one folder, {folder}: {chat} and {other}. Nothing was moved; separate them by hand."   # {node} {folder} {chat} {other}
 #   background_unanswered: "{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed."   # {node} {being} {chat} {what} {elapsed}
 #   login_captcha: "login {site}: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login {site}. (screenshot {bytes}B captured; image delivery pending)"   # {site} {bytes}
