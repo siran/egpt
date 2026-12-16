@@ -2949,6 +2949,7 @@ ${more}`, 'utf8');
       // defaults standing, never an explicit undefined that would override them.
       const opts = { ...sharedBridgeOpts, beeperToken: ep.token, ...(ep.baseUrl ? { baseUrl: ep.baseUrl } : {}), ...(ep.wsUrl ? { wsUrl: ep.wsUrl } : {}), ...(ep.rediscover ? { rediscover: ep.rediscover } : {}),
         ...(ep.networks?.length ? { networks: ep.networks } : {}),
+        ...(telegramPort ? { telegramBot: () => telegramPort.botIdentity?.() ?? null } : {}),
         ...(owned ? { floodBan: floodBanForEar(name ?? 'default') } : {}),   // a mouth ingests nothing: no new-chat burst check
         // THE 🎧 LISTENING MARK goes through the one placement boot's own lines use (`outbound`,
         // below — makeOutbound with the mouth), as a node line (`being` null), so it comes from the

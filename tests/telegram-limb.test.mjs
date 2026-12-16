@@ -104,6 +104,15 @@ describe('telegram limb — boot: getMe names the bot, never the token', () => {
     bridge.stop();
   });
 
+  it('botIdentity: null until getMe answers, then the bot\'s id and username', async () => {
+    const api = fakeApi();
+    const { bridge } = start(api);
+    expect(bridge.botIdentity()).toBeNull();
+    await bridge.startupReady;
+    expect(bridge.botIdentity()).toEqual({ id: ME.id, username: ME.username });
+    bridge.stop();
+  });
+
   it('a rejected token is named by length + sha only, and nothing polls', async () => {
     const api = fakeApi({ me: () => ({ status: 401, json: async () => ({ ok: false, error_code: 401, description: 'Unauthorized' }) }) });
     const { bridge, lines } = start(api);
