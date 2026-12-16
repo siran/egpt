@@ -242,6 +242,7 @@ export async function startAppBridge({
   rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
   uiDir = UI_DIR,             // the web UI's files
   secretsPage = null,         // the secrets page (http-secrets.mjs createSecretsPage, base '/'): (req, res, url, [token, …]) → handled?; /secret/… is served before, and without, the device auth: its own auth is the session token + the chat's code. Falsy return: not served here (404)
+  screenPage = null,          // a desktop node's browser screen (browser-screen.mjs createScreenHub): /screen/<token>/… is served before the device auth too (its own: the token + the owner cookie); .serve(req, res, url, [token, …]), .upgrade(req, socket, head, [token, …]) for its WebSocket, .enabled(): limbs.app.public_url is set
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
   batchIdleMs = BATCH_IDLE_MS,   // a batch's wait for its next file
@@ -996,6 +997,10 @@ export async function startAppBridge({
       if (secretsPage.enabled?.() !== false) return secretsPage(req, res, url, url.pathname.slice('/secret/'.length).split('/'));
       return json(res, 404, { error: 'not found' });
     }
+    if (screenPage && url.pathname.startsWith('/screen/')) {   // likewise BEFORE the device auth: the token in the link, then the owner cookie of the first browser to open it
+      if (screenPage.enabled?.() !== false) return screenPage.serve(req, res, url, url.pathname.slice('/screen/'.length).split('/'));
+      return json(res, 404, { error: 'not found' });
+    }
     if (!url.pathname.startsWith('/app/')) return json(res, 404, { error: 'not found' });
     const [what, id, action, ...more] = url.pathname.slice(5).split('/');
     const route = `${req.method} ${what}`;
@@ -1051,6 +1056,11 @@ export async function startAppBridge({
 
   let stopped = false;
   const { server, ready: startupReady, alive } = startServer({ bind, port, serve, log, listening: () => `listening on http://${bind}:${port}/app/ — ${chats.size} chat(s)` });
+  server.on('upgrade', (req, socket, head) => {   // only the browser screen's WebSocket; anything else is refused
+    const url = new URL(req.url, 'http://app');
+    if (screenPage && url.pathname.startsWith('/screen/') && screenPage.enabled?.() !== false) return screenPage.upgrade(req, socket, head, url.pathname.slice('/screen/'.length).split('/'));
+    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  });
   await startupReady;
   const ping = setInterval(() => {
     panels.ping(chats.values());

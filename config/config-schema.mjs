@@ -1253,6 +1253,12 @@ export const CONFIG_SCHEMA = {
                     answers /secret/<session>/... (apart from the device auth: the page has its own, the
                     session token and the code typed in chat; /app/* still needs a device), and the link is
                     <public_url>/secret/<session>. It beats limbs.http.public_url and the tunnel. Live.
+                    On a desktop node (no virtual screens: Windows) it is also where /<handle> browser's
+                    screen lives: this server answers /screen/<token>/... (page, and a WebSocket for the
+                    picture and the input; apart from the device auth, its own is the token and the owner
+                    cookie of the first browser to open it) and the link is <public_url>/screen/<token>.
+                    Unset: a desktop node's /browser says the browser is a normal window on that PC.
+                    The front door's proxy must pass WebSocket upgrades (Caddy does by default).
         front_door  optional, no default: { caddy: { domain, port: 443, email: null, bin: null } }, the
                     limb's HTTPS door kept by the spine (src/tools/front-door.mjs). Its Caddy: bin (an
                     absolute path) when set; else /usr/local/bin/caddy when it runs and is the pinned
@@ -3301,7 +3307,12 @@ export const CONFIG_SCHEMA = {
         one is pinned). One line in the chat the link was shared in:
         "browser <group> screen closed after N min idle". Per launch,
         /<handle> browser [all] [<profile>] keep holds that link until
-        /<handle> browser close. Node-level.
+        /<handle> browser close. On a desktop node (Windows) with
+        limbs.app.public_url set, the same key is the idle limit of the
+        browser screen link (<public_url>/screen/<token>): it closes after
+        this many minutes with no tap, key, address or tab switch made in
+        it (no X display there: the picture and its keep-alive are not
+        input). Read live. Node-level.
 
     NOTE: which Chrome a CHAT uses is not a chrome key. It is config/browsers.yaml
     (skeleton: config/skeletons/browsers.yaml): groups of chat names; group

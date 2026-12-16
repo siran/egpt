@@ -617,7 +617,44 @@ that link past the idle timer until `/<handle> browser close` (or `stop`); a
 spine restart forgets it. `/<handle> browser close` closes the browser itself: its
 Chrome, its link and its screen; the next need starts them again. On a desktop
 node (Windows) the browser opens as a normal window on that PC and the answer
-says so: no screen, no link.
+says so: no screen, no link, unless `limbs.app.public_url` is set: then it is the
+browser screen below.
+
+#### The browser screen of a desktop node (`limbs.app.public_url`)
+
+On a node with no virtual screens (Windows) that has `limbs.app.public_url`
+(kg: `https://kg.wildnloyal.org:8443`, Caddy in front of the app limb),
+`/<handle> browser [<profile>] [keep]` (owner only; same arguments as above) makes sure the
+group's Chrome is up through the spine's pool, and answers with
+`<public_url>/screen/<token>`. Open it on your phone: you watch that Chrome's active
+tab live (a CDP screencast) and tap, drag to scroll, and type. No VNC, no tunnel:
+the app limb's own HTTPS serves it, ahead of the device auth, and the spine reaches
+the Chrome over the connection it already holds (no debugging port). The page has a
+bar (back, forward, reload, an address box, tabs, keyboard, close), the picture
+(pinch with two fingers to zoom it), and a keyboard row: a text box (Send types it)
+and Enter, Backspace, Tab, Esc and the arrows. Addresses are http(s), a host name, or
+a search; `javascript:`, `file:` and the like are refused. The tab list switches
+tabs (and brings that tab to the front on the PC) or opens a new one.
+
+- **Who can open it:** nothing to confirm in chat. The token in the link is 32
+  random bytes; the first browser to press Open owns it (a cookie, `HttpOnly`,
+  `Secure`, `SameSite=Strict`, path `/screen/<token>`); any other browser, a wrong
+  token, or an ended link gets "not found" (wrong tokens are logged and rate
+  limited). One window at a time: a newer one replaces the older.
+- **How long:** a link nobody opens ends after 15 minutes. An open one stays while you
+  use it and ends after `chrome.idle_minutes` (default 30; `0` or `keep` = never)
+  with no tap, key, address or tab switch in it: the picture and the page's keep-alive
+  are not input, so a screen left on a static page is idle. The chat gets one line
+  (`browser <group> link closed: …`). `keep` on the command holds it past the timer.
+  It also ends at `/<handle> browser stop` (the browser stays), at
+  `/<handle> browser close` (and `close all`), when the group's Chrome goes away, and at
+  a spine restart. Asking again ends the old link and gives a new one. While a link
+  is open its group is not evicted or idle-closed (`chrome.close_idle_minutes`).
+- **Audit:** the node log has a `[screen]` line when a link opens, is opened in a
+  browser, and closes (group, who, why; never the screen, never the token).
+  `/<handle> browsers` shows `link open`.
+- The Chrome keeps running on the PC as a normal window; what you do on the phone is
+  what you would do there (a profile signed in to a site stays signed in).
 
 `chrome.close_idle_minutes` (default `0` = never) closes the Chrome itself: a group
 Chrome (any group, `brain` included) with no browser use, no input in

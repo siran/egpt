@@ -22,6 +22,7 @@ import { createShellPort, shellPortFrom } from '../bridges/shell-port.mjs';
 import { startTelegramBridge, readTelegramToken, isTelegramChatId, topicGroupOf } from '../bridges/telegram.mjs';
 import { startHttpBridge, isHttpChatId, httpClientOf, renderTopicTitle, chatboxesOf, identityModeOf, json as httpJson, readBody as httpReadBody } from '../bridges/http.mjs';
 import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
+import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
@@ -2400,6 +2401,13 @@ export async function boot({
   const secretPage = createSecretsPage({ home: EGPT_HOME, sessions: secretSessions, chatFolder: secretChatFolder, base: '/', json: httpJson, readBody: httpReadBody, audit: onSecret, now, log: secretLog });
   // The app limb serves it only while limbs.app.public_url is set (read live), the same condition /secret uses to give that link.
   const secretOnApp = Object.assign((...a) => secretPage(...a), { enabled: () => !!String(getConfig().limbs?.app?.public_url ?? '').trim() });
+  // A desktop node's browser screen (/<handle> browser with limbs.app.public_url): the app limb serves /screen/<token>/… (src/bridges/browser-screen.mjs); commands attaches the group Chromes.
+  const screenHub = createScreenHub({
+    now, json: httpJson, log: (m) => log.line?.(`[screen] ${m}`), appLimb: () => !!appPort,
+    idleMinutes: () => { const v = getConfig().chrome?.idle_minutes; return v == null ? 30 : String(v).toLowerCase() === 'keep' ? 0 : Number(v) >= 0 ? Number(v) : 30; },
+    audit: (a) => log.line?.(`[screen] audit: ${a.action} group=${a.group} by=${a.who}${a.reason ? ` (${a.reason})` : ''}`),
+  });
+  screenHub.enabled = () => !!String(getConfig().limbs?.app?.public_url ?? '').trim();
   const httpPort = await (async () => {
     const block = cfg.limbs?.http;
     if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
@@ -2749,6 +2757,7 @@ ${more}`, 'utf8');
       phone: appPhone,
       operatorName: appBlock.operator_name,
       secretsPage: secretOnApp,
+      screenPage: screenHub,
       rate: appBlock.rate,
       onLog: alog,
     }, { start: startAppBridge });
@@ -4044,6 +4053,7 @@ ${more}`, 'utf8');
     // A screen per browser group + its link (plans/2611022204-BROWSER-SCREENS.md); /browser's control link goes to
     // admin_channel through the SAME resolver the compaction notice uses (resolveAdminChat, above).
     browserScreens, screenTunnel: createScreenTunnel({ egptHome: EGPT_HOME, screens: browserScreens, log: (m) => log.line?.(`[chrome] ${m}`) }),
+    desktopScreen: screenHub,   // a desktop node's browser screen (browser-screen.mjs): the link /<handle> browser gives when limbs.app.public_url is set
     adminChat: resolveAdminChat,
     onLog: (m) => log.line?.(`[command] ${m}`),
   });
@@ -4924,6 +4934,7 @@ ${more}`, 'utf8');
       shellPort.stop();            // close the console listener + the seated editor's socket
       for (const w of peerLiveness.values()) w.stop();   // stop probing the peer spines
       lagProbe.stop();
+      screenHub.stop();
       frontDoor?.stop();
       syncthing?.stop();
       spine.stop();

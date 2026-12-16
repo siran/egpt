@@ -554,6 +554,8 @@ export function createCommands({
   // there. adminChat → { chatId } | { reason, to } is boot's resolveAdminChat: /browser's control link goes there.
   browserScreens = null,
   screenTunnel = null,
+  // A DESKTOP node's browser screen (src/bridges/browser-screen.mjs createScreenHub): with limbs.app.public_url set, /browser answers with its link on the app limb's HTTPS. null: no such link.
+  desktopScreen = null,
   adminChat = async () => ({ reason: 'unset' }),
   commandAliasesPath = join(EGPT_HOME, 'config', 'commands_alias.yaml'),   // alias → command line (aliased, below)
   // git probe for /status (short sha + subject). Mirrors boot's gitOut so it's
@@ -1150,7 +1152,7 @@ export function createCommands({
   const _signin = new Map();     // profileDir → { group, pid, chatId }: a plain Chrome holds it (/browser refresh)
   const chromeAlive = (e) => !!e && !e.channel.closed;
   // (operator 2026-11-19: a group someone is watching through its link is not idle — eviction left them a black screen)
-  const evictable = (e) => !e.busy && chromeAlive(e) && e.group !== BRAIN_GROUP && e.group !== SHARED_GROUP && !(hasScreens() && screenTunnel?.isOpen(e.group));
+  const evictable = (e) => !e.busy && chromeAlive(e) && e.group !== BRAIN_GROUP && e.group !== SHARED_GROUP && !(hasScreens() && screenTunnel?.isOpen(e.group)) && !desktopScreen?.isOpen?.(e.group);
   const launchEstimateBytes = () => (Number(cfg()?.chrome?.launch_estimate_mb) || CHROME_LAUNCH_ESTIMATE_MB) * MB;
   const memoryMarginBytes = () => (Number(cfg()?.chrome?.memory_margin_mb) || CHROME_MEMORY_MARGIN_MB) * MB;
 
@@ -1391,6 +1393,8 @@ export function createCommands({
   // Nothing here closes on memory (operator #121: "don't close anything automatically"); only the link closes
   // itself, on its viewers (screen-tunnel.mjs) or on idleness (the idle timer, below).
   const hasScreens = () => !!browserScreens?.available();
+  // A desktop node with limbs.app.public_url: /browser's link is the app limb's /screen/<token> (the hub, boot-made); anything else is as before.
+  const hasDesktopScreen = () => !hasScreens() && !!desktopScreen && !!String(cfg()?.limbs?.app?.public_url ?? '').trim();
   // THE IDLE TIMER (operator 2026-11-19: "a browser inactivity timer, with an option to keep on"). A viewer left on a
   // static tab is not activity: the signal is the group's lastUsedAt, which every spine browser use already stamps
   // (ensureChrome: a being's tool, /tabs, /open, /browser…), or human input on its X display (activityOf). Past chrome.idle_minutes the link and the VNC close (the
@@ -1428,7 +1432,7 @@ export function createCommands({
     if (!mins) return [];
     const closed = [];
     for (const [dir, e] of [..._groups]) {
-      if (!chromeAlive(e) || e.busy || _keep.has(e.group)) continue;
+      if (!chromeAlive(e) || e.busy || _keep.has(e.group) || desktopScreen?.isOpen?.(e.group)) continue;   // a browser screen open on a desktop node: its own idle timer ends it first
       const linkOpen = hasScreens() && screenTunnel?.isOpen(e.group);
       if (now() - (linkOpen ? activityOf(e) : e.lastUsedAt) < mins * 60_000) continue;
       dropChrome(dir, e);
@@ -1517,9 +1521,12 @@ export function createCommands({
     await _reattached;
     const up = async () => { if (_signin.has(profileDir)) return null; const r = await ensureChrome(conversation); return r.client ? null : `no browser for ${whose} — ${r.why}`; };
     if (!hasScreens()) {   // a desktop node: the window itself, and the chat moves to <profile> like on a container node
+      if (hasDesktopScreen() && !isOperator(ev)) return 'the browser link is for the operator only';
+      if (hasDesktopScreen() && _signin.has(profileDir)) return `the "${group}" browser is held for sign-in: it is a normal Chrome window on ${cfg().node_name ?? 'this PC'}; the link is back when that window is closed`;
       const refused = await up();
       if (refused) return refused;
       if (profile && profile !== base.group) await assignBrowserGroup(base.name, profile);
+      if (hasDesktopScreen()) return desktopLink(ev, group, keep);
       return `the "${group}" browser is open as a normal window on ${cfg().node_name ?? 'this PC'} — you are at that PC: no screen to share, no link.`;
     }
     if (!all) { const admin = await adminChat(); if (!admin?.chatId) return noAdmin(ev, admin); }   // refused before anything starts
@@ -1531,11 +1538,36 @@ export function createCommands({
     keep ? _keep.add(group) : _keep.delete(group);
     return shareLinks(ev, group, all);
   }
+  // A desktop node's link (operator 2026-12-15: "a link that opens kg's browser on my phone"): the group's Chrome is up (browserShow did that through the pool);
+  // the hub opens a screen on it and the app limb's HTTPS serves it. No chat confirmation: the first browser to press Open owns it.
+  function desktopLink(ev, group, keep) {
+    if (!isOperator(ev)) return 'the browser link is for the operator only';
+    let r;
+    try { r = desktopScreen.open({ group, chatId: ev.chatId, who: ev.senderName || ev.senderId || 'operator', keep, appUrl: cfg().limbs?.app?.public_url }); }
+    catch (e) { onChromeLog(`"${group}" link not opened — ${e?.message ?? e}`); return `no link for ${group} — ${e?.message ?? e}`; }
+    keep ? _keep.add(group) : _keep.delete(group);   // after open(): a link it replaced has just let go of its own
+    const idle = idleMinutes();
+    return `${group} browser — open it on your phone to watch, tap and type: ${r.url}\nPress Open: the first browser to do so owns the link (a second one gets not found). It closes after 15 min if nobody opens it${keep ? '; once open it stays until browser stop or close' : idle ? `, and after ${idle} min with no taps or typing in it (add keep to hold it)` : ''}; ${hintOf('browser stop', ev)} closes it now. The browser itself stays open on ${cfg().node_name ?? 'this PC'}.`;
+  }
+  // The hub reaches a group's Chrome through the pool (never launching one: a link is for a browser that is up) and tells its chat when a link
+  // ends by itself (idle, never opened); a stop, a close or a replacement is answered where it was asked.
+  desktopScreen?.attach?.({
+    clientOf: async (group) => { const r = await ensureChrome({ key: '', name: group, group }, { launch: false }); return r.client ? { client: r.client } : null; },
+    onEnded: (s, reason) => {
+      _keep.delete(s.group);
+      if (!/^idle|not opened/.test(reason) || !s.chatId) return;
+      Promise.resolve(send?.(s.chatId, `browser ${s.group} link closed: ${reason === 'link not opened' ? 'nobody opened it' : `after ${reason.replace(/^idle /, '')} with no taps or typing`}; ${hintOf('browser', { chatId: s.chatId })} gives a new one`)).catch((e) => onChromeLog(`"${s.group}" link line not posted — ${e?.message ?? e}`));
+    },
+  });
   // /browser stop [group]: close the link now; the browser and its screen stay.
   async function browserStop(ev, named) {
     const { group, profileDir, why } = await browserTarget(ev, named);
     if (!profileDir) return `no browser for ${named ? `group "${named}"` : 'this chat'} — ${why}`;
-    if (!hasScreens()) return `no link to close: the "${group}" browser is a normal window on ${cfg().node_name ?? 'this PC'}.`;
+    if (!hasScreens()) {
+      if (!hasDesktopScreen()) return `no link to close: the "${group}" browser is a normal window on ${cfg().node_name ?? 'this PC'}.`;
+      _keep.delete(group);
+      return desktopScreen.close(group, '/browser stop') ? `closed the ${group} link; the browser stays.` : `no ${group} link is open.`;
+    }
     _keep.delete(group); _linkChat.delete(group);
     return screenTunnel.close(group) ? `closed the ${group} link; the browser stays.` : `no ${group} link is open.`;
   }
@@ -1567,7 +1599,7 @@ export function createCommands({
     // Its X server goes only once Chrome has written its profile and let go of it (as /browser refresh waits).
     for (let i = 0; chrome && hasScreens() && profileHolder(profileDir) && i < 40; i++) await new Promise((r) => setTimeout(r, 250));
     _keep.delete(group); _linkChat.delete(group);
-    const link = hasScreens() && screenTunnel.close(group);
+    const link = hasScreens() ? screenTunnel.close(group) : !!desktopScreen?.close?.(group, '/browser close');
     const screen = hasScreens() && browserScreens.close(group);
     const closed = [chrome && 'its Chrome', link && 'its link', screen && 'its screen'].filter(Boolean);
     onChromeLog(`/browser close "${group}": ${closed.join(', ') || 'nothing was open'}`);
@@ -1592,6 +1624,10 @@ export function createCommands({
       for (const s of screens) row(s.group).display = s.display;
       for (const g of await knownBrowserGroups()) if (screenTunnel?.isOpen(g)) row(g);
       for (const r of rows.values()) r.link = !!screenTunnel?.isOpen(r.group);
+    }
+    else if (desktopScreen) {
+      for (const g of desktopScreen.groups?.() ?? []) row(g);
+      for (const r of rows.values()) r.link = !!desktopScreen.isOpen(r.group);
     }
     return [...rows.values()].sort((a, b) => a.group.localeCompare(b.group));
   }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Browser</title>
+<style nonce="__NONCE__">
+  :root { color-scheme: dark; --bar: #20232a; --fg: #e6e6e6; --dim: #8a8f98; --acc: #4c8dff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111; color: var(--fg); font: 15px system-ui, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  .bar { display: flex; gap: 4px; padding: 4px; background: var(--bar); align-items: center; }
+  .bar button, .bar input { font: inherit; color: var(--fg); background: #2d313a; border: 0; border-radius: 6px; min-height: 40px; }
+  .bar button { min-width: 40px; padding: 0 8px; }
+  .bar button:active { background: var(--acc); }
+  .bar input { flex: 1; min-width: 0; padding: 0 8px; }
+  #stage { flex: 1; overflow: auto; position: relative; background: #000; touch-action: pinch-zoom; -webkit-user-select: none; user-select: none; }
+  #view { display: block; width: 100%; height: auto; touch-action: pinch-zoom; }
+  #status { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 8px; background: rgba(0,0,0,.65); font-size: 13px; color: var(--dim); pointer-events: none; }
+  #keys { display: none; }
+  #keys.on { display: flex; flex-wrap: wrap; }
+  #keys .row { display: flex; width: 100%; gap: 4px; }
+  #tabs { display: none; position: absolute; inset: 0; background: rgba(17,17,17,.97); overflow: auto; padding: 8px; }
+  #tabs.on { display: block; }
+  #tabs .tab { display: block; width: 100%; text-align: left; margin: 0 0 6px; padding: 10px; background: #2d313a; color: var(--fg); border: 0; border-radius: 6px; font: inherit; }
+  #tabs .tab.cur { outline: 2px solid var(--acc); }
+  #tabs .tab small { display: block; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #tabs .tab b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button id="back" title="Back">&#8592;</button>
+  <button id="fwd" title="Forward">&#8594;</button>
+  <button id="reload" title="Reload">&#8635;</button>
+  <input id="addr" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="address or search" enterkeyhint="go">
+  <button id="tabsbtn" title="Tabs">&#9633;</button>
+  <button id="kbbtn" title="Keyboard">&#9000;</button>
+  <button id="end" title="Close this link">&#10005;</button>
+</div>
+<div id="stage">
+  <canvas id="view" width="16" height="9"></canvas>
+  <div id="status">connecting&hellip;</div>
+  <div id="tabs"></div>
+</div>
+<div class="bar" id="keys">
+  <div class="row">
+    <input id="txt" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="type here, then Send" enterkeyhint="send">
+    <button id="send">Send</button>
+  </div>
+  <div class="row">
+    <button data-key="Enter">&#9166;</button>
+    <button data-key="Backspace">&#9003;</button>
+    <button data-key="Tab">Tab</button>
+    <button data-key="Escape">Esc</button>
+    <button data-key="ArrowLeft">&#8592;</button>
+    <button data-key="ArrowUp">&#8593;</button>
+    <button data-key="ArrowDown">&#8595;</button>
+    <button data-key="ArrowRight">&#8594;</button>
+  </div>
+</div>
+<script src="__PREFIX__/page.js"></script>
+</body>
+</html>
