@@ -79,7 +79,7 @@ import { createGating, resolveMode } from './gating.mjs';
 // createRouter + THE wake vocabulary. wakeTokens is the ONE rule for "which @tokens address this
 // agent" (declared `handles:`, else the map key) — imported, not re-implemented, so the persona
 // wake set boot hands the ports and the router's own @token scan can never disagree again.
-import { createRouter, wakeTokens, voiceWakeTokens, fallbackWake, strangerAgentFor, addressableTokens, agentsInChat, STRANGER_SEED, GUEST_SEED, configWarnings, isLocalAgent, ownersOf, adminChatIdsOf, isOwner, mayWake } from './router.mjs';
+import { createRouter, wakeTokens, voiceWakeTokens, fallbackWake, strangerAgentFor, addressableTokens, agentsInChat, STRANGER_SEED, GUEST_SEED, configWarnings, isLocalAgent, addressed, ownersOf, adminChatIdsOf, isOwner, mayWake } from './router.mjs';
 import { createTranscript } from './transcript.mjs';
 // createSender: the reply path. makeOutbound: the ONE answer to "which connection does this
 // outbound go out on" (sender.mjs's header), asked by makePeerMouth below rather than copied.
@@ -131,6 +131,7 @@ import { createCompaction } from './compaction.mjs';
 // the daemon's JSON event drop and only shares the word.
 import { createOutboxDrain } from '../room-outbox.mjs';
 import { createHeartbeats } from './heartbeats.mjs';
+import { createTimelines, parseTimelines } from './timelines.mjs';
 import { createHeartbeatLoader, parseFrequency, resolveTimeZone } from './heartbeat-loader.mjs';
 import { createConfigResolver, parseEntityConfig, readHeartbeatFiles } from './config-resolver.mjs';
 import { seedSkeletons, copyTreeIfMissing } from './seed.mjs';
@@ -1333,6 +1334,7 @@ export async function boot({
   assertConfig(cfg);
   const agents = () => cfg.agents ?? {};
   for (const line of configWarnings(cfg)) log.line?.(`[boot] ${line}`);
+  for (const line of parseTimelines(cfg).problems) log.line?.(`[boot] ${line}`);
   const node_name = String(cfg.node_name ?? '').trim();   // asserted non-empty: the structural node signature
   // THE NAMES SWITCH (operator 2026-12-16): node-named room files are independent of Syncthing and on by default
   // (namesModeOf); `sync` only decides whether Syncthing shares the folders (syncModeOf: off unless sync.enabled and
@@ -3933,7 +3935,51 @@ ${more}`, 'utf8');
     onLog: (m) => log.line?.(`[egpt-update] ${m}`),
   }) : null;
   const browserScreens = createBrowserScreens({ egptHome: EGPT_HOME, log: (m) => log.line?.(`[chrome] ${m}`) });
-  const commands = createCommands({
+  // THE OPERATOR'S TIMELINES (src/spine/timelines.mjs). Capture is fed by the spine's ingestion point (any surface; the operator is
+  // router.isOwner, which every bridge's authorized/isSender flags feed). The orchestrator's TURN runs as `orchestrator.agent` in the
+  // conversation of its `to` chat (a scheduled turn needs a conversation to live in; where `to` names none, the node's admin chat
+  // hosts it and nothing is posted), on `orchestrator.configuration` when it names one; its DIGEST is said into `to` as that being,
+  // recorded in that chat's transcript, through the same placement heartbeats use (heartbeatSay).
+  const timelineChat = async (to) => {
+    const state = await _loadState();
+    const hit = resolveTarget(state, to, 'whatsapp', { skip: MSG_SKIP_SURFACES });
+    return hit.error ? null : { surface: hit.surface, chatId: hit.jid, name: hit.name, state };
+  };
+  const timelines = createTimelines({
+    getConfig, dir: join(EGPT_HOME, 'timelines'), node: fileNode, timeZone: transcriptTimeZone, now,
+    isOperator: (ev) => isOwner(ev, getConfig()),
+    onLog: (m) => log.line?.(`[timelines] ${m}`),
+    turn: async ({ name, agent, configuration, to, prompt }) => {
+      const agents = getConfig()?.agents ?? {};
+      const hit = addressed(agent, agents, { addressWithoutAt: true })[0];
+      const being = hit && isLocalAgent(hit.name, hit.agent) ? hit.name : null;
+      if (!being) throw new Error(`orchestrator.agent "${agent}" is no being on this node`);
+      let chat = await timelineChat(to);
+      if (!chat) {
+        const admin = await resolveAdminChat();
+        const state = await _loadState();
+        const surface = admin.chatId ? Object.keys(state.contacts ?? {}).find((s) => getContact(state, s, admin.chatId)) : null;
+        if (!surface) throw new Error(`chat "${to}" not found and no admin chat to host the turn`);
+        chat = { surface, chatId: admin.chatId };
+      }
+      const ev = await services.identity.spineEvent(chat.surface, chat.chatId);
+      const res = await brain.turn(being, { ...ev, line: prompt, body: prompt, cause: 'heartbeat', ...(configuration ? { configurationOverride: configuration } : {}) });
+      const text = String(res?.text ?? '').trim();
+      if (isBrainFailureResult(res)) throw new Error(`the turn failed: ${text.slice(0, 200)}`);
+      return { text, being };
+    },
+    post: async ({ name, to, text }) => {
+      const chat = await timelineChat(to);
+      if (!chat) return false;
+      const agents = getConfig()?.agents ?? {};
+      const being = addressed(getConfig()?.timelines?.[name]?.orchestrator?.agent ?? '', agents, { addressWithoutAt: true })[0]?.name ?? null;
+      const tag = being ? { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), agentSigOpen: agentSignatureOpenOf(being), agentSigClose: agentSignatureCloseOf(being), persona: being } : {};
+      const ev = await services.identity.spineEvent(chat.surface, chat.chatId);
+      await heartbeatSay({ being, ns: chat.name, ev, text, tag, recordAs: being ?? 'system', what: 'timeline' });
+      return true;
+    },
+  });
+  const commands = createCommands({ timelines,
     getConfig,
     seedOf: strangerSeedOf,                           // a new chat's public_commands, before its entry exists
     beeperUpdate,                                     // /update beeper
@@ -4508,7 +4554,7 @@ ${more}`, 'utf8');
   let asking = null;                  // the tick's pass over them, while it runs (declared here: the spine's first tick is below)
   // Pins whose conversations.yaml sandbox_pin is gone are released on the tick (src/spine/sandbox-pins.mjs). Real node only.
   const sandboxPins = ingest ? createSandboxPinReleaser({ loadState: _loadState, evictWarm: (being, ev) => brain.evict(being, ev), onLog: (m) => log.line?.(`[sandbox-pins] ${m}`) }) : null;
-  const spine = createSpine({ bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: async (ev) => (await ingestAnswerOf(ev)) != null, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
+  const spine = createSpine({ timelines, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: async (ev) => (await ingestAnswerOf(ev)) != null, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
   // Bind the advice service's answer-routing dispatch now that the spine exists: an
   // operator answer in the advice channel re-enters the pipe as a turn in the origin chat.
   advice.useDispatch(spine.handleInbound);

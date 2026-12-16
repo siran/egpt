@@ -662,3 +662,14 @@ networks:
 #   # timezone: America/Caracas
 #   # duration_minutes: 30
 #   # working_hours: { days: [mon, tue, wed, thu, fri], start: "08:00", end: "17:00" }
+
+# --- Timelines (operator's own lines, from every surface) --------------------
+# Everything the operator writes, in any chat on any surface, is logged to ~/.egpt/timelines/<name>/<day>.<node>.md
+# (no model). An orchestrator turn can keep a map of the lines of work and post a short digest. /timelines lists them
+# (every node answers), /<handle> timelines asks one node, /timelines <name> filters, `update` runs the orchestrator now.
+# Full reference: config/config-schema.mjs (timelines).
+# timelines:
+#   an:
+#     who: [operator]            # operator | sender names / ids
+#     chats: all                 # all | [chat names] | { exclude: [chat names] }
+#     orchestrator: { agent: e, configuration: opus-xhigh, every: 3h, to: "An timeline" }   # optional

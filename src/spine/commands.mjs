@@ -222,6 +222,7 @@ const AGENTS_BARE_CMD = /^\/agents\s*$/i;
 const SUPER_CMD = /^\/super\b/i;
 // The only commands a being's own signed line runs (commandOf reads them; isCommand holds each one's rule).
 const BEING_LINE_CMDS = new Set(['/super', '/msg']);
+const TIMELINES_ALL_RE = /^\/timelines(?:[ \t]+([\s\S]*))?$/i;   // the bare form every node answers
 const SUPER_BEING = 'super';
 // The public list's words for a reply mode; 'off' has none (that being is not listed).
 const PUBLIC_MODE_WORDS = {
@@ -544,6 +545,7 @@ export function createCommands({
   rssOf = defaultRssOf,
   platform = process.platform,   // seam: memoryOf is omitted on win32
   onChromeLog = () => {},
+  timelines = null,                      // the operator's timelines (src/spine/timelines.mjs): describe / update, per node
   browserGroups = readBrowserGroups,     // config/browsers.yaml's groups, read fresh (rooms-file.readBrowserGroups)
   assignBrowserGroup = setBrowserGroup,  // (chat name, group): `/browser <profile>` records the chat in that table (rooms-file.setBrowserGroup)
   profileFolders = defaultProfileFolders,   // the folder names under the profiles root
@@ -762,6 +764,10 @@ export function createCommands({
       if (!hit) return null;
       ({ body, alias } = hit);
     }
+    // BARE /timelines IS THE ONE COMMAND EVERY NODE ANSWERS (operator 2026-12-16): each node lists its own timelines, so it names
+    // no being. Operator only (isCommand); a node's signed line never is one.
+    const all = ev?.fromNode == null ? TIMELINES_ALL_RE.exec(body) : null;
+    if (all) return { ...ev, body: all[1] ? `/timelines ${all[1].trim()}` : '/timelines', commandAllNodes: true };
     const p = parseBeingCommand(body);
     if (!p) return null;
     const tag = alias ? { alias } : {};
@@ -804,6 +810,7 @@ export function createCommands({
     if (isOperator(ev) && isRadioQuickReply(ev)) return true;
     if (!body.startsWith('/')) return false;
     const onConsole = surfaceOf(ev) === SHELL_SURFACE && COMMAND_SET.has(body.split(/\s/)[0].toLowerCase());
+    if (ev?.commandAllNodes) return isOperator(ev) && ev.fromNode == null;
     if (ev?.commandBeing == null && !onConsole) return false;
     // /msg is anyone's, a person's or a being's line alike, except from a chatbox (http, chat-edu).
     if (/^\/msg\b/i.test(body)) return surfaceOf(ev) !== 'http';
@@ -988,6 +995,20 @@ export function createCommands({
     // sign-in or check (browserRefresh); /browser [all|stop|close] [group] — its screen's link (browserShow). Pre-catch-all.
     const browserMatch = /^\/browser\b[ \t]*(.*)$/i.exec(line);
     if (browserMatch) { await send?.(ev.chatId, await browserCmd(ev, browserMatch[1].trim())); return; }
+
+    // /timelines [<name>] [update] — bare: every node answers with its own; /<handle> timelines: only that node (and always, even
+    // with none). A <name> filters (a node without it stays silent); `update` runs the orchestrator(s) now.
+    const timelinesMatch = /^\/timelines(?:\s+(.*))?$/i.exec(line);
+    if (timelinesMatch) {
+      if (!timelines) { if (ev.commandBeing) await send?.(ev.chatId, 'timelines are not available on this node'); return NO_AUDIT; }
+      const words = (timelinesMatch[1] ?? '').trim().split(/\s+/).filter(Boolean);
+      const update = words.some((w) => w.toLowerCase() === 'update');
+      const name = words.filter((w) => w.toLowerCase() !== 'update').join(' ') || null;
+      const own = { name, always: !ev.commandAllNodes };
+      const text = update ? await timelines.update(own) : await timelines.describe(own);
+      if (text) await send?.(ev.chatId, text);
+      return text ? `timelines ${update ? 'update' : 'list'}${name ? ` ${name}` : ''}` : NO_AUDIT;
+    }
 
     // /browsers — the open browsers, one line each (browsersCmd; operator 2026-11-20). `/browser\b` does not match it. Pre-catch-all.
     const browsersMatch = /^\/browsers\s*$/i.test(line);

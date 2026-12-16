@@ -197,6 +197,42 @@ export const CONFIG_SCHEMA = {
         than this. Should be a few × interval_ms/1000 for margin.
   `,
 
+  timelines: `
+    The operator's timelines (operator 2026-12-16; src/spine/timelines.mjs). A map of
+    <name> -> one configurable timeline. Every line the node records (any surface:
+    Beeper's networks, the Telegram bot, the app, a chatbox, the console) whose sender
+    the timeline's who: names, in a chat its chats: admits, is appended to
+    ~/.egpt/timelines/<name>/<YYYY-MM-DD>.<node>.md as
+      HH:MM · <network>/<chat> · #<msg id> · <text>
+    (edits and reactions as short lines; day boundary in default_time_zone). No model
+    is involved; a failing write is logged once and never touches ingestion.
+
+      who             [operator] (default) | sender names / ids. operator = the node's
+                      owner on whatever surface the line arrived (router.isOwner).
+      chats           all (default) | [chat names or ids] | { exclude: [chat names or ids] }
+      orchestrator    optional. Every <every>, a turn of <agent> reads the lines since
+                      its cursor and map.md, rewrites map.md (lines of work by
+                      project/group/channel/person, open loops, who waits on whom,
+                      pending decisions, what changed) and posts a SHORT digest to <to>.
+        agent           a being's handle on this node
+        configuration   the brain configuration for the turn (e.g. opus-xhigh); unset =
+                        the being's own for that conversation
+        every           cadence, at least 1m (3h, 30m)
+        to              the chat that gets the digest and hosts the turn. Absent chat:
+                        logged, nothing posted (the admin chat hosts the turn)
+    The prompt is config/skeletons/timeline-orchestrator.md.
+
+    COMMANDS (operator only): /timelines — every node answers with its own timelines;
+    /<handle> timelines — only that node; /timelines <name> — filter; add update
+    to run the orchestrator now.
+
+      timelines:
+        an:
+          who: [operator]
+          chats: all
+          orchestrator: { agent: e, configuration: opus-xhigh, every: 3h, to: "An timeline" }
+  `,
+
   heartbeats: `
     Declarative heartbeat registry (operator 2026-07-01; the v2 spine,
     src/spine/heartbeat-loader.mjs) — a map of <name> -> { frequency, command }.
