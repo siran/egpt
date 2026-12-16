@@ -230,7 +230,7 @@ describe('admin_chat_ids: the lifecycle lines reach the Telegram admin chat', ()
     const { app, tg, exits } = await bootWith(NU());
     await tg[0].onIncoming('/e restart', { ...inTopic, userId: '99', senderName: 'X', authorized: false });
     await vi.waitFor(() => expect(exits).toEqual([43]), { timeout: 10000 });
-    expect(tg[0].sent.filter((s) => s.text.includes('↻')).map((s) => s.chatId)).toEqual([TOPIC]);
+    expect(tg[0].sent.filter((s) => /↻.*pid/.test(s.text)).map((s) => s.chatId)).toEqual([TOPIC]);
     expect(JSON.parse(await fs.readFile(SIDECAR, 'utf8')).chatId).toBe(TOPIC);
     await app.stop();
   });
@@ -264,7 +264,8 @@ describe('admin_chat_ids: the lifecycle lines reach the Telegram admin chat', ()
     const { app, tg, exits } = await bootWith({ ...NU(), log_to_group: LOGS }, { tgExtra: { resolveChatId } });
     await tg[0].onIncoming('/e restart', inTopic);
     await vi.waitFor(() => expect(exits).toEqual([43]), { timeout: 10000 });
-    expect(said(tg, /↻/).sort()).toEqual([TOPIC, LOGS].sort());
+    expect(said(tg, /↻.*pid/).sort()).toEqual([TOPIC, LOGS].sort());   // the going-down line; the issuing chat's ack is a separate line
+    expect(said(tg, /↻ .*: \/restart — /)).toEqual([TOPIC]);
     await app.stop();
   });
 
