@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { parseAuthFrame, responseFrame } from '../shell/auth.mjs';
 import { BEING_PATH, SPINE_PORT_ENV, BEING_TOKEN_ENV, NATIVE_WS_ENV, PHONE_CAPS, PHONE_REQUEST_MS, askFrame, parseAskFrame } from '../shell/being.mjs';
 
-const USAGE = `usage: node "$EGPT_ASK_SPINE" browser start | node "$EGPT_ASK_SPINE" browser login [site] | node "$EGPT_ASK_SPINE" phone <${PHONE_CAPS.join('|')}> [json-args]`;
+const USAGE = `usage: node "$EGPT_ASK_SPINE" browser start | node "$EGPT_ASK_SPINE" browser login [site] | node "$EGPT_ASK_SPINE" phone <${PHONE_CAPS.join('|')}> [json-args] | node "$EGPT_ASK_SPINE" send <chat> [--file <path>] [-- <text>]`;
 // The spine waits up to 20 s for a cold Chrome to bind its CDP port (commands.mjs), so the client
 // waits a good deal longer than that before it calls the spine silent.
 const ANSWER_TIMEOUT_MS = 60_000;
@@ -45,6 +45,7 @@ const PHONE_ANSWER_MS = PHONE_REQUEST_MS + 15_000;
 export function askSpine({ argv = [], env = {}, WebSocket, timeoutMs } = {}) {
   const fail = (line) => Promise.resolve({ code: 1, line: `ask-spine: ${line}` });
   const [ask = '', action = '', ...rest] = argv;
+  if (ask === 'send') return askSend({ target: action, rest, env, WebSocket, timeoutMs: timeoutMs ?? ANSWER_TIMEOUT_MS });
   if (ask === 'phone') return askPhone({ action, rest, env, WebSocket, timeoutMs: timeoutMs ?? PHONE_ANSWER_MS });
   timeoutMs ??= ANSWER_TIMEOUT_MS;
   // The requests, spelled exactly. Anything else is refused HERE rather than sent: the spine would
@@ -68,6 +69,28 @@ export function askSpine({ argv = [], env = {}, WebSocket, timeoutMs } = {}) {
     if (r.ok) return { code: 0, line: `ask-spine: browser start — ${r.launched ? 'started' : 'already running'}: ${r.detail}` };
     if (r.reason === 'launch-failed') return { code: 1, line: `ask-spine: browser start FAILED — ${r.detail}` };
     return { code: 1, line: `ask-spine: browser start REFUSED (${r.reason || 'no reason given'}) — ${r.detail}` };
+  });
+}
+
+// `send <target> [--file <path>] [-- <text>]`: a recorded message into another chat this being answers in (no operator yes).
+// <target> is /msg's: a name, `tg:"Name"`, a chat id. --file is relative to the being's own folder. Text is everything after `--`.
+function askSend({ target, rest, env, WebSocket, timeoutMs }) {
+  const fail = (line) => Promise.resolve({ code: 1, line: `ask-spine: ${line}` });
+  const SEND_USAGE = 'usage: node "$EGPT_ASK_SPINE" send <chat> [--file <path relative to your folder>] [-- <text>]';
+  if (!target) return fail(`send needs a chat — ${SEND_USAGE}`);
+  let file = '', text;
+  const cut = rest.indexOf('--');
+  const flags = cut === -1 ? rest : rest.slice(0, cut);
+  if (cut !== -1) text = rest.slice(cut + 1).join(' ');
+  for (let i = 0; i < flags.length; i++) {
+    if (flags[i] === '--file' && flags[i + 1]) { file = flags[++i]; } else return fail(`unexpected "${flags[i]}" — ${SEND_USAGE}`);
+  }
+  if (!file && !String(text ?? '').trim()) return fail(`send needs a text after -- or a --file — ${SEND_USAGE}`);
+  return dialSpine({ env, ask: 'send', action: 'chat', args: { target, ...(text ? { text } : {}), ...(file ? { file } : {}) }, WebSocket, timeoutMs }).then(({ ws, result: r, line }) => {
+    ws?.close();
+    if (!r) return { code: 1, line: `ask-spine: ${line}` };
+    if (r.ok) return { code: 0, line: `ask-spine: send — sent to ${r.detail}` };
+    return { code: 1, line: `ask-spine: send — ${r.reason || 'failed'}: ${r.detail || ''}` };
   });
 }
 
