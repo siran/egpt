@@ -4364,7 +4364,7 @@ export function createCommands({
   }
 
   // /secret [name] — the link to the secrets page (a session of 15 minutes: several saves), nothing secret in the reply.
-  // /secret confirm <code> — the page's one-time code, typed in THIS chat by whoever asked for the link.
+  // /secret confirm <code> — no longer needed (the page opens when its browser presses Open); answered so the old habit does not error.
   // /secret node [name] — operator only: the same page on the NODE's secrets (secrets/managed/) instead of the group's. Without `node`
   // the page is the secrets of THIS chat's GROUP, kept in its conversation folder (<folder>/secrets/; a topic, a /split or a /join room
   // is its group's folder): everyone who can run /secret here sees and edits them, nobody sees another group's. The scope is decided
@@ -4373,19 +4373,14 @@ export function createCommands({
     if (surfaceOf(ev) === 'http' && !isOperator(ev)) { await send?.(ev.chatId, '/secret is not available here'); return 'refused'; }   // never from a website chatbox, whatever public_commands says
     if (!secretLink) { await send?.(ev.chatId, 'the secrets page is not wired on this node'); return 'not configured'; }
     const operator = ev.senderId ?? '';
-    const confirm = /^confirm\b[ \t]*(.*)$/i.exec(rest);
-    if (confirm) {
-      const r = secretLink.confirm({ chatId: ev.chatId, operator, code: confirm[1].trim() });
-      await send?.(ev.chatId, r.ok ? 'secrets page confirmed: it is open in your browser now' : `secrets: ${r.error}`);
-      return r.ok ? 'confirmed' : 'refused';
-    }
+    if (/^confirm\b/i.test(rest)) { await send?.(ev.chatId, 'secrets: there is nothing to confirm any more; open the link and press Open'); return 'not needed'; }
     const operatorHere = isOperator(ev);
     const nodeScope = /^node(?:[ \t]+(.*))?$/i.exec(rest);
     if (nodeScope) {
       if (!operatorHere) { await send?.(ev.chatId, "the node's secrets are for the operator only"); return 'refused'; }
       rest = (nodeScope[1] ?? '').trim();
     }
-    if (rest && !SECRET_NAME_RE.test(rest)) { await send?.(ev.chatId, `usage: ${hintOf('secret [name]', ev)} · ${hintOf('secret node [name]', ev)} (operator: the node's secrets) · ${hintOf('secret confirm <code>', ev)} (a name: letters, digits, . _ -)`); return; }
+    if (rest && !SECRET_NAME_RE.test(rest)) { await send?.(ev.chatId, `usage: ${hintOf('secret [name]', ev)} · ${hintOf('secret node [name]', ev)} (operator: the node's secrets) (a name: letters, digits, . _ -)`); return; }
     if (!nodeScope) {   // the group's folder must exist (the page looks it up again on every request, by chat id)
       const known = loadState ? getContact(await loadState(), surfaceOf(ev), ev.chatId)?.slug : null;
       if (!known) { await send?.(ev.chatId, 'secrets: this chat has no conversation folder yet, so nowhere to keep its secrets'); return 'refused'; }
@@ -4393,9 +4388,9 @@ export function createCommands({
     const http = cfg().limbs?.http;
     let r;
     try {
-      r = await secretLink.open({ who: ev.senderName || ev.senderId || 'operator', operator, chatId: ev.chatId, surface: surfaceOf(ev), title: ev.chatName || null, isOperator: operatorHere, node: !!nodeScope, name: rest, publicUrl: http?.public_url, path: String(http?.ayde?.path ?? '/ayde').replace(/^\/+|\/+$/g, '') });
+      r = await secretLink.open({ who: ev.senderName || ev.senderId || 'operator', operator, chatId: ev.chatId, surface: surfaceOf(ev), title: ev.chatName || null, isOperator: operatorHere, node: !!nodeScope, name: rest, appUrl: cfg().limbs?.app?.public_url, publicUrl: http?.public_url, path: String(http?.ayde?.path ?? '/ayde').replace(/^\/+|\/+$/g, '') });
     } catch (e) { await send?.(ev.chatId, `secrets: no link: ${e?.message ?? e}`); return 'failed'; }
-    await send?.(ev.chatId, `secrets of ${nodeScope ? 'the node (operator only)' : 'this group'}: ${r.url}\nvalid until ${new Date(r.expires).toISOString().slice(11, 16)} UTC (15 minutes, as many saves as you like). Open it, then type ${hintOf('secret confirm <the code on the page>', ev)} here; until then it accepts nothing. If the page says not found, someone else opened it first: ask again.`);
+    await send?.(ev.chatId, `secrets of ${nodeScope ? 'the node (operator only)' : 'this group'}: ${r.url}\nvalid until ${new Date(r.expires).toISOString().slice(11, 16)} UTC (15 minutes, as many saves as you like). Open it and press Open: the first browser to do so owns the session and sees the form. If the page says not found, someone else opened it first: ask again.`);
     return 'link';
   }
 
