@@ -878,7 +878,7 @@ export function createCommands({
     const code = lifecycleExit(line, { writeRewindTarget });
     if (code != null) {
       onLog(`${line} -> exit ${code}`);
-      await exit(code, { force: lifecycleForce(line) });   // process leaves (after the bridge's "restarting…" announce); the daemon respawns
+      await exit(code, { force: lifecycleForce(line), chatId: ev.chatId });   // process leaves (after the bridge's "restarting…" announce); the daemon respawns
       return;
     }
 

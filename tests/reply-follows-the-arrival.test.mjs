@@ -1138,9 +1138,9 @@ describe('a node-level line in a chat the mouth is in is said by the MOUTH, in i
     await deliver(byConnection.primary, BOTH_AS_PRIMARY, '/e restart');
     await waitFor(() => exits.length > 0);
 
-    const going = byConnection.secondary.sent.filter((m) => m.text.includes('↻'));
+    const going = byConnection.secondary.sent.filter((m) => m.text.includes('(pid'));
     expect(going.map((m) => m.chatId)).toEqual([BOTH_AS_SECONDARY]);
-    expect(byConnection.primary.sent.filter((m) => m.text.includes('↻'))).toEqual([]);
+    expect(byConnection.primary.sent.filter((m) => m.text.includes('(pid'))).toEqual([]);
     expect(exits).toEqual([43]);
     app.stop();
   });
@@ -1156,7 +1156,7 @@ describe('a node-level line in a chat the mouth is in is said by the MOUTH, in i
     await waitFor(() => exits.length > 0);
 
     expect(new Set(byConnection.primary.sent.map((m) => m.chatId))).toEqual(new Set([SELF_DM]));
-    expect(byConnection.primary.sent.some((m) => m.text.includes('↻'))).toBe(true);
+    expect(byConnection.primary.sent.some((m) => m.text.includes('(pid'))).toBe(true);
     expect(byConnection.secondary.sent).toEqual([]);
     expect(exits).toEqual([43]);
     app.stop();

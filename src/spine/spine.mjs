@@ -617,21 +617,22 @@ export function createSpine({
   // `purpose` names what waits in the log lines: /update beeper drains the same way and does not exit.
   function drainForRestart(done, { onWait = null, force = false, background = true, purpose = 'restarting' } = {}) {
     if (restartDrain) {
-      if (!force) { note('drain: already waiting for turns in flight — no second drain'); return; }
+      if (!force) { note('drain: already waiting for turns in flight — no second drain'); return 'the drain already under way'; }
       const d = restartDrain;   // the operator's override reaches the drain already waiting
       skipInFlight(d.since, d.background);
       endRestartDrain(`drain: force — ${d.purpose} after ${Math.round((clock.now() - d.since) / 1000)}s`);
-      return;
+      return '';
     }
     const since = clock.now();
-    if (force) { skipInFlight(since, background); done(); return; }
+    if (force) { skipInFlight(since, background); done(); return ''; }
     const t = inFlightTurns();
     const bg = background ? liveBackground(since) : [];
-    if (!t.n && !bg.length) { done(); return; }
+    if (!t.n && !bg.length) { done(); return ''; }
     // NOT unref'd: while it waits, this timer is what keeps the process here to leave with 42/43.
     restartDrain = { since, lastLog: since, done, onWait, background, purpose, noticeAt: since + RESTART_DRAIN_NOTICE_MS, bgSeenAt: bg.length ? since : null, timer: setIntervalFn(pollRestartDrain, RESTART_DRAIN_POLL_MS) };
     note(`drain: waiting for ${whatOf(t, bg)} before ${purpose} — ${whoOf(t, bg)} (no cap — /restart force skips the wait; new messages are still answered)`);
     publishDrain(restartDrain, t, bg);
+    return whatOf(t, bg);
   }
   function pollRestartDrain() {
     const d = restartDrain;

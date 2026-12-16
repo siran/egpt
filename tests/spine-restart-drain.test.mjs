@@ -776,3 +776,49 @@ describe('boot — /standdown hands the profile to Session 1', () => {
     expect(h.exits).toEqual([42]);
   });
 });
+
+// The issuing chat gets a one-line ack at once and the result after the restart (sidecar `origin`);
+// the ingest box passes no chat, so it acks nobody.
+describe('boot — lifecycle commands ack in the chat that issued them', () => {
+  const SIDECAR = join(_PRIVATE_HOME, 'state', 'restart-announce.json');
+  const plain = (t) => t.replace(/[\u{E0000}-\u{E007F}]/gu, '');   // the outbound's invisible node tag
+  const acks = (h) => h.sent().map((m) => ({ ...m, text: plain(m.text) })).filter((m) => m.text.startsWith('↻') && m.text.includes(': /'));
+
+  it('/upgrade with nothing in flight: acks "restarting now" in that chat and persists it as the sidecar origin', async () => {
+    const h = await bootHeld();
+    await fs.rm(SIDECAR, { force: true });
+    await h.say('/e upgrade');
+    expect(await waitFor(() => h.exits.length > 0)).toBe(true);
+    expect(acks(h).map((m) => [m.chatId, m.text])).toEqual([[SELF_DM, '↻ kg: /upgrade — restarting now']]);
+    expect(JSON.parse(readFileSync(SIDECAR, 'utf8'))).toMatchObject({ origin: SELF_DM, kind: '/upgrade' });
+  });
+
+  it('/upgrade with a turn in flight: acks the wait at once, before any exit', async () => {
+    const h = await bootHeld();
+    const turn = h.say('e busca esto', { atE: true });
+    await waitFor(() => h.sessions.started.length === 1);
+    await h.say('/e upgrade');
+    expect(await waitFor(() => acks(h).length === 1)).toBe(true);
+    expect(acks(h)[0].text).toBe('↻ kg: /upgrade — waiting for 1 turn(s) to finish, then restarting');
+    expect(h.exits).toEqual([]);
+    h.sessions.release(); await turn; h.timers.fire();
+    expect(await waitFor(() => h.exits.length > 0)).toBe(true);
+  });
+
+  it('/restart force and /upgrade full ack in the chat too', async () => {
+    const h = await bootHeld();
+    await h.say('/e restart force');
+    expect(await waitFor(() => acks(h).length === 1)).toBe(true);
+    expect(acks(h)[0].text).toBe('↻ kg: /restart — restarting now');
+    const g = await bootHeld();
+    await g.say('/e upgrade full');
+    expect(await waitFor(() => acks(g).length === 1)).toBe(true);
+    expect(acks(g)[0].text).toBe('↻ kg: /upgrade full — restarting now');
+  });
+
+  it('the ingest box passes no chat (source lock) — nobody is acked', () => {
+    const BOOT_SRC = readFileSync(new URL('../src/spine/boot.mjs', import.meta.url), 'utf8');
+    expect(BOOT_SRC).toContain('await announceAndExit(code, { force: lifecycleForce(line) })');
+    expect(BOOT_SRC).toContain("const ackIssuer = (chatId, text) => chatId ?");
+  });
+});

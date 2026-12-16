@@ -144,4 +144,26 @@ describe('boot.mjs — restart-announce read-back', () => {
     expect(existsSync(SIDECAR)).toBe(false);   // consumed, same as the existing unlink(sidecar) behavior
     app.stop();
   });
+
+  it('a sidecar with an origin chat posts the result line there, and the lifecycle line still goes to the announce chat', async () => {
+    await clearSidecar();
+    const ORIGIN = '!admin:beeper.com';
+    await fs.writeFile(SIDECAR, JSON.stringify({ chatId: SELF_CHAT, origin: ORIGIN, kind: '/upgrade', outcome: 'already up to date', preSha: 'abc123', pid: 999 }), 'utf8');
+    const { app, spy } = await bootNode();
+    await waitFor(() => spy.sent.some((s) => s.chatId === ORIGIN) && spy.sent.some((s) => /egpt back up!/.test(s.text)), { timeoutMs: 10000 });
+    const res = spy.sent.find((s) => s.chatId === ORIGIN);
+    expect(res, JSON.stringify(spy.sent)).toBeTruthy();
+    expect(res.text.replace(/[\u{E0000}-\u{E007F}]/gu, '')).toMatch(/^✅ kg back up \(abc123 → [0-9a-f?]+\) — \/upgrade: already up to date$/);
+    expect(spy.sent.find((s) => /egpt back up!/.test(s.text)).chatId).toBe(SELF_CHAT);
+    app.stop();
+  });
+
+  it('a sidecar without an origin (ingest, crash) posts no result line elsewhere', async () => {
+    await clearSidecar();
+    await fs.writeFile(SIDECAR, JSON.stringify({ chatId: SELF_CHAT, kind: '/restart', preSha: 'abc123', pid: 999 }), 'utf8');
+    const { app, spy } = await bootNode();
+    await waitFor(() => spy.sent.some((s) => /egpt back up!/.test(s.text)), { timeoutMs: 10000 });
+    expect(spy.sent.filter((s) => s.text.startsWith('✅ kg back up'))).toEqual([]);
+    app.stop();
+  });
 });

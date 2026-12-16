@@ -3414,7 +3414,7 @@ ${more}`, 'utf8');
   // then the exit itself.
   async function goDown(code) {
     const selfDm = announceChatId();   // the lifecycle announce target (above): Self, else the first admin chat
-    try { await mkdir(join(EGPT_HOME, 'state'), { recursive: true }); await writeFile(sidecar, JSON.stringify({ chatId: selfDm, kind: KIND_OF[code] ?? '?', preSha: shortSha(), pid: process.pid })); } catch {}
+    try { await mkdir(join(EGPT_HOME, 'state'), { recursive: true }); await writeFile(sidecar, JSON.stringify({ chatId: selfDm, origin: originChat, kind: KIND_OF[code] ?? '?', preSha: shortSha(), pid: process.pid })); } catch {}
     // best-effort going-down — names the PID going down (capped so a slow POST can't wedge the
     // exit). Said through the one placement (sayOnce, above, 2026-09-16): the mouth, in its own room,
     // where the Self chat is one it is in; otherwise the connection holding it — never the default
@@ -3454,26 +3454,34 @@ ${more}`, 'utf8');
   // background work is never waited for — it ends with this daemon's sessions. 42 outranks 45 (the
   // pull must still happen; the daemon holds off after it), 45 outranks 43.
   let restartCode = null;   // the code a pending restart drain leaves with
+  let originChat = null;    // chat a lifecycle command was typed in (null: ingest); persisted in the sidecar for the result line
   let beeperUpdate = null;  // /update beeper (created below, real node only)
   const OUTRANKS = { 46: 4, 42: 3, 45: 2, 43: 1 };
-  async function announceAndExit(code, { force = false } = {}) {
+  // One-line ack in the chat that issued the command; the lifecycle lines stay where they land.
+  const ackIssuer = (chatId, text) => chatId ? sayOnce({ chatId, text, what: 'announce' }).catch((e) => log.line?.(`[announce] ack: ${e?.message ?? e}`)) : null;
+  async function announceAndExit(code, { force = false, chatId = null } = {}) {
+    if (chatId != null && OUTRANKS[code]) originChat = chatId;
+    const kind = KIND_OF[code] ?? 'restart';
     if (code === 45 && session1) { log.line?.('[standdown] this spine runs in Session 1 — nothing to hand over to; ignored'); return; }
     if (code === 45 && !successorWaiting()) { log.line?.('[standdown] no Session 1 daemon waits for this profile (state/s1.claim is free) — ignored'); return; }
     // A Beeper update in progress finishes first: its tool runs as this spine's child.
     if (OUTRANKS[code] && beeperUpdate?.busy()) {
       log.line?.(`[drain] ${KIND_OF[code]} waits for the Beeper update or handover in progress`);
-      beeperUpdate.idle().then(() => announceAndExit(code, { force })).catch((e) => log.line?.(`[drain] ${e?.message ?? e}`));
+      await ackIssuer(chatId, `↻ ${nodeName()}: ${kind} — waiting for the Beeper update to finish, then restarting`);
+      beeperUpdate.idle().then(() => announceAndExit(code, { force, chatId })).catch((e) => log.line?.(`[drain] ${e?.message ?? e}`));
       return;
     }
     if (code === 45 && force) { await leave(45); return; }
     if (OUTRANKS[code]) {
       restartCode = OUTRANKS[code] > (OUTRANKS[restartCode] ?? 0) ? code : restartCode;
-      spine.drainForRestart(() => { leave(restartCode).catch((e) => log.line?.(`[drain] ${e?.message ?? e}`)); }, {
+      let acked; const ackSent = new Promise((r) => { acked = r; });   // goDown must not outrun the ack
+      const waiting = spine.drainForRestart(() => { ackSent.then(() => leave(restartCode)).catch((e) => log.line?.(`[drain] ${e?.message ?? e}`)); }, {
         // temp → rename, the ingest box's own rule for its writers: upgrade.ps1 never reads half a file.
         onWait: async (rec) => { await writeFile(`${drainingFile}.tmp`, JSON.stringify(rec), 'utf8'); await rename(`${drainingFile}.tmp`, drainingFile); },
         force,                         // /restart force: wait for nothing
         background: code !== 45,       // /standdown: background work is not waited for
       });
+      try { await Promise.race([ackIssuer(chatId, `↻ ${nodeName()}: ${kind} — ${waiting ? `waiting for ${waiting} to finish, then restarting` : 'restarting now'}`), new Promise((r) => setTimeout(r, 3000))]); } finally { acked(); }
       return;
     }
     await goDown(code);
@@ -4655,6 +4663,10 @@ ${more}`, 'utf8');
       // dirty-tree rescue, which rescue/<ts> branch the operator's uncommitted work is on.
       // Absent on every other sidecar, which therefore renders byte-for-byte as before.
       // `outcome` (daemon-runtime.mjs addOutcome, 2026-11-03): what /upgrade or /rewind did.
+      if (sc.origin != null) {
+        const did = sc.outcome ? `${sc.kind}: ${sc.outcome}` : sc.kind;
+        await ackIssuer(sc.origin, `✅ ${nodeName()} back up (${head})${did ? ` — ${did}` : ''}${sc.note ? `\n⚠️ ${sc.note}` : ''}`);
+      }
       try { await sayLifecycle(sc.chatId, logMsg('back_up', { head, pids, kind: sc.kind ?? '', outcome: sc.outcome ?? '', note: sc.note ?? '', subject, details: `${sc.outcome ? ` — ${sc.kind}: ${sc.outcome}` : ''}${sc.note ? `\n\n⚠️ ${sc.note}` : ''}${subject ? `\n\n${subject}` : ''}` })); }
       catch (e) { log.line?.(`[announce] ${e?.message ?? e}`); }
       return sc.chatId;
