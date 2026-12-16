@@ -110,14 +110,14 @@ async function bootAndTalk(config) {
 }
 
 describe('boot — the sync switch', () => {
-  it('no sync key: transcript.md, the legacy mode reconciled before any room I/O; the accum window reads transcript.md only', async () => {
+  it('no sync key: names ON by default (independent of Syncthing): transcript.<node>.md reconciled before any room I/O; the accum window reads only its own', async () => {
     const r = await bootAndTalk(CONFIG());
-    expect(r.live).toBe('transcript.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'kg', sync: false, ioCallsBefore: 0 })]);
-    expect(r.reconciled[0].transcript).toMatch(/[\\/]transcript\.md$/);
+    expect(r.live).toBe('transcript.kg.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'kg', sync: true, ioCallsBefore: 0 })]);
+    expect(r.reconciled[0].transcript).toMatch(/[\\/]transcript\.kg\.md$/);
     expect(r.prompts.join('\n')).not.toContain('del otro nodo');
     expect(contextOf(r.prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
-    expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.md
+    expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
     expect(r.lines.some((l) => l.includes('[sync]'))).toBe(false);
     expect(r.sent.some((s) => s.text.includes('sync stays off'))).toBe(false);
   });
@@ -133,28 +133,28 @@ describe('boot — the sync switch', () => {
     expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);   // since its last reply in transcript.kg.md
   });
 
-  it('sync on under node_name "Leo Mac": transcript.Leo Mac.md, the name as is; the accum window reads it', async () => {
-    const r = await bootAndTalk(CONFIG({ node_name: 'Leo Mac', sync: { enabled: true, nodes: { 'Leo Mac': null, nu: null } } }));
-    expect(r.live).toBe('transcript.Leo Mac.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'Leo Mac', sync: true, ioCallsBefore: 0 })]);
-    expect([...r.reconciled[0].known].sort()).toEqual(['leo mac', 'nu']);
+  it('sync on under node_name "leo-mac": transcript.leo-mac.md; the accum window reads it', async () => {
+    const r = await bootAndTalk(CONFIG({ node_name: 'leo-mac', sync: { enabled: true, nodes: { 'leo-mac': null, nu: null } } }));
+    expect(r.live).toBe('transcript.leo-mac.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ node: 'leo-mac', sync: true, ioCallsBefore: 0 })]);
+    expect([...r.reconciled[0].known].sort()).toEqual(['leo-mac', 'nu']);
     expect(r.prompts.join('\n')).not.toContain('del otro nodo');
     expect(contextOf(r.prompts[0]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['uno']);
     expect(contextOf(r.prompts[1]).map((b) => b.replace(/^.*?: /, ''))).toEqual(['dos']);
   });
 
-  it('sync asked for, node_name not in sync.nodes: stays legacy, logs why, says it in the admin chat', async () => {
+  it('sync asked for, node_name not in sync.nodes: Syncthing stays off (logs why, says it in the admin chat) but the names stay on', async () => {
     const r = await bootAndTalk(CONFIG({ sync: { enabled: true, nodes: { nu: null } } }));
-    expect(r.live).toBe('transcript.md');
-    expect(r.reconciled).toEqual([expect.objectContaining({ sync: false })]);
+    expect(r.live).toBe('transcript.kg.md');
+    expect(r.reconciled).toEqual([expect.objectContaining({ sync: true })]);
     expect(r.lines).toContain('[sync] stays off: node_name "kg" is not in sync.nodes');
-    await vi.waitFor(() => expect(r.sent).toContainEqual({ chatId: '!admin:beeper.com', text: expect.stringContaining('kg · sync stays off, room files keep their legacy names: node_name "kg" is not in sync.nodes') }));
+    await vi.waitFor(() => expect(r.sent).toContainEqual({ chatId: '!admin:beeper.com', text: expect.stringContaining('kg · sync stays off: node_name "kg" is not in sync.nodes') }));
   });
 
-  it('sync asked for with a node_name that is not a sync name: stays legacy and says why', async () => {
-    const r = await bootAndTalk(CONFIG({ node_name: 'kg.1', sync: { enabled: true, nodes: { 'kg.1': null } } }));
-    expect(r.live).toBe('transcript.md');
-    expect(r.lines).toContain('[sync] stays off: node_name "kg.1" is not a sync node name (letters, digits, spaces and -)');
+  it('a node_name that is not URL-like refuses the config (boot throws), whatever sync says', async () => {
+    for (const node_name of ['kg.1', 'Leo Mac', 'KG', 'kg_1', '-kg', 'kg--1', 'a'.repeat(33)]) {
+      await expect(bootAndTalk(CONFIG({ node_name }))).rejects.toThrow(/is not URL-like/);
+    }
   });
 });
 

@@ -63,9 +63,9 @@ describe('the switch: syncModeOf (config sync)', () => {
     expect(why({ enabled: true, nodes: { kg: null } }, 'k.g')).toMatch(/node_name "k\.g" is not a sync node name/);
     expect(why({ enabled: true, nodes: { kg: null } }, 'kg_node')).toMatch(/not a sync node name/);
     expect(why({ enabled: true, nodes: { nu: null } })).toBe('node_name "kg" is not in sync.nodes');
-    expect(why({ enabled: true, nodes: { KG: null } })).toBe('node_name "kg" is not in sync.nodes');
+    expect(why({ enabled: true, nodes: { KG: null } })).toMatch(/sync\.nodes "KG" is not a node name/);
     expect(why({ enabled: true, nodes: { kg: null, 'n.u': null } })).toMatch(/sync\.nodes "n\.u" is not a node name/);
-    expect(why({ enabled: true, nodes: { kg: null, nu: null, NU: null } })).toMatch(/"NU" differs from another name only in case/);
+    expect(why({ enabled: true, nodes: { kg: null, nu: null, NU: null } })).toMatch(/sync\.nodes "NU" is not a node name/);
     expect(why({ enabled: true, nodes: { kg: 'not-a-device' } })).toMatch(/sync\.nodes\.kg: "not-a-device" is not a Syncthing device id/);
     expect(why({ enabled: true, nodes: { kg: ID, nu: ID } })).toMatch(/name the same device/);
     expect(why({ enabled: true, nodes: ['kg'] })).toMatch(/sync\.nodes is not a map/);
@@ -282,52 +282,50 @@ describe('node-directed beats: heartbeats/<name>.<node>.yaml runs only on that n
 });
 
 // Operator 2026-12-13: "if the node_name has a space so be it" — used as is in every file name.
-describe('a node_name with a space ("Leo Mac")', () => {
-  const cfg = (nodes, node_name = 'Leo Mac') => ({ node_name, sync: { enabled: true, nodes } });
+describe('a node_name with a hyphen ("leo-mac")', () => {
+  const cfg = (nodes, node_name = 'leo-mac') => ({ node_name, sync: { enabled: true, nodes } });
 
-  it('is a sync node name; "Leo Mac" and "Leo-Mac" are two names; case twins, dots, slashes and _ are still refused', () => {
-    expect(core.syncModeOf(cfg({ 'Leo Mac': null, kg: null }))).toEqual({ on: true, why: null });
-    expect(core.syncModeOf(cfg({ 'Leo Mac': null, 'Leo-Mac': null }))).toEqual({ on: true, why: null });
-    expect(core.syncModeOf(cfg({ 'Leo Mac': null, 'leo mac': null })).why).toMatch(/"leo mac" differs from another name only in case/);
-    for (const bad of ['Leo.Mac', 'Leo/Mac', 'Leo_Mac']) {
-      expect(core.syncModeOf(cfg({ [bad]: null }, bad)).why).toBe(`node_name "${bad}" is not a sync node name (letters, digits, spaces and -)`);
-      expect(core.syncModeOf(cfg({ 'Leo Mac': null, [bad]: null })).why).toBe(`sync.nodes "${bad}" is not a node name (letters, digits, spaces and -)`);
+  it('is a sync node name; uppercase, spaces, dots, slashes, _, doubled or edge hyphens and 33+ characters are refused', () => {
+    expect(core.syncModeOf(cfg({ 'leo-mac': null, kg: null }))).toEqual({ on: true, why: null });
+    for (const bad of ['Leo Mac', 'Leo.Mac', 'Leo/Mac', 'Leo_Mac', 'LeoMac', 'leo--mac', '-leo', 'leo-', 'a'.repeat(33)]) {
+      expect(core.syncModeOf(cfg({ [bad]: null }, bad)).why).toBe(`node_name "${bad}" is not a sync node name (lowercase letters, digits and single hyphens)`);
+      expect(core.syncModeOf(cfg({ 'leo-mac': null, [bad]: null })).why).toBe(`sync.nodes "${bad}" is not a node name (lowercase letters, digits and single hyphens)`);
     }
   });
 
   it('the transcript, its archive stem, the side rooms, the media index and the other per-node files carry it as is', () => {
-    synced('Leo Mac', 'America/New_York');
+    synced('leo-mac', 'America/New_York');
     const room = Room.forChat('whatsapp', 'x');
-    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.Leo Mac.md'));
-    expect(room.transcriptPathFor('SI+x')).toBe(join(room.baseDir(), 'transcript-SI+x.Leo Mac.md'));
-    expect(core.transcriptArchiveStem(null, AT)).toBe('transcript.Leo Mac.2612112230');
-    expect(core.transcriptArchiveStem('SI+x', AT)).toBe('transcript-SI+x.Leo Mac.2612112230');
-    expect(room.mediaIndexPath).toBe(join(room.mediaDir, 'index.Leo Mac.md'));
-    expect(room.configCardPath).toBe(join(room.directivesDir, 'config.readonly.Leo Mac.yaml'));
-    expect(room.renamesLogPath).toBe(join(room.baseDir(), 'renames.Leo Mac.log'));
-    expect(core.nodeFile('admin-access', 'log')).toBe('admin-access.Leo Mac.log');
-    expect(core.sideTranscriptKey('transcript-SI+x.Leo Mac.md')).toBe('SI+x');
+    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.leo-mac.md'));
+    expect(room.transcriptPathFor('SI+x')).toBe(join(room.baseDir(), 'transcript-SI+x.leo-mac.md'));
+    expect(core.transcriptArchiveStem(null, AT)).toBe('transcript.leo-mac.2612112230');
+    expect(core.transcriptArchiveStem('SI+x', AT)).toBe('transcript-SI+x.leo-mac.2612112230');
+    expect(room.mediaIndexPath).toBe(join(room.mediaDir, 'index.leo-mac.md'));
+    expect(room.configCardPath).toBe(join(room.directivesDir, 'config.readonly.leo-mac.yaml'));
+    expect(room.renamesLogPath).toBe(join(room.baseDir(), 'renames.leo-mac.log'));
+    expect(core.nodeFile('admin-access', 'log')).toBe('admin-access.leo-mac.log');
+    expect(core.sideTranscriptKey('transcript-SI+x.leo-mac.md')).toBe('SI+x');
     expect(core.sideTranscriptKey('transcript-SI+x.kg.md')).toBeNull();
-    expect(core.splitNodeSuffix('morning.Leo Mac', new Set(['leo mac']))).toEqual({ base: 'morning', node: 'Leo Mac' });
+    expect(core.splitNodeSuffix('morning.leo-mac', new Set(['leo-mac']))).toEqual({ base: 'morning', node: 'leo-mac' });
   });
 
-  it('a roll archives transcript.Leo Mac.<stamp>.md, its side room rides along; kg\'s files are not touched', async () => {
-    synced('Leo Mac', 'America/New_York');
+  it('a roll archives transcript.leo-mac.<stamp>.md, its side room rides along; kg\'s files are not touched', async () => {
+    synced('leo-mac', 'America/New_York');
     const r = Room.forChat('whatsapp', 'roll-space');
     const kg = { [join(r.baseDir(), 'transcript.kg.md')]: `${head('T-A')}kg\n`, [join(r.baseDir(), 'transcript-SI+x.kg.md')]: 'kg side\n' };
     const fs = fakeFs({ [r.transcriptPath]: `${head('T-A')}main\n`, [r.transcriptPathFor('SI+x')]: 'side\n', ...kg });
-    expect(await rollTranscript('whatsapp', 'roll-space', { io: fs.io, now: () => AT })).toBe(join(r.transcriptsDir, 'transcript.Leo Mac.2612112230.md'));
-    expect(fs.files[join(r.transcriptsDir, 'transcript-SI+x.Leo Mac.2612112230.md')]).toBe('side\n');
+    expect(await rollTranscript('whatsapp', 'roll-space', { io: fs.io, now: () => AT })).toBe(join(r.transcriptsDir, 'transcript.leo-mac.2612112230.md'));
+    expect(fs.files[join(r.transcriptsDir, 'transcript-SI+x.leo-mac.2612112230.md')]).toBe('side\n');
     for (const [p, text] of Object.entries(kg)) expect(fs.files[p]).toBe(text);
   });
 
-  it('a beat x.Leo Mac.yaml runs on "Leo Mac" and is skipped on kg', async () => {
+  it('a beat x.leo-mac.yaml runs on "leo-mac" and is skipped on kg', async () => {
     const home = mkdtempSync(join(tmpdir(), 'egpt-nodebeats-'));
     const dir = join(home, 'conversations', 'whatsapp', 'b');
     mkdirSync(join(dir, 'heartbeats'), { recursive: true });
-    writeFileSync(join(dir, 'heartbeats', 'x.Leo Mac.yaml'), 'frequency: 1h\ncommand: a\n');
-    const known = new Set(['leo mac', 'kg']);
-    expect(await readHeartbeatFiles(dir, { own: new Set(['leo mac']), known })).toEqual({ x: { body: { frequency: '1h', command: 'a' }, file: 'x.Leo Mac.yaml' } });
+    writeFileSync(join(dir, 'heartbeats', 'x.leo-mac.yaml'), 'frequency: 1h\ncommand: a\n');
+    const known = new Set(['leo-mac', 'kg']);
+    expect(await readHeartbeatFiles(dir, { own: new Set(['leo-mac']), known })).toEqual({ x: { body: { frequency: '1h', command: 'a' }, file: 'x.leo-mac.yaml' } });
     expect(await readHeartbeatFiles(dir, { own: new Set(['kg']), known })).toEqual({});
   });
 });

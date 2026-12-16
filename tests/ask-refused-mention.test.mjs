@@ -50,7 +50,7 @@ const fromThisNode = (ev) => ev?.fromNode != null && String(ev.fromNode).toLower
 
 function buildSpine({ mode = 'mention', guard = null, ask = true, ours = [], agents = AGENTS, config: configOver = {}, ...extra } = {}) {
   const brain = { calls: [], async turn(being, ev) { this.calls.push({ being, body: ev.body, senderId: ev.senderId, senderName: ev.senderName }); return { text: 'x' }; } };
-  const config = { node_name: 'nodeA', dispatch: { auto_default_mode: mode }, ...configOver };
+  const config = { node_name: 'nodea', dispatch: { auto_default_mode: mode }, ...configOver };
   const transcript = { logged: [], async log(ev, reply) { this.logged.push({ ev, reply }); } };
   const asks = [];
   const answers = [];
@@ -448,7 +448,7 @@ const root = { message_id: 77, date: now(), chat: CHAT, from: ME, is_topic_messa
 const inTopic = (text, from = OPERATOR, quoted = root) => ({ message_id: ++mid, date: now(), chat: CHAT, from, text, is_topic_message: true, message_thread_id: 77, reply_to_message: quoted });
 // finchList: who Finch's own list adds (Sam, by default: an owner is not on it, and wakes Finch all the same); ingest: the `ingest:` block.
 const NODE = ({ finchList = [88], ingest = null } = {}) => ({
-  node_name: 'nodeA', user_name: 'Operator',
+  node_name: 'nodea', user_name: 'Operator',
   limbs: { telegram: { main: { account: 'nodea_bot' } } },
   networks: { telegram: { allowed_users: [42] } },
   ...(ingest ? { ingest } : {}),

@@ -117,9 +117,9 @@ describe('boot — a voice note pending across the restart', () => {
     // no transcription_service in this config: the resumed decode yields nothing — a live failure's outcome
     await vi.waitFor(() => expect(sessions[0]?.prompts?.length).toBe(1), { timeout: 5000 });
     expect(sessions[0].prompts[0]).toContain('[re #v1] (voice note not transcribed: no transcript)');
-    expect(io.copies).toEqual([[audio, expect.stringMatching(/media[\\/][^\\/]*-an-audio-v1\.ogg$/)]]);
-    const index = [...io.files.entries()].find(([p]) => /media[\\/]index\.md$/.test(p))?.[1] ?? '';
-    expect(index).toContain('· An · audio · [');
+    expect(io.copies).toEqual([[audio, expect.stringMatching(/media[\\/][^\\/]*-an-audio-[0-9a-f]{8}\.ogg$/)]]);
+    const index = [...io.files.entries()].find(([p]) => /media[\\/]index\.kg\.md$/.test(p))?.[1] ?? '';
+    expect(index).toContain('· An · audio · #v1');
     await vi.waitFor(() => expect(spy.removed).toEqual(removed), { timeout: 5000 });
     await vi.waitFor(() => expect(JSON.parse(readFileSync(backgroundFile, 'utf8')).transcriptions).toEqual([]), { timeout: 5000 });
     expect(spy.removed).toEqual(removed);

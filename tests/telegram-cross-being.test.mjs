@@ -176,7 +176,7 @@ const fromThisNode = (ev) => ev?.fromNode != null && String(ev.fromNode).toLower
 
 function buildSpine(limb, { mode = 'mention', guard = null } = {}) {
   const brain = { calls: [], async turn(being, ev) { this.calls.push({ being, body: ev.body }); return { text: 'x' }; } };
-  const config = { node_name: 'nodeA', dispatch: { auto_default_mode: mode } };
+  const config = { node_name: 'nodea', dispatch: { auto_default_mode: mode } };
   const transcript = { logged: [], async log(ev, reply) { this.logged.push({ ev, reply }); } };
   const spine = createSpine({
     bridge: { onMessage() {}, send() {}, stop() {}, wasSentByUs: (c, id) => limb.wasSentByUs(c, id) },
@@ -259,7 +259,7 @@ let mid = 300;
 const root = { message_id: 77, date: now(), chat: CHAT, from: ME, is_topic_message: true, message_thread_id: 77, forum_topic_created: { name: 'Plan', icon_color: 7322096 } };
 const inTopic = (text) => ({ message_id: ++mid, date: now(), chat: CHAT, from: OPERATOR, text, is_topic_message: true, message_thread_id: 77, reply_to_message: root });
 const NODE = (extra = {}) => ({
-  node_name: 'nodeA', user_name: 'Operator',
+  node_name: 'nodea', user_name: 'Operator',
   limbs: { telegram: { main: { account: 'nodea_bot' } } },
   networks: { telegram: { allowed_users: [42] } },
   agents: {

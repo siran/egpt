@@ -1536,7 +1536,8 @@ export const CONFIG_SCHEMA = {
 
   sync: `
     Conversation folders shared between this node and others (operator 2026-12-13). OFF by
-    default, and then nothing in a room changes: every file keeps its legacy name.
+    default. It controls only Syncthing: the node-named room files do not depend on it (operator
+    2026-12-16), every node always writes the files named for it.
 
     SHAPE
       sync:
@@ -1561,9 +1562,10 @@ export const CONFIG_SCHEMA = {
     bytes, the index line carries #<msgId>), admin-access.<node>.log,
     heartbeats/<name>.<node>.command.sh; CLI stores and directives backups go to local/.
 
-    NAMES CANNOT COLLIDE: on only when node_name and every key of nodes match
-    ^[A-Za-z0-9 -]+$ (unique ignoring case), each device id is null or a Syncthing device id
-    used once, and node_name is a key. Otherwise the node stays off, logs why and posts
+    NODE NAMES ARE URL-LIKE (operator 2026-12-16): node_name must be lowercase letters and digits
+    with single hyphens between, at most 32 (^[a-z0-9]+(-[a-z0-9]+)*$); another name refuses the
+    config at boot. Sync is on only when every key of nodes is such a name, each device id is null
+    or a Syncthing device id used once, and node_name is a key. Otherwise the node stays off, logs why and posts
     system_messages.sync_refused to admin_channel.
 
     FOLDERS BY CHAT ID: a folder whose transcript names another chat is never a name a chat takes
@@ -4193,7 +4195,7 @@ export const CONFIG_SCHEMA = {
         {node}  this node's name (node_name)
         {error}  why the new config.yaml was refused
       sync_refused
-        "{node} · sync stays off, room files keep their legacy names: {why}"
+        "{node} · sync stays off: {why}"
         (goes to admin_channel, once at start)
         {node}  this node's name (node_name)
         {why}  what keeps sync off (config sync)
