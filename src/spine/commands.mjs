@@ -1012,7 +1012,7 @@ export function createCommands({
       if (switchTo !== undefined) {
         cfg().timelines_enabled = switchTo;
         await writeConfigKey(configPath, 'timelines_enabled', switchTo);
-        await send?.(ev.chatId, timelines.toggled(switchTo));
+        await send?.(ev.chatId, await timelines.toggled(switchTo));
         return `timelines ${switchTo ? 'on' : 'off'}`;
       }
       const update = words.some((w) => w.toLowerCase() === 'update');

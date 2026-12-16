@@ -461,8 +461,7 @@ console), is appended, with no model involved, to `<timeline folder>/<YYYY-MM-DD
 `timeline/` inside the conversation folder of its `group` chat (default "eGPT Timelines"), found by the chat id stored the first
 time the group name resolves, so a rename breaks nothing; until the group exists it is `~/.egpt/timelines/<name>/`, and its files
 move into the group folder once when the group appears. As part of a conversation folder it syncs through `sync.chats` like any
-other (the day files, `map.<node>.md` and `state.<node>.json` are per node). While timelines are on, each node also has a
-heartbeat `timeline-<name>` every 3h that runs the update and posts the digest; `/timelines off` removes it:
+other (the day files, `map.<node>.md`, `cursor.<node>.json` and `state.<node>.json` are per node):
 
     14:05 · whatsapp/Team Room · #1216-140501 · need the quote by friday
 
@@ -472,18 +471,23 @@ The network in each line tells the surfaces apart. Config (`timelines:`, see `co
       an:
         who: [operator]                 # or sender names / ids
         chats: all                      # or [chat names], or { exclude: [chat names] }
-        orchestrator: { agent: e, configuration: opus-xhigh, every: 3h, to: "An timeline" }
+        agent: e                        # the being that orchestrates (default: the group's own being)
+        group: "eGPT Timelines"         # the chat the digest goes to
 
-With an `orchestrator`, every `every` a turn of that being reads the lines added since its last run plus
-`map.<node>.md` in the timeline folder, rewrites it (lines of work by project / group / channel / person, open loops, what
-waits on whom, pending decisions, what changed) and posts a short digest to `to`. The turn lives in that chat's conversation;
-if the chat does not exist the digest is logged and not posted. The prompt is `config/skeletons/timeline-orchestrator.md`.
+The orchestration is the being's own work, woken by an ordinary agent heartbeat. `/timelines on` seeds, in the group's
+conversation folder, `heartbeats/timeline.<node>.yaml` (every 3h, that agent) and `timeline/orchestrate.x.md`, from
+`config/skeletons/timeline-beat.yaml` and `timeline-orchestrate.x.md`; each node seeds its own beat, so each orchestrates
+separately. The being reads every node's day files from its own cursor (`timeline/cursor.<node>.json`), rewrites
+`timeline/map.<node>.md` (lines of work by project / group / channel / person, open loops, what waits on whom, pending
+decisions, what changed) and replies with a short digest, or `…` for nothing; the heartbeat posts the reply in the group. The
+beat runs boxed like any being-written beat. Seeds are never overwritten, so edit them freely; `/timelines off` removes the
+beat only while it is still the unedited seed (otherwise it says so), and leaves `orchestrate.x.md` and the day files.
 Only lines the node receives are captured (a chat set to `off` is not).
 
-- `/timelines` — every node answers with its own timelines: name, what it captures, lines today, last orchestration, next run.
+- `/timelines` — every node answers with its own timelines: name, what it captures, lines today, group, beat and backfill state.
 - `/<handle> timelines` — only that handle's node.
 - `/timelines <name>` — only the timelines of that name (nodes without it stay silent).
-- `/timelines update`, `/<handle> timelines update`, `/timelines <name> update` — run the orchestrator(s) now. Operator only.
+- `/timelines update`, `/<handle> timelines update`, `/timelines <name> update` — fire the orchestration beat now. Operator only.
 
 ### `/<handle> super <message>` — the chat superintendent
 

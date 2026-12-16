@@ -3945,10 +3945,8 @@ ${more}`, 'utf8');
   }) : null;
   const browserScreens = createBrowserScreens({ egptHome: EGPT_HOME, log: (m) => log.line?.(`[chrome] ${m}`) });
   // THE OPERATOR'S TIMELINES (src/spine/timelines.mjs). Capture is fed by the spine's ingestion point (any surface; the operator is
-  // router.isOwner, which every bridge's authorized/isSender flags feed). The orchestrator's TURN runs as the timeline's `agent` (else
-  // the group conversation's default being, else this node's first local being) in the conversation of its `group` chat (where the
-  // group names none, the node's admin chat hosts the turn and nothing is posted); its DIGEST is said into the group as that being,
-  // recorded in that chat's transcript, through the same placement heartbeats use (heartbeatSay).
+  // router.isOwner, which every bridge's authorized/isSender flags feed). The orchestration is a normal agent beat in the group's
+  // conversation folder, so the heartbeat loader wakes the being; this only locates the group, names the being, and fires the beat.
   const timelineChat = async (to, chatId = null) => {
     const state = await _loadState();
     const surfaceOf = chatId ? Object.keys(state.contacts ?? {}).find((s) => getContact(state, s, chatId)) : null;   // the stored id, not the title
@@ -3969,40 +3967,22 @@ ${more}`, 'utf8');
     const own = chat ? defaultBeingOf(getContact(chat.state, chat.surface, chat.chatId)?.entry) : null;
     return own ?? Object.keys(agents).find((k) => isLocalAgent(k, agents[k])) ?? null;
   };
+  const timelineBeatOf = async ({ ns, node }) => {
+    await heartbeatLoader.reload();
+    const b = heartbeatLoader.beats().find((x) => x.ns === ns && (x.name === 'timeline' || x.name === `timeline.${node}`));
+    if (!b) return null;
+    try { heartbeatLoader.runNow(b.id, 'timelines update'); return 'fired'; }
+    catch (e) { if (e?.refused) return 'running'; throw e; }
+  };
   const timelines = createTimelines({
-    getConfig, dir: join(EGPT_HOME, 'timelines'), locate: timelineLocate, reloadBeats: () => heartbeatLoader.reload({ force: true }), conversationsDir: CONVERSATIONS_ROOT, node: fileNode, timeZone: transcriptTimeZone, now,
+    getConfig, dir: join(EGPT_HOME, 'timelines'), locate: timelineLocate, reloadBeats: () => heartbeatLoader.reload(), runBeat: timelineBeatOf,
+    beingOf: async ({ agent, chatId }) => timelineBeing(agent, await timelineChat(null, chatId)), conversationsDir: CONVERSATIONS_ROOT, node: fileNode, timeZone: transcriptTimeZone, now,
     isOperator: (ev) => isOwner(ev, getConfig()),
     onLog: (m) => log.line?.(`[timelines] ${m}`),
     notify: async (text) => {
       const admin = await resolveAdminChat();
       if (!admin.chatId) return;
       await sayOnce({ being: null, chatId: admin.chatId, text, opts: { systemLine: true }, what: 'timelines' });
-    },
-    turn: async ({ agent, configuration, group, chatId, prompt }) => {
-      let chat = await timelineChat(group, chatId);
-      const being = timelineBeing(agent, chat);
-      if (!being) throw new Error(`timelines: no being on this node to orchestrate${agent ? ` ("${agent}" is none here)` : ''}`);
-      if (!chat) {
-        const admin = await resolveAdminChat();
-        const state = await _loadState();
-        const surface = admin.chatId ? Object.keys(state.contacts ?? {}).find((s) => getContact(state, s, admin.chatId)) : null;
-        if (!surface) throw new Error(`chat "${group}" not found and no admin chat to host the turn`);
-        chat = { surface, chatId: admin.chatId };
-      }
-      const ev = await services.identity.spineEvent(chat.surface, chat.chatId);
-      const res = await brain.turn(being, { ...ev, line: prompt, body: prompt, cause: 'heartbeat', ...(configuration ? { configurationOverride: configuration } : {}) });
-      const text = String(res?.text ?? '').trim();
-      if (isBrainFailureResult(res)) throw new Error(`the turn failed: ${text.slice(0, 200)}`);
-      return { text, being };
-    },
-    post: async ({ name, group, chatId, text }) => {
-      const chat = await timelineChat(group, chatId);
-      if (!chat) return false;
-      const being = timelineBeing(getConfig()?.timelines?.[name]?.agent, chat);
-      const tag = being ? { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), agentSigOpen: agentSignatureOpenOf(being), agentSigClose: agentSignatureCloseOf(being), persona: being } : {};
-      const ev = await services.identity.spineEvent(chat.surface, chat.chatId);
-      await heartbeatSay({ being, ns: chat.name, ev, text, tag, recordAs: being ?? 'system', what: 'timeline' });
-      return true;
     },
   });
   const commands = createCommands({ timelines,
@@ -4414,7 +4394,6 @@ ${more}`, 'utf8');
   const heartbeatLoader = createHeartbeatLoader({
     resolver: configResolver, aliveMs, aliveCommand, now, dispatchTurn: dispatchHeartbeatTurn, dispatchPost: dispatchHeartbeatPost, placeChat: placeHeartbeatChat,
     spawnBoxed: spawnHeartbeatBoxed,
-    extraBeats: () => timelines.beats(),   // the timelines' 3h update, a function the spine owns
     // `browser: true` beats start the browser through /chrome's own launch path first — the one the
     // being link's `browser start` takes (commands.startBrowser).
     startBrowser: async (ns) => { const t = chatIdForEntity(await _loadState(), ns); return t ? commands.startBrowser(await commands.browserConversationOf(t.surface, t.chatId)) : { ok: false, detail: `no conversation for ${ns}` }; },

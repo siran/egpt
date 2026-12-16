@@ -648,7 +648,6 @@ export function rekeyBeatRows(map, fromNs, toNs, { later = false } = {}) {
  * @param {(p:{ns:string, name:string, text:string, silent?:boolean, to?:string}) => Promise<any>} [deps.dispatchPost]   a `post:` beat's message — AND every beat's firing announcement — into its entity's chat, injected by boot. `silent` → boot posts to eGPT Admin, not the entity's chat. Throws → the run logs FAILED (an announce failure only logs).
  * @param {(p:{ns:string, name:string}) => Promise<any>} [deps.placeChat]   boot's seeding of which connection holds an entity's chat, asked once per entity when a beat that SENDS into it (post:, agent:) is registered — so a scheduled send finds the holder a message arrival would have recorded
  * @param {(p:{ns:string, name:string, cwd:string, command:string, scriptPath?:string}) => Promise<any>} [deps.spawnBoxed]   a BEING-WRITTEN command beat's runner, injected by boot (createHeartbeatBoxRunner): refuses (rejects) unless the conversation runs boxed, else resolves the child of setup/sandbox-logon-launcher.ps1 running the command as the conversation's pool account. `scriptPath` marks a script_path: beat, refused when there is no sandbox credential for its textecute (every boxed beat is handed it when there is). The loader never spawns a being's command itself.
- * @param {() => Promise<Array<{name:string, frequency:string|number, run:() => any, ns?:string}>>|Array} [deps.extraBeats]   beats the SPINE owns, asked at every collect/reload: a name, a cadence and a function to call (an `{ kind: 'call' }` action) — no file or config entry anywhere. `ns` names the entity they belong to (the beat is `<ns>:<name>`), else they are node-level. A throwing/rejecting run is a FAILED run (onFailed), like any beat.
  * @param {(ns:string) => Promise<{ok:boolean, detail?:string}>} [deps.startBrowser]   a `browser: true` beat's browser start for its conversation's group Chrome, injected by boot: commands.startBrowser, /chrome's own launch path (idempotent)
  * @param {string} [deps.platform]                      process.platform seam — win32 runs command beats under POSIX bash
  * @param {() => string|null} [deps.resolvePosixBash]   the POSIX bash resolver seam (sandbox-cli-session.mjs resolveSandboxGitBash)
@@ -668,7 +667,6 @@ export function createHeartbeatLoader({
   dispatchPost = null,
   placeChat = null,
   spawnBoxed = null,
-  extraBeats = null,
   startBrowser = null,
   platform = process.platform,
   resolvePosixBash = resolveSandboxGitBash,
@@ -781,15 +779,6 @@ export function createHeartbeatLoader({
       }
     }
 
-    // 4. Beats the spine owns (deps.extraBeats): a function on a cadence, no declaration to read.
-    let own = [];
-    try { own = (await extraBeats?.()) ?? []; } catch (e) { onLog(`extraBeats failed — ${e?.message ?? e}`); }
-    for (const b of own) {
-      const everyMs = parseFrequency(b?.frequency);
-      if (!b?.name || everyMs == null || typeof b.run !== 'function') { onLog(`extraBeats: ${JSON.stringify(b?.name)} needs a name, a frequency and a run function — skipped`); continue; }
-      entries.push({ name: b.ns ? `${b.ns}:${b.name}` : b.name, shortName: b.name, ...(b.ns ? { ns: b.ns } : {}), source: 'spine', everyMs, rawFrequency: b.frequency, action: { kind: 'call', run: b.run } });
-    }
-
     _entries = entries;
     return { entries, finestMs: _finestMs(entries) };
   }
@@ -894,23 +883,6 @@ export function createHeartbeatLoader({
     }
   }
 
-  // A `call` action (deps.extraBeats): the spine's own function. Same contract as a turn: never throws, a rejection is a FAILED run,
-  // onSettle always runs.
-  async function _runCall(entry, startedMs, onSettle) {
-    let ok = false, summary = '';
-    try {
-      const res = await entry.action.run();
-      summary = _replyPrefix(typeof res === 'string' ? res : res?.text);
-      ok = true;
-      onLog(`${entry.name}: ok in ${_elapsed(now() - startedMs)}${summary ? ` — ${summary}` : ''}`);
-    } catch (e) {
-      summary = String(e?.message ?? e);
-      _failed(entry, _elapsed(now() - startedMs), summary);
-    } finally {
-      onSettle?.(ok, summary);
-    }
-  }
-
   // A `browser: true` turn asks boot's startBrowser — /chrome's own launch path, which does nothing
   // when CDP already answers — before the turn runs. A browser that will not come up does NOT cancel
   // the turn (operator 2026-09-28: "agent can manage it"): the prompt opens with ONE line saying why,
@@ -948,13 +920,12 @@ export function createHeartbeatLoader({
   // turn's reply only after it resolves) without awaiting it and stalling the spawn.
   function _fire(entry, stats) {
     const a = entry.action;
-    onLog(a.kind === 'call' ? `${entry.name}: fire call` : a.kind === 'turn' ? `${entry.name}: fire turn — ${a.being} ${a.script ?? `prompt: ${_replyPrefix(a.prompt)}`}` : `${entry.name}: fire ${a.beingWritten ? 'boxed ' : ''}command — ${a.command}`);
+    onLog(a.kind === 'turn' ? `${entry.name}: fire turn — ${a.being} ${a.script ?? `prompt: ${_replyPrefix(a.prompt)}`}` : `${entry.name}: fire ${a.beingWritten ? 'boxed ' : ''}command — ${a.command}`);
     if (_sendsToChat(a) && typeof dispatchPost === 'function') _announce(entry);
     const startedMs = now();
     _running.add(entry.name);
     const settled = (ok, summary) => { _running.delete(entry.name); _last.set(entry.name, { ts: startedMs, ok, ms: now() - startedMs, summary }); };
     if (a.kind === 'turn') { _dispatchTurn(entry, startedMs, settled); return; }
-    if (a.kind === 'call') { _runCall(entry, startedMs, settled); return; }
     _spawnAction(entry, stats, startedMs, settled);
   }
 
@@ -1078,16 +1049,14 @@ export function createHeartbeatLoader({
   //    itself invoked from spine.mjs's handleFast on every inbound message) ────
   //    Change-driven: nothing the walk reads has moved (resolver.changed) → no walk, no writes.
   //    A caller arriving while one runs waits for it (lanes call this concurrently).
-  //  `force`: the caller knows something changed that the resolver's stamp cannot see (an in-place config switch, extraBeats' answer).
-  function reload({ force = false } = {}) {
+  function reload() {
     if (!_activated) return Promise.resolve();  // before activate() there are no beats loaded yet — nothing to reload
-    if (force && _reloading) return _reloading.then(() => _reload(true));   // the run in flight may have missed the change
-    _reloading ??= _reload(force).finally(() => { _reloading = null; });
+    _reloading ??= _reload().finally(() => { _reloading = null; });
     return _reloading;
   }
-  async function _reload(force = false) {
+  async function _reload() {
     try {
-      if (!force && resolver.changed && !(await resolver.changed())) return;
+      if (resolver.changed && !(await resolver.changed())) return;
       const { entries, finestMs } = await collect();   // collect() re-runs the resolver's walk
       if (entries.some((e) => e.daily || e.whenMs != null)) await _ensureLedger();
       _registry.clear();   // drop the whole old set — the fresh collect() rebuilds it
@@ -1137,7 +1106,6 @@ export function createHeartbeatLoader({
     // An `agent:` entry has no command at all — it shows the sugar and WHO runs it, which
     // is the whole of what happens (a turn for that being in this entity).
     if (e.action.kind === 'turn') { row.action = e.action.prompt != null ? `prompt: ${e.action.prompt}` : `script_path: ${e.action.scriptPath}`; row.agent = e.action.being; }
-    else if (e.action.kind === 'call') row.action = 'call: the spine\'s own function';
     else if (e.action.scriptPath) { row.action = `script_path: ${e.action.scriptPath}`; row.command = e.action.command; }
     else row.action = `command: ${e.action.command}`;
     if (e.action.post) row.post = e.action.post;

@@ -25,29 +25,29 @@
 // already there. Transcripts carry display names, not ids, so `operator` is recognised by the timeline's name, operator_name and
 // `names`. GENTLE: one file at a time, a pause between files, never parallel. RESUMABLE: state.<node>.json keeps the files done.
 //
-// ORCHESTRATOR. A turn of `agent` reads the lines added since this node's cursor (state.<node>.json: a byte offset per day file,
-// every node's day files) and this node's map.<node>.md, replies with the rewritten map and a short digest; the service writes the
-// map and posts the digest to `group`. Each node keeps its own map and cursor. The turn and the post are boot's (injected). The
-// schedule is the heartbeat loader's: beats() hands it one `call` beat per timeline (every 3h, while timelines are on), which runs
-// the same update and fails loudly (the loader's onFailed → eGPT Logs). The prompt is config/skeletons/timeline-orchestrator.md.
-import { appendFile as fsAppend, mkdir as fsMkdir, readFile as fsRead, readdir as fsReaddir, writeFile as fsWrite, rename as fsRename, stat as fsStat } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+// ORCHESTRATION is the being's, not the spine's (operator 2026-12-16: "the spine wakes what the heartbeat tells it"). `/timelines on`
+// seeds, in the group's conversation folder, a normal agent beat — heartbeats/timeline.<node>.yaml, every 3h, the timeline's agent
+// (else the group's default being) — and the textecutable timeline/orchestrate.x.md it follows: read the day files since the being's
+// own cursor (timeline/cursor.<node>.json), rewrite timeline/map.<node>.md, reply with a short digest (or …), which the heartbeat
+// path posts in the group. Each node seeds its own file, so each node orchestrates separately. Seeds are never overwritten; `off`
+// removes the beat only while it is still byte-for-byte what was seeded. `update` fires that beat now (the loader's runNow).
+import { appendFile as fsAppend, mkdir as fsMkdir, readFile as fsRead, readdir as fsReaddir, writeFile as fsWrite, rename as fsRename, stat as fsStat, unlink as fsUnlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hhmm } from '../dispatch-line.mjs';
 import { transcriptEntries } from '../transcript-log.mjs';
 import { parseFrontMatter } from '../transcript-meta.mjs';
 import { hasNodeSignature } from '../node-signature.mjs';
 
-export const PROMPT_FILE = fileURLToPath(new URL('../../config/skeletons/timeline-orchestrator.md', import.meta.url));
+const SKELETONS = fileURLToPath(new URL('../../config/skeletons/', import.meta.url));
+export const BEAT_SKELETON = 'timeline-beat.yaml', ORCHESTRATE_SKELETON = 'timeline-orchestrate.x.md', ORCHESTRATE_FILE = 'orchestrate.x.md';
 export const DEFAULT_GROUP = 'eGPT Timelines';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const LINE_RE = /^[0-9]{2}:[0-9]{2} · /;
 const MAX_TEXT = 2000;
-const MAX_PROMPT_LINES_BYTES = 400_000;
 const BACKFILL_PAUSE_MS = 40;
 export const TIMELINE_DIR = 'timeline';
-export const BEAT_EVERY = '3h';
 const FOLDER_TTL_MS = 60_000;
 const BACKFILL_SKIP_DIRS = new Set(['_archive', 'archive', 'test']);
 // A being speaking through the operator's own account: a node signature (rendered 🏰<node>) or its stamp (`🐶 egpt: …`).
@@ -140,25 +140,25 @@ const lineKey = (line) => { const [hm, , id, ...text] = line.split(' · '); retu
  * @param {() => object} o.getConfig
  * @param {string} o.dir            <profile>/timelines — the fallback, until the group exists
  * @param {(q:{chatId?:string|null, group?:string}) => Promise<{chatId:string, dir:string, ns?:string}|null>} [o.locate]   boot: the conversation of a chat id (or, once, of a group name) — its chat id, folder and entity ns; null = no such chat
- * @param {() => any} [o.reloadBeats]   boot: the heartbeat loader's forced reload, after on/off
+ * @param {(q:{agent:string|null, chatId:string}) => string|null} [o.beingOf]   boot: the handle of the being that orchestrates (the given one, else the group's default); null = none on this node
+ * @param {() => any} [o.reloadBeats]   boot: the heartbeat loader's reload, after a beat file is written or removed
+ * @param {(q:{ns:string, node:string}) => Promise<'fired'|'running'|null>} [o.runBeat]   boot: fire the group's timeline beat now (the loader's runNow); null = no such beat
  * @param {string} [o.conversationsDir]  <profile>/conversations — the backfill's source
  * @param {string} o.node           the node's file name (cleaned node_name)
  * @param {(ev) => boolean} o.isOperator   router.isOwner bound to the config
  * @param {string|null} [o.timeZone]
  * @param {() => number} [o.now]
- * @param {(ctx:{name:string, agent:string|null, configuration:string|null, group:string, chatId:string|null, prompt:string}) => Promise<{text?:string}>} [o.turn]  boot: the orchestrator's turn
- * @param {(ctx:{name:string, group:string, chatId:string|null, text:string}) => Promise<boolean|void>} [o.post]   boot: the digest into `group` (false = no such chat)
  * @param {(text:string) => Promise<void>} [o.notify]   boot: one line to the admin chat (the backfill's end)
  */
-export function createTimelines({ getConfig, dir, locate = null, reloadBeats = null, conversationsDir = null, node, isOperator, timeZone = null, now = Date.now, io = {}, turn = null, post = null, notify = null, promptFile = PROMPT_FILE, onLog = () => {} } = {}) {
+export function createTimelines({ getConfig, dir, locate = null, reloadBeats = null, conversationsDir = null, node, isOperator, timeZone = null, now = Date.now, io = {}, notify = null, beingOf = null, runBeat = null, skeletons = SKELETONS, onLog = () => {} } = {}) {
   const appendFile = io.appendFile ?? fsAppend, mkdir = io.mkdir ?? fsMkdir, readFile = io.readFile ?? fsRead;
-  const readdir = io.readdir ?? fsReaddir, writeFile = io.writeFile ?? fsWrite, rename = io.rename ?? fsRename, stat = io.stat ?? fsStat;
+  const readdir = io.readdir ?? fsReaddir, writeFile = io.writeFile ?? fsWrite, rename = io.rename ?? fsRename, stat = io.stat ?? fsStat, unlink = io.unlink ?? fsUnlink;
   const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const seen = new Set();
   let chain = Promise.resolve();
   let warned = false;
   const states = new Map();   // name → state, loaded once
-  const running = new Set(), backfilling = new Set();
+  const backfilling = new Set();
   let halt = false;
 
   const parsed = () => parseTimelines(getConfig?.() ?? {});
@@ -249,7 +249,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   // ── state ──
   async function stateOf(name) {
     if (states.has(name)) return states.get(name);
-    let s = { cursors: {}, lastRunAt: null, lastLines: 0, lastError: null, backfill: null };
+    let s = { backfill: null, beat: null };
     try { s = { ...s, ...JSON.parse(await readFile(await stateFile(name), 'utf8')) }; } catch { /* none yet */ }
     try { s.chatId = JSON.parse(await readFile(pointerFile(name), 'utf8')).chatId ?? s.chatId ?? null; } catch { /* no group yet */ }
     states.set(name, s);
@@ -262,26 +262,6 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     await rename(`${file}.tmp`, file);
   }
 
-  async function dayFiles(name) {
-    try { return (await readdir(await folder(name))).filter((f) => /^\d{4}-\d\d-\d\d\..+\.md$/.test(f)).sort(); } catch { return []; }
-  }
-  // The lines added since the cursor, across every node's day files (each node writes its own), in time order.
-  async function newLines(name, cursors) {
-    const lines = [], next = { ...cursors }, d = await folder(name);
-    for (const f of await dayFiles(name)) {
-      let size = 0;
-      try { size = (await stat(join(d, f))).size; } catch { continue; }
-      const from = Math.min(cursors[f] ?? 0, size);
-      if (size <= from) continue;
-      const buf = Buffer.from(await readFile(join(d, f)));
-      const text = buf.subarray(from, size).toString('utf8');
-      const cut = text.lastIndexOf('\n');
-      if (cut < 0) continue;                       // a half-written line waits for the next run
-      for (const l of text.slice(0, cut).split('\n')) if (LINE_RE.test(l)) lines.push(`${f.slice(0, 10)} ${l}`);
-      next[f] = from + Buffer.byteLength(text.slice(0, cut + 1));
-    }
-    return { lines: lines.sort(), next };         // stable: a backfill appends old days late, the prompt reads them in order
-  }
   async function linesToday(name) {
     const f = join(await folder(name), `${dayKey(now(), timeZone)}.${node}.md`);
     try { return String(await readFile(f, 'utf8')).split('\n').filter((l) => LINE_RE.test(l)).length; } catch { return 0; }
@@ -377,53 +357,6 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   }
   const stopBackfills = () => { halt = true; };
 
-  // ── orchestrator ──
-  const buildPrompt = (t, map, lines) => String(readFileSync(promptFile, 'utf8'))
-    .replaceAll('{name}', t.name).replaceAll('{node}', node).replaceAll('{now}', new Date(now()).toISOString()).replaceAll('{to}', t.group)
-    .replaceAll('{map}', map.trim() || '(no map yet — this is the first run)').replaceAll('{lines}', lines.join('\n'));
-
-  const tag = (text, name) => { const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, 'i').exec(text); return m ? m[1].trim() : null; };
-
-  // Decide whether a run has anything to do; returns { skip } or { run, lines } (the work, not yet started).
-  async function prepare(t) {
-    if (running.has(t.name)) return { skip: 'already running' };
-    const s = await stateOf(t.name);
-    const { lines, next } = await newLines(t.name, s.cursors);
-    if (!lines.length) return { skip: 'no new lines since the last run' };
-    running.add(t.name);
-    const run = async () => {
-      try {
-        if (typeof turn !== 'function') throw new Error('no turn runner wired');
-        let map = ''; try { map = await readFile(await mapFile(t.name), 'utf8'); } catch { /* first run */ }
-        let used = lines, over = 0;
-        while (used.join('\n').length > MAX_PROMPT_LINES_BYTES && used.length > 1) { used = used.slice(Math.ceil(used.length / 4)); over = lines.length - used.length; }
-        const res = await turn({ name: t.name, agent: t.agent, configuration: t.configuration, group: t.group, chatId: s.chatId ?? null, prompt: buildPrompt(t, map, over ? [`(… ${over} older lines omitted — too many for one run)`, ...used] : used) });
-        const reply = String(res?.text ?? '');
-        const newMap = tag(reply, 'map');
-        if (!newMap) throw new Error('the reply had no <map>…</map> — nothing written, cursor not moved');
-        await mkdir(await folder(t.name), { recursive: true });
-        const mapPath = await mapFile(t.name);
-        await writeFile(`${mapPath}.tmp`, `${newMap}\n`, 'utf8');
-        await rename(`${mapPath}.tmp`, mapPath);
-        s.cursors = next; s.lastRunAt = now(); s.lastLines = lines.length; s.lastError = null;
-        await saveState(t.name, s);
-        const digest = tag(reply, 'digest');
-        if (digest && digest !== '…') {
-          try { if ((await post?.({ name: t.name, group: t.group, chatId: s.chatId ?? null, text: digest })) === false) onLog(`timelines ${t.name}: chat "${t.group}" not found — digest not posted`); }
-          catch (e) { onLog(`timelines ${t.name}: digest not posted — ${e?.message ?? e}`); }
-        }
-        return { ok: true, lines: lines.length };
-      } catch (e) {
-        s.lastError = String(e?.message ?? e).slice(0, 200);
-        onLog(`timelines ${t.name}: run failed — ${s.lastError}`);
-        await saveState(t.name, s).catch(() => {});
-        return { ok: false, error: s.lastError };
-      } finally { running.delete(t.name); }
-    };
-    return { run, lines: lines.length };
-  }
-
-  const hm = (ms) => hhmm(ms, timeZone);
   const what = (t) => `${t.who.join(', ')} · ${t.chats === 'all' ? 'all chats' : t.chats.include ? t.chats.include.join(', ') : `all but ${t.chats.exclude.join(', ')}`}`;
   const filtered = (name) => (name ? list().filter((t) => norm(t.name) === norm(name)) : list());
   const backfillNote = (s) => (s.backfill?.done ? `backfill done (${s.backfill.lines} lines)` : s.backfill ? `backfill running (${Object.keys(s.backfill.files).length} files so far)` : 'backfill pending');
@@ -438,54 +371,100 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     const rows = [];
     for (const t of ts) {
       const s = await stateOf(t.name);
-      const last = s.lastRunAt ? `${new Date(s.lastRunAt).toISOString().slice(0, 10)} ${hm(s.lastRunAt)} (${s.lastLines} lines)` : 'never';
-      rows.push(`• ${t.name} — ${what(t)} · today ${await linesToday(t.name)} lines · last orchestration ${last}${s.lastError ? ` (last run failed: ${s.lastError})` : ''} · group ${t.group} · ${backfillNote(s)}`);
+      rows.push(`• ${t.name} — ${what(t)} · today ${await linesToday(t.name)} lines · group ${t.group} · ${await beatNote(t)} · ${backfillNote(s)}`);
     }
     return `timelines · ${node}: on\n${rows.join('\n')}${tail}`;
   }
 
-  /** /timelines [name] update: run the orchestrators now. Returns the reply (null: this node has no such timeline). */
+  // ── the orchestration beat (the being's work, not the spine's) ──
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const exists = async (p) => { try { await stat(p); return true; } catch { return false; } };
+  const fill = (text, t) => text.replaceAll('{agent}', t.agent ?? '').replaceAll('{node}', node).replaceAll('{name}', t.name).replaceAll('{group}', t.group);
+  async function groupAt(t) {
+    if (!locate) return null;
+    const chatId = (await stateOf(t.name)).chatId ?? null;
+    return locate(chatId ? { chatId } : { group: t.group });
+  }
+  const beatPath = (at) => join(at.dir, 'heartbeats', `timeline.${node}.yaml`);
+
+  /** Seed the beat and its textecutable into the group's conversation folder, whichever is missing; never overwrites. Returns a line. */
+  async function ensureBeat(t) {
+    try {
+      const at = await groupAt(t);
+      if (!at?.dir) return `${t.name}: no group "${t.group}" yet — run /timelines update once it exists to seed its beat`;
+      const agent = beingOf ? await beingOf({ agent: t.agent, chatId: at.chatId }) : null;
+      if (!agent) return `${t.name}: no being on this node to orchestrate${t.agent ? ` ("${t.agent}" is none here)` : ''} — no beat`;
+      const x = join(await folder(t.name), ORCHESTRATE_FILE), beat = beatPath(at);
+      const made = [];
+      if (!(await exists(x))) {
+        await mkdir(join(x, '..'), { recursive: true });
+        await writeFile(x, fill(String(await readFile(join(skeletons, ORCHESTRATE_SKELETON), 'utf8')), t), 'utf8');
+        made.push(ORCHESTRATE_FILE);
+      }
+      if (!(await exists(beat))) {
+        const body = fill(String(await readFile(join(skeletons, BEAT_SKELETON), 'utf8')), { ...t, agent });
+        await mkdir(join(beat, '..'), { recursive: true });
+        await writeFile(beat, body, 'utf8');
+        const s = await stateOf(t.name); s.beat = { file: beat, sha: sha(body) }; await saveState(t.name, s);
+        made.push(`heartbeats/timeline.${node}.yaml`);
+        await Promise.resolve(reloadBeats?.()).catch((e) => onLog(`timelines: beat reload failed — ${e?.message ?? e}`));
+      }
+      return `${t.name}: ${made.length ? `seeded ${made.join(', ')} (agent ${agent}, every 3h)` : 'beat already there'}`;
+    } catch (e) { onLog(`timelines ${t.name}: seeding the beat failed — ${e?.message ?? e}`); return `${t.name}: could not seed the beat — ${e?.message ?? e}`; }
+  }
+
+  /** Remove the beat this node seeded, only while it is unedited. Returns a line. */
+  async function removeBeat(t) {
+    try {
+      const s = await stateOf(t.name);
+      const at = await groupAt(t);
+      const file = s.beat?.file ?? (at?.dir ? beatPath(at) : null);
+      if (!file || !(await exists(file))) { if (s.beat) { s.beat = null; await saveState(t.name, s); } return `${t.name}: no beat to remove`; }
+      if (!s.beat || sha(String(await readFile(file, 'utf8'))) !== s.beat.sha) return `${t.name}: the beat ${file} was edited or is not this node's seed — left in place`;
+      await unlink(file);
+      s.beat = null; await saveState(t.name, s);
+      await Promise.resolve(reloadBeats?.()).catch((e) => onLog(`timelines: beat reload failed — ${e?.message ?? e}`));
+      return `${t.name}: beat removed`;
+    } catch (e) { onLog(`timelines ${t.name}: removing the beat failed — ${e?.message ?? e}`); return `${t.name}: could not remove the beat — ${e?.message ?? e}`; }
+  }
+  async function beatNote(t) {
+    try {
+      const at = await groupAt(t);
+      return at?.dir && (await exists(beatPath(at))) ? `beat timeline.${node}.yaml` : 'no beat';
+    } catch { return 'no beat'; }
+  }
+
+  /** /timelines [name] update: fire the orchestration beat now. Returns the reply (null: this node has no such timeline). */
   async function update({ name = null, always = false } = {}) {
     if (!parsed().enabled) return name && !always ? null : `timelines · ${node}: off`;
     const ts = filtered(name);
     if (!ts.length) return name && !always ? null : `timelines · ${node}: no timeline "${name}"`;
     const rows = [];
     for (const t of ts) {
-      const p = await prepare(t);
-      if (p.skip) { rows.push(`• ${t.name}: ${p.skip}`); continue; }
-      p.run();   // the turn takes minutes; the digest lands in the group when it is done
-      rows.push(`• ${t.name}: updating from ${p.lines} new lines — the digest goes to ${t.group}`);
+      try {
+        const at = await groupAt(t);
+        if (!at?.ns) { rows.push(`• ${t.name}: no group "${t.group}" yet — no beat to fire`); continue; }
+        const seeded = await ensureBeat(t);
+        const r = await runBeat?.({ ns: at.ns, node });
+        rows.push(r === 'fired' ? `• ${t.name}: beat fired — its digest goes to ${t.group}` : r === 'running' ? `• ${t.name}: the beat is still running` : `• ${seeded.replace(/^[^:]+: /, '')} — nothing to fire`);
+      } catch (e) { rows.push(`• ${t.name}: could not fire the beat — ${e?.message ?? e}`); }
     }
     return `timelines · ${node}:\n${rows.join('\n')}`;
   }
 
-  // The heartbeat loader's extraBeats: one `call` beat per timeline while timelines are on, in the group's entity when it exists.
-  // The run is the update the command does, awaited; a failed run throws, so the loader reports it (and never retries).
-  async function beats() {
-    if (!parsed().enabled) return [];
-    const out = [];
-    for (const t of list()) {
-      const chatId = (await stateOf(t.name)).chatId ?? null;
-      let at = null;
-      try { at = locate ? await locate(chatId ? { chatId } : { group: t.group }) : null; } catch { /* no entity: a node-level beat */ }
-      out.push({ name: `timeline-${t.name}`, frequency: BEAT_EVERY, ...(at?.ns ? { ns: at.ns } : {}), run: async () => {
-        const p = await prepare(t);
-        if (p.skip) return p.skip;
-        const r = await p.run();
-        if (!r.ok) throw new Error(r.error);
-        return `${r.lines} lines`;
-      } });
+  /** After the toggle was written to config: on seeds the beats and starts the backfill, off removes the beats and halts it. Returns the reply. */
+  async function toggled(on) {
+    if (!on) {
+      stopBackfills();
+      const lines = [];
+      for (const t of parseTimelines({ ...(getConfig?.() ?? {}), timelines_enabled: true }).timelines) lines.push(await removeBeat(t));
+      return `timelines · ${node}: off — nothing is captured now; the files stay${lines.length ? `\n${lines.join('\n')}` : ''}`;
     }
-    return out;
-  }
-
-  /** After the toggle was written to config: on starts the backfill, off halts it; the beats follow. Returns the reply line. */
-  function toggled(on) {
-    Promise.resolve(reloadBeats?.()).catch((e) => onLog(`timelines: beat reload failed — ${e?.message ?? e}`));
-    if (!on) { stopBackfills(); return `timelines · ${node}: off — nothing is captured now; the files stay`; }
     startBackfills();
-    return `timelines · ${node}: on — ${list().map((t) => `"${t.name}" (${what(t)})`).join('; ')}; the past is being added in the background, one line here when done`;
+    const lines = [];
+    for (const t of list()) lines.push(await ensureBeat(t));
+    return `timelines · ${node}: on — ${list().map((t) => `"${t.name}" (${what(t)})`).join('; ')}; the past is being added in the background, one line here when done\n${lines.join('\n')}`;
   }
 
-  return { capture, flush, describe, update, prepare, list, stateOf, backfill, startBackfills, stopBackfills, toggled, beats, folder };
+  return { capture, flush, describe, update, list, stateOf, backfill, startBackfills, stopBackfills, toggled, ensureBeat, removeBeat, folder };
 }
