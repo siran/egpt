@@ -1,80 +1,89 @@
 // timelines.mjs — the operator's timelines (operator 2026-12-16: "everything I write, in any group, gets logged into my
 // timeline, and a model orchestrates my ideas and work").
 //
-//   config.yaml  timelines:
-//     an:
-//       who: [operator]        # operator | sender names / ids
-//       chats: all             # all | [chat names/ids] | { exclude: [...] }
-//       orchestrator: { agent: e, configuration: opus-xhigh, every: 3h, to: "An timeline" }
+// OFF BY DEFAULT. `timelines_enabled: true` (config; `/timelines on|off` for every node, `/<handle> timelines on|off` for one) turns
+// it on, and the default timeline then exists with no further config:
+//     name = the operator's name lowercased (limbs.app.operator_name, else `operator`) · who: [operator] · chats: all · nothing excluded
+// An explicit `timelines:` block overrides that entry (same name) or adds others:
+//   timelines:
+//     an: { who: [operator], chats: all, agent: e, group: "eGPT Timelines", configuration: opus-xhigh, names: [An] }
 //
 // CAPTURE (structural, no model). The spine's one ingestion point (spine.mjs handleFast, beside transcript.log) hands every
-// recorded line here, whatever its surface (Beeper's networks, the Telegram bot, the app, a chatbox, the console). A line whose
-// sender a timeline's `who` names, in a chat its `chats` admits, is appended to
-// <home>/timelines/<name>/<YYYY-MM-DD>.<node>.md:  `HH:MM · <network>/<chat> · #<msg id> · <text>`.
-// The operator is the existing operator logic (router.isOwner, injected): each bridge sets authorized / isSender for its own
-// surface, so one test serves them all. A message reaches the ingestion point once (the mouth account's copy is dropped by
-// the ear gate before it); the key below also dedupes by the cross-account hash where a bridge gives one. A failing write is
-// logged once and never reaches ingestion.
+// recorded line here, whatever its surface. A line whose sender a timeline's `who` names, in a chat its `chats` admits, is appended to
+// <home>/timelines/<name>/<YYYY-MM-DD>.<node>.md:  `HH:MM · <network>/<chat> · #<msg id> · <text>`. The operator is the existing
+// operator logic (router.isOwner, injected). A failing write is logged once and never reaches ingestion.
 //
-// ORCHESTRATOR. Per timeline, every `every`, a turn of `agent` (with `configuration`) reads the lines added since the cursor
-// (state.<node>.json: a byte offset per day file) and the current map.md, replies with the rewritten map and a short digest;
-// the service writes map.md and posts the digest to `to`. The turn and the post are boot's (injected), so the turn runs
-// through the one brain path and the post through the spine's normal send. The prompt lives in
-// config/skeletons/timeline-orchestrator.md.
+// BACKFILL. The first time a timeline is on, a background pass reads this node's transcripts (every conversation folder's
+// transcript*.md and transcripts/*.md) and adds each past line of `who` to the day file of its original date and time, skipping lines
+// already there. Transcripts carry display names, not ids, so `operator` is recognised by the timeline's name, operator_name and
+// `names`. GENTLE: one file at a time, a pause between files, never parallel. RESUMABLE: state.<node>.json keeps the files done.
+//
+// ORCHESTRATOR. A turn of `agent` reads the lines added since this node's cursor (state.<node>.json: a byte offset per day file,
+// every node's day files) and this node's map.<node>.md, replies with the rewritten map and a short digest; the service writes the
+// map and posts the digest to `group`. Each node keeps its own map and cursor. The turn and the post are boot's (injected). The
+// schedule is not here: run() is what a heartbeat or `/timelines update` calls. The prompt is config/skeletons/timeline-orchestrator.md.
 import { appendFile as fsAppend, mkdir as fsMkdir, readFile as fsRead, readdir as fsReaddir, writeFile as fsWrite, rename as fsRename, stat as fsStat } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseFrequency } from './heartbeat-loader.mjs';
 import { hhmm } from '../dispatch-line.mjs';
+import { transcriptEntries } from '../transcript-log.mjs';
+import { parseFrontMatter } from '../transcript-meta.mjs';
+import { hasNodeSignature } from '../node-signature.mjs';
 
 export const PROMPT_FILE = fileURLToPath(new URL('../../config/skeletons/timeline-orchestrator.md', import.meta.url));
+export const DEFAULT_GROUP = 'eGPT Timelines';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const MIN_EVERY_MS = 60_000;
 const LINE_RE = /^[0-9]{2}:[0-9]{2} · /;
 const MAX_TEXT = 2000;
 const MAX_PROMPT_LINES_BYTES = 400_000;
+const BACKFILL_PAUSE_MS = 40;
+const BACKFILL_SKIP_DIRS = new Set(['_archive', 'archive', 'test']);
+// A being speaking through the operator's own account: a node signature (rendered 🏰<node>) or its stamp (`🐶 egpt: …`).
+const NOT_THE_OPERATOR = /^\p{Extended_Pictographic}\uFE0F?\s+[^\s:]+(?:\s[^\s:]+)?:\s|🏰<[^>]*>\s*$/u;
 
 const strList = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
+const norm = (s) => String(s ?? '').trim().toLowerCase();
 
-/** Read config.timelines → { timelines: [...], problems: [string] }. A bad entry is skipped and named, never fatal. */
-export function parseTimelines(cfg) {
-  const out = [], problems = [];
-  const block = cfg?.timelines;
-  if (block == null) return { timelines: out, problems };
-  if (typeof block !== 'object' || Array.isArray(block)) return { timelines: out, problems: ['timelines: must be a map of <name> → { who, chats, orchestrator }'] };
-  for (const [name, t] of Object.entries(block)) {
-    const bad = (why) => problems.push(`timelines.${name}: ${why} — skipped`);
-    if (!NAME_RE.test(name)) { bad('the name must be letters, digits, . _ - (it names a folder)'); continue; }
-    if (!t || typeof t !== 'object' || Array.isArray(t)) { bad('must be a map'); continue; }
-    const who = t.who == null ? ['operator'] : strList(t.who);
-    if (!who.length || (t.who != null && typeof t.who !== 'string' && !Array.isArray(t.who))) { bad('who: must be operator, or a list of sender names / ids'); continue; }
-    let chats = 'all';
-    if (t.chats != null && t.chats !== 'all') {
-      if (Array.isArray(t.chats)) chats = { include: strList(t.chats) };
-      else if (t.chats && typeof t.chats === 'object' && Array.isArray(t.chats.exclude)) chats = { exclude: strList(t.chats.exclude) };
-      else { bad('chats: must be all, a list of chats, or { exclude: [...] }'); continue; }
-    }
-    let orchestrator = null;
-    if (t.orchestrator != null) {
-      const o = t.orchestrator;
-      if (!o || typeof o !== 'object' || Array.isArray(o)) { bad('orchestrator: must be a map { agent, configuration, every, to }'); continue; }
-      const agent = typeof o.agent === 'string' ? o.agent.trim() : '';
-      const everyMs = parseFrequency(o.every);
-      const to = typeof o.to === 'string' ? o.to.trim() : '';
-      if (!agent) { bad('orchestrator.agent: the handle of the being that runs it'); continue; }
-      if (everyMs == null) { bad(`orchestrator.every: "${o.every}" is not a cadence (e.g. 3h, 30m)`); continue; }
-      if (everyMs < MIN_EVERY_MS) { bad('orchestrator.every: at least 1m'); continue; }
-      if (!to) { bad('orchestrator.to: the chat the digest goes to (it is also where the turn runs)'); continue; }
-      if (o.configuration != null && typeof o.configuration !== 'string') { bad('orchestrator.configuration: a configuration name'); continue; }
-      orchestrator = { agent, configuration: o.configuration?.trim() || null, every: String(o.every), everyMs, to };
-    }
-    out.push({ name, who, chats, orchestrator });
-  }
-  return { timelines: out, problems };
+/** The operator's name, lowercased, as a timeline name: limbs.app.operator_name (or operator_name), else `operator`. */
+export function operatorNameOf(cfg) {
+  const raw = String(cfg?.operator_name ?? cfg?.limbs?.app?.operator_name ?? '').trim().toLowerCase();
+  return NAME_RE.test(raw) ? raw : 'operator';
 }
 
-const norm = (s) => String(s ?? '').trim().toLowerCase();
+/**
+ * config → { enabled, timelines: [...], problems: [string] }. Off (the default) → no timelines. On → the default timeline,
+ * overridden or extended by the explicit `timelines:` block. A bad entry is skipped and named, never fatal.
+ */
+export function parseTimelines(cfg) {
+  const enabled = cfg?.timelines_enabled === true;
+  const problems = [], explicit = new Map();
+  const block = cfg?.timelines;
+  if (block != null && (typeof block !== 'object' || Array.isArray(block))) problems.push('timelines: must be a map of <name> → { who, chats, agent, group }');
+  else for (const [name, t] of Object.entries(block ?? {})) {
+    const bad = (why) => problems.push(`timelines.${name}: ${why} — skipped`);
+    if (!NAME_RE.test(name)) { bad('the name must be letters, digits, . _ - (it names a folder)'); continue; }
+    if (t != null && (typeof t !== 'object' || Array.isArray(t))) { bad('must be a map'); continue; }
+    const e = t ?? {};
+    if (e.who != null && (!(typeof e.who === 'string' || Array.isArray(e.who)) || !strList(e.who).length)) { bad('who: must be operator, or a list of sender names / ids'); continue; }
+    let chats;
+    if (e.chats != null && e.chats !== 'all') {
+      if (Array.isArray(e.chats)) chats = { include: strList(e.chats) };
+      else if (e.chats && typeof e.chats === 'object' && Array.isArray(e.chats.exclude)) chats = { exclude: strList(e.chats.exclude) };
+      else { bad('chats: must be all, a list of chats, or { exclude: [...] }'); continue; }
+    }
+    if (e.agent != null && (typeof e.agent !== 'string' || !e.agent.trim())) { bad('agent: the handle of the being that orchestrates'); continue; }
+    if (e.group != null && (typeof e.group !== 'string' || !e.group.trim())) { bad('group: the chat the digest goes to'); continue; }
+    if (e.configuration != null && typeof e.configuration !== 'string') { bad('configuration: a configuration name'); continue; }
+    explicit.set(name, { who: e.who == null ? undefined : strList(e.who), chats, agent: e.agent?.trim(), group: e.group?.trim(), configuration: e.configuration?.trim(), names: strList(e.names) });
+  }
+  if (!enabled) return { enabled, timelines: [], problems };
+  const make = (name, e = {}) => ({ name, who: e.who ?? ['operator'], chats: e.chats ?? 'all', agent: e.agent ?? null, group: e.group ?? DEFAULT_GROUP, configuration: e.configuration ?? null, names: e.names ?? [] });
+  const dflt = operatorNameOf(cfg);
+  const timelines = [make(dflt, explicit.get(dflt))];
+  for (const [name, e] of explicit) if (name !== dflt) timelines.push(make(name, e));
+  return { enabled, timelines, problems };
+}
 
 function chatAdmitted(chats, ev) {
   if (chats === 'all') return true;
@@ -99,41 +108,54 @@ function dayKey(ts, timeZone) {
 // (whatsapp, telegram, instagram, app, http …), else the surface.
 const networkOf = (ev) => norm(ev.raw?.network ?? ev.surface) || 'unknown';
 
-export function timelineLine(ev, timeZone) {
-  let text = String(ev.body ?? '').replace(/\s*\r?\n\s*/g, ' ⏎ ').trim();
-  if (!text) text = ev.raw?.caption || ev.raw?.fileName || '';
-  if (!text) return null;
-  if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}…`;
-  const chat = String(ev.chatName ?? ev.chatId ?? '?').replace(/\s*\r?\n\s*/g, ' ').trim();
-  const id = ev.displayId ?? ev.msgId;
-  return `${hhmm(ev.ts ?? Date.now(), timeZone)} · ${networkOf(ev)}/${chat} · ${id != null ? `#${id}` : '#?'} · ${text}`;
+function formatLine({ ts, network, chat, id, text, timeZone }) {
+  let t = String(text ?? '').replace(/\s*\r?\n\s*/g, ' ⏎ ').trim();
+  if (!t) return null;
+  if (t.length > MAX_TEXT) t = `${t.slice(0, MAX_TEXT)}…`;
+  const c = String(chat ?? '?').replace(/\s*\r?\n\s*/g, ' ').trim();
+  return `${hhmm(ts ?? Date.now(), timeZone)} · ${network}/${c} · ${id != null ? `#${id}` : '#?'} · ${t}`;
 }
+
+export function timelineLine(ev, timeZone) {
+  const text = String(ev.body ?? '').trim() || ev.raw?.caption || ev.raw?.fileName || '';
+  return formatLine({ ts: ev.ts, network: networkOf(ev), chat: ev.chatName ?? ev.chatId, id: ev.displayId ?? ev.msgId, text, timeZone });
+}
+
+// A line's identity inside one day file: its time, id and text (the chat's display name may differ between a live event and a transcript).
+const lineKey = (line) => { const [hm, , id, ...text] = line.split(' · '); return `${hm}\0${id}\0${text.join(' · ')}`; };
 
 /**
  * @param {object} o
  * @param {() => object} o.getConfig
  * @param {string} o.dir            <profile>/timelines
+ * @param {string} [o.conversationsDir]  <profile>/conversations — the backfill's source
  * @param {string} o.node           the node's file name (cleaned node_name)
  * @param {(ev) => boolean} o.isOperator   router.isOwner bound to the config
  * @param {string|null} [o.timeZone]
  * @param {() => number} [o.now]
- * @param {(ctx:{name:string, agent:string, configuration:string|null, to:string, prompt:string}) => Promise<{text?:string}>} [o.turn]  boot: the orchestrator's turn
- * @param {(ctx:{name:string, to:string, text:string}) => Promise<boolean|void>} [o.post]   boot: the digest into `to` (false = no such chat)
+ * @param {(ctx:{name:string, agent:string|null, configuration:string|null, group:string, prompt:string}) => Promise<{text?:string}>} [o.turn]  boot: the orchestrator's turn
+ * @param {(ctx:{name:string, group:string, text:string}) => Promise<boolean|void>} [o.post]   boot: the digest into `group` (false = no such chat)
+ * @param {(text:string) => Promise<void>} [o.notify]   boot: one line to the admin chat (the backfill's end)
  */
-export function createTimelines({ getConfig, dir, node, isOperator, timeZone = null, now = Date.now, io = {}, turn = null, post = null, promptFile = PROMPT_FILE, onLog = () => {} } = {}) {
+export function createTimelines({ getConfig, dir, conversationsDir = null, node, isOperator, timeZone = null, now = Date.now, io = {}, turn = null, post = null, notify = null, promptFile = PROMPT_FILE, onLog = () => {} } = {}) {
   const appendFile = io.appendFile ?? fsAppend, mkdir = io.mkdir ?? fsMkdir, readFile = io.readFile ?? fsRead;
   const readdir = io.readdir ?? fsReaddir, writeFile = io.writeFile ?? fsWrite, rename = io.rename ?? fsRename, stat = io.stat ?? fsStat;
+  const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const seen = new Set();
   let chain = Promise.resolve();
   let warned = false;
   const states = new Map();   // name → state, loaded once
-  const running = new Set();
+  const running = new Set(), backfilling = new Set();
+  let halt = false;
 
-  const list = () => parseTimelines(getConfig?.() ?? {}).timelines;
+  const parsed = () => parseTimelines(getConfig?.() ?? {});
+  const list = () => parsed().timelines;
   const tdir = (name) => join(dir, name);
   const stateFile = (name) => join(tdir(name), `state.${node}.json`);
+  const mapFile = (name) => join(tdir(name), `map.${node}.md`);
 
   // ── capture ──
+  const operatorNames = (t) => new Set([t.name, operatorNameOf(getConfig?.() ?? {}), ...t.names].map(norm));
   function matches(t, ev, human) {
     if (!human) return false;
     const operator = isOperator(ev);
@@ -170,7 +192,7 @@ export function createTimelines({ getConfig, dir, node, isOperator, timeZone = n
   // ── state ──
   async function stateOf(name) {
     if (states.has(name)) return states.get(name);
-    let s = { cursors: {}, lastAttemptAt: null, lastRunAt: null, lastLines: 0, lastError: null };
+    let s = { cursors: {}, lastRunAt: null, lastLines: 0, lastError: null, backfill: null };
     try { s = { ...s, ...JSON.parse(await readFile(stateFile(name), 'utf8')) }; } catch { /* none yet */ }
     states.set(name, s);
     return s;
@@ -185,7 +207,7 @@ export function createTimelines({ getConfig, dir, node, isOperator, timeZone = n
   async function dayFiles(name) {
     try { return (await readdir(tdir(name))).filter((f) => /^\d{4}-\d\d-\d\d\..+\.md$/.test(f)).sort(); } catch { return []; }
   }
-  // The lines added since the cursor, across every node's day files (each node writes its own).
+  // The lines added since the cursor, across every node's day files (each node writes its own), in time order.
   async function newLines(name, cursors) {
     const lines = [], next = { ...cursors };
     for (const f of await dayFiles(name)) {
@@ -200,51 +222,136 @@ export function createTimelines({ getConfig, dir, node, isOperator, timeZone = n
       for (const l of text.slice(0, cut).split('\n')) if (LINE_RE.test(l)) lines.push(`${f.slice(0, 10)} ${l}`);
       next[f] = from + Buffer.byteLength(text.slice(0, cut + 1));
     }
-    return { lines, next };
+    return { lines: lines.sort(), next };         // stable: a backfill appends old days late, the prompt reads them in order
   }
   async function linesToday(name) {
     const f = join(tdir(name), `${dayKey(now(), timeZone)}.${node}.md`);
     try { return String(await readFile(f, 'utf8')).split('\n').filter((l) => LINE_RE.test(l)).length; } catch { return 0; }
   }
 
+  // ── backfill ──
+  // Every transcript file of every conversation folder, in a fixed order.
+  async function transcriptFiles() {
+    const out = [];
+    if (!conversationsDir) return out;
+    const dirs = async (p) => { try { return (await readdir(p, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).sort(); } catch { return []; } };
+    const files = async (p) => { try { return (await readdir(p)).filter((f) => /^transcript.*\.md$/.test(f)).sort(); } catch { return []; } };
+    for (const surface of await dirs(conversationsDir)) {
+      if (BACKFILL_SKIP_DIRS.has(surface) || surface.startsWith('.')) continue;
+      for (const slug of await dirs(join(conversationsDir, surface))) {
+        const base = join(conversationsDir, surface, slug);
+        for (const f of await files(base)) out.push({ surface, slug, rel: `${surface}/${slug}/${f}`, abs: join(base, f) });
+        for (const f of await files(join(base, 'transcripts'))) out.push({ surface, slug, rel: `${surface}/${slug}/transcripts/${f}`, abs: join(base, 'transcripts', f) });
+      }
+    }
+    return out;
+  }
+
+  // One transcript's lines of `t`, appended to their original day files, minus what is already there. Returns the count added.
+  async function backfillFile(t, f, mtimeMs) {
+    const text = String(await readFile(f.abs, 'utf8'));
+    const chat = parseFrontMatter(text).name ?? f.slug;
+    const names = operatorNames(t);
+    const byDay = new Map();
+    for (const e of transcriptEntries(text, { at: mtimeMs, timeZone })) {
+      if (e.stage || e.tag || !e.body?.trim() || NOT_THE_OPERATOR.test(e.body.trim()) || hasNodeSignature(e.body)) continue;
+      const mine = t.who.some((w) => norm(w) === 'operator' ? names.has(norm(e.sender)) : norm(e.sender) === norm(w));
+      if (!mine || !chatAdmitted(t.chats, { chatName: chat, surface: f.surface })) continue;
+      const line = formatLine({ ts: e.ts, network: norm(f.surface), chat, id: e.id, text: e.body, timeZone });
+      if (!line) continue;
+      const day = dayKey(e.ts, timeZone);
+      if (!byDay.has(day)) byDay.set(day, []);
+      byDay.get(day).push(line);
+    }
+    let added = 0;
+    for (const [day, lines] of byDay) {
+      const path = join(tdir(t.name), `${day}.${node}.md`);
+      const job = chain.then(async () => {
+        let have = '';
+        try { have = String(await readFile(path, 'utf8')); } catch { /* new day */ }
+        const keys = new Set(have.split('\n').filter((l) => LINE_RE.test(l)).map(lineKey));
+        const fresh = lines.filter((l) => !keys.has(lineKey(l)) && keys.add(lineKey(l)));
+        if (!fresh.length) return 0;
+        await mkdir(tdir(t.name), { recursive: true });
+        await appendFile(path, `${fresh.join('\n')}\n`, 'utf8');
+        return fresh.length;
+      });
+      chain = job.catch(() => {});
+      added += await job;
+    }
+    return added;
+  }
+
+  /** Backfill one timeline once, in the background: sequential, a pause per file, resumable. Resolves with its end state. */
+  async function backfill(t) {
+    if (backfilling.has(t.name)) return { skip: 'already running' };
+    const s = await stateOf(t.name);
+    if (s.backfill?.done) return { skip: 'done' };
+    backfilling.add(t.name);
+    const bf = s.backfill ??= { done: false, startedAt: now(), files: {}, lines: 0 };
+    try {
+      let sinceSave = 0;
+      for (const f of await transcriptFiles()) {
+        if (halt || !list().some((x) => x.name === t.name)) { await saveState(t.name, s).catch(() => {}); return { interrupted: true }; }
+        let st; try { st = await stat(f.abs); } catch { continue; }
+        if (bf.files[f.rel] === st.size) continue;     // done before an interruption
+        try { bf.lines += await backfillFile(t, f, st.mtimeMs); }
+        catch (e) { onLog(`timelines ${t.name}: backfill skipped ${f.rel} — ${e?.message ?? e}`); }
+        bf.files[f.rel] = st.size;
+        if (++sinceSave >= 10) { sinceSave = 0; await saveState(t.name, s).catch(() => {}); }
+        await sleep(BACKFILL_PAUSE_MS);
+      }
+      const n = Object.keys(bf.files).length;
+      s.backfill = { done: true, doneAt: now(), files: n, lines: bf.lines };
+      await saveState(t.name, s);
+      try { await notify?.(`timelines · ${node}: backfill of "${t.name}" done — ${bf.lines} past lines from ${n} transcripts`); } catch (e) { onLog(`timelines ${t.name}: backfill notice failed — ${e?.message ?? e}`); }
+      return { done: true, lines: bf.lines };
+    } catch (e) {
+      onLog(`timelines ${t.name}: backfill stopped — ${e?.message ?? e}`);
+      await saveState(t.name, s).catch(() => {});
+      return { error: String(e?.message ?? e) };
+    } finally { backfilling.delete(t.name); }
+  }
+  /** Start (or resume) every pending backfill, one timeline after the other. Not awaited by callers. */
+  function startBackfills() {
+    halt = false;
+    return (async () => { for (const t of list()) await backfill(t); })().catch((e) => onLog(`timelines: backfill ${e?.message ?? e}`));
+  }
+  const stopBackfills = () => { halt = true; };
+
   // ── orchestrator ──
   const buildPrompt = (t, map, lines) => String(readFileSync(promptFile, 'utf8'))
-    .replaceAll('{name}', t.name).replaceAll('{now}', new Date(now()).toISOString()).replaceAll('{to}', t.orchestrator.to)
+    .replaceAll('{name}', t.name).replaceAll('{node}', node).replaceAll('{now}', new Date(now()).toISOString()).replaceAll('{to}', t.group)
     .replaceAll('{map}', map.trim() || '(no map yet — this is the first run)').replaceAll('{lines}', lines.join('\n'));
 
   const tag = (text, name) => { const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, 'i').exec(text); return m ? m[1].trim() : null; };
 
-  // Decide whether a run has anything to do; returns { skip } or { run } (the work, not yet started).
-  async function prepare(t, { force = false } = {}) {
-    if (!t.orchestrator) return { skip: 'no orchestrator configured' };
+  // Decide whether a run has anything to do; returns { skip } or { run, lines } (the work, not yet started).
+  async function prepare(t) {
     if (running.has(t.name)) return { skip: 'already running' };
     const s = await stateOf(t.name);
     const { lines, next } = await newLines(t.name, s.cursors);
-    if (!lines.length) {
-      if (!force) { s.lastAttemptAt = now(); await saveState(t.name, s).catch(() => {}); }
-      return { skip: 'no new lines since the last run' };
-    }
+    if (!lines.length) return { skip: 'no new lines since the last run' };
     running.add(t.name);
     const run = async () => {
       try {
-        s.lastAttemptAt = now();
         if (typeof turn !== 'function') throw new Error('no turn runner wired');
-        let map = ''; try { map = await readFile(join(tdir(t.name), 'map.md'), 'utf8'); } catch { /* first run */ }
+        let map = ''; try { map = await readFile(mapFile(t.name), 'utf8'); } catch { /* first run */ }
         let used = lines, over = 0;
         while (used.join('\n').length > MAX_PROMPT_LINES_BYTES && used.length > 1) { used = used.slice(Math.ceil(used.length / 4)); over = lines.length - used.length; }
-        const res = await turn({ name: t.name, agent: t.orchestrator.agent, configuration: t.orchestrator.configuration, to: t.orchestrator.to, prompt: buildPrompt(t, map, over ? [`(… ${over} older lines omitted — too many for one run)`, ...used] : used) });
+        const res = await turn({ name: t.name, agent: t.agent, configuration: t.configuration, group: t.group, prompt: buildPrompt(t, map, over ? [`(… ${over} older lines omitted — too many for one run)`, ...used] : used) });
         const reply = String(res?.text ?? '');
         const newMap = tag(reply, 'map');
         if (!newMap) throw new Error('the reply had no <map>…</map> — nothing written, cursor not moved');
         await mkdir(tdir(t.name), { recursive: true });
-        const tmp = join(tdir(t.name), 'map.md.tmp');
+        const tmp = `${mapFile(t.name)}.tmp`;
         await writeFile(tmp, `${newMap}\n`, 'utf8');
-        await rename(tmp, join(tdir(t.name), 'map.md'));
+        await rename(tmp, mapFile(t.name));
         s.cursors = next; s.lastRunAt = now(); s.lastLines = lines.length; s.lastError = null;
         await saveState(t.name, s);
         const digest = tag(reply, 'digest');
         if (digest && digest !== '…') {
-          try { if ((await post?.({ name: t.name, to: t.orchestrator.to, text: digest })) === false) onLog(`timelines ${t.name}: chat "${t.orchestrator.to}" not found — digest not posted`); }
+          try { if ((await post?.({ name: t.name, group: t.group, text: digest })) === false) onLog(`timelines ${t.name}: chat "${t.group}" not found — digest not posted`); }
           catch (e) { onLog(`timelines ${t.name}: digest not posted — ${e?.message ?? e}`); }
         }
         return { ok: true, lines: lines.length };
@@ -258,55 +365,48 @@ export function createTimelines({ getConfig, dir, node, isOperator, timeZone = n
     return { run, lines: lines.length };
   }
 
-  // The spine's tick: start every orchestrator that is due. Never awaited by the tick.
-  function tick(at = now()) {
-    for (const t of list()) {
-      if (!t.orchestrator || running.has(t.name)) continue;
-      stateOf(t.name).then(async (s) => {
-        if (s.lastAttemptAt != null && at - s.lastAttemptAt < t.orchestrator.everyMs) return;
-        if (running.has(t.name)) return;
-        s.lastAttemptAt = at;   // claim the slot before the async work, so a slow read cannot double-fire
-        const p = await prepare(t);
-        if (p.run) await p.run();
-      }).catch((e) => onLog(`timelines ${t.name}: ${e?.message ?? e}`));
-    }
-  }
-
   const hm = (ms) => hhmm(ms, timeZone);
   const what = (t) => `${t.who.join(', ')} · ${t.chats === 'all' ? 'all chats' : t.chats.include ? t.chats.include.join(', ') : `all but ${t.chats.exclude.join(', ')}`}`;
-
   const filtered = (name) => (name ? list().filter((t) => norm(t.name) === norm(name)) : list());
+  const backfillNote = (s) => (s.backfill?.done ? `backfill done (${s.backfill.lines} lines)` : s.backfill ? `backfill running (${Object.keys(s.backfill.files).length} files so far)` : 'backfill pending');
 
-  /** This node's answer to /timelines [name]: one line per timeline. null = nothing to say (a name this node lacks). */
+  /** This node's answer to /timelines [name]. null = nothing to say (a name this node lacks). */
   async function describe({ name = null, always = false } = {}) {
+    const { enabled, problems } = parsed();
     const ts = filtered(name);
-    const problems = parseTimelines(getConfig?.() ?? {}).problems;
-    if (!ts.length && name && !always) return null;
-    if (!ts.length) return `timelines · ${node}: none configured${problems.length ? `\n${problems.join('\n')}` : ''}`;
+    const tail = problems.length ? `\n${problems.join('\n')}` : '';
+    if (!enabled) return name && !always ? null : `timelines · ${node}: off${tail}`;
+    if (!ts.length) return name && !always ? null : `timelines · ${node}: on, no timeline "${name}"${tail}`;
     const rows = [];
     for (const t of ts) {
       const s = await stateOf(t.name);
-      const o = t.orchestrator;
-      const last = s.lastRunAt ? `${s.lastRunAt ? new Date(s.lastRunAt).toISOString().slice(0, 10) : ''} ${hm(s.lastRunAt)} (${s.lastLines} lines)` : 'never';
-      const next = !o ? 'no orchestrator' : s.lastAttemptAt == null ? 'due now' : `${dayKey(s.lastAttemptAt + o.everyMs, timeZone)} ${hm(s.lastAttemptAt + o.everyMs)}`;
-      rows.push(`• ${t.name} — ${what(t)} · today ${await linesToday(t.name)} lines · last orchestration ${last}${s.lastError ? ` (last run failed: ${s.lastError})` : ''} · next ${next}${o ? ` · every ${o.every} by ${o.agent} → ${o.to}` : ''}`);
+      const last = s.lastRunAt ? `${new Date(s.lastRunAt).toISOString().slice(0, 10)} ${hm(s.lastRunAt)} (${s.lastLines} lines)` : 'never';
+      rows.push(`• ${t.name} — ${what(t)} · today ${await linesToday(t.name)} lines · last orchestration ${last}${s.lastError ? ` (last run failed: ${s.lastError})` : ''} · group ${t.group} · ${backfillNote(s)}`);
     }
-    return `timelines · ${node}:\n${rows.join('\n')}${problems.length ? `\n${problems.join('\n')}` : ''}`;
+    return `timelines · ${node}: on\n${rows.join('\n')}${tail}`;
   }
 
-  /** /timelines [name] update: start the orchestrators now. Returns the reply (null: this node has no such timeline). */
+  /** /timelines [name] update: run the orchestrators now. Returns the reply (null: this node has no such timeline). */
   async function update({ name = null, always = false } = {}) {
+    if (!parsed().enabled) return name && !always ? null : `timelines · ${node}: off`;
     const ts = filtered(name);
-    if (!ts.length) return name && !always ? null : `timelines · ${node}: ${name ? `no timeline "${name}"` : 'none configured'}`;
+    if (!ts.length) return name && !always ? null : `timelines · ${node}: no timeline "${name}"`;
     const rows = [];
     for (const t of ts) {
-      const p = await prepare(t, { force: true });
+      const p = await prepare(t);
       if (p.skip) { rows.push(`• ${t.name}: ${p.skip}`); continue; }
-      p.run();   // the turn takes minutes; the digest lands in the chat when it is done
-      rows.push(`• ${t.name}: updating from ${p.lines} new lines — the digest goes to ${t.orchestrator.to}`);
+      p.run();   // the turn takes minutes; the digest lands in the group when it is done
+      rows.push(`• ${t.name}: updating from ${p.lines} new lines — the digest goes to ${t.group}`);
     }
     return `timelines · ${node}:\n${rows.join('\n')}`;
   }
 
-  return { capture, flush, tick, describe, update, prepare, list, stateOf };
+  /** After the toggle was written to config: on starts the backfill, off halts it. Returns the reply line. */
+  function toggled(on) {
+    if (!on) { stopBackfills(); return `timelines · ${node}: off — nothing is captured now; the files stay`; }
+    startBackfills();
+    return `timelines · ${node}: on — ${list().map((t) => `"${t.name}" (${what(t)})`).join('; ')}; the past is being added in the background, one line here when done`;
+  }
+
+  return { capture, flush, describe, update, prepare, list, stateOf, backfill, startBackfills, stopBackfills, toggled };
 }

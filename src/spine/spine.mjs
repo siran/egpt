@@ -154,7 +154,7 @@ export function createSpine({
   // which is byte-for-byte the pre-extraction closure.
   turns: injectedTurns = null,
   identity, router, gating, sender, transcript, heartbeats,
-  timelines = null,                    // optional (src/spine/timelines.mjs): { capture(ev, { human }), tick(now) } — the operator's timelines: fed at the ingestion point (any surface), their orchestrators ride the tick
+  timelines = null,                    // optional (src/spine/timelines.mjs): { capture(ev, { human }) } — the operator's timelines: fed at the ingestion point (any surface)
   commands,                            // optional §2c command intercept (operator slash commands)
   mesh,                                // optional §2c mesh service (Phase 4b cross-node relay)
   actions,                             // optional §2c reply-actions service (E's limbs: react/reply/media/edit/delete emitted in a reply)
@@ -1915,7 +1915,6 @@ export function createSpine({
     ingestAsk?.tick?.(clock.now());
     warmPool?.tick();
     heartbeats.runDue(clock.now());
-    timelines?.tick?.(clock.now());
   }
 
   // CONFIG WITHOUT RESTART (step B, 2026-10-16): rides THIS pulse like the STOP check, and every

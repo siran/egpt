@@ -197,40 +197,48 @@ export const CONFIG_SCHEMA = {
         than this. Should be a few × interval_ms/1000 for margin.
   `,
 
+  timelines_enabled: `
+    The timelines switch (operator 2026-12-16). DEFAULT: false (off, nothing captured).
+    /timelines on|off flips it on every node, /<handle> timelines on|off on one; it is
+    written here. The first time it is on, the past is backfilled from the node's
+    transcripts (see timelines).
+  `,
+
   timelines: `
-    The operator's timelines (operator 2026-12-16; src/spine/timelines.mjs). A map of
-    <name> -> one configurable timeline. Every line the node records (any surface:
-    Beeper's networks, the Telegram bot, the app, a chatbox, the console) whose sender
-    the timeline's who: names, in a chat its chats: admits, is appended to
+    The operator's timelines (operator 2026-12-16; src/spine/timelines.mjs). Only while
+    timelines_enabled is true. The default timeline then exists with no config:
+    name = the operator's name lowercased (limbs.app.operator_name, else "operator"),
+    who: [operator], chats: all, nothing excluded. This block overrides it (same name) or
+    adds others: a map of <name> -> one timeline. Every line the node records (any surface)
+    whose sender who: names, in a chat chats: admits, is appended to
     ~/.egpt/timelines/<name>/<YYYY-MM-DD>.<node>.md as
       HH:MM · <network>/<chat> · #<msg id> · <text>
-    (edits and reactions as short lines; day boundary in default_time_zone). No model
-    is involved; a failing write is logged once and never touches ingestion.
+    (day boundary in default_time_zone). No model is involved; a failing write is logged
+    once and never touches ingestion.
 
       who             [operator] (default) | sender names / ids. operator = the node's
                       owner on whatever surface the line arrived (router.isOwner).
       chats           all (default) | [chat names or ids] | { exclude: [chat names or ids] }
-      orchestrator    optional. Every <every>, a turn of <agent> reads the lines since
-                      its cursor and map.md, rewrites map.md (lines of work by
-                      project/group/channel/person, open loops, who waits on whom,
-                      pending decisions, what changed) and posts a SHORT digest to <to>.
-        agent           a being's handle on this node
-        configuration   the brain configuration for the turn (e.g. opus-xhigh); unset =
-                        the being's own for that conversation
-        every           cadence, at least 1m (3h, 30m)
-        to              the chat that gets the digest and hosts the turn. Absent chat:
-                        logged, nothing posted (the admin chat hosts the turn)
-    The prompt is config/skeletons/timeline-orchestrator.md.
+      names           extra display names the backfill reads as the operator (transcripts
+                      carry names, not ids; the timeline name and operator_name always count)
+      agent           the being that orchestrates, by handle (default: the group's own
+                      being, else this node's first local being)
+      group           the chat the digest goes to and where the turn runs
+                      (default "eGPT Timelines")
+      configuration   the brain configuration for the turn (e.g. opus-xhigh)
 
-    COMMANDS (operator only): /timelines — every node answers with its own timelines;
-    /<handle> timelines — only that node; /timelines <name> — filter; add update
-    to run the orchestrator now.
+    Each node orchestrates separately: it reads EVERY node's day files, keeps its own
+    cursor (state.<node>.json) and writes only its own map.<node>.md. The prompt is
+    config/skeletons/timeline-orchestrator.md. The folder is inside ~/.egpt, not the
+    conversations root, so it is not shared by the Syncthing sync yet (see PR notes).
 
+    COMMANDS (owner, in the admin chat only): /timelines on|off (every node),
+    /<handle> timelines on|off (one node), /timelines (every node answers), /timelines
+    <name>, /timelines update (run the orchestrator now).
+
+      timelines_enabled: true
       timelines:
-        an:
-          who: [operator]
-          chats: all
-          orchestrator: { agent: e, configuration: opus-xhigh, every: 3h, to: "An timeline" }
+        an: { agent: e, group: "eGPT Timelines", configuration: opus-xhigh }
   `,
 
   heartbeats: `
