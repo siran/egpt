@@ -290,6 +290,9 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // operator declaring by hand what the install already knows. A bridge without it (a test
     // fake) answers [], which the mouth reads as "this connection cannot be keyed against" and
     // falls back from.
+    // The Telegram limb's own bot ({ id, username }); boot hands it to Beeper bridges so they defer to it.
+    botIdentity() { return real.botIdentity ? real.botIdentity() : null; },
+
     async selfIdentities() {
       return real.selfIdentities ? await real.selfIdentities() : [];
     },

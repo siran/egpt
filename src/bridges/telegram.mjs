@@ -786,6 +786,7 @@ export function startTelegramBridge({
     // resolveConfiguredChat; nu's admin channel is a topic, 2026-11-02). A bot cannot list its chats: a name is none.
     resolveChatId: (id) => (isTelegramChatId(id) ? current(String(id)) : null),
     isAlive: () => alive,
+    botIdentity: () => (me ? { id: me.id, username: me.username } : null),   // null until getMe answers
     stop: () => {
       stopped = true;
       ac.abort();

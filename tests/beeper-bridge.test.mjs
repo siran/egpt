@@ -1833,6 +1833,49 @@ describe('beeper bridge', () => {
     expect(incoming[0].text).toBe('wa-instance');
   });
 
+  // A Telegram chat the node's own bot is in is the BOT's to hear; Beeper's copy of it is dropped.
+  describe('Telegram bot present → the Beeper copy defers to the bot', () => {
+    const BOT = { id: 1000000101, username: 'egpt_kg_bot' };
+    const botMember = { id: '@telegram_1000000101:beeper.local', username: 'egpt_kg_bot', isNetworkBot: true };
+    const human = { id: '@telegram_1000000102:beeper.local', fullName: 'An' };
+    const room = (n, accountID, items, extra = {}) => fake.chats.set(CHAT(n), { title: n, type: 'group', isMuted: false, accountID, participants: { items, hasMore: false, total: items.length, ...extra } });
+    const heard = (incoming) => incoming.map((i) => i.from.chatId).sort();
+
+    it('drops a telegram message in a room whose members include the bot, logs once per chat, keeps the rest', async () => {
+      room('tg-bot', 'telegram.1', [human, botMember]);
+      room('tg-nobot', 'telegram.1', [human, { id: '@telegram_1000000103:beeper.local', username: 'other_bot' }]);
+      room('wa-bot', 'whatsapp', [human, botMember]);
+      const logs = [];
+      const { incoming } = await startBridge({ telegramBot: () => BOT, onLog: (m) => logs.push(m) });
+      for (const t of ['one', 'two']) fake.emit({ type: 'message.upserted', entries: [liveMsg({ chatID: CHAT('tg-bot'), text: t })] });
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ chatID: CHAT('tg-nobot'), text: 'dm' })] });
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ chatID: CHAT('wa-bot'), text: 'wa' })] });
+      await waitFor(() => incoming.length === 2);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(heard(incoming)).toEqual(['tg-nobot', 'wa-bot']);
+      expect(logs.filter((m) => /defer|bot limb/.test(m))).toHaveLength(1);
+    });
+
+    it('matches by username too, and a partial roster (hasMore) is unknown, so it is heard', async () => {
+      room('tg-uname', 'telegram.1', [human, { id: '@telegram_1000000104:beeper.local', username: 'EGPT_KG_BOT' }]);
+      room('tg-partial', 'telegram.1', [human, botMember], { hasMore: true });
+      const { incoming } = await startBridge({ telegramBot: () => BOT });
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ chatID: CHAT('tg-uname'), text: 'a' })] });
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ chatID: CHAT('tg-partial'), text: 'b' })] });
+      await waitFor(() => incoming.length === 1);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(heard(incoming)).toEqual(['tg-partial']);
+    });
+
+    it('no bot limb (or its getMe not answered yet) → nothing changes', async () => {
+      room('tg-bot', 'telegram.1', [human, botMember]);
+      const none = await startBridge();
+      const pending = await startBridge({ telegramBot: () => null });
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ chatID: CHAT('tg-bot'), text: 'x' })] });
+      await waitFor(() => none.incoming.length === 1 && pending.incoming.length === 1);
+    });
+  });
+
   // contract 4.1
   it('default network scope is OPEN ([]): EVERY network is processed (Beeper is the transport; network is metadata, not a gate)', async () => {
     fake.chats.set(CHAT('chat-unknown'), { title: 'X', type: 'single', isMuted: false, accountID: null });

@@ -180,6 +180,16 @@ function participantItems(c) {
   return Array.isArray(c?.participants?.items) ? c.participants.items
     : Array.isArray(c?.participants) ? c.participants : null;
 }
+// Is the Telegram bot `bot` ({ id, username }) a member of this chat payload? Beeper's Telegram rooms name a
+// member `@telegram_<userId>:…` (the numeric id is the Bot API's `getMe` id) and carry `username` on bots.
+// null = unknown (no roster, or a partial one: `hasMore`), never "absent".
+function rosterHasTelegramBot(c, bot) {
+  const items = participantItems(c);
+  if (!items || !bot || c?.participants?.hasMore === true) return null;
+  const uname = String(bot.username ?? '').toLowerCase();
+  return items.some((p) => (bot.id != null && String(p?.id ?? '').match(/^@telegram_(\d+):/)?.[1] === String(bot.id))
+    || (!!uname && String(p?.username ?? '').toLowerCase() === uname));
+}
 function participantKeys(c) {
   const items = participantItems(c);
   if (!items) return null;                        // shape absent ⇒ UNKNOWN, not empty
@@ -454,6 +464,7 @@ export async function startBeeperBridge(opts = {}) {
     // — a Beeper token belongs to an install, so probing the port range with it finds that
     // install). null ⇒ the reconnect path is exactly what it was. async () => { baseUrl, wsUrl } | null.
     rediscover = null,
+    telegramBot = null,   // () => { id, username } | null — this node's own Telegram bot (its limb's getMe); a Telegram chat it is a member of is the BOT's to hear, so a copy arriving here is dropped
     networks = [],   // [] / null = process EVERY network Beeper bridges (signal/telegram/whatsapp/…). Beeper is the transport; network is metadata on each message, NOT a gate — anything that reaches the spine is processed (operator 2026-06-25). Set ['whatsapp', ...] to restrict scope (boot: limbs.beeper.<connection>.networks).
     // Host verdict for this chat's transcription service (a per-entity ROOM
     // service, NOT E enrollment — the host reads the conversation/room config
@@ -2077,6 +2088,7 @@ export async function startBeeperBridge(opts = {}) {
   // no longer stays ordered behind an earlier voice note in its chat.
   const _transcribing = makeSerialByKey();
 
+  const _botDeferred = new Set();   // chats already logged as deferring to the bot
   // --- dispatch one incoming message ---
   async function dispatchMessage(msg) {
     const chatID = msg.chatID;
@@ -2088,6 +2100,20 @@ export async function startBeeperBridge(opts = {}) {
       const scoped = msg.accountID || (await chatInfo(chatID)).accountID;
       if (!scoped) { onLog(`beeper: DROP [${chatID}] — accountID unknown with network scope ${JSON.stringify(networks)} active (fail-closed)`); return; }
       if (!networks.some(n => String(scoped).toLowerCase().startsWith(String(n).toLowerCase()))) return;
+    }
+    // THE BOT'S COPY WINS: the same Telegram message reaches this node twice (bot limb + this account). Dropped
+    // before reactions/edits too, like a foreign network. Bot not yet known or roster unknown → hear it.
+    if (telegramBot) {
+      const bot = telegramBot();
+      const acct = bot && (msg.accountID || (await chatInfo(chatID)).accountID);
+      if (acct && /^telegram/i.test(acct)) {
+        let info = await chatInfo(chatID);
+        if (info.type !== 'single' && Date.now() - (info.at ?? 0) >= PARTICIPANTS_TTL_MS) info = await chatInfo(chatID, { refresh: true });
+        if (rosterHasTelegramBot(info.raw, bot) === true) {
+          if (!_botDeferred.has(chatID)) { _botDeferred.add(chatID); onLog(`beeper: Telegram chat [${info.title}] has this node's bot @${bot.username} — its copy via the bot limb is the one heard; Beeper's is dropped (once per chat)`); }
+          return;
+        }
+      }
     }
     // Remember sender display names for reactor resolution (reactions[] only
     // carries the participant id, not a name). Store the leak-safe form (pushed name
