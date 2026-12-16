@@ -4066,7 +4066,7 @@ export function createCommands({
     const refuse = async (why) => { await send?.(ev.chatId, `/msg: ${why}`); return `refused — ${why}`; };
     if (cfg().msg === false) return refuse('off on this node (msg: false)');
     const m = /^\/msg\b[ \t]*([A-Za-z][\w-]*:)?(?:"([^"]+)"|\u201c([^\u201d]+)\u201d|(\S+))(?:[ \t]*\r?\n|[ \t]+)?([\s\S]*)$/i.exec(String(ev.body ?? '').trim());
-    const term = ((m?.[1] ?? '') + (m?.[2] ?? m?.[3] ?? m?.[4] ?? '')).trim();   // `tg:"An y Dando"`: a surface qualifier, then the name
+    const term = ((m?.[1] ?? '') + (m?.[2] ?? m?.[3] ?? m?.[4] ?? '')).trim();   // `tg:"Team Room"`: a surface qualifier, then the name
     const text = (m?.[5] ?? '').trim();
     if (!term || !text) return refuse(`say where and what: ${hintOf('msg', ev)} <chat> <text> (a "quoted name" if it has spaces)`);
     if (!loadState) return refuse('no state');

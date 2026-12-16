@@ -1609,8 +1609,8 @@ const narrowExact = (hits) => {
   return (exact.length === 1 ? exact : hits).map(({ exact: _e, ...h }) => h);
 };
 
-// A surface qualifier on a /msg target: `<surface>:<name>` or `<surface>:<chat id>` (`tg:"An y Dando"`, `wa:Ops`,
-// `telegram:tg:-1004373234614`, `tg:-1004373234614/3`, `app:…`). The prefix is a surface only when it is a known one: a
+// A surface qualifier on a /msg target: `<surface>:<name>` or `<surface>:<chat id>` (`tg:"Team Room"`, `wa:Ops`,
+// `telegram:tg:-1000000000101`, `tg:-1000000000101/3`, `app:…`). The prefix is a surface only when it is a known one: a
 // short alias (wa, tg), or a surface the state holds contacts for (surfaces are open). Anything else is not a qualifier,
 // so a name that merely contains a colon resolves as it always did.
 const SURFACE_ALIAS = { wa: 'whatsapp', tg: 'telegram', telegram: 'telegram', whatsapp: 'whatsapp', app: 'app', http: 'http', signal: 'signal', beeper: 'beeper' };

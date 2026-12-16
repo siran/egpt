@@ -11,8 +11,8 @@ import { parseReplyActions } from '../src/spine/reply-actions.mjs';
 
 const WA_HERE = '1@g.us';
 const WA_SAME = '2@g.us';
-const TG_SAME = 'tg:-1004373234614';
-const TG_TOPIC = 'tg:-1004373234614/3';
+const TG_SAME = 'tg:-1000000000101';
+const TG_TOPIC = 'tg:-1000000000101/3';
 const APP = 'app:phone-1';
 
 function world() {
@@ -60,11 +60,11 @@ describe('resolveTarget: a surface qualifier', () => {
     expect(resolveTarget(st, APP, 'whatsapp', SKIP)).toMatchObject({ jid: APP, surface: 'app' });
   });
   it('a bare id without the prefix, from a qualifier, resolves as well', () => {
-    expect(resolveTarget(st, 'tg:-1004373234614', 'whatsapp', SKIP).jid).toBe(TG_SAME);
+    expect(resolveTarget(st, 'tg:-1000000000101', 'whatsapp', SKIP).jid).toBe(TG_SAME);
   });
   it('an id nobody has seen is refused clearly', () => {
     expect(resolveTarget(st, 'tg:-100999', 'whatsapp', SKIP).error).toMatch(/no chat matches "tg:-100999" — telegram has no chat with that id/);
-    expect(resolveTarget(st, 'tg:-1004373234614/9', 'whatsapp', SKIP).error).toMatch(/no chat/);
+    expect(resolveTarget(st, 'tg:-1000000000101/9', 'whatsapp', SKIP).error).toMatch(/no chat/);
   });
   it('a prefix that is not a surface is not a qualifier', () => {
     expect(surfaceQualifier(st, 'Note: something')).toBeNull();
@@ -88,7 +88,7 @@ describe('the /msg grammar carries the qualifier', () => {
   it('a reply action: tg:"Name" text, tg:id text, and the old forms', () => {
     const run = (t) => parseReplyActions(t, { surface: 'whatsapp', chatId: 'c1' }, { handles: ['e'] }).run[0];
     expect(run('/e msg tg:"Team Room" hola')).toMatchObject({ target: 'tg:Team Room', text: 'hola' });
-    expect(run('/e msg tg:-1004373234614/3 hola\nmas')).toMatchObject({ target: 'tg:-1004373234614/3', text: 'hola\nmas' });
+    expect(run('/e msg tg:-1000000000101/3 hola\nmas')).toMatchObject({ target: 'tg:-1000000000101/3', text: 'hola\nmas' });
     expect(run('/e msg "Team Room" hola')).toMatchObject({ target: 'Team Room', text: 'hola' });
     expect(run('/e msg Daniel hola')).toMatchObject({ target: 'Daniel', text: 'hola' });
   });

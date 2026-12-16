@@ -269,7 +269,7 @@ function parseOne(verb, args, ev, opts = {}) {
       // it; the text is the rest, line breaks kept. No target, no text, or a placeholder ("<chat>") is malformed:
       // stripped + logged, never asked, never sent.
       const m = /^([A-Za-z][\w-]*:)?(?:"([^"]+)"|\u201c([^\u201d]+)\u201d|(\S+))(?:[ \t]*\r?\n|[ \t]+)?([\s\S]*)$/.exec(raw);
-      const target = ((m?.[1] ?? '') + (m?.[2] ?? m?.[3] ?? m?.[4] ?? '')).trim();   // `tg:"An y Dando"`: a surface qualifier, then the name
+      const target = ((m?.[1] ?? '') + (m?.[2] ?? m?.[3] ?? m?.[4] ?? '')).trim();   // `tg:"Team Room"`: a surface qualifier, then the name
       const text = (m?.[5] ?? '').trim();
       if (!target || !text) return { ok: false, reason: 'msg: expected "<chat> <text>"' };
       if (/[<>]/.test(target)) return { ok: false, reason: 'msg: placeholder, not a chat' };

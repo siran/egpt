@@ -97,12 +97,12 @@ being's own chat and the chat itself never are. `msg: false` in config.yaml turn
 
 Which chat, when a name exists on more than one surface: a plain name searches the line's OWN surface first and
 that exact match wins, even when another surface has a chat of the same name. To reach the other one, qualify the
-target with its surface: `/<handle> msg tg:"An y Dando" <text>` (`<surface>:<name>` or `<surface>:"<name with
+target with its surface: `/<handle> msg tg:"Team Room" <text>` (`<surface>:<name>` or `<surface>:"<name with
 spaces>"`; `wa`/`whatsapp`, `tg`/`telegram`, `app`, `signal`, `beeper`, or any surface this node holds chats for). It
 searches only that surface, with the same name rules. A verbatim chat id works the same way, on any surface:
-`tg:-1004373234614`, a Telegram topic `tg:-1004373234614/3`, `app:...`; an id the node has not seen is refused.
+`tg:-1000000000101`, a Telegram topic `tg:-1000000000101/3`, `app:...`; an id the node has not seen is refused.
 Where the plain name is also an exact chat elsewhere, the question the operator is asked, and the line's
-confirmation, name the surface (`-> An y Dando (whatsapp)`), so a wrong surface shows before the yes. (A being's
+confirmation, name the surface (`-> Team Room (whatsapp)`), so a wrong surface shows before the yes. (A being's
 seeded actions card still shows only the plain form; the qualifier is documented here and in /help until a card
 migration carries it.)
 
