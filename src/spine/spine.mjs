@@ -154,6 +154,7 @@ export function createSpine({
   // which is byte-for-byte the pre-extraction closure.
   turns: injectedTurns = null,
   identity, router, gating, sender, transcript, heartbeats,
+  timelines = null,                    // optional (src/spine/timelines.mjs): { capture(ev, { human }), tick(now) } — the operator's timelines: fed at the ingestion point (any surface), their orchestrators ride the tick
   commands,                            // optional §2c command intercept (operator slash commands)
   mesh,                                // optional §2c mesh service (Phase 4b cross-node relay)
   actions,                             // optional §2c reply-actions service (E's limbs: react/reply/media/edit/delete emitted in a reply)
@@ -812,6 +813,12 @@ export function createSpine({
     // …and a limb's stand-in echo (ev.recorded, the Telegram limb's) is not recorded twice: the
     // being's reply line written when it was said is its record.
     if (!isTransit(ev) && !isEnvelope(ev) && !ev.recorded) await timed('transcript', ev, () => transcript.log(ev));   // ←── THE INGESTION POINT (C1.2). The only one.
+    // THE OPERATOR'S TIMELINES (src/spine/timelines.mjs): the same lines the transcript takes, whatever the surface. Fire and
+    // forget: a timeline that cannot write never delays or fails the message.
+    if (timelines && !isTransit(ev) && !isEnvelope(ev) && !ev.recorded) {
+      try { Promise.resolve(timelines.capture(ev, { human: humanTurn(ev) })).catch((e) => note(`timelines: ${e?.message ?? e}`)); }
+      catch (e) { note(`timelines: ${e?.message ?? e}`); }
+    }
     background?.noteVoice(ev);
     // Radio relay: a genuine inbound voice note, in a room joined to a radio, airs on the
     // station (createRadioNoteRelay owns the rest of the gate — joined+enabled, sender→speaker,
@@ -1907,6 +1914,7 @@ export function createSpine({
     ingestAsk?.tick?.(clock.now());
     warmPool?.tick();
     heartbeats.runDue(clock.now());
+    timelines?.tick?.(clock.now());
   }
 
   // CONFIG WITHOUT RESTART (step B, 2026-10-16): rides THIS pulse like the STOP check, and every

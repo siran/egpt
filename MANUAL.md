@@ -454,6 +454,32 @@ id with no conversations.yaml entry, or a file with no text and no files, is
 logged and ignored. The box sits under `~/.egpt`, so only the node's owner can
 write it; a sandboxed being cannot.
 
+### Timelines — `/timelines`, `/<handle> timelines`
+
+Everything the operator writes, in any chat on any surface (Beeper's networks, the Telegram bot, the app, a chatbox, the
+console), is appended, with no model involved, to `~/.egpt/timelines/<name>/<YYYY-MM-DD>.<node>.md`:
+
+    14:05 · whatsapp/Team Room · #1216-140501 · need the quote by friday
+
+The network in each line tells the surfaces apart. Config (`timelines:`, see `config/config-schema.mjs`):
+
+    timelines:
+      an:
+        who: [operator]                 # or sender names / ids
+        chats: all                      # or [chat names], or { exclude: [chat names] }
+        orchestrator: { agent: e, configuration: opus-xhigh, every: 3h, to: "An timeline" }
+
+With an `orchestrator`, every `every` a turn of that being reads the lines added since its last run plus
+`~/.egpt/timelines/<name>/map.md`, rewrites `map.md` (lines of work by project / group / channel / person, open loops, what
+waits on whom, pending decisions, what changed) and posts a short digest to `to`. The turn lives in that chat's conversation;
+if the chat does not exist the digest is logged and not posted. The prompt is `config/skeletons/timeline-orchestrator.md`.
+Only lines the node receives are captured (a chat set to `off` is not).
+
+- `/timelines` — every node answers with its own timelines: name, what it captures, lines today, last orchestration, next run.
+- `/<handle> timelines` — only that handle's node.
+- `/timelines <name>` — only the timelines of that name (nodes without it stay silent).
+- `/timelines update`, `/<handle> timelines update`, `/timelines <name> update` — run the orchestrator(s) now. Operator only.
+
 ### `/<handle> super <message>` — the chat superintendent
 
 `agents.super` (S, 🦉) is one being per chat: `/e super why did X happen?` runs

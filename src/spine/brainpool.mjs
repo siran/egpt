@@ -1137,7 +1137,8 @@ export function createBrainPool({
       // the type file's allowed_tools (which may legitimately include bare Bash/Agent) passes
       // through verbatim rather than being capped to DEFAULT_ALLOWED_TOOLS.
       // `configuration` is this conversation's own (resolveConv) — null where it states none.
-      const rawDef = resolveBeingDef(being, convDir, { getConfig, brains, brainType, configuration, convAllowedPaths: allowedPaths, onLog });
+      // ev.configurationOverride: a scheduled turn that names its own configuration (a timeline's orchestrator) — beats the conversation's.
+      const rawDef = resolveBeingDef(being, convDir, { getConfig, brains, brainType, configuration: ev?.configurationOverride ?? configuration, convAllowedPaths: allowedPaths, onLog });
       let def = rawDef.dangerously_skip_permissions === true ? rawDef : coerceAllowedTools(rawDef);   // 'all' → explicit list (rejected)
       // DETERMINISM (operator 2026-07-02: "don't do 'null means inherit the login default' —
       // make it deterministic"): a ccode being's RUN carries CONCRETE model/effort, never null — every
