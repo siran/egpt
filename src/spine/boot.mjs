@@ -60,7 +60,7 @@ import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT
 import { reconcileRoomFiles } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
-  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, residentsOf, answersIn, resolveTarget, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
+  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
   aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry, aliasContact, getBeing, recentContacts, sanitizeSlug, statsSettled,
   folderChatIds, FOLDER_MOVES_DIR,
 } from '../conversations-state.mjs';
@@ -3273,6 +3273,7 @@ ${more}`, 'utf8');
     requestLogin: (site, o) => requestLogin(site, o),
     resolveConfig: configResolver.configFor,   // privileged_browser, per conversation
     nativeWebSocket: cfg.shell?.being_native_websocket !== false,
+    send: (who, args) => beingSend({ who, args }),   // send <chat>: the recorded send API (beingSend, below)
     remotes: () => readRemoteBeings(getConfig()),   // remote_beings: beings on other nodes, over ssh
     phone: appPhone && ((who, cap, args) => appPhone.ask({ being: who.being, cap, args })),   // phone <cap>: limbs.app.phone.beings
     onLog: (m) => log.line?.(`[being] ${m}`),
@@ -4746,7 +4747,7 @@ ${more}`, 'utf8');
     if (hit.jid === ev.chatId) return { error: 'that is this chat' };
     if (!being || !answersIn(getContact(state, hit.surface, hit.jid)?.entry, being)) return { error: `${being ?? 'it'} does not answer in ${hit.name}` };
     if (!getContact(state, surface, ev.chatId)) return { error: 'this chat has no conversation on this node to send from' };
-    return { hit, from: { surface, chatId: ev.chatId } };
+    return { hit, label: targetLabel(hit, surface), from: { surface, chatId: ev.chatId } };
   }
   // The delivery, once approved: to the chat the plan found (by id, never the name again), the being still answering
   // there; the text through a beat's own output path (heartbeatOut), its /media files confined to the SOURCE chat's
@@ -4758,6 +4759,37 @@ ${more}`, 'utf8');
     await heartbeatOut({ being, ns: from.chatId, dest, text, tag: { skipSignature: true }, recordAs: being, what: 'msg' });
     return dest.name;
   }
+  // THE SEND API (`node "$EGPT_ASK_SPINE" send <target> [--file <rel>] [-- <text>]`, being-link `send chat`): a being says
+  // something into another chat it already answers in, WITHOUT the operator's yes — and it is always recorded: the same
+  // delivery /msg uses after approval (msgDeliver → heartbeatOut: transcript line as the being, then the chat's own limb).
+  // A bot never hears its own Telegram messages, so this is the one way a bot send reaches a transcript. Only an unboxed
+  // being at access_level regular|all (never sandbox, reader, a remote being); the target is /msg's own (msgPlan:
+  // surface qualifier, ids, "answers in"). One audit line each: who, from, to, length — never the text.
+  async function beingSend({ who, args }) {
+    const being = String(who?.being ?? '');
+    const flat = (v) => String(v ?? '').replace(/\s+/g, ' ').slice(0, 120);
+    const refuse = (reason, detail) => { log.line?.(`[send] ${flat(being)} (${flat(who?.surface)}/${flat(who?.slug)}) → ${flat(args?.target)}: REFUSED (${reason}): ${flat(detail)}`); return { ok: false, reason, detail }; };
+    const term = typeof args?.target === 'string' ? args.target.trim() : '';
+    const body = typeof args?.text === 'string' ? args.text : '';
+    const file = typeof args?.file === 'string' ? args.file.trim() : '';
+    if (!term || (!body.trim() && !file)) return refuse('bad-request', 'say where and what: send <chat> [--file <path>] [-- <text>]');
+    if (/[\r\n]/.test(file)) return refuse('bad-request', 'a file path is one line');
+    if (body.length > 20000) return refuse('bad-request', 'text too long (at most 20000 characters)');
+    if (who?.boxed || who?.remote) return refuse('boxed', 'a boxed being cannot send (use /msg, which asks the operator)');
+    const state = await _loadState();
+    const level = getBeing(state, who.surface, chatIdForEntity(state, `${who.surface}/${who.slug}`)?.chatId, being)?.accessLevel ?? getConfig()?.agents?.[being]?.conversation_defaults?.access_level ?? 'sandbox';
+    if (level !== 'regular' && level !== 'all') return refuse('access', `access_level ${level}: send is for regular or all (use /msg, which asks the operator)`);
+    const own = chatIdForEntity(state, `${who.surface}/${who.slug}`);
+    if (!own) return refuse('unknown', 'this being has no conversation here to send from');
+    const plan = await msgPlan({ ev: { chatId: own.chatId, surface: who.surface }, being, term });
+    if (plan.error) return refuse('refused', plan.error);
+    const text = [body.trim(), file ? `/media ${file}` : ''].filter(Boolean).join('\n');
+    try {
+      await msgDeliver({ being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, text });
+    } catch (e) { return refuse('not-delivered', `${plan.label}: ${e?.message ?? e}`); }
+    log.line?.(`[send] ${flat(being)}: ${flat(own.chatId)} → ${flat(plan.hit.jid)} (${flat(plan.label)}): ${body.length} chars${file ? ' + 1 file' : ''}`);
+    return { ok: true, detail: plan.label, send: true };
+  }
   async function msgSend(chatId, msg) {
     try { const name = await msgDeliver(msg); await msgSay(chatId, `✅ sent to ${name}`); log.line?.(`[msg] ${msg.being} → ${name}: sent`); }
     catch (e) { await msgSay(chatId, `⚠️ /msg not delivered to ${msg.name}: ${e?.message ?? e}`); log.line?.(`[msg] ${msg.being} → ${msg.name}: not delivered — ${e?.message ?? e}`); }
@@ -4766,18 +4798,18 @@ ${more}`, 'utf8');
   async function msgRequest({ ev, being, term, text, replyTo = null }) {
     const plan = await msgPlan({ ev, being, term });
     if (plan.error) return plan;
-    const msg = { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, text };
-    if (getConfig()?.msg_approval === false) { await msgSend(ev.chatId, msg); return { sent: true, name: msg.name }; }
+    const msg = { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, label: plan.label, text };
+    if (getConfig()?.msg_approval === false) { await msgSend(ev.chatId, msg); return { sent: true, name: msg.name, label: msg.label }; }
     if (text.length > MSG_ASK_SHOWN) return { error: `too long to ask approval for (${text.length} characters, at most ${MSG_ASK_SHOWN}): an owner must see all of it to approve it. Shorten it and send it again` };
     if (ingestAsks.list().filter((a) => a.msg?.being === being && a.chatId === ev.chatId).length >= MSG_ASK_PENDING) return { error: `${MSG_ASK_PENDING} /msg questions from ${being} are already waiting for an answer in this chat; wait for them` };
-    const question = msgQuestion(being, msg.name, text);
+    const question = msgQuestion(being, msg.label, text);
     const expiresAt = ingestAsks.deadline();
     const shown = askShown(question, expiresAt, ev.chatId);
     const id = await ingestPost(ev.chatId, (on, room, own) => on.send?.(room, shown.text, { systemLine: true, ...(own && replyTo != null ? { replyTo: String(replyTo) } : {}) }));
     if (id == null) return { error: 'could not post the question, so nothing was sent' };
-    await ingestAsks.add({ chatId: ev.chatId, ids: [String(id)], msg, ...askClock(expiresAt, shown.minutes, id, question, msgExpired(being, msg.name, text)) });
+    await ingestAsks.add({ chatId: ev.chatId, ids: [String(id)], msg, ...askClock(expiresAt, shown.minutes, id, question, msgExpired(being, msg.label, text)) });
     log.line?.(`[msg] ${being} → ${msg.name}: asked (#${id}) — waiting for an owner's yes / no${expiresAt != null ? `, ${minutesLeft(expiresAt - now())} min` : ''}`);
-    return { asked: true, name: msg.name };
+    return { asked: true, name: msg.name, label: msg.label };
   }
   // The reply action's limb (reply-actions runOne 'msg'): a refusal is said in the chat, recorded; true = asked or sent.
   async function msgLimb(a, ev, being) {
@@ -4921,6 +4953,7 @@ ${more}`, 'utf8');
     dispatchHeartbeatPost, dispatchHeartbeatTurn,        // the heartbeat send paths — exposed so silent-vs-own-chat routing is assertable (like noticeToAdmin), no spine tick needed
     ingestLine,                                          // the ingest box's handler — exposed so a dropped file is assertable without the watcher
     turnsIdle: () => turns.busy().length === 0,          // no turn in flight — exposed so a test ends after its last reply is written, not before
+    beingLink,                                           // the being-link (identify/ask) — exposed so a being's send request is assertable without a socket
     asksIdle,                                            // the open questions' tick pass, awaitable — exposed so a pulse of the spine is assertable without sleeping
 
     stop: () => {

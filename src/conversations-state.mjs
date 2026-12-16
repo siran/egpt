@@ -1609,7 +1609,39 @@ const narrowExact = (hits) => {
   return (exact.length === 1 ? exact : hits).map(({ exact: _e, ...h }) => h);
 };
 
+// A surface qualifier on a /msg target: `<surface>:<name>` or `<surface>:<chat id>` (`tg:"An y Dando"`, `wa:Ops`,
+// `telegram:tg:-1004373234614`, `tg:-1004373234614/3`, `app:…`). The prefix is a surface only when it is a known one: a
+// short alias (wa, tg), or a surface the state holds contacts for (surfaces are open). Anything else is not a qualifier,
+// so a name that merely contains a colon resolves as it always did.
+const SURFACE_ALIAS = { wa: 'whatsapp', tg: 'telegram', telegram: 'telegram', whatsapp: 'whatsapp', app: 'app', http: 'http', signal: 'signal', beeper: 'beeper' };
+export function surfaceQualifier(state, term) {
+  const m = /^([A-Za-z][\w-]*):([\s\S]+)$/.exec(String(term ?? '').trim());
+  if (!m) return null;
+  const key = m[1].toLowerCase();
+  const held = Object.keys(state?.contacts ?? {}).find((k) => k.toLowerCase() === key);
+  const surface = held ?? SURFACE_ALIAS[key];
+  return surface ? { surface, prefix: m[1], rest: m[2].trim().replace(/^"([\s\S]*)"$/, '$1').replace(/^“([\s\S]*)”$/, '$1') } : null;
+}
+// What the operator sees for a /msg target: the chat's name, plus its surface when that is not obvious — the same
+// name also lives on another surface, or the chat is on a surface other than the one the line came from.
+export const targetLabel = (hit, fromSurface = null) => (hit?.alsoOn?.length || (fromSurface && hit?.surface && hit.surface !== fromSurface) ? `${hit.name} (${hit.surface})` : hit.name);
+
+function resolveOnSurface(state, q, term, skip) {
+  const { surface, rest } = q;
+  if (skip.includes(surface)) return { error: `${surface} chats are not /msg targets` };
+  // A verbatim chat id: the whole term (`tg:-100…` is itself the jid) or what follows the qualifier.
+  const c = getContact(state, surface, term) ?? getContact(state, surface, rest);
+  if (c) return { jid: c.jid, name: c.slug, surface };
+  if (/^-?\d+(\/\d+)?$/.test(rest) || /[@!]|:beeper/.test(rest)) return { error: `no chat matches "${term}" — ${surface} has no chat with that id (E hasn't seen it)` };
+  const hits = narrowExact(fuzzyHits(state, surface, rest, { skip }));
+  if (hits.length === 1) return { ...hits[0], surface };
+  if (hits.length > 1) return { error: `"${rest}" matches ${hits.length} on ${surface}: ${hits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific` };
+  return { error: `no chat matches "${rest}" on ${surface} — try the exact name or its id` };
+}
+
 export function resolveTarget(state, term, surface, { skip = [] } = {}) {
+  const q = surfaceQualifier(state, term);
+  if (q) return resolveOnSurface(state, q, String(term).trim(), skip);
   if (/[@!]|:beeper/.test(term)) {
     // A verbatim jid must still be a chat E has seen — else patchContact silently
     // no-ops (returns state unchanged) and we'd report a false "✅" for a typo'd or
@@ -1627,7 +1659,11 @@ export function resolveTarget(state, term, surface, { skip = [] } = {}) {
     return { error: `no chat matches "${term}" — E hasn't seen that chat id` };
   }
   const ownHits = narrowExact(fuzzyHits(state, surface, term, { skip }));
-  if (ownHits.length === 1) return { ...ownHits[0], surface };
+  if (ownHits.length === 1) {
+    // Own surface wins (unchanged) — but when the same name is an exact chat on another surface too, say so (`alsoOn`), so /msg can show which one it picked.
+    const alsoOn = Object.keys(state?.contacts ?? {}).filter((s) => s !== surface && fuzzyHits(state, s, term, { skip }).some((h) => h.exact));
+    return alsoOn.length ? { ...ownHits[0], surface, alsoOn } : { ...ownHits[0], surface };
+  }
   if (ownHits.length > 1) return { error: `"${term}" matches ${ownHits.length}: ${ownHits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific` };
   const rawCross = [];
   for (const s of Object.keys(state?.contacts ?? {})) {

@@ -10,7 +10,7 @@
 // with a short note.
 import { lifecycleExit, lifecycleForce } from './ingest.mjs';
 import { isAutoMode, AUTO_MODES, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
-import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
+import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
 import { stripFrontMatter } from '../transcript-meta.mjs';
 // WHERE A SANDBOXED BEING'S CLI STORE LIVES — the ONE formula, taken from the module that
 // CREATES it (src/sandbox-cli-session.mjs) rather than rebuilt here, so the two verbs that retire
@@ -4065,9 +4065,9 @@ export function createCommands({
   async function msgTo(ev) {
     const refuse = async (why) => { await send?.(ev.chatId, `/msg: ${why}`); return `refused — ${why}`; };
     if (cfg().msg === false) return refuse('off on this node (msg: false)');
-    const m = /^\/msg\b[ \t]*(?:"([^"]+)"|\u201c([^\u201d]+)\u201d|(\S+))(?:[ \t]*\r?\n|[ \t]+)?([\s\S]*)$/i.exec(String(ev.body ?? '').trim());
-    const term = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
-    const text = (m?.[4] ?? '').trim();
+    const m = /^\/msg\b[ \t]*([A-Za-z][\w-]*:)?(?:"([^"]+)"|\u201c([^\u201d]+)\u201d|(\S+))(?:[ \t]*\r?\n|[ \t]+)?([\s\S]*)$/i.exec(String(ev.body ?? '').trim());
+    const term = ((m?.[1] ?? '') + (m?.[2] ?? m?.[3] ?? m?.[4] ?? '')).trim();   // `tg:"An y Dando"`: a surface qualifier, then the name
+    const text = (m?.[5] ?? '').trim();
     if (!term || !text) return refuse(`say where and what: ${hintOf('msg', ev)} <chat> <text> (a "quoted name" if it has spaces)`);
     if (!loadState) return refuse('no state');
     if (surfaceOf(ev) === 'http') return refuse('not from a chatbox');
@@ -4075,6 +4075,7 @@ export function createCommands({
     const hit = resolveTarget(state, term, surfaceOf(ev), { skip: MSG_SKIP_SURFACES });
     if (hit.error) return refuse(hit.error);
     if (hit.jid === ev.chatId) return refuse('that is this chat');
+    const label = targetLabel(hit, surfaceOf(ev));   // + the surface when it is not obvious (same name elsewhere, or another surface)
     const being = ev.commandBeing;
     const operatorsOwn = ev.fromNode == null && isOperator(ev);
     if (!being || (!operatorsOwn && !answersIn(getContact(state, hit.surface, hit.jid)?.entry, being))) return refuse(`${being ?? 'it'} does not answer in ${hit.name}`);
@@ -4082,12 +4083,12 @@ export function createCommands({
     if (ev.fromNode != null && msgAsk) {
       const r = await msgAsk({ ev, being, term, text, replyTo: ev.msgId ?? null });
       if (r.error) return refuse(r.error);
-      return r.sent ? `sent to ${r.name}` : `asked the operator — ${being} → ${r.name}`;
+      return r.sent ? `sent to ${r.label ?? r.name}` : `asked the operator — ${being} → ${r.label ?? r.name}`;
     }
     const posted = await deliverTo(hit.jid, text, { being, surface: hit.surface });
     if (!posted) return refuse(`could not post to ${hit.name}`);
-    await send?.(ev.chatId, `sent to ${hit.name}`);
-    return `sent to ${hit.name}`;
+    await send?.(ev.chatId, `sent to ${label}`);
+    return `sent to ${label}`;
   }
 
   // /end (anyone in a join/split group REPLIES /end there): archive the group and drop its mapping so

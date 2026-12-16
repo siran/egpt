@@ -95,6 +95,27 @@ a being's own line (it arrives on the node's account, so it cannot be told from 
 operator's), only a chat where the being already answers. Chatbox visitors, a
 being's own chat and the chat itself never are. `msg: false` in config.yaml turns it off.
 
+Which chat, when a name exists on more than one surface: a plain name searches the line's OWN surface first and
+that exact match wins, even when another surface has a chat of the same name. To reach the other one, qualify the
+target with its surface: `/<handle> msg tg:"An y Dando" <text>` (`<surface>:<name>` or `<surface>:"<name with
+spaces>"`; `wa`/`whatsapp`, `tg`/`telegram`, `app`, `signal`, `beeper`, or any surface this node holds chats for). It
+searches only that surface, with the same name rules. A verbatim chat id works the same way, on any surface:
+`tg:-1004373234614`, a Telegram topic `tg:-1004373234614/3`, `app:...`; an id the node has not seen is refused.
+Where the plain name is also an exact chat elsewhere, the question the operator is asked, and the line's
+confirmation, name the surface (`-> An y Dando (whatsapp)`), so a wrong surface shows before the yes. (A being's
+seeded actions card still shows only the plain form; the qualifier is documented here and in /help until a card
+migration carries it.)
+
+The send API, for a being that runs unboxed (`access_level` regular or all; never sandbox, reader, a boxed or remote
+being): `node "$EGPT_ASK_SPINE" send <chat> [--file <path relative to your folder>] [-- <text>]`. `<chat>` is /msg's
+target, qualifier and ids included. It posts into a chat the being already answers in, WITHOUT the operator's yes (`/msg`
+from a being keeps asking), through the same delivery as an approved `/msg`: the text goes out as written, and it is
+written to the target's transcript as the being's line. The daemon log gets one `[send]` line each (being, from-chat,
+to-chat, length; never the text); a refusal is logged and printed with its reason. `msg: false` turns it off too.
+Prefer `send`/`/msg` over calling a platform API (the Telegram Bot API, say) directly: a direct call is invisible to
+the transcript, and a Telegram bot never receives its own messages, so this path is the only structural record of a bot's
+sends.
+
 ```text
 /<handle> status                               compact node health (fenced yaml):
                                                git sha + subject, pid, uptime,
@@ -208,7 +229,8 @@ being's own chat and the chat itself never are. `msg: false` in config.yaml turn
                                                into another chat (any chat from the
                                                operator's line; else one it answers
                                                in; anyone but chatbox; see the paragraph
-                                               under /split; msg: false = off)
+                                               under /split; msg: false = off;
+                                               <chat> may be tg:"Name", tg:-100.. ...)
 /<handle> side <prompt>                        ONE turn of the chat's being, in the
                                                chat's own thread, answered in the
                                                chat's SI+ side group (made as
