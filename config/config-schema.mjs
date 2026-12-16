@@ -217,10 +217,8 @@ export const CONFIG_SCHEMA = {
     conversation folder of the group chat (group:, default "eGPT Timelines"), found by the
     chat id stored when the name first resolved; until the group exists it is
     ~/.egpt/timelines/<name>/ and its files move into the group folder once. It is a part
-    of a conversation folder, so sync.chats covers it. While on, a heartbeat
-    timeline-<name> runs the update every 3h and posts the digest. No model is involved
-    in capture; a failing write is logged
-    once and never touches ingestion.
+    of a conversation folder, so sync.chats covers it. No model is involved in capture;
+    a failing write is logged once and never touches ingestion.
 
       who             [operator] (default) | sender names / ids. operator = the node's
                       owner on whatever surface the line arrived (router.isOwner).
@@ -229,22 +227,24 @@ export const CONFIG_SCHEMA = {
                       carry names, not ids; the timeline name and operator_name always count)
       agent           the being that orchestrates, by handle (default: the group's own
                       being, else this node's first local being)
-      group           the chat the digest goes to and where the turn runs
-                      (default "eGPT Timelines")
-      configuration   the brain configuration for the turn (e.g. opus-xhigh)
+      group           the chat the digest goes to (default "eGPT Timelines")
 
-    Each node orchestrates separately: it reads EVERY node's day files, keeps its own
-    cursor (state.<node>.json) and writes only its own map.<node>.md. The prompt is
-    config/skeletons/timeline-orchestrator.md. The folder is inside ~/.egpt, not the
-    conversations root, so it is not shared by the Syncthing sync yet (see PR notes).
+    ORCHESTRATION is the being's: /timelines on seeds, in the group's conversation folder,
+    heartbeats/timeline.<node>.yaml (an agent beat: frequency 3h, agent: the timeline's
+    agent, else the group's default being) and timeline/orchestrate.x.md (from
+    config/skeletons/timeline-beat.yaml and timeline-orchestrate.x.md). The being reads
+    EVERY node's day files from its own cursor (timeline/cursor.<node>.json), rewrites
+    timeline/map.<node>.md and replies with a digest, which the heartbeat posts in the
+    group. Each node seeds its own beat, so each orchestrates separately. Seeds are never
+    overwritten; /timelines off removes the beat only while unedited.
 
     COMMANDS (owner, in the admin chat only): /timelines on|off (every node),
     /<handle> timelines on|off (one node), /timelines (every node answers), /timelines
-    <name>, /timelines update (run the orchestrator now).
+    <name>, /timelines update (fire the beat now).
 
       timelines_enabled: true
       timelines:
-        an: { agent: e, group: "eGPT Timelines", configuration: opus-xhigh }
+        an: { agent: e, group: "eGPT Timelines" }
   `,
 
   heartbeats: `

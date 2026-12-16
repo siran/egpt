@@ -666,10 +666,11 @@ networks:
 # --- Timelines (operator's own lines, from every surface) --------------------
 # OFF by default. /timelines on|off (every node) or /<handle> timelines on|off (one node), in the admin chat, writes this key.
 # On: everything the operator writes, in any chat on any surface, is logged to <timeline/ in the group's conversation folder>/<day>.<node>.md
-# (~/.egpt/timelines/<name>/ until the group exists; sync.chats covers the group folder). A 3h heartbeat runs the update while on.
-# (no model), the past is backfilled once from the transcripts, and the default timeline (name = operator name, who: operator,
-# chats: all) needs no block. An orchestrator turn keeps this node's map.<node>.md and posts a short digest to the group.
-# /timelines lists them (every node answers), /timelines <name> filters, `update` runs the orchestrator now.
+# (~/.egpt/timelines/<name>/ until the group exists; sync.chats covers the group folder). Capture uses no model; the past is
+# backfilled once from the transcripts, and the default timeline (name = operator name, who: operator, chats: all) needs no block.
+# `on` also seeds a 3h agent beat (heartbeats/timeline.<node>.yaml) and timeline/orchestrate.x.md in the group's folder: the being
+# keeps this node's map.<node>.md and its reply is the digest posted to the group. Edit them freely; they are never overwritten.
+# /timelines lists them (every node answers), /timelines <name> filters, `update` fires the beat now.
 # Full reference: config/config-schema.mjs (timelines).
 # timelines_enabled: true
 # timelines:                       # optional: overrides the default timeline (same name) or adds others

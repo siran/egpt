@@ -1,0 +1,5 @@
+# Seeded by /timelines on into <group conversation folder>/heartbeats/timeline.{node}.yaml — an ordinary agent beat, yours to edit.
+# Each node seeds its own, so each node orchestrates separately. /timelines off removes it only while it is still unedited.
+frequency: "3h"
+agent: {agent}
+prompt: Follow timeline/orchestrate.x.md and reply with its digest only.
