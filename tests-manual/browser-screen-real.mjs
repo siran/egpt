@@ -39,7 +39,7 @@ const base = `http://127.0.0.1:${site.address().port}`;
 const chrome = spawn(CHROME, [`--user-data-dir=${dir}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-extensions', `--force-device-scale-factor=${DPR}`, '--window-size=900,700', '--window-position=60,60', `${base}/`], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
 const channel = createPipeChannel({ writable: chrome.stdio[3], readable: chrome.stdio[4] });
 const client = createCdpClient(createChannelTransport(channel));
-const evalIn = async (expr, id) => { const tabs = await client.listTabs(); return client.evaluate(id ?? tabs[0].id, expr); };
+const evalIn = async (expr, id) => { const tabs = await client.listTabs(); return client.evaluate(id ?? (tabs.find((t) => t.url.startsWith(base)) ?? tabs[0]).id, expr); };
 
 const audits = [];
 const hub = createScreenHub({ json, audit: (a) => audits.push(a), log: () => {}, idleMinutes: () => 30 });
@@ -115,8 +115,49 @@ try {
 
   ws.close();
   await sleep(300);
+
+  // THE PAGE ITSELF: a second throwaway Chrome (its own temp profile) opens the link as a phone would — Open, then the picture on its
+  // canvas, then a real mouse click on that canvas must click the button in the first Chrome.
+  const vdir = mkdtempSync(join(tmpdir(), 'egpt-screen-real-viewer-'));
+  const viewer = spawn(CHROME, [`--user-data-dir=${vdir}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=420,820', '--window-position=980,60', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  try {
+    const vclient = createCdpClient(createChannelTransport(createPipeChannel({ writable: viewer.stdio[3], readable: viewer.stdio[4] })));
+    const vtab = (await until(async () => (await vclient.listTabs())[0]))?.id;
+    const veval = (e) => vclient.evaluate(vtab, e);
+    if (first) await client.activateTarget(first.id);   // the page under test is the one in front, back on its button page
+    await evalIn(`location.href = '${base}/'`);
+    await until(async () => (await evalIn('document.title')) === 't');
+    const { token: t2 } = hub.open({ group: 'real', appUrl: 'https://x.example' });
+    const s2 = await vclient.openTab(`http://127.0.0.1:${server.address().port}/screen/${t2}/`);
+    await until(async () => (await vclient.listTabs()).some((t) => t.url.includes(t2)));
+    const page = (await vclient.listTabs()).find((t) => t.url.includes(t2)).id;
+    const pe = (e) => vclient.evaluate(page, e);
+    ok(await until(async () => /Open/.test(await pe('document.body.innerText'))), 'the page first shows an Open button');
+    await pe('document.forms[0].submit()');
+    ok(await until(async () => (await pe('!!document.getElementById("view")'))), 'after Open the page itself loads (cookie accepted, script not blocked by its CSP)');
+    ok(await until(async () => (await pe('document.getElementById("view").width')) > 100), 'the canvas gets the picture');
+    const lit = await pe('(() => { const c = document.getElementById("view"); const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 400) if (d[i] + d[i + 1] + d[i + 2] > 0) n++; return n; })()');
+    ok(lit > 50, 'and it is not blank', `${lit} lit samples`);
+    await sleep(600);
+    await vclient.activateTarget(page);
+    const r = await pe('(() => { const c = document.getElementById("view"); const b = c.getBoundingClientRect(); return { l: b.left, t: b.top, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight }; })()');
+    const before = await clicks();
+    await vclient.dispatchClick(page, r.l + (370 / vp.w) * r.w, r.t + (170 / vp.h) * r.h);
+    ok(await until(async () => (await clicks()) === before + 1), 'a click on the page\'s canvas clicks that spot in the real browser', `canvas ${Math.round(r.w)}x${Math.round(r.h)} in a ${r.vw}x${r.vh} window`);
+    await vclient.dispatchClick(page, r.l + (100 / vp.w) * r.w, r.t + (278 / vp.h) * r.h);   // focus the input through the picture
+    await sleep(400);
+    await pe('document.getElementById("kbbtn").click()');
+    await pe('document.getElementById("txt").value = "desde el telefono"; document.getElementById("send").click()');
+    ok(await until(async () => String(await evalIn('i.value')).includes('desde el telefono')), 'the keyboard row types into the field focused through the picture', String(await evalIn('i.value')));
+    await pe('document.getElementById("tabsbtn").click()');
+    ok(await until(async () => (await pe('document.querySelectorAll("#tabs .tab").length')) >= 2), 'the tab list is shown');
+  } finally {
+    try { viewer.kill(); } catch { /* gone */ }
+    await sleep(800);
+    try { rmSync(vdir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }); } catch (e) { console.log('temp viewer profile left at', vdir, e.message); }
+  }
   hub.close('real', 'test over');
-  ok(audits.map((a) => a.action).join() === 'opened,claimed,closed', 'audit: opened, claimed, closed', JSON.stringify(audits.map((a) => a.action)));
+  ok(audits.map((a) => a.action).join() === 'opened,claimed,closed,opened,claimed,closed', 'audit: opened, claimed, closed (twice)', JSON.stringify(audits.map((a) => a.action)));
 } catch (e) {
   console.error('ERROR', e);
   failed++;

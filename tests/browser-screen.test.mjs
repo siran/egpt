@@ -354,7 +354,7 @@ describe('frames, acks, input', () => {
     expect(w.cdp.of('Page.startScreencast')[0].sessionId).toBe('S-T2');
   });
 
-  it('a tap: moved, pressed, released at the fraction of the tab\'s CSS viewport (the page's innerWidth/innerHeight at that moment)', async () => {
+  it('a tap: moved, pressed, released at the fraction of the tab\'s CSS viewport (innerWidth/innerHeight of the page at that moment)', async () => {
     const { w, page } = await open();
     await page.waitFor((m) => m.bin);
     w.cdp.css = { w: 800, h: 400 };   // the PC zoomed the page: the viewport in CSS px changed
