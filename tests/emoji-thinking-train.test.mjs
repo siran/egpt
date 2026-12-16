@@ -745,6 +745,18 @@ describe('emoji train only where the chat can be marked; elsewhere bubble, for t
   });
 });
 
+describe('a chat the mouth is not in is known per chat, not per being', () => {
+  it('REPRODUCE (kg 2026-12-15, SI Admin): the first line to egpt teaches the chat; the first line to wren already gets the ⏳', async () => {
+    const b = build({ mode: 'on', wren: true, mouth: () => ({ route: async () => null, mouthIsElsewhere: () => true }), work: answers('Hola.') });
+    await b.bridge.emit(msg('@e hola'));
+    await flush();
+    const before = b.bridge.streams.length;
+    await b.bridge.emit(msg('@w hola'));
+    await flush();
+    expect(b.bridge.streams.slice(before).map((x) => x.init)).toContain(THINKING);
+  });
+});
+
 // The per-chat answer itself: makeOutbound canMark over boot's facade and the real peer mouth.
 describe('canMark — can this chat carry a temporary mark', () => {
   const port = (name, extra = {}) => ({ name, async react() { return true; }, async unreact() { return true; }, async send() { return { ok: true }; }, ...extra });

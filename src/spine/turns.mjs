@@ -338,7 +338,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   // gate and the train use is the last one seen per chat, else the sync half (a mouth account exists); the probe runs in the
   // background and corrects the next line, and a train placed on a wrong guess comes off.
   const verdicts = new Map(), probes = new Map();
-  const markKey = (to, ev) => `${to} ${ev.chatId}`;
+  const markKey = (to, ev) => String(ev.chatId);   // the mouth's room is a fact of the chat, not of the being
   function probeMark(to, ev) {
     const k = markKey(to, ev);
     if (!probes.has(k)) probes.set(k, canMark(to, ev).then((v) => { verdicts.set(k, v); return v; }).finally(() => probes.delete(k)));
