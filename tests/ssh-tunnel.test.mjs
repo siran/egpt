@@ -73,7 +73,7 @@ describe('the ssh command', () => {
   });
 
   it('quotes a known_hosts path with spaces and uses the OpenSSH client by full path on Windows', async () => {
-    expect(sshArgs({ port: 1, knownHosts: 'C:\\Users\\a b\\kh' }).join(' ')).toContain('UserKnownHostsFile="C:/Users/a b/kh"');
+    expect(sshArgs({ port: 1, knownHosts: 'D:\\my dir\\kh' }).join(' ')).toContain('UserKnownHostsFile="D:/my dir/kh"');
     const { tunnel, spawns } = make({ platform: 'win32', argvOf: () => ['ssh.exe'] });
     await tunnel.open('secrets');
     expect(spawns[0].bin).toBe('C:/Windows/System32/OpenSSH/ssh.exe');
