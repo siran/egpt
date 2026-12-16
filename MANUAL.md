@@ -491,6 +491,11 @@ you can still approve it later.
 Operator only. The same on a shell: `node setup/migrate.mjs --approve 0025` /
 `--decline 0025,0028,0029` (exit 3 = only approvals are left; 2 = elevation is
 left too). The ledger (`state/migrations-applied.json`) is never hand-edited.
+A destructive one asks too: 0059 archives and prunes the near-empty conversation
+folders (contacts that only ever delivered up to five lines, nothing of yours in
+them) with their bare `conversations.yaml` entries. Its plan lists what goes and
+what stays and why; the folders are first written to
+`_archive/deleted-conversations-<node>-<stamp>.tar.gz`.
 Only migrations that ask can be declined; a code-shape one cannot, because the code
 depends on it. An unknown id or one already recorded is refused and nothing runs.
 An independent node that keeps its own config does not decline the ones that
