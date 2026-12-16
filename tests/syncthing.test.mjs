@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
-  SYNCTHING_VERSION, SYNCTHING_ASSETS, GUI_ADDRESS, FOLDER_ID, OPTIONS, createSyncthing, stignoreOf, peersOf, firstConfigOf,
+  SYNCTHING_VERSION, SYNCTHING_ASSETS, GUI_ADDRESS, FOLDER_ID, SECRETS_FOLDER_ID, secretsStignoreOf, OPTIONS, createSyncthing, stignoreOf, peersOf, firstConfigOf,
 } from '../src/tools/syncthing.mjs';
 import { RESTART_MAX_MS } from '../src/tools/front-door.mjs';
 
@@ -239,7 +239,7 @@ describe('sync: the config, set over REST on every start', () => {
     expect(key).toMatch(/^[\w-]{32}$/);
     expect(w.calls.every((c) => c.key === key)).toBe(true);
     expect(w.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-      'GET /rest/system/status', 'PATCH /rest/config/options', 'PUT /rest/config/devices', `PUT /rest/config/folders/${FOLDER_ID}`,
+      'GET /rest/system/status', 'PATCH /rest/config/options', 'PUT /rest/config/devices', `PUT /rest/config/folders/${FOLDER_ID}`, `PUT /rest/config/folders/${SECRETS_FOLDER_ID}`,
       'GET /rest/config/restart-required', 'GET /rest/config/gui', 'PATCH /rest/config/gui',
     ]);
     expect(w.calls[1].body).toEqual({ listenAddresses: ['tcp://0.0.0.0:22000'], globalAnnounceEnabled: false, localAnnounceEnabled: true, relaysEnabled: false, natEnabled: false, urAccepted: -1, crashReportingEnabled: false });
@@ -253,7 +253,9 @@ describe('sync: the config, set over REST on every start', () => {
       id: 'egpt-conversations', label: 'eGPT conversations', path: w.root, type: 'sendreceive',
       devices: [{ deviceID: KG }, { deviceID: NU }, { deviceID: DO }], fsWatcherEnabled: true, versioning: { type: '' },
     });
-    expect(w.calls[6].body).toEqual({ user: 'egpt', password: key });
+    expect(w.calls[4].body).toMatchObject({ id: 'egpt-secrets', path: expect.stringMatching(/secrets$/), type: 'sendreceive', devices: [{ deviceID: KG }, { deviceID: NU }, { deviceID: DO }] });
+    expect(secretsStignoreOf()).toMatch(/^\/\/ [^\n]*\nshell\.token\ntelegram-\*\.token\n$/);
+    expect(w.calls[7].body).toEqual({ user: 'egpt', password: key });
     expect(w.logs).toContain(`this node's Syncthing id: ${KG}`);
     expect(w.logs.join('\n')).not.toContain(key);
     expect(w.spawns[0].args.join(' ')).not.toContain(key);
@@ -288,7 +290,7 @@ describe('sync: the config, set over REST on every start', () => {
     w.fire(1000);
     await started;
     expect(w.calls[0].path).toBe('/rest/system/status');
-    expect(w.calls).toHaveLength(7);
+    expect(w.calls).toHaveLength(8);
   });
 
   it('a change Syncthing applies only on restart restarts it (its exit restarts it here); a refused call is said', async () => {

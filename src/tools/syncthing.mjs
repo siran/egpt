@@ -3,7 +3,7 @@
 //   - a pinned official release (SYNCTHING_ASSETS: SHA-256 from the release's sha256sum.txt.asc) into EGPT_HOME/bin;
 //   - home EGPT_HOME/state/syncthing; REST on GUI_ADDRESS only, its key in state/syncthing/apikey (never config or logs);
 //   - its first serve already runs OPTIONS and the GUI login (firstConfigOf, then `syncthing generate`): no window of defaults;
-//   - configured over REST on every start: OPTIONS, the peers, ONE folder (FOLDER_ID) at the conversations root;
+//   - configured over REST on every start: OPTIONS, the peers, the folder FOLDER_ID at the conversations root and SECRETS_FOLDER_ID at EGPT_HOME/secrets (the operator's secrets, minus SECRETS_NODE_ONLY);
 //   - the root's .stignore written from sync.chats (stignoreOf): <surface>/<folder>, <surface> (its every chat) or all;
 //   - restarted with backoff while the spine runs, stopped with it; its pid in state/syncthing/syncthing.pid.
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -24,6 +24,13 @@ export const SYNCTHING_ASSETS = {
 };
 export const GUI_ADDRESS = '127.0.0.1:8384';
 export const FOLDER_ID = 'egpt-conversations';
+// The operator's secrets (EGPT_HOME/secrets) are egpt's, not one node's: a second folder, to the same peers.
+export const SECRETS_FOLDER_ID = 'egpt-secrets';
+// What stays on each node even there: its own bot token and its own shell token (the same file would make two nodes one).
+export const SECRETS_NODE_ONLY = ['shell.token', 'telegram-*.token'];
+export function secretsStignoreOf() {
+  return ['// egpt writes this file; edits are overwritten', ...SECRETS_NODE_ONLY, ''].join('\n');
+}
 export const GUI_USER = 'egpt';
 export const OPTIONS = {
   listenAddresses: ['tcp://0.0.0.0:22000'], globalAnnounceEnabled: false, localAnnounceEnabled: true, relaysEnabled: false, natEnabled: false,
@@ -100,6 +107,7 @@ export function createSyncthing({
   const keyFile = join(home, 'apikey');
   const configFile = join(home, 'config.xml');
   const stignore = join(root, '.stignore');
+  const secretsDir = join(egptHome, 'secrets');
   const peers = peersOf({ node, nodes, addresses });
   let child = null, stopped = false, backoff = RESTART_MIN_MS, retry = null, stable = null, key = null, saidId = false;
 
@@ -169,6 +177,10 @@ export function createSyncthing({
     await rest('PUT', '/rest/config/devices', [{ deviceID: me, name: node }, ...peers]);
     await rest('PUT', `/rest/config/folders/${FOLDER_ID}`, {
       id: FOLDER_ID, label: 'eGPT conversations', path: root, type: 'sendreceive',
+      devices: [me, ...peers.map((p) => p.deviceID)].map((deviceID) => ({ deviceID })), fsWatcherEnabled: true, versioning: { type: '' },
+    });
+    await rest('PUT', `/rest/config/folders/${SECRETS_FOLDER_ID}`, {
+      id: SECRETS_FOLDER_ID, label: 'eGPT secrets', path: secretsDir, type: 'sendreceive',
       devices: [me, ...peers.map((p) => p.deviceID)].map((deviceID) => ({ deviceID })), fsWatcherEnabled: true, versioning: { type: '' },
     });
     if ((await rest('GET', '/rest/config/restart-required')).requiresRestart) {
@@ -247,6 +259,9 @@ export function createSyncthing({
     async start() {
       mkdirSync(home, { recursive: true });
       mkdirSync(root, { recursive: true });
+      mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+      const secretsText = secretsStignoreOf(), secretsIgnore = join(secretsDir, '.stignore');
+      if ((existsSync(secretsIgnore) ? readFileSync(secretsIgnore, 'utf8') : null) !== secretsText) rewriteFile(secretsIgnore, secretsText);
       for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>, <surface>/<folder> or all; not shared`);
       const text = stignoreOf(chats);
       if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) rewriteFile(stignore, text);
