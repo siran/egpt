@@ -314,7 +314,7 @@ describe('/timelines commands', () => {
       const kg = node('kg', { an: { orchestrator: ORCH }, other: { orchestrator: ORCH } });
       await kg.tl.capture(build(SURFACES['Beeper whatsapp'])); await kg.tl.flush();
       await hear(kg, say(OPERATOR, body));
-      await new Promise((r) => setTimeout(r, 30));
+      for (let i = 0; i < 100 && !existsSync(join(kg.dir, 'an', 'map.md')); i++) await new Promise((r) => setTimeout(r, 20));
       expect(kg.sent[0], body).toContain('• an: updating from 1 new lines');
       expect(kg.runs.map((r) => r.name), body).toContain('an');
       expect(existsSync(join(kg.dir, 'an', 'map.md')), body).toBe(true);

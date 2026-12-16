@@ -31,7 +31,7 @@ import { hhmm } from '../dispatch-line.mjs';
 export const PROMPT_FILE = fileURLToPath(new URL('../../config/skeletons/timeline-orchestrator.md', import.meta.url));
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MIN_EVERY_MS = 60_000;
-const LINE_RE = /^\d\d:\d\d · /;
+const LINE_RE = /^[0-9]{2}:[0-9]{2} · /;
 const MAX_TEXT = 2000;
 const MAX_PROMPT_LINES_BYTES = 400_000;
 
