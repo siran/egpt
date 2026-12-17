@@ -18,10 +18,10 @@ const CLAUDE = join(HOME, 'claude-projects');
 const PROJ = join(CLAUDE, 'C--Users-an');
 const config = { agents: { wren: { handles: ['w'], scope: 'room/wren' }, e: { handles: ['e'] } } };
 const lines = (id) => [
-  { type: 'user', sessionId: id, cwd: 'C:/Users/an', message: { content: 'hola' } },
+  { type: 'user', sessionId: id, cwd: 'C:/Users/user', message: { content: 'hola' } },
   { type: 'assistant', sessionId: id, message: { content: [{ type: 'text', text: 'ok' }] } },
   { type: 'user', sessionId: id, message: { content: [{ type: 'tool_result', tool_use_id: 'x' }] } },
-  { type: 'user', sessionId: id, cwd: 'C:/Users/an', message: { content: 'otra' } },
+  { type: 'user', sessionId: id, cwd: 'C:/Users/user', message: { content: 'otra' } },
 ].map((l) => JSON.stringify(l)).join('\n') + '\n';
 
 let state;
@@ -77,7 +77,7 @@ describe('/w metasplit', () => {
     expect(files.sort()).toEqual([`${PIN_THREAD}.jsonl`, `${id}.jsonl`].sort());
     const recs = readFileSync(join(PROJ, `${id}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(recs.every((r) => r.sessionId === id)).toBe(true);
-    expect(recs[0].cwd).toBe('C:/Users/an');
+    expect(recs[0].cwd).toBe('C:/Users/user');
     expect(readFileSync(join(PROJ, `${PIN_THREAD}.jsonl`), 'utf8')).toBe(lines(PIN_THREAD));
   });
 
