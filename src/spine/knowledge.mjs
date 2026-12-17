@@ -2,7 +2,7 @@
 // one way as node-named copies in knowledge/<node>/, the tree Syncthing shares (everything syncs, marked with node_name).
 //   <node>/<surface>/<slug>/handoffs/          the room's handoffs (*.md)
 //   <node>/<surface>/<slug>/memory.<being>/    the being's Claude Code auto-memory (*.md)
-//   <node>/<surface>/<slug>/{ssh,local,tools,outbox,directives}/   the room's node-only dirs (.ssh, .tools: dot dropped)
+//   <node>/<surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's node-only dirs (.ssh, .credentials, .tools: dot dropped)
 //   <node>/node/{config,secrets,state}/        EGPT_HOME config/, secrets/ and state/*.json
 //   <node>/node/syncthing/                     this node's Syncthing identity and config (cert.pem, key.pem, config.xml without its GUI key/password)
 // A node writes only its own <node>/ and reads the others'. Never loaded by the node as its own. A pass on start and on a slow
@@ -116,14 +116,14 @@ async function mirrorDir(from, to, { maxFile = MAX_FILE, keep = () => true, deep
 }
 
 // Synced private keys: a key that arrives from Windows is not 0600, and ssh refuses it. Off Windows, every file in a
-// <node>/<surface>/<slug>/ssh/ or <node>/node/syncthing/ dir of another node becomes 0600 and the dirs 0700 (the folder ignores permissions, so this sticks).
+// <node>/<surface>/<slug>/ssh/ or credentials/, or <node>/node/syncthing/, dir of another node becomes 0600 and the dirs 0700 (the folder ignores permissions, so this sticks).
 export async function fixKeyModes(root, node, { chmod = fsChmod, platform = process.platform } = {}) {
   if (platform === 'win32') return 0;
   let n = 0;
   const walk = async (dir, inSsh) => {
     for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       const p = join(dir, e.name);
-      if (e.isDirectory()) { if (inSsh) await chmod(p, 0o700).catch(() => {}); await walk(p, inSsh || e.name === 'ssh' || e.name === 'syncthing'); }
+      if (e.isDirectory()) { if (inSsh) await chmod(p, 0o700).catch(() => {}); await walk(p, inSsh || ['ssh', 'credentials', 'syncthing'].includes(e.name)); }
       else if (inSsh && e.isFile()) { await chmod(p, 0o600).catch(() => {}); n++; }
     }
   };
@@ -176,7 +176,7 @@ async function dropSessions(own) {
 }
 
 // A room's node-only dirs, by their fixed names: published here, node-named, never loaded back as the node's own.
-export const ROOM_DIRS = { '.ssh': 'ssh', local: 'local', '.tools': 'tools', outbox: 'outbox', directives: 'directives' };
+export const ROOM_DIRS = { '.ssh': 'ssh', local: 'local', '.tools': 'tools', outbox: 'outbox', directives: 'directives', '.credentials': 'credentials' };
 
 /**
  * @param {object} o  root (the knowledge root); node (the cleaned node name); loadState(); egptHome (for the node level); log(line)

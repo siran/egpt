@@ -1666,14 +1666,14 @@ export const CONFIG_SCHEMA = {
     only (no global discovery, relays, NAT, usage or crash reporting, from its first start), REST on
     127.0.0.1:8384 behind a key in state/syncthing/apikey (also the password of the GUI's user egpt).
     It logs this node's device id at start. conversations/.stignore is written from chats; each chat's
-    local/, .tools/, outbox/, directives/ and pi-sessions/ stay on their node.
+    local/, .tools/, outbox/, directives/, .credentials/ and pi-sessions/ stay on their node.
 
     KNOWLEDGE (operator 2026-12-16: "todo se sincroniza, solo asegura de marcarlo con node_name"): with sync on and
     knowledge not false, a second Syncthing folder egpt-knowledge shares EGPT_HOME/knowledge with the sync.nodes, whatever
     chats lists. Whatever has a fixed name the code reads as its own cannot sync in place, so each node publishes it, one
     way, as node-named copies into knowledge/<node_name>/ (start, then every knowledge_interval_min, default 15, changed files only, no watcher):
       <surface>/<slug>/handoffs/, memory.<being>/ (Claude Code auto-memory, found by thread id); no session logs
-      <surface>/<slug>/{ssh,local,tools,outbox,directives}/   the room's .ssh, local/, .tools/, outbox/, directives/
+      <surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's .ssh, .credentials/, local/, .tools/, outbox/, directives/
       node/{config,secrets}/, node/state/*.json and node/syncthing/ (this node's cert.pem, key.pem and config.xml, GUI key and password blanked;
       a peer holding a node's key.pem can impersonate that node in the mesh - the operator chose this)
     Both Syncthing folders carry minDiskFree (min_disk_free_gb, default 5 GB): below it a node stops pulling (a first sync cannot fill its disk).

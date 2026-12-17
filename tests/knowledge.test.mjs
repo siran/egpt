@@ -32,6 +32,7 @@ function world() {
   put(join(store, 'T-E', 'projects', 'C--Users-user--egpt-conversations-whatsapp-Group-One', 'T-E.jsonl'), 'session');
   put(join(roomDir('agent', 'wren'), '.ssh', 'id_ed25519'), 'PRIVATE');
   put(join(roomDir('agent', 'wren'), '.ssh', 'id_ed25519.pub'), 'public');
+  put(join(roomDir('agent', 'wren'), '.credentials', 'site.json'), 'LOGIN');
   put(join(roomDir('agent', 'wren'), 'local', 'cards', 'a.json'), '{}');
   put(join(roomDir('agent', 'wren'), 'local', 'profile', 'huge.bin'), Buffer.alloc(1024 * 1024 + 1));
   put(join(roomDir('agent', 'wren'), 'outbox', 'pending.md'), 'to send');
@@ -66,6 +67,7 @@ describe('knowledge: the mirror', () => {
     expect(ls(join(wren, 'memory.wren'))).toEqual(['MEMORY.md', 'a.md']);
     expect(ls(wren).filter((n) => n.startsWith('session'))).toEqual([]);
     expect(ls(join(wren, 'ssh'))).toEqual(['id_ed25519', 'id_ed25519.pub']);
+    expect(ls(join(wren, 'credentials'))).toEqual(['site.json']);
     expect(ls(join(wren, 'local'))).toEqual(['cards']);
     expect(ls(join(wren, 'outbox'))).toEqual(['pending.md']);
     expect(existsSync(join(wren, 'local', 'profile', 'huge.bin'))).toBe(false);
@@ -222,6 +224,14 @@ describe('knowledge: no session logs, and the Syncthing identity', () => {
     expect((await k.pass()).changed).toBe(0);
     put(join(syncthing(w), 'config.xml'), xml.replace('egpt', 'other'));
     expect((await k.pass()).changed).toBe(1);
+  });
+
+  it("another node's credentials/ dir becomes 0600 off Windows", async () => {
+    const w = world();
+    put(join(w.root, 'nu', 'agent', 'granan', 'credentials', 'site.json'), 'k');
+    const modes = [];
+    await fixKeyModes(w.root, 'kg', { platform: 'linux', chmod: async (p, m) => { modes.push([p.split(/[\\/]/).pop(), m]); } });
+    expect(modes).toContainEqual(['site.json', 0o600]);
   });
 
   it("another node's syncthing dir becomes 0600 off Windows", async () => {

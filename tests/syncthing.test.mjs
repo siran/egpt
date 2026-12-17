@@ -144,6 +144,18 @@ describe('sync: the knowledge folder', () => {
 });
 
 describe('sync: the .stignore at the conversations root', () => {
+  it('only a node-suffixed beat travels: the node globs come before the plain ones, both before the shared chats', () => {
+    const lines = stignoreOf(['whatsapp/x'], [], ['kg', 'nu']).split('\n');
+    const at = (l) => lines.indexOf(l);
+    expect(lines.slice(at('!/*/*/heartbeats/*.kg.yaml'), at('!/whatsapp/x'))).toEqual([
+      '!/*/*/heartbeats/*.kg.yaml', '!/*/*/heartbeats/*.kg.yaml.pausado', '!/*/*/heartbeats/*.nu.yaml', '!/*/*/heartbeats/*.nu.yaml.pausado',
+      '/*/*/heartbeats/*.yaml', '/*/*/heartbeats/*.yaml.pausado']);
+    expect(at('/*/*/pi-sessions')).toBeLessThan(at('!/*/*/heartbeats/*.kg.yaml'));
+    expect(stignoreOf('all', [], ['kg']).split('\n').slice(-4)).toEqual(['!/*/*/heartbeats/*.kg.yaml.pausado', '/*/*/heartbeats/*.yaml', '/*/*/heartbeats/*.yaml.pausado', '']);
+    expect(stignoreOf('all')).not.toContain('heartbeats');
+  });
+
+
   it('a chat list: the per-chat node-only dirs first, then each chat, then everything else', () => {
     expect(stignoreOf(['whatsapp/eGPT Admin'])).toBe([
       '// egpt writes this file from sync.chats; edits are overwritten',
@@ -153,6 +165,7 @@ describe('sync: the .stignore at the conversations root', () => {
       '/*/*/outbox',
       '/*/*/directives',
       '/*/*/.ssh',
+      '/*/*/.credentials',
       '/*/*/pi-sessions',
       '!/whatsapp/eGPT Admin',
       '*',
@@ -161,7 +174,7 @@ describe('sync: the .stignore at the conversations root', () => {
   });
 
   it('`all` (a word or in the list) shares every chat but the node-only dirs; none shares nothing', () => {
-    const all = ['// egpt writes this file from sync.chats; edits are overwritten', '#escape=\\', '/*/*/local', '/*/*/.tools', '/*/*/outbox', '/*/*/directives', '/*/*/.ssh', '/*/*/pi-sessions', ''].join('\n');
+    const all = ['// egpt writes this file from sync.chats; edits are overwritten', '#escape=\\', '/*/*/local', '/*/*/.tools', '/*/*/outbox', '/*/*/directives', '/*/*/.ssh', '/*/*/.credentials', '/*/*/pi-sessions', ''].join('\n');
     expect(stignoreOf('all')).toBe(all);
     expect(stignoreOf(['whatsapp/x', 'all'])).toBe(all);
     expect(stignoreOf(undefined).split('\n').slice(-3)).toEqual(['/*/*/pi-sessions', '*', '']);
@@ -169,7 +182,7 @@ describe('sync: the .stignore at the conversations root', () => {
   });
 
   it('glob characters in a folder name are escaped; what is not <surface> or <surface>/<folder> is left out', () => {
-    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'a/b/c', 'a\\b', 'x/']).split('\n').slice(8, -1))
+    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'a/b/c', 'a\\b', 'x/']).split('\n').slice(9, -1))
       .toEqual(['!/telegram/Fam \\[2\\] \\{x\\}', '!/app/egpt', '*']);
   });
 
@@ -182,12 +195,13 @@ describe('sync: the .stignore at the conversations root', () => {
       '/*/*/outbox',
       '/*/*/directives',
       '/*/*/.ssh',
+      '/*/*/.credentials',
       '/*/*/pi-sessions',
       '!/whatsapp',
       '*',
       '',
     ].join('\n'));
-    expect(stignoreOf(['whatsapp', 'telegram/Fam', 'matrix']).split('\n').slice(8, -1)).toEqual(['!/whatsapp', '!/telegram/Fam', '!/matrix', '*']);
+    expect(stignoreOf(['whatsapp', 'telegram/Fam', 'matrix']).split('\n').slice(9, -1)).toEqual(['!/whatsapp', '!/telegram/Fam', '!/matrix', '*']);
   });
 
   it('start writes it, rewrites it when it differs, and says which chats it left out', async () => {
@@ -195,7 +209,7 @@ describe('sync: the .stignore at the conversations root', () => {
     mkdirSync(w.root, { recursive: true });
     writeFileSync(join(w.root, '.stignore'), 'hand edit\n');
     await w.st.start();
-    expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['whatsapp/eGPT Admin']));
+    expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['whatsapp/eGPT Admin'], [], ['kg', 'nu', 'do']));
     expect(w.logs[0]).toBe('sync.chats: "a/b/c" is not <surface>, <surface>/<folder> or all; not shared');
   });
   // Live on kg 2026-12-14: Syncthing hides .stignore on Windows, and writeFileSync's truncating open of a hidden file is EPERM.
@@ -205,7 +219,7 @@ describe('sync: the .stignore at the conversations root', () => {
     writeFileSync(join(w.root, '.stignore'), stignoreOf(['test/sync-pilot']));
     execFileSync('attrib', ['+h', join(w.root, '.stignore')]);
     await w.st.start();
-    expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['test/sync-pilot', 'whatsapp/eGPT sync test']));
+    expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['test/sync-pilot', 'whatsapp/eGPT sync test'], [], ['kg', 'nu', 'do']));
   });
 });
 
