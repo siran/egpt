@@ -141,11 +141,11 @@ export const ROOM_DIRS = { '.ssh': 'ssh', local: 'local', '.tools': 'tools', out
 
 /**
  * @param {object} o  root (the knowledge root); node (the cleaned node name); loadState(); egptHome (for the node level); log(line)
- * Seams: storeRoot, claudeRoot, roomDir, platform, setTimeout, clearTimeout, intervalMs.
+ * Seams: storeRoot, claudeRoot, roomDir, platform, setTimeout, clearTimeout. intervalMs, maxFile, maxSession: boot passes sync.knowledge_* (defaults here).
  */
 export function createKnowledge({
   root, node, loadState, egptHome = null, log = () => {}, storeRoot = null, claudeRoot = null, roomDir = slugDir, platform = process.platform,
-  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, intervalMs = PASS_MS,
+  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, intervalMs = PASS_MS, maxFile = MAX_FILE, maxSession = MAX_SESSION,
 }) {
   let timer = null, stopped = false, running = null;
 
@@ -156,21 +156,21 @@ export function createKnowledge({
       const to = join(root, node, ...s.room.split('/'));
       try {
         const hasHandoffs = (await mdOf(join(s.dir, 'handoffs'))).length > 0;
-        if (hasHandoffs) { changed += await mirrorDir(join(s.dir, 'handoffs'), join(to, 'handoffs'), { keep: isKnowledgeFile }); rooms++; }
+        if (hasHandoffs) { changed += await mirrorDir(join(s.dir, 'handoffs'), join(to, 'handoffs'), { keep: isKnowledgeFile, maxFile }); rooms++; }
         if (s.project) {
-          changed += await mirrorDir(join(s.project, 'memory'), join(to, `memory.${s.being}`), { keep: isKnowledgeFile });
+          changed += await mirrorDir(join(s.project, 'memory'), join(to, `memory.${s.being}`), { keep: isKnowledgeFile, maxFile });
           const j = join(s.project, `${s.threadId}.jsonl`), js = await stat(j).catch(() => null);
-          if (js && js.size <= MAX_SESSION) changed += await copyIf(j, join(to, `session.${s.being}.jsonl`), js);
+          if (js && js.size <= maxSession) changed += await copyIf(j, join(to, `session.${s.being}.jsonl`), js);
         }
-        for (const [name, as] of Object.entries(ROOM_DIRS)) changed += await mirrorDir(join(s.dir, name), join(to, as), { deep: true });
+        for (const [name, as] of Object.entries(ROOM_DIRS)) changed += await mirrorDir(join(s.dir, name), join(to, as), { deep: true, maxFile });
         if ((hasHandoffs || s.room.startsWith('agent/')) && await seedRefresh(s.dir)) seeded++;
       } catch (e) { log(`${s.room}#${s.being}: ${e?.message ?? e}`); }
     }
     if (egptHome) {
       const at = join(root, node, 'node');
-      changed += await mirrorDir(join(egptHome, 'config'), join(at, 'config'), { deep: true });
-      changed += await mirrorDir(join(egptHome, 'secrets'), join(at, 'secrets'), { deep: true });
-      changed += await mirrorDir(join(egptHome, 'state'), join(at, 'state'), { keep: (n) => extname(n) === '.json' });
+      changed += await mirrorDir(join(egptHome, 'config'), join(at, 'config'), { deep: true, maxFile });
+      changed += await mirrorDir(join(egptHome, 'secrets'), join(at, 'secrets'), { deep: true, maxFile });
+      changed += await mirrorDir(join(egptHome, 'state'), join(at, 'state'), { keep: (n) => extname(n) === '.json', maxFile });
     }
     await fixKeyModes(root, node, { platform });
     if (changed || seeded) log(`${changed} file(s) published into ${join(root, node)}${seeded ? `, ${REFRESH_SCRIPT} seeded in ${seeded} room(s)` : ''}`);

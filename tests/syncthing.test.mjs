@@ -133,6 +133,14 @@ describe('sync: the knowledge folder', () => {
     expect(put.map((c) => c.body.minDiskFree)).toEqual([{ value: 5, unit: 'GB' }, { value: 5, unit: 'GB' }]);
     expect(readFileSync(join(knowledge, '.stignore'), 'utf8')).toBe(knowledgeStignore());
   });
+
+  it('minDiskFree is the one passed in (sync.min_disk_free_gb), on both folders', async () => {
+    const w = world();
+    const st = createSyncthing({ ...w.opts, knowledge: join(w.home, 'knowledge'), minDiskFree: { value: 12, unit: 'GB' } });
+    await st.start();
+    const put = w.calls.filter((c) => c.method === 'PUT' && c.path.startsWith('/rest/config/folders/'));
+    expect(put.map((c) => c.body.minDiskFree)).toEqual([{ value: 12, unit: 'GB' }, { value: 12, unit: 'GB' }]);
+  });
 });
 
 describe('sync: the .stignore at the conversations root', () => {

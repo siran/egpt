@@ -94,7 +94,7 @@ export function peersOf({ node, nodes = {}, addresses = {} }) {
  * Seams (tests): spawn, fetch, platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout, guiAddress, options.
  */
 export function createSyncthing({
-  egptHome, root, node, nodes = {}, addresses = {}, chats = [], knowledge = null, addressed = false, log = () => {},
+  egptHome, root, node, nodes = {}, addresses = {}, chats = [], knowledge = null, addressed = false, minDiskFree = MIN_DISK_FREE, log = () => {},
   spawn = nodeSpawn, fetch = globalThis.fetch, platform = process.platform, arch = process.arch,
   argvOf = procArgv, kill = (pid) => process.kill(pid), onExit = (fn) => process.once('exit', fn),
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, guiAddress = GUI_ADDRESS, options = OPTIONS,
@@ -174,7 +174,7 @@ export function createSyncthing({
     await rest('PATCH', '/rest/config/options', options);
     await rest('PUT', '/rest/config/devices', [{ deviceID: me, name: node }, ...peers]);
     const folder = (id, label, path, extra = {}) => rest('PUT', `/rest/config/folders/${id}`, {
-      id, label, path, type: 'sendreceive', minDiskFree: MIN_DISK_FREE, ...extra,
+      id, label, path, type: 'sendreceive', minDiskFree, ...extra,
       devices: [me, ...peers.map((p) => p.deviceID)].map((deviceID) => ({ deviceID })), fsWatcherEnabled: true, versioning: { type: '' },
     });
     await folder(FOLDER_ID, 'eGPT conversations', root);

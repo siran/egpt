@@ -239,3 +239,48 @@ describe('on node N a config name also matches the chat "N <name>"', () => {
     expect(twice.sentTo(TG_NU)).toHaveLength(1);
   });
 });
+
+describe('config_chat: the policy comes from config', () => {
+  const TG_BEEPER = 'AbCdEfGhIj0123456789', TG_BOT = 'tg:-700', WA_ADMIN = '!wa-admin', TG_NU = 'tg:-800';
+  const say = async (cfg, chats) => {
+    const t = await bootWith(cfg, {}, chats);
+    await t.app.logToGroup('audit line');
+    return t;
+  };
+  const tgAndWa = [['telegram', TG_BEEPER, 'eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']];
+
+  it('network_order puts WhatsApp first', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin', config_chat: { network_order: ['whatsapp', 'telegram'] } }), tgAndWa);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(1);
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(0);
+  });
+
+  it('a network left out of network_order is never tried', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin', config_chat: { network_order: ['telegram-bot'] } }), [...tgAndWa, ['telegram', TG_BOT, 'eGPT Admin']]);
+    expect(t.sentTo(TG_BOT)).toHaveLength(1);
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(0);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(0);
+  });
+
+  it('an unknown network is logged and skipped, never thrown; a list with none valid is the default order', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin', config_chat: { network_order: ['signal', 'whatsapp'] } }), tgAndWa);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(1);
+    expect(t.lines.some((l) => /unknown network "signal"/.test(l))).toBe(true);
+    app.stop(); app = null;
+    const d = await say(config({ log_to_group: 'eGPT Admin', config_chat: { network_order: ['signal'] } }), tgAndWa);
+    expect(d.sentTo(TG_BEEPER)).toHaveLength(1);
+  });
+
+  it('node_prefixed: false never tries "<node> <name>"', async () => {
+    const chats = [['telegram', TG_NU, 'NU eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']];
+    const t = await say(config({ node_name: 'nu', log_to_group: 'eGPT Admin', config_chat: { node_prefixed: false } }), chats);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(1);
+    expect(t.sentTo(TG_NU)).toHaveLength(0);
+  });
+
+  it('exact: false lets a single fuzzy hit resolve', async () => {
+    const chats = [['telegram', TG_BEEPER, 'EDW eGPT Admin']];
+    const t = await say(config({ log_to_group: 'eGPT Admin', config_chat: { exact: false } }), chats);
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(1);
+  });
+});
