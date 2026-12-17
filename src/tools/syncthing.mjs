@@ -36,6 +36,7 @@ export const CONFIG_VERSION = 52;   // SYNCTHING_VERSION's config.xml version (l
 // knowledge folder (spine/knowledge.mjs) publishes each as a node-named copy.
 export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives', '.ssh'];
 export const CHAT_RE = /^[^/\\]+(\/[^/\\]+)?$/;   // <surface>/<folder> or <surface>
+export const MIN_DISK_FREE = { value: 5, unit: 'GB' };   // both folders stop pulling below this, so a first sync cannot fill the disk
 const STABLE_MS = 60_000;
 const READY_TRIES = 120;
 
@@ -172,7 +173,7 @@ export function createSyncthing({
     await rest('PATCH', '/rest/config/options', options);
     await rest('PUT', '/rest/config/devices', [{ deviceID: me, name: node }, ...peers]);
     const folder = (id, label, path, extra = {}) => rest('PUT', `/rest/config/folders/${id}`, {
-      id, label, path, type: 'sendreceive', ...extra,
+      id, label, path, type: 'sendreceive', minDiskFree: MIN_DISK_FREE, ...extra,
       devices: [me, ...peers.map((p) => p.deviceID)].map((deviceID) => ({ deviceID })), fsWatcherEnabled: true, versioning: { type: '' },
     });
     await folder(FOLDER_ID, 'eGPT conversations', root);

@@ -1629,6 +1629,7 @@ export const CONFIG_SCHEMA = {
       <surface>/<slug>/handoffs/, memory.<being>/ (Claude Code auto-memory, found by thread id), session.<being>.jsonl
       <surface>/<slug>/{ssh,local,tools,outbox,directives}/   the room's .ssh, local/, .tools/, outbox/, directives/
       node/{config,secrets}/ and node/state/*.json
+    Both Syncthing folders carry minDiskFree 5 GB: below it a node stops pulling (a first sync cannot fill its disk).
     A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over 1 MB is not copied
     (a session, 128 MB). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
     Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. scripts/refresh.x.md is seeded into a
