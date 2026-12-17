@@ -92,6 +92,7 @@ async function bootWith(config, { state, telegram = false, session = fakeSession
   const tg = fakeTransport({ visibleOnly: true });
   const lines = [];
   const exits = [];
+  let exited; const exitedP = new Promise((r) => { exited = r; });
   let convState = state ?? emptyState();
   const app = await boot({
     readConfig: () => config,
@@ -102,12 +103,12 @@ async function bootWith(config, { state, telegram = false, session = fakeSession
     loadState: async () => convState,
     writeState: async (s) => { convState = s; },
     io, ingest: false, tickMs: 0,
-    exit: (c) => exits.push(c),
+    exit: (c) => { exits.push(c); exited(); },
     now,
     log: { line: (s) => lines.push(s) },
   });
   const handled = vi.spyOn(app.spine, 'handleInbound');
-  return { app, beeper: beeper.built, tg: tg.built, lines, exits, io, handled };
+  return { app, beeper: beeper.built, tg: tg.built, lines, exits, exited: exitedP, io, handled };
 }
 
 const seed = (surface, chatId, name, state = emptyState()) => ensureContact(state, surface, chatId, { pushedName: name, slugHint: name }).state;
@@ -185,10 +186,11 @@ describe('/to <chatId> on a Beeper node', () => {
 
   it('the box does not wait for the turn: a hanging turn leaves the next file free', async () => {
     let release;
-    const hanging = (opts) => ({ ...fakeSession(opts), turn: () => new Promise((r) => { release = () => r({ text: 'done', sessionId: 'sess-1' }); }) });
+    let turnStarted; const started = new Promise((r) => { turnStarted = r; });
+    const hanging = (opts) => ({ ...fakeSession(opts), turn: () => new Promise((r) => { release = () => r({ text: 'done', sessionId: 'sess-1' }); turnStarted(); }) });
     const { app, handled } = await bootWith(BEEPER_ONLY(), { state: seed('whatsapp', CHAT, 'fam'), session: hanging });
     await app.ingestLine(`/to ${CHAT}\ne, a long job`);
-    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await started;
     await app.ingestLine(`/to ${CHAT}\ne, and one more`);
     expect(handled).toHaveBeenCalledTimes(2);
     release();
@@ -196,9 +198,10 @@ describe('/to <chatId> on a Beeper node', () => {
   });
 
   it('lifecycle lines are unchanged: /restart still exits 43 and enters no chat', async () => {
-    const { app, handled, exits } = await bootWith(BEEPER_ONLY(), { state: seed('whatsapp', CHAT, 'fam') });
+    const { app, handled, exits, exited } = await bootWith(BEEPER_ONLY(), { state: seed('whatsapp', CHAT, 'fam') });
     await app.ingestLine('/restart');
-    await vi.waitFor(() => expect(exits).toEqual([43]));
+    await exited;
+    expect(exits).toEqual([43]);
     expect(handled).not.toHaveBeenCalled();
     app.stop();
   });
