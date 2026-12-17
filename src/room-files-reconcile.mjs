@@ -13,7 +13,8 @@
 //   media/index.md                         media/index.<node>.md
 //   heartbeats/<name>.command.sh           heartbeats/<name>.<node>.command.sh
 //   heartbeats/<name>.yaml                 heartbeats/<name>.<node>.yaml   (on: only after a recorded off; off: only when no
-//                                                                           plain one exists — a plain beat with sync on runs on every node)
+//                                                                           plain one exists). With sync on the spine also marks
+//                                                                           a plain beat at each read, and 0060 did the existing ones
 //   transcripts/<thread>.cli/              local/cli-stores/<thread>/
 //   directives/.bak/                       local/directives.bak/
 //
@@ -158,11 +159,44 @@ export function planRoomFiles({ egptHome, node, sync, known = new Set(), timeZon
   return { moves, notes };
 }
 
+/**
+ * Sync on: a plain <name>.yaml[.pausado] in a heartbeats/ folder is this node's own beat - renamed <name>.<node>.yaml.
+ * Never overwrites; a plain beat beside its node-named twin is left and noted (the twin wins here, the plain one still
+ * runs on every node without one). A name already ending in a known node, and sync artifacts, are skipped.
+ * → { moves: [{ from, to }], notes }
+ */
+export function planBeatMarks(hb, node, known = new Set()) {
+  const moves = [], notes = [], names = new Set(ls(hb, false));
+  for (const f of files(hb)) {
+    const y = /^(.+)\.yaml(\.pausado)?$/.exec(f);
+    if (!y || splitNodeSuffix(y[1], known).node) continue;
+    const to = `${nodeFile(y[1], 'yaml', node)}${y[2] ?? ''}`;
+    if (names.has(to) || names.has(nodeFile(y[1], 'yaml', node)) || names.has(`${nodeFile(y[1], 'yaml', node)}.pausado`)) notes.push(`${join(hb, f)}: ${nodeFile(y[1], 'yaml', node)} exists - left plain`);
+    else moves.push({ from: join(hb, f), to: join(hb, to) });
+  }
+  return { moves, notes };
+}
+
+/** planBeatMarks, carried out. Never throws. → how many were renamed. */
+export function markPlainBeats(hb, node, known, log = () => {}) {
+  let n = 0;
+  try {
+    const { moves, notes } = planBeatMarks(hb, node, known);
+    for (const m of moves) {
+      try { if (existsSync(m.to)) continue; renameSync(m.from, m.to); n++; }
+      catch (e) { log(`${m.from}: not marked - ${e?.message ?? e}`); }
+    }
+    for (const note of notes) log(note);
+  } catch (e) { log(`${hb}: not marked - ${e?.message ?? e}`); }
+  return n;
+}
+
 // ── the cards (was 0058): the node's pointers card and super identity name the transcript of its mode ──
 export const TRANSCRIPT = { on: './transcript.{{node_name}}.md', off: './transcript.md' };
 export const LOCAL = ['./local/', 'node-only and rebuildable things go here'];
 export const BEAT_OFF = 'my schedule — one <name>.yaml per beat, three kinds:';
-export const BEAT_ON = ['my schedule — one <name>.{{node_name}}.yaml per beat, run', 'only on this node (a plain <name>.yaml runs on every node);', 'three kinds:'];
+export const BEAT_ON = ['my schedule — one <name>.yaml per beat; the spine marks it', '<name>.{{node_name}}.yaml, and it runs only on this node;', 'three kinds:'];
+export const BEAT_ON_OLD = ['my schedule — one <name>.{{node_name}}.yaml per beat, run', 'only on this node (a plain <name>.yaml runs on every node);', 'three kinds:'];
 const SUPER = { on: 'transcript.{{node_name}}.md,', off: 'transcript.md,' };
 const POINTER = /^(\s+)(\.\/\S+)(\s+)(\S.*)$/;
 
@@ -192,11 +226,15 @@ export function pointersCard(lines, sync) {
   if (beats) {
     const [, indent, path, gap, desc] = beats.m;
     const column = ' '.repeat(indent.length + path.length + gap.length);
-    const onAt = desc === BEAT_ON[0] && BEAT_ON.slice(1).every((l, k) => lines[beats.i + 1 + k]?.trim() === l);
-    if (sync && desc === BEAT_OFF) {
+    const at = (on) => desc === on[0] && on.slice(1).every((l, k) => lines[beats.i + 1 + k]?.trim() === l);
+    const onAt = at(BEAT_ON), oldAt = at(BEAT_ON_OLD);
+    if (sync && oldAt) {
+      lines.splice(beats.i, BEAT_ON_OLD.length, `${indent}${path}${gap}${BEAT_ON[0]}`, ...BEAT_ON.slice(1).map((l) => `${column}${l}`));
+      done.push('./heartbeats/: the spine marks a plain <name>.yaml');
+    } else if (sync && desc === BEAT_OFF) {
       lines.splice(beats.i, 1, `${indent}${path}${gap}${BEAT_ON[0]}`, ...BEAT_ON.slice(1).map((l) => `${column}${l}`));
       done.push('./heartbeats/: <name>.{{node_name}}.yaml');
-    } else if (!sync && onAt) {
+    } else if (!sync && (onAt || oldAt)) {
       lines.splice(beats.i, BEAT_ON.length, `${indent}${path}${gap}${BEAT_OFF}`);
       done.push('./heartbeats/: <name>.yaml');
     }

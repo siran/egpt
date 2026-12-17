@@ -2,9 +2,9 @@
 // one way as node-named copies in knowledge/<node>/, the tree Syncthing shares (everything syncs, marked with node_name).
 //   <node>/<surface>/<slug>/handoffs/          the room's handoffs (*.md)
 //   <node>/<surface>/<slug>/memory.<being>/    the being's Claude Code auto-memory (*.md)
-//   <node>/<surface>/<slug>/session.<being>.jsonl   the being's current Claude session (found by thread id)
-//   <node>/<surface>/<slug>/{ssh,local,tools,outbox,directives}/   the room's node-only dirs (.ssh, .tools: dot dropped)
+//   <node>/<surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's node-only dirs (.ssh, .credentials, .tools: dot dropped)
 //   <node>/node/{config,secrets,state}/        EGPT_HOME config/, secrets/ and state/*.json
+//   <node>/node/syncthing/                     this node's Syncthing identity and config (cert.pem, key.pem, config.xml without its GUI key/password)
 // A node writes only its own <node>/ and reads the others'. Never loaded by the node as its own. A pass on start and on a slow
 // interval, copying only files whose size or mtime changed; no watcher.
 import { readdir, stat, copyFile, rename, rm, mkdir, utimes, writeFile, readFile, lstat } from 'node:fs/promises';
@@ -18,7 +18,6 @@ export const KNOWLEDGE_FOLDER_ID = 'egpt-knowledge';
 export const REFRESH_SCRIPT = 'refresh.x.md';
 export const PASS_MS = 15 * 60_000;
 const MAX_FILE = 1024 * 1024;      // a file over it is not copied (browser profiles, caches)
-const MAX_SESSION = 128 * 1024 * 1024;
 const TMP = '.egpt-tmp-';
 const SKELETON = fileURLToPath(new URL(`../../config/skeletons/${REFRESH_SCRIPT}`, import.meta.url));
 
@@ -36,7 +35,12 @@ const mdOf = async (dir) => {
   return out;
 };
 
-// Each thread's Claude project dir (memory/ and <threadId>.jsonl in it), by the thread id: a boxed being's CLI store
+// Syncthing's identity and config; its database (index-*) and the GUI's key and https cert stay out.
+export const SYNCTHING_FILES = ['cert.pem', 'key.pem'];
+// A published config.xml never carries the GUI's REST key or password hash.
+export const redactGui = (xml) => xml.replace(/(<(apikey|password)>)[^<]*(<\/\2>)/g, '$1$3');
+
+// Each thread's Claude project dir (memory/ in it), by the thread id: a boxed being's CLI store
 // (~/.egpt-jsonl/<id>, which no lease scrubs), else the operator's ~/.claude/projects, in the dir holding that thread's session.
 async function projectsOf(threads, { storeRoot, claudeRoot }) {
   const out = new Map();
@@ -112,14 +116,14 @@ async function mirrorDir(from, to, { maxFile = MAX_FILE, keep = () => true, deep
 }
 
 // Synced private keys: a key that arrives from Windows is not 0600, and ssh refuses it. Off Windows, every file in a
-// <node>/<surface>/<slug>/ssh/ dir of another node becomes 0600 and the dirs 0700 (the folder ignores permissions, so this sticks).
+// <node>/<surface>/<slug>/ssh/ or credentials/, or <node>/node/syncthing/, dir of another node becomes 0600 and the dirs 0700 (the folder ignores permissions, so this sticks).
 export async function fixKeyModes(root, node, { chmod = fsChmod, platform = process.platform } = {}) {
   if (platform === 'win32') return 0;
   let n = 0;
   const walk = async (dir, inSsh) => {
     for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       const p = join(dir, e.name);
-      if (e.isDirectory()) { if (inSsh) await chmod(p, 0o700).catch(() => {}); await walk(p, inSsh || e.name === 'ssh'); }
+      if (e.isDirectory()) { if (inSsh) await chmod(p, 0o700).catch(() => {}); await walk(p, inSsh || ['ssh', 'credentials', 'syncthing'].includes(e.name)); }
       else if (inSsh && e.isFile()) { await chmod(p, 0o600).catch(() => {}); n++; }
     }
   };
@@ -136,16 +140,51 @@ async function seedRefresh(dir) {
   return true;
 }
 
+// Syncthing's cert.pem, key.pem and a redacted config.xml, into `to`. Nothing else in its home.
+async function publishSyncthing(from, to, maxFile) {
+  let changed = 0;
+  for (const f of SYNCTHING_FILES) {
+    const s = await stat(join(from, f)).catch(() => null);
+    if (s?.isFile() && s.size <= maxFile) { try { changed += await copyIf(join(from, f), join(to, f), s); } catch {} }
+  }
+  const xml = await readFile(join(from, 'config.xml'), 'utf8').catch(() => null);
+  if (xml != null && xml.length <= maxFile) {
+    const text = redactGui(xml);
+    if (await readFile(join(to, 'config.xml'), 'utf8').catch(() => null) !== text) {
+      await mkdir(to, { recursive: true });
+      const tmp = join(to, `${TMP}config.xml`);
+      await writeFile(tmp, text, 'utf8');
+      await rename(tmp, join(to, 'config.xml'));
+      changed++;
+    }
+  }
+  return changed;
+}
+
+// Session logs are not published (a node's earlier pass may have): remove any session.*.jsonl under its own <node>/ tree.
+async function dropSessions(own) {
+  let n = 0;
+  for (const surface of await dirsOf(own)) {
+    if (surface === 'node') continue;
+    for (const slug of await dirsOf(join(own, surface))) {
+      for (const e of await readdir(join(own, surface, slug), { withFileTypes: true }).catch(() => [])) {
+        if (e.isFile() && /^session\..+\.jsonl$/.test(e.name)) { await rm(join(own, surface, slug, e.name), { force: true }).catch(() => {}); n++; }
+      }
+    }
+  }
+  return n;
+}
+
 // A room's node-only dirs, by their fixed names: published here, node-named, never loaded back as the node's own.
-export const ROOM_DIRS = { '.ssh': 'ssh', local: 'local', '.tools': 'tools', outbox: 'outbox', directives: 'directives' };
+export const ROOM_DIRS = { '.ssh': 'ssh', local: 'local', '.tools': 'tools', outbox: 'outbox', directives: 'directives', '.credentials': 'credentials' };
 
 /**
  * @param {object} o  root (the knowledge root); node (the cleaned node name); loadState(); egptHome (for the node level); log(line)
- * Seams: storeRoot, claudeRoot, roomDir, platform, setTimeout, clearTimeout. intervalMs, maxFile, maxSession: boot passes sync.knowledge_* (defaults here).
+ * Seams: storeRoot, claudeRoot, roomDir, platform, setTimeout, clearTimeout. intervalMs, maxFile: boot passes sync.knowledge_* (defaults here).
  */
 export function createKnowledge({
   root, node, loadState, egptHome = null, log = () => {}, storeRoot = null, claudeRoot = null, roomDir = slugDir, platform = process.platform,
-  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, intervalMs = PASS_MS, maxFile = MAX_FILE, maxSession = MAX_SESSION,
+  setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, intervalMs = PASS_MS, maxFile = MAX_FILE,
 }) {
   let timer = null, stopped = false, running = null;
 
@@ -159,8 +198,6 @@ export function createKnowledge({
         if (hasHandoffs) { changed += await mirrorDir(join(s.dir, 'handoffs'), join(to, 'handoffs'), { keep: isKnowledgeFile, maxFile }); rooms++; }
         if (s.project) {
           changed += await mirrorDir(join(s.project, 'memory'), join(to, `memory.${s.being}`), { keep: isKnowledgeFile, maxFile });
-          const j = join(s.project, `${s.threadId}.jsonl`), js = await stat(j).catch(() => null);
-          if (js && js.size <= maxSession) changed += await copyIf(j, join(to, `session.${s.being}.jsonl`), js);
         }
         for (const [name, as] of Object.entries(ROOM_DIRS)) changed += await mirrorDir(join(s.dir, name), join(to, as), { deep: true, maxFile });
         if ((hasHandoffs || s.room.startsWith('agent/')) && await seedRefresh(s.dir)) seeded++;
@@ -171,7 +208,9 @@ export function createKnowledge({
       changed += await mirrorDir(join(egptHome, 'config'), join(at, 'config'), { deep: true, maxFile });
       changed += await mirrorDir(join(egptHome, 'secrets'), join(at, 'secrets'), { deep: true, maxFile });
       changed += await mirrorDir(join(egptHome, 'state'), join(at, 'state'), { keep: (n) => extname(n) === '.json', maxFile });
+      changed += await publishSyncthing(join(egptHome, 'state', 'syncthing'), join(at, 'syncthing'), maxFile);
     }
+    changed += await dropSessions(join(root, node));
     await fixKeyModes(root, node, { platform });
     if (changed || seeded) log(`${changed} file(s) published into ${join(root, node)}${seeded ? `, ${REFRESH_SCRIPT} seeded in ${seeded} room(s)` : ''}`);
     return { changed, rooms, seeded };

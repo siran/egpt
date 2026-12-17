@@ -57,8 +57,8 @@ import { reapPort } from '../tools/reap-port.mjs';
 // re-implemented — a second probe here would be a second thing to get wrong about what a 401 means.
 import { probe as probeBeeperEndpoint } from '../tools/beeper-whoami.mjs';
 import { entityOfFolder } from './box-as.mjs';
-import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, namesModeOf, syncNamesOf, nodeFile } from '../room-core.mjs';
-import { reconcileRoomFiles } from '../room-files-reconcile.mjs';
+import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, namesModeOf, syncNamesOf, nodeFile, cleanNodeName } from '../room-core.mjs';
+import { reconcileRoomFiles, markPlainBeats } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
   CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, defaultBeingOf, residentsOf, answersIn, resolveTarget, surfaceQualifier, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
@@ -1501,7 +1501,12 @@ export async function boot({
   const configResolver = createConfigResolver({
     getConfig, loadRegistry: _loadState, listEntityDirs, readEntityConfig,
     // <entity>/heartbeats/*.yaml — a being's own beats, run boxed or not at all; <name>.<node>.yaml only on <node>
-    readEntityBeats: (dir, o) => readHeartbeatFiles(dir, { ...o, own: ownNodeNamesOf(getConfig()), known: knownNodeNames(getConfig()) }),
+    // Synced in place, a plain <name>.yaml would run on every node: with sync on, the spine marks a being's plain beat with this node's name first.
+    readEntityBeats: (dir, o) => {
+      const cfgNow = getConfig();
+      if (syncModeOf(cfgNow).on) markPlainBeats(join(dir, HEARTBEATS_DIR), cleanNodeName(cfgNow.node_name), knownNodeNames(cfgNow), o.onLog);
+      return readHeartbeatFiles(dir, { ...o, own: ownNodeNamesOf(cfgNow), known: knownNodeNames(cfgNow) });
+    },
     // An injected registry is not on disk, so its changes have no stat: walk every time.
     stamp: (loadState || writeState) ? null : () => configInputsStamp({ files: [CONV_YAML_PATH, roomsFilePath(), agentsFilePath()] }),
     egptHome: EGPT_HOME, io: { writeFile, mkdir },
@@ -2805,7 +2810,7 @@ ${more}`, 'utf8');
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   const knowledgeMirror = syncKnowledge && createKnowledgeFn
-    ? createKnowledgeFn({ root: knowledgeRoot, egptHome: EGPT_HOME, node: syncNamesOf(cfg).node, loadState: _loadState, intervalMs: syncNum('knowledge_interval_min', 60_000), maxFile: syncNum('knowledge_max_file_mb', 1024 * 1024), maxSession: syncNum('knowledge_max_session_mb', 1024 * 1024), log: (m) => log.line?.(`[knowledge] ${m}`) })
+    ? createKnowledgeFn({ root: knowledgeRoot, egptHome: EGPT_HOME, node: syncNamesOf(cfg).node, loadState: _loadState, intervalMs: syncNum('knowledge_interval_min', 60_000), maxFile: syncNum('knowledge_max_file_mb', 1024 * 1024), log: (m) => log.line?.(`[knowledge] ${m}`) })
     : null;
   knowledgeMirror?.start().catch((e) => log.line?.(`[knowledge] not started: ${e?.message ?? e}`));
   // /<handle> secret: with limbs.app.public_url the app limb serves the page, else with limbs.http.public_url the http limb; else, the last resort, a localhost.run tunnel over ssh

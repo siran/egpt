@@ -390,7 +390,7 @@ describe('the cards follow the mode', () => {
     const on = lines.join('\n');
     expect(on).toMatch(/^ {2}\.\/transcript\.\{\{node_name\}\}\.md {2}this thread$/m);
     expect(on).toMatch(/^ {2}\.\/local\/ {10}node-only and rebuildable things go here$/m);
-    expect(on).toContain('  ./heartbeats/     my schedule — one <name>.{{node_name}}.yaml per beat, run\n                    only on this node (a plain <name>.yaml runs on every node);\n                    three kinds:\n');
+    expect(on).toContain('  ./heartbeats/     my schedule — one <name>.yaml per beat; the spine marks it\n                    <name>.{{node_name}}.yaml, and it runs only on this node;\n                    three kinds:\n');
     expect(pointersCard(lines, true)).toEqual([]);
     expect(pointersCard(lines, false)).toEqual(['./transcript.{{node_name}}.md -> ./transcript.md', '- ./local/', './heartbeats/: <name>.yaml']);
     expect(lines.join('\n')).toBe(repoCard);

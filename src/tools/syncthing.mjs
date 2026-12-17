@@ -33,8 +33,8 @@ export const OPTIONS = {
 };
 export const CONFIG_VERSION = 52;   // SYNCTHING_VERSION's config.xml version (lib/config CurrentVersion)
 // Per chat, fixed names the code reads as this node's own: not shared in place, so they cannot clobber or double-act. The
-// knowledge folder (spine/knowledge.mjs) publishes each as a node-named copy.
-export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives', '.ssh'];
+// knowledge folder (spine/knowledge.mjs) publishes each as a node-named copy (pi-sessions, a pi being's session store, is not published).
+export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives', '.ssh', '.credentials', 'pi-sessions'];
 export const CHAT_RE = /^[^/\\]+(\/[^/\\]+)?$/;   // <surface>/<folder> or <surface>
 export const MIN_DISK_FREE = { value: 5, unit: 'GB' };   // both folders stop pulling below this, so a first sync cannot fill the disk
 const STABLE_MS = 60_000;
@@ -55,12 +55,15 @@ function rewriteFile(path, text) {
 
 // sync.chats → .stignore: first match wins, so the per-chat dirs go first, then each shared chat or surface, then everything else.
 // `addressed` (sync.addressed): outbox/<node>/ for each node syncs, the files of the root outbox/ still do not.
-export function stignoreOf(chats, addressed = []) {
+// `nodes` (sync.nodes names): only a node-suffixed beat travels; a plain heartbeats/<name>.yaml stays where it was written until it is marked.
+export function stignoreOf(chats, addressed = [], nodes = []) {
   const shared = sharedChats(chats);
   return [
     '// egpt writes this file from sync.chats; edits are overwritten',
     '#escape=\\',
     ...NODE_ONLY.flatMap((d) => (d === 'outbox' && addressed.length ? [...addressed.map((n) => `!/*/*/outbox/${n}`), '/*/*/outbox/*'] : [`/*/*/${d}`])),
+    ...nodes.flatMap((n) => [`!/*/*/heartbeats/*.${n}.yaml`, `!/*/*/heartbeats/*.${n}.yaml.pausado`]),
+    ...(nodes.length ? ['/*/*/heartbeats/*.yaml', '/*/*/heartbeats/*.yaml.pausado'] : []),
     ...(shared ? [...shared.map((c) => `!/${c.replace(/[\\*?[\]{}]/g, '\\$&')}`), '*'] : []),
     '',
   ].join('\n');
@@ -256,7 +259,7 @@ export function createSyncthing({
       mkdirSync(home, { recursive: true });
       mkdirSync(root, { recursive: true });
       for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>, <surface>/<folder> or all; not shared`);
-      const text = stignoreOf(chats, addressed ? Object.keys(nodes ?? {}) : []);
+      const text = stignoreOf(chats, addressed ? Object.keys(nodes ?? {}) : [], Object.keys(nodes ?? {}));
       if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) rewriteFile(stignore, text);
       if (knowledge) {
         mkdirSync(knowledge, { recursive: true });
