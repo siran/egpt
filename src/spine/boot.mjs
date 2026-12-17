@@ -3725,15 +3725,22 @@ ${more}`, 'utf8');
     const dn = String(getConfig()?.default_network ?? '').trim();
     return (dn && surfaceQualifier(await _loadState(), `${dn}:x`)?.surface) || fallback;
   };
+  // Config names are EXACT (never a fuzzy single hit). default_network set: that network. Unset: Telegram via Beeper
+  // (Beeper ids), then WhatsApp, then Telegram via the bot (`tg:` ids). Two exact hits on one step: logged, nothing.
+  const isBotChat = isTelegramChatId;
   const resolveConfiguredChat = async (to) => {
     if (!to) return { reason: 'unset' };
     try {
       const state = await _loadState();
-      const dn = await defaultNetwork();   // unset => whatsapp: a bare name asks the state first
-      const term = surfaceQualifier(state, to) || !dn || /[@!]|:beeper/.test(to) ? to : `${dn}:${to}`;
-      if (term !== to || surfaceQualifier(state, to)) {
-        const hit = resolveTarget(state, term, dn, { skip: MSG_SKIP_SURFACES });
+      const dn = await defaultNetwork(null);
+      const tries = surfaceQualifier(state, to) ? [[to, null]]
+        : /[@!]|:beeper/.test(to) ? []
+        : dn ? [[`${dn}:${to}`, null]]
+        : [[`telegram:${to}`, (j) => !isBotChat(j)], [`whatsapp:${to}`, null], [`telegram:${to}`, isBotChat]];
+      for (const [term, accept] of tries) {
+        const hit = resolveTarget(state, term, dn ?? 'whatsapp', { skip: MSG_SKIP_SURFACES, exact: true, accept });
         if (!hit.error) return { chatId: hit.jid, to };
+        if (hit.ambiguous) { log.line?.(`[config-chat] ${JSON.stringify(to)} is ambiguous: ${hit.error}`); return { reason: 'no-chat', to }; }
       }
     } catch { /* the bridge's own lookup below */ }
     const on = outbound(null, to).bridge;

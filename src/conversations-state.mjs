@@ -1590,13 +1590,14 @@ export function threadFolders(state) {
 // only when the term has a "/", so a bare group name never also matches every topic in it.
 const plain = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 // `skip`: surfaces never searched (/msg and a heartbeat's `to:` skip the chatbox visitors' and the beings' own).
-function fuzzyHits(state, surface, term, { skip = [] } = {}) {
+// `accept(jid)`: only chats it approves (a config lookup picking Beeper's or the bot's chats of one surface).
+function fuzzyHits(state, surface, term, { skip = [], accept = null } = {}) {
   if (skip.includes(surface)) return [];
   const bucket = state?.contacts?.[surface] ?? {};
   const needle = plain(term);
   const hits = [];
   for (const [jid, entry] of Object.entries(bucket)) {
-    if (!entry || entry.aliasOf || !entry.slug) continue;
+    if (!entry || entry.aliasOf || !entry.slug || (accept && !accept(jid))) continue;
     const name = String(entry.pushedName ?? entry.slug);
     const parent = needle.includes('/') ? bucket[jid.replace(/\/[^/]+$/, '')] : null;
     const full = parent && parent !== entry && parent.slug ? `${parent.pushedName ?? parent.slug}/${name}` : '';
@@ -1628,22 +1629,24 @@ export function surfaceQualifier(state, term) {
 // name also lives on another surface, or the chat is on a surface other than the one the line came from.
 export const targetLabel = (hit, fromSurface = null) => (hit?.alsoOn?.length || (fromSurface && hit?.surface && hit.surface !== fromSurface) ? `${hit.name} (${hit.surface})` : hit.name);
 
-function resolveOnSurface(state, q, term, skip) {
+// `exact` (config names): only an exact name counts, never a fuzzy single hit; two exact hits are `ambiguous`, never narrowed.
+function resolveOnSurface(state, q, term, skip, { exact = false, accept = null } = {}) {
   const { surface, rest } = q;
   if (skip.includes(surface)) return { error: `${surface} chats are not /msg targets` };
   // A verbatim chat id: the whole term (`tg:-100…` is itself the jid) or what follows the qualifier.
   const c = getContact(state, surface, term) ?? getContact(state, surface, rest);
   if (c) return { jid: c.jid, name: c.slug, surface };
   if (/^-?\d+(\/\d+)?$/.test(rest) || /[@!]|:beeper/.test(rest)) return { error: `no chat matches "${term}" — ${surface} has no chat with that id (E hasn't seen it)` };
-  const hits = narrowExact(fuzzyHits(state, surface, rest, { skip }));
+  const all = fuzzyHits(state, surface, rest, { skip, accept });
+  const hits = exact ? all.filter((h) => h.exact).map(({ exact: _e, ...h }) => h) : narrowExact(all);
   if (hits.length === 1) return { ...hits[0], surface };
-  if (hits.length > 1) return { error: `"${rest}" matches ${hits.length} on ${surface}: ${hits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific` };
+  if (hits.length > 1) return { error: `"${rest}" matches ${hits.length} on ${surface}: ${hits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific`, ambiguous: true };
   return { error: `no chat matches "${rest}" on ${surface} — try the exact name or its id` };
 }
 
-export function resolveTarget(state, term, surface, { skip = [] } = {}) {
+export function resolveTarget(state, term, surface, { skip = [], exact = false, accept = null } = {}) {
   const q = surfaceQualifier(state, term);
-  if (q) return resolveOnSurface(state, q, String(term).trim(), skip);
+  if (q) return resolveOnSurface(state, q, String(term).trim(), skip, { exact, accept });
   if (/[@!]|:beeper/.test(term)) {
     // A verbatim jid must still be a chat E has seen — else patchContact silently
     // no-ops (returns state unchanged) and we'd report a false "✅" for a typo'd or

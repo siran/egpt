@@ -460,8 +460,9 @@ export const CONFIG_SCHEMA = {
     "whatsapp"): log_to_group, admin_channel, a heartbeat's  to:  and a timeline's
     group:  — every config value that names a chat. A value may also say its network:
     <network>:<name> or <network>:<chat id>, e.g. telegram:"eGPT Timelines", tg:"eGPT
-    Logs", whatsapp:Ops (the same qualifier /msg takes). Unset, a bare name resolves as
-    it always did; a name not found on default_network falls back to that.
+    Logs", whatsapp:Ops (the same qualifier /msg takes). A config name must match a
+    chat's name exactly (no fuzzy match, unlike /msg). Unset: Telegram via Beeper, then
+    WhatsApp, then Telegram via the bot; two exact chats on one step resolve to nothing.
 
     EXAMPLE:  default_network: telegram
   `,
