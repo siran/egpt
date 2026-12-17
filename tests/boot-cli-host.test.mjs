@@ -206,9 +206,8 @@ describe('boot — the daemon holds the sessions across a spine restart', () => 
     two.app.stop();
   });
 
-  // kg 2026-12-02 14:28: wren (scope agent/wren) last ran in app:wren; after the restart its finished task woke in the
-  // WhatsApp chat its process was spawned in, the meta the daemon held.
-  it('one thread across chats: a task finishing after the restart wakes where the thread last ran, not where its process started', async () => {
+  // kg 2026-12-16: wren's task spawned in one chat reported in the chat the thread last ran (a split), after a restart.
+  it('one thread across chats: a task finishing after the restart reports to the chat that spawned it, not where the thread last ran', async () => {
     const d = daemon({ agent: { scope: 'agent/egpt' } });
     const one = await d.spine();
     await one.say('e, bg: run the audit');
@@ -224,7 +223,7 @@ describe('boot — the daemon holds the sessions across a spine restart', () => 
 
     const two = await d.spine();
     await vi.waitFor(() => expect(finals(two.spy).some((f) => f.includes('the audit is done'))).toBe(true), { timeout: 5000 });
-    expect(two.spy.streams.filter((s) => s.finals.some((f) => f.includes('the audit is done'))).map((s) => s.chatId)).toEqual([CHAT2]);
+    expect(two.spy.streams.filter((s) => s.finals.some((f) => f.includes('the audit is done'))).map((s) => s.chatId)).toEqual([CHAT]);
     two.app.stop();
   });
 });

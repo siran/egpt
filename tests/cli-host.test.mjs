@@ -112,7 +112,7 @@ describe('a spine restart never ends a claude session', () => {
     expect(two.woken).toEqual([]);
     await two.adoptAll();
     await flush();
-    expect(two.woken).toEqual([{ key: KEY, summaries: ['audit — completed'], reply: 'the audit is done' }]);
+    expect(two.woken).toEqual([{ key: KEY, summaries: ['audit — completed'], reply: 'the audit is done', taskIds: ['b1'] }]);
     expect(two.pool.background(KEY)).toEqual([]);
     expect(claude.controls).toEqual([]);              // the CLI's own turn on it is not interrupted
     expect(claude.killed).toBe(false);
@@ -130,7 +130,7 @@ describe('a spine restart never ends a claude session', () => {
     expect(two.pool.background(KEY).map((t) => t.description)).toEqual(['audit']);
     w.spawns[0].child.finishBg();
     await flush();
-    expect(two.woken).toEqual([{ key: KEY, summaries: ['audit — completed'], reply: 'the audit is done' }]);
+    expect(two.woken).toEqual([{ key: KEY, summaries: ['audit — completed'], reply: 'the audit is done', taskIds: ['b1'] }]);
   });
 
   it('(b) a task still running at the reconnect keeps the agent that launched it and the CLI\'s ambient mark (operator 2026-10-31)', async () => {
