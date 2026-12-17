@@ -145,6 +145,7 @@ import { createSshTunnel } from '../tools/ssh-tunnel.mjs';
 import { createFrontDoor, frontDoorOf, upstreamOf } from '../tools/front-door.mjs';
 import { createSyncthing, sharedChats } from '../tools/syncthing.mjs';
 import { createKnowledge } from './knowledge.mjs';
+import { createAddressed } from './addressed.mjs';
 import { logLine, languagePack, fill } from '../tools/template.mjs';
 
 // STRAY WHISPER-SERVER REAP (operator 2026-07-10): dropping `local` from a
@@ -2787,11 +2788,12 @@ ${more}`, 'utf8');
   // config sync: a Syncthing shares the conversation folders while sync is on and sync.chats names one. Not awaited: a first start fetches it.
   const syncChats = sharedChats(cfg.sync?.chats);
   const syncShares = syncChats === null || syncChats.length > 0;
-  const syncKnowledge = syncMode.on && cfg.sync?.knowledge !== false;   // sync.knowledge: handoffs + memory, on with sync
+  const syncKnowledge = syncMode.on && cfg.sync?.knowledge !== false;
+  const syncAddressed = syncKnowledge && cfg.sync?.addressed === true;   // sync.addressed: outbox/<node>/ and ingest/<node|@handle>/ synced; off unless true   // sync.knowledge: handoffs + memory, on with sync
   if (syncMode.on && !syncShares && !syncKnowledge) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
   const knowledgeRoot = join(EGPT_HOME, 'knowledge');
   const syncthing = syncMode.on && (syncShares || syncKnowledge) && createSyncthingFn
-    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, log: (m) => log.line?.(`[sync] ${m}`) })
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, addressed: syncAddressed, log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   const knowledgeMirror = syncKnowledge && createKnowledgeFn
@@ -3674,6 +3676,7 @@ ${more}`, 'utf8');
   // not the operator — room/acim's invited group does — so the resolved folder goes to THIS log
   // sink and nowhere else (src/room-outbox.mjs carries the ruling and the case).
   const outboxDrain = createOutboxDrain({
+    node: syncAddressed ? syncNamesOf(cfg).node : null,
     say: (chatId, text) => sayOnce({ chatId, text, what: 'outbox' }),
     loadState: _loadState, getConfig, onLog: (m) => log.line?.(`[outbox] ${m}`),
   });
@@ -5022,6 +5025,7 @@ ${more}`, 'utf8');
     else log.line?.(`[ingest] ignored: ${JSON.stringify(line)}`);
   };
   let ingestWatcher = null;
+  const addressedWatchers = [];
   if (ingest) {
     ingestWatcher = createIngest({
       dir: join(EGPT_HOME, 'state', 'ingest'),
@@ -5030,6 +5034,15 @@ ${more}`, 'utf8');
       handle: ingestLine,
     });
     await ingestWatcher.start();
+    if (syncAddressed) {   // the same reader and handler over the synced, addressed dirs
+      const names = syncNamesOf(cfg), addr = createAddressed({ root: knowledgeRoot, node: names.node, peers: Object.keys(names.nodes), getConfig: () => cfg });
+      const watch = (dir, when) => createIngest({ dir, io, when, onLog: (m) => log.line?.(`[ingest ${dir.slice(knowledgeRoot.length + 1)}] ${m}`), handle: ingestLine });
+      addressedWatchers.push(watch(addr.nodeDir, null));
+      const seen = new Set();
+      const hook = () => { for (const h of addr.handles()) if (!seen.has(h)) { seen.add(h); const w = watch(addr.handleDir(h), () => addr.owns(h)); addressedWatchers.push(w); w.start(); } };
+      hook();
+      await addressedWatchers[0].start();
+    }
   }
 
   return {
@@ -5053,6 +5066,7 @@ ${more}`, 'utf8');
       // No alive-timer teardown: the beat is a heartbeat now, riding the spine's
       // tick timer, which spine.stop() clears.
       ingestWatcher?.stop();
+      for (const w of addressedWatchers) w.stop();
       compaction.stop();
       transcriptorWorker.stop();   // stops BOTH the resident whisper-server + the :23390 endpoint
       whisperWatch?.then((h) => h?.stop());   // stops watching :8089 (never stops the server it watched)

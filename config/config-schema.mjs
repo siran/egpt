@@ -1614,6 +1614,7 @@ export const CONFIG_SCHEMA = {
           nu: tcp://nu.example.org:22000
         chats: [whatsapp/eGPT Admin, telegram]   # what is shared: <surface>/<folder> one chat, <surface> its every chat, all every chat; none: Syncthing is not started
         knowledge: true   # default true: share the beings' handoffs and memory; false keeps them on this node
+        addressed: false  # default false: outbox/<node>/ and ingest items addressed to a node or a handle sync (see ADDRESSED)
 
     ON with a chat in chats (or knowledge on), the spine runs Syncthing (src/tools/syncthing.mjs: a pinned release in bin/, its home state/syncthing)
     and shares conversations/ with every other node in nodes that has a device id: tcp 22000, local discovery
@@ -1635,6 +1636,17 @@ export const CONFIG_SCHEMA = {
     Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. scripts/refresh.x.md is seeded into a
     room that has handoffs (and agent/*): following it, a being reads what the other nodes wrote since its last refresh
     (cursor in the room's local/). RESTART key.
+
+    ADDRESSED (operator 2026-12-16, off by default; needs knowledge on): with addressed: true,
+      - a room's outbox/<node_name>/ syncs (in place) and is drained ONLY by the node of that name, through the same
+        room-outbox drain and the approved outbox_to target; the root outbox/ stays per node and unsynced;
+      - knowledge/_ingest/<node_name>/ is swept by that node, and knowledge/_ingest/@<handle>/ by the node hosting the
+        handle (the lowest node name when several publish a config that does), by the existing ingest reader and handler.
+    A picked-up file is removed, and the removal syncs back, so one node acts once. EVERY mesh node must run this code before
+    it is switched on: an older node sweeps only the top level of its outbox and ingest (it skips a folder there, and the
+    older outbox drain says "a folder" once) but never acts on outbox/<other>/ or on _ingest/. SECURITY: any node, and any
+    being that can write a synced folder, can now make every node send files and run what ingest accepts (/to, /restart,
+    /upgrade, /rewind). ingest/<handle> follows the ingest's own trust: whoever can write that dir. RESTART key.
 
     A node ALWAYS writes only files named for it (sync on or off): transcript.<node>.md, transcripts/
     transcript.<node>.<yymmddhhmm>.md, directives/config.readonly.<node>.yaml,

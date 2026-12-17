@@ -226,7 +226,7 @@ function rcloneDestination(spec, key, { rclone, execFn, onLog }) {
  * @returns null when there is NOTHING TO SAY — no target named, no outbox folder, or an empty
  *          one. Otherwise { key, to, moved: [name], skipped: [{name, why}], refused }.
  */
-export async function drainOutbox({ room, target, io = {}, onLog = () => {} } = {}) {
+export async function drainOutbox({ room, target, node = null, io = {}, onLog = () => {} } = {}) {
   const readdirFn = io.readdir  ?? readdir;
   const lstatFn   = io.lstat    ?? lstat;
   const statFn    = io.stat     ?? stat;
@@ -244,9 +244,15 @@ export async function drainOutbox({ room, target, io = {}, onLog = () => {} } = 
     // destination is validated only once there is something to move. Checking it first would
     // put a refusal line in the chat after every single turn on a node whose Drive folder is
     // momentarily away, and would stat a network/Drive path on every turn for nothing.
+    // `node` (sync.addressed): this node's own outbox/<node>/ is drained too, with the same rules; another node's is not read.
+    // The root outbox/ is this node's alone. Both lists are one level of files; a folder in the root is still skipped.
     let names = [];
+    let own = [];
     try { names = await readdirFn(room.outboxDir); }
     catch { return null; }                             // no outbox folder → nothing pending (never created here)
+    if (node) { try { own = await readdirFn(join(room.outboxDir, node)); } catch { own = []; } }
+    const dirOf = new Map();   // a name in both stays the root's; the node's one waits for the next drain
+    for (const n of own) if (!names.includes(n)) { dirOf.set(n, join(room.outboxDir, node)); names = [...names, n]; }
     // A readdir entry is ONE path component by definition — no separator can be in a filename on
     // any filesystem — so `join(dest, name)` below is always INSIDE the destination and a being
     // cannot traverse out of it by what it calls a file. That is a property of readdir, not a
@@ -269,7 +275,7 @@ export async function drainOutbox({ room, target, io = {}, onLog = () => {} } = 
     const moved = [];
     const skipped = [];
     for (const name of names) {
-      const src = join(room.outboxDir, name);
+      const src = join(dirOf.get(name) ?? room.outboxDir, name);
       let st = null;
       try { st = await lstatFn(src); }
       catch (e) { onLog(`\`${key}\` ${src}: ${e?.message ?? e}`); skipped.push({ name, why: `could not be read (${codeOf(e)})` }); continue; }
@@ -353,13 +359,14 @@ export function createOutboxDrain({
   drain = drainOutbox,
   roomFor = (surface, slug) => Room.forChat(surface, slug),
   say = null,
+  node = null,                      // sync.addressed: this node's name, so its outbox/<node>/ is drained too
   loadState = null,                 // the boot sweep's enumerator; without it there is no sweep
   getConfig = () => ({}),
   io = {},
   onLog = () => {},
 } = {}) {
   async function run({ surface, slug, being, target, chatId = null }) {
-    const result = await drain({ room: roomFor(surface, slug), target, io, onLog });
+    const result = await drain({ room: roomFor(surface, slug), target, node, io, onLog });
     if (!result) return null;
     const where = `${surface}/${slug} (${being})`;
     // THE LOG LINE FIRST, ALWAYS — it is the record that does not depend on a network, the same
