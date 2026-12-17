@@ -58,11 +58,13 @@ export function scopePinOf(being, config) {
  *   conversation", so the tunnel and the identity can never disagree about membership.
  * @param {() => any} [deps.getConfig] boot.mjs's already-read config accessor — the SAME one
  *   createBrainPool takes. Nothing here is read from disk; this module still touches no file.
+ * @param {(being: string, surface: string, chatId: string) => Promise<boolean>} [deps.forkedHere]
+ *   /<handle> metasplit: true when this chat runs the pinned being on its own forked thread. Asked only for a pinned being.
  * @returns {(being: string, surface: string, chatId: string) => Promise<{surface: string, chatId: string, pinned?: true}|null>}
  *   the scope, or null when the conversation is its own scope (the default). `pinned` marks the
  *   PIN specifically — see the branch below; a caller reading only {surface, chatId} is unaffected.
  */
-export function createIdentityScope({ resolveMembers, getConfig = () => ({}), onLog = () => {} } = {}) {
+export function createIdentityScope({ resolveMembers, getConfig = () => ({}), onLog = () => {}, forkedHere = null } = {}) {
   if (typeof resolveMembers !== 'function') throw new Error('createIdentityScope: resolveMembers is required');
   return async function resolveScope(being, surface, chatId) {
     // THE PIN — `agents.<being>.scope: <surface>/<chatId>`, flat on the agent (NOT under
@@ -88,7 +90,11 @@ export function createIdentityScope({ resolveMembers, getConfig = () => ({}), on
       // Additive: the contract is still {surface, chatId}, and every caller that reads only those
       // two fields (the thread, the warm key, the conversation dir, the run config) is unaffected.
       const at = scopePinOf(being, getConfig());
-      if (at) return at;
+      if (at) {
+        // The one per-chat override: a metasplit chat is its own scope, so its thread, key and transcript are the chat's.
+        try { if (await forkedHere?.(being, surface, chatId)) return null; } catch { /* the pin stands */ }
+        return at;
+      }
       // Half an address is never guessed at: a scope that will not parse falls back to the
       // conversation itself, the same safe direction every other failure here takes.
       onLog(`agents.${being}.scope is not <surface>/<chatId> (${JSON.stringify(pin)}) — ignored, ${being} keeps its own instance in ${surface}/${chatId}`);
