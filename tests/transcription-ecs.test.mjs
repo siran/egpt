@@ -13,8 +13,6 @@ import { signV4, createEcsClient, readAwsKeyPair } from '../src/tools/aws-ecs.mj
 import { createTranscription } from '../src/spine/transcription.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 
-const settle = () => new Promise((r) => setTimeout(r, 10));
-
 function fakeWhisperServer() {
   const s = { inferences: 0, active: 0, maxActive: 0, answering: true, bodies: [] };
   s.server = createServer(async (req, res) => {
@@ -78,7 +76,9 @@ function mk({ ecs, profile = gpuCli(port), api = ecs?.api, ...over } = {}) {
   let clock = 0;
   const timers = [], logs = [], transitions = [];
   const calls = { cli: 0, wakers: 0 };
-  const onLog = (m) => logs.push(m);
+  const logWaiters = [];
+  const onLog = (m) => { logs.push(m); for (const w of logWaiters.filter((x) => x.re.test(m))) { logWaiters.splice(logWaiters.indexOf(w), 1); w.resolve(); } };
+  const nextLog = (re) => new Promise((resolve) => logWaiters.push({ re, resolve }));
   const pipe = buildTranscriptionPipeline({
     profile,
     now: () => clock,
@@ -101,7 +101,7 @@ function mk({ ecs, profile = gpuCli(port), api = ecs?.api, ...over } = {}) {
     ...over,
   });
   const armed = () => timers.filter((t) => t.live);
-  const fire = async () => { const [t] = armed(); t.live = false; t.fn(); await settle(); };
+  const fire = async ({ wait = true } = {}) => { const [t] = armed(); t.live = false; const done = nextLog(/asleep \(desired 0|idle stop failed/); t.fn(); if (wait) await done; };
   return { pipe, logs, calls, transitions, armed, fire, advance: (ms) => { clock += ms; } };
 }
 
@@ -125,9 +125,10 @@ describe('whisper-server-ecs — wake, decode, sleep', () => {
     let open; ecs.gate = new Promise((r) => { open = r; });
     const { pipe } = mk({ ecs });
     const ups = [];
-    const hook = (i) => async () => { ups.push(i); return async () => {}; };
+    let allWaiting; const threeUp = new Promise((r) => { allWaiting = r; });
+    const hook = (i) => async () => { ups.push(i); if (ups.length === 3) allWaiting(); return async () => {}; };
     const all = Promise.all([1, 2, 3].map((i) => pipe.transcribe(note(), {}, () => {}, {}, hook(i))));
-    await settle(); await settle();
+    await threeUp;
     expect(ups.sort()).toEqual([1, 2, 3]);                    // all three are waiting on the wake
     ecs.gate = null; open();
     expect(await all).toEqual(['hola gpu', 'hola gpu', 'hola gpu']);
@@ -188,9 +189,10 @@ describe('whisper-server-ecs — wake, decode, sleep', () => {
     let land; ecs.stopGate = new Promise((r) => { land = r; });
     const { pipe, fire } = mk({ ecs });
     await pipe.transcribe(note());
-    await fire();                                              // UpdateService 0 sent, not answered yet
-    const p = pipe.transcribe(note());
-    await settle();
+    await fire({ wait: false });                               // UpdateService 0 sent, not answered yet
+    let waiting; const noteWaits = new Promise((r) => { waiting = r; });
+    const p = pipe.transcribe(note(), {}, () => {}, {}, async () => { waiting(); return async () => {}; });
+    await noteWaits;
     land();
     expect(await p).toBe('hola gpu');
     expect(ecs.calls.slice(ecs.calls.indexOf('UpdateService 0'))).toEqual(['UpdateService 0', 'DescribeServices', 'UpdateService 1', 'ListTasks', 'ListTasks']);
