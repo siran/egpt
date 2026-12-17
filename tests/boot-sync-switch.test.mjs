@@ -254,7 +254,7 @@ describe('boot — Syncthing follows the sync switch', () => {
 
   it('sync on but sync.chats names no chat (none, empty, or only what is not <surface>, <surface>/<folder> or all) and sync.knowledge false: none made, said once; `all` or a surface makes one', async () => {
     for (const chats of [undefined, [], ['a/b/c']]) {
-      const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, nodes: { kg: null }, ...(chats ? { chats } : {}) } }));
+      const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, notes: false, nodes: { kg: null }, ...(chats ? { chats } : {}) } }));
       expect(made).toEqual([]);
       expect(lines.filter((l) => l.startsWith('[sync] Syncthing'))).toEqual(['[sync] Syncthing not started: sync.chats lists no chat']);
       app.stop();
@@ -276,6 +276,16 @@ describe('boot — Syncthing follows the sync switch', () => {
     on.app.stop();
     const off = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, nodes: { kg: null }, chats: 'all' } }));
     expect(off.made[0].o.knowledge).toBeNull();
+    off.app.stop();
+  });
+
+  it('sync.notes: on by default with sync on (the notes root is handed to Syncthing, even with no chat and no knowledge), off with false', async () => {
+    const on = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, nodes: { kg: null } } }));
+    expect(on.made).toHaveLength(1);
+    expect(on.made[0].o.notes).toBe(join(_PRIVATE_HOME, 'notes'));
+    on.app.stop();
+    const off = await bootWith(CONFIG({ sync: { enabled: true, notes: false, nodes: { kg: null }, chats: 'all' } }));
+    expect(off.made[0].o.notes).toBeNull();
     off.app.stop();
   });
 

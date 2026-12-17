@@ -14,6 +14,7 @@ import {
 } from '../src/tools/syncthing.mjs';
 import { RESTART_MAX_MS } from '../src/tools/front-door.mjs';
 import { KNOWLEDGE_FOLDER_ID, knowledgeStignore } from '../src/spine/knowledge.mjs';
+import { NOTES_FOLDER_ID, notesStignore } from '../src/bridges/app-notes.mjs';
 
 const homes = [];
 afterEach(() => { while (homes.length) rmSync(homes.pop(), { recursive: true, force: true }); });
@@ -108,6 +109,29 @@ function world({ platform = 'linux', arch = 'x64', archive = null, installed = t
   const key = () => readFileSync(join(home, 'state', 'syncthing', 'apikey'), 'utf8');
   return { home, root, st, opts, urls, calls, spawns, generates, kills, logs, timers, exits, procs, fire, key };
 }
+
+describe('sync: the notes folder', () => {
+  it('with notes: a third send-receive folder at the notes root, the same peers and minDiskFree, its own .stignore (no tmp, no conflict files)', async () => {
+    const w = world();
+    const notes = join(w.home, 'notes');
+    const st = createSyncthing({ ...w.opts, knowledge: join(w.home, 'knowledge'), notes, minDiskFree: { value: 7, unit: 'GB' } });
+    await st.start();
+    const put = w.calls.filter((c) => c.method === 'PUT' && c.path.startsWith('/rest/config/folders/'));
+    expect(put.map((c) => c.path)).toEqual([FOLDER_ID, KNOWLEDGE_FOLDER_ID, NOTES_FOLDER_ID].map((id) => `/rest/config/folders/${id}`));
+    expect(put[2].body).toMatchObject({ id: NOTES_FOLDER_ID, path: notes, type: 'sendreceive', fsWatcherEnabled: true, ignorePerms: true, minDiskFree: { value: 7, unit: 'GB' } });
+    expect(put[2].body.devices).toEqual(put[0].body.devices);
+    const ignore = readFileSync(join(notes, '.stignore'), 'utf8');
+    expect(ignore).toBe(notesStignore());
+    expect(ignore).toContain('*.sync-conflict-*');
+    expect(ignore).toContain('*.tmp');
+  });
+
+  it('without notes: no such folder', async () => {
+    const w = world();
+    await createSyncthing({ ...w.opts }).start();
+    expect(w.calls.some((c) => c.path.endsWith(NOTES_FOLDER_ID))).toBe(false);
+  });
+});
 
 describe('sync: the knowledge folder', () => {
   it('only sync.nodes are peers: a node not listed (om, her) is on neither folder and no device', async () => {

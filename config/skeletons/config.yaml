@@ -149,6 +149,7 @@ wake_up:
 #   enabled: true
 #   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)
 #   addresses: { nu: tcp://nu.example.org:22000 }   # optional: where to dial a node (else the LAN finds it)
+#   notes: true       # default true: the app's notes (EGPT_HOME/notes) are shared two-way between the nodes; false keeps them on this node
 #   addressed: false  # default false: outbox/<node>/ and ingest items for a node or @handle sync; every node must run this code first
 #   min_disk_free_gb: 5          # default 5: both Syncthing folders stop pulling below this much free disk
 #   knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes

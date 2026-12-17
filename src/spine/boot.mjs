@@ -117,7 +117,7 @@ import { createTranscriptorWorker } from './transcriptor-worker.mjs';
 import { startWhisperServer, STRAY_WHISPER_REAP } from '../tools/whisper-server.mjs';
 import { startTranscriptorServer } from '../tools/transcriptor.mjs';
 import { createSynthesizerWorker } from './synthesizer-worker.mjs';
-import { startSynthesizerServer } from '../tools/synthesizer.mjs';
+import { startSynthesizerServer, transcodeToOpus } from '../tools/synthesizer.mjs';
 import { createBrains } from './brains.mjs';
 import { createMeshService } from './mesh.mjs';
 // THE TURN MACHINERY (operator 2026-08-31) — built ONCE below and injected into BOTH the mesh
@@ -2738,16 +2738,30 @@ ${more}`, 'utf8');
       // A door's line or file: posted in its chat as the operator — /send's own path (commands sendToOriginal: the primary
       // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
       // typed it there (operator 2026-12-04).
-      doorSend: async ({ chatId, text, file }) => {
+      // replyTo: the chat's id of the message it answers (a display id or the platform's), as /react and /send name one.
+      doorSend: async ({ chatId, text, file, replyTo }) => {
         const at = appDoorOf(await _loadState(), chatId);
         const why = at ? appDoorReadOnly(at) : 'no such door';
         if (why) throw new Error(why);
         const on = postBridgeFor('primary');
-        const opts = { skipSignature: true, own: false };
+        const answers = replyTo != null ? msgIds.resolve(at.to, replyTo) : null;
+        if (replyTo != null && !answers) throw new Error('that message is not known in this chat');
+        const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
         const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
         if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
         return { id: (await r.confirmedId) ?? null };
       },
+      // A door's reaction: the operator's own on the real chat, through the same connection and guard as doorSend; heard back as his (own: false).
+      doorReact: async ({ chatId, msgId, emoji, on }) => {
+        const at = appDoorOf(await _loadState(), chatId);
+        const why = at ? appDoorReadOnly(at) : 'no such door';
+        if (why) throw new Error(why);
+        const id = msgIds.resolve(at.to, msgId);
+        if (!id) throw new Error('that message is not known in this chat');
+        const bridge = postBridgeFor('primary');
+        if (!await (on ? bridge.react(at.to, id, emoji, { own: false }) : bridge.unreact(at.to, id, emoji, { own: false }))) throw new Error('the reaction was not made');
+      },
+      toOgg: (input, output) => transcodeToOpus(tx.cliCfg.ffmpeg_command || 'ffmpeg', input, output, { bitrate: '24k', voip: true }),
       timeZone: transcriptTimeZone,
       roomOf: async (chat) => {
         const at = scopePinOf(chat.being, getConfig());
@@ -2803,10 +2817,11 @@ ${more}`, 'utf8');
   const syncNum = (key, scale) => { const n = Number(cfg.sync?.[key]); return Number.isFinite(n) && n > 0 ? n * scale : undefined; };
   const syncMinDiskGb = syncNum('min_disk_free_gb', 1);
   const syncAddressed = syncKnowledge && cfg.sync?.addressed === true;   // sync.addressed: outbox/<node>/ and ingest/<node|@handle>/ synced; off unless true   // sync.knowledge: handoffs + memory, on with sync
-  if (syncMode.on && !syncShares && !syncKnowledge) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
+  const syncNotes = syncMode.on && cfg.sync?.notes !== false;   // sync.notes: the app's notes (EGPT_HOME/notes), two-way between the nodes; on with sync
+  if (syncMode.on && !syncShares && !syncKnowledge && !syncNotes) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
   const knowledgeRoot = join(EGPT_HOME, 'knowledge');
-  const syncthing = syncMode.on && (syncShares || syncKnowledge) && createSyncthingFn
-    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, addressed: syncAddressed, ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
+  const syncthing = syncMode.on && (syncShares || syncKnowledge || syncNotes) && createSyncthingFn
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, notes: syncNotes ? join(EGPT_HOME, 'notes') : null, addressed: syncAddressed, ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   const knowledgeMirror = syncKnowledge && createKnowledgeFn

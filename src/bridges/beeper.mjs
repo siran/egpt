@@ -1576,12 +1576,13 @@ export async function startBeeperBridge(opts = {}) {
   // so a name/slug/room-id all work; a resolve miss logs + returns false.
   // Noted BEFORE the call: the echo can land before the POST returns. An echo of these is own output.
   const _placed = createOwnPlacements({ ttlMs: ownReactionTtlMs, cap: ownReactionCap });
-  async function sendReaction(chatIDOrName, messageID, reactionKey) {
+  // own: false — the operator's own mark (an app door's), heard back as his, not as this node's output.
+  async function sendReaction(chatIDOrName, messageID, reactionKey, { own = true } = {}) {
     const chatID = await resolveChatId(chatIDOrName);
     if (!chatID || !messageID || !reactionKey) { onLog(`beeper: reaction DROPPED — chat=${JSON.stringify(chatIDOrName)} resolved=${chatID} msg=${messageID} key=${JSON.stringify(reactionKey)}`); return false; }
-    _placed.note(chatID, messageID, reactionKey);
+    if (own) _placed.note(chatID, messageID, reactionKey);
     try { await api('POST', `/v1/chats/${encodeURIComponent(fullChatId(chatID))}/messages/${encodeURIComponent(messageID)}/reactions`, { reactionKey: String(reactionKey) }); return true; }
-    catch (e) { _placed.forget(chatID, messageID, reactionKey); onLog(`beeper: reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
+    catch (e) { if (own) _placed.forget(chatID, messageID, reactionKey); onLog(`beeper: reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
   }
   // UN-REACT: DELETE /v1/chats/{c}/messages/{id}/reactions/{reactionKey} (present in the live
   // Desktop OpenAPI spec). The removal half of the 🎧 listening mark — its ONLY caller, reached
@@ -1589,12 +1590,12 @@ export async function startBeeperBridge(opts = {}) {
   // 2026-09-16); no model gets a delete limb. Same chokepoint and the same
   // resolve-then-log-and-return-false discipline as sendReaction above: a mark that cannot be taken
   // back off must never become an exception on the transcription path.
-  async function removeReaction(chatIDOrName, messageID, reactionKey) {
+  async function removeReaction(chatIDOrName, messageID, reactionKey, { own = true } = {}) {
     const chatID = await resolveChatId(chatIDOrName);
     if (!chatID || !messageID || !reactionKey) { onLog(`beeper: un-reaction DROPPED — chat=${JSON.stringify(chatIDOrName)} resolved=${chatID} msg=${messageID} key=${JSON.stringify(reactionKey)}`); return false; }
-    _placed.note(chatID, messageID, reactionKey, true);
+    if (own) _placed.note(chatID, messageID, reactionKey, true);
     try { await api('DELETE', `/v1/chats/${encodeURIComponent(fullChatId(chatID))}/messages/${encodeURIComponent(messageID)}/reactions/${encodeURIComponent(reactionKey)}`); return true; }
-    catch (e) { _placed.forget(chatID, messageID, reactionKey, true); onLog(`beeper: un-reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
+    catch (e) { if (own) _placed.forget(chatID, messageID, reactionKey, true); onLog(`beeper: un-reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
   }
   // THIS ACCOUNT'S REACTIONS ON A MESSAGE: GET /v1/chats/{c}/messages/{id} (Desktop API 5.0.0), reactions[]
   // whose participant is one of this install's own identities (the isOneOf test _maybeEmitReactions uses).

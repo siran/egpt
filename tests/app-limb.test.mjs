@@ -954,6 +954,116 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(await (await L.call('GET', `files/${m.file.id}`)).text()).toBe('pan');
   });
 
+  describe('reactions and replies in a door: made on its real chat as the operator\'s own', () => {
+    const open = async (h, extra = {}) => {
+      h.files.set(FAM, 'Maria@[Familia].wa (09:00) #m1: buenos días\n\n');
+      const reacts = [];
+      const L = await limb({ ...h, doorReact: async (r) => { reacts.push(r); }, ...extra });
+      await L.pair();
+      const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      return { ...L, id, reacts, react: (msg, body) => L.call('POST', `chats/${encodeURIComponent(id)}/messages/${msg}/reactions`, body) };
+    };
+
+    it('a reaction goes to doorReact with the chat\'s id of the message, shows under the operator\'s name once its echo comes, and comes off the same way', async () => {
+      const h = host();
+      const L = await open(h);
+      const r = await L.react('wm1', { emoji: '👍' });
+      expect(r.status).toBe(200);
+      expect((await r.json()).message.reactions).toEqual([{ emoji: '👍', by: 'An' }]);
+      expect(L.reacts).toEqual([{ chatId: L.id, msgId: 'm1', emoji: '👍', on: true }]);
+      h.say(FAM, '[ An@[Familia].wa (09:01): reacted 👍 to #m1 "buenos días" ]');   // the chat's echo of it
+      await quiet();
+      expect((await said(L.call, L.id))[0].reactions).toEqual([{ emoji: '👍', by: 'An' }]);
+      expect((await (await L.react('wm1', { emoji: '👍', on: false })).json()).message.reactions).toEqual([]);
+      expect(L.reacts.at(-1)).toEqual({ chatId: L.id, msgId: 'm1', emoji: '👍', on: false });
+      expect(L.got).toEqual([]);   // not handed to the spine: the real chat's echo is how it hears it
+    });
+
+    it('a reaction doorReact refuses is a 502 and not on the panel; an unknown message a 404', async () => {
+      const h = host();
+      const L = await open(h, { doorReact: async () => { throw new Error('beeper down'); } });
+      const r = await L.react('wm1', { emoji: '👍' });
+      expect([r.status, await r.json()]).toEqual([502, { error: 'not reacted: beeper down' }]);
+      expect((await said(L.call, L.id))[0].reactions).toBeUndefined();
+      expect((await L.react('nope', { emoji: '👍' })).status).toBe(404);
+    });
+
+    it('a reply is posted as a real reply: doorSend gets replyTo, the panel message quotes its target; no id there yet: 409', async () => {
+      const h = host();
+      const L = await open(h);
+      const r = await L.call('POST', `chats/${encodeURIComponent(L.id)}/messages`, { text: 'gracias', reply_to: 'wm1' });
+      expect(r.status).toBe(200);
+      const { message } = await r.json();
+      expect(message).toMatchObject({ from: 'operator', text: 'gracias', reply_to: { id: 'wm1', from: 'Maria', text: 'buenos días' } });
+      expect(h.sent).toEqual([{ chatId: L.id, text: 'gracias', file: null, replyTo: 'm1' }]);
+      expect((await L.call('POST', `chats/${encodeURIComponent(L.id)}/messages`, { text: 'x', reply_to: 'zzz' })).status).toBe(404);
+      const own = (await said(L.call, L.id)).find((m) => m.id === message.id);
+      const again = await L.call('POST', `chats/${encodeURIComponent(L.id)}/messages`, { text: 'y', reply_to: own.id });
+      expect(h.sent.at(-1)).toMatchObject({ replyTo: 's1' });   // a line the door posted is named by the id its post gave
+      expect(again.status).toBe(200);
+    });
+
+    it('a door that cannot post stays read-only for reactions and replies: 403, nothing made', async () => {
+      const h = host();
+      h.files.set(TRABAJO, 'Ana@[Trabajo].telegram (09:00) #t1: buen día\n\n');
+      const reacts = [];
+      const L = await limb({ ...h, doorReact: async (r) => { reacts.push(r); } });
+      await L.pair();
+      const door = await (await L.call('POST', 'chats', { being: 'e', conversation: 'telegram/tg:7' })).json();
+      const path = `chats/${encodeURIComponent(door.id)}/messages`;
+      const r = await L.call('POST', `${path}/wt1/reactions`, { emoji: '👍' });
+      expect([r.status, await r.json()]).toEqual([403, { error: 'a Telegram bot chat', read_only: true }]);
+      expect((await L.call('POST', path, { text: 'x', reply_to: 'wt1' })).status).toBe(403);
+      expect([reacts, h.sent]).toEqual([[], []]);
+    });
+  });
+
+  describe('voice notes from the web UI', () => {
+    it('in a door: posted through doorSend as an Opus/ogg audio file (converted by toOgg), not handed to the spine', async () => {
+      const h = host();
+      const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-voice-'));
+      live.push(() => rm(root, { recursive: true, force: true }));
+      const posted = [], converted = [];
+      const doorSend = async (p) => { posted.push({ ...p, name: p.file.split(/[\\/]/).pop(), bytes: await readFile(p.file, 'utf8') }); return h.doorSend(p); };
+      const toOgg = async (input, output) => { converted.push(input.split(/[\\/]/).pop()); await writeFile(output, 'OggS-from-webm'); };
+      const L = await limb({ ...h, doorSend, toOgg, mediaDir: join(root, 'uploads') });
+      const token = await L.pair();
+      const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      const r = await fetch(`${L.base}chats/${encodeURIComponent(id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/webm', 'X-Filename': 'voice-1.webm', 'X-Caption': '', 'X-Voice': '1' }, body: 'webm-bytes' });
+      expect(r.status).toBe(200);
+      expect((await r.json()).message).toMatchObject({ from: 'operator', file: { name: 'voice-1.ogg', mime: 'audio/ogg' } });
+      expect(converted).toEqual(['voice-1.webm']);
+      expect(posted).toEqual([{ chatId: id, text: '', file: expect.any(String), name: 'voice-1.ogg', bytes: 'OggS-from-webm' }]);
+      expect(L.got).toEqual([]);
+      expect(await readdir(join(root, 'uploads'))).toEqual([]);
+    });
+
+    it('in a being\'s chat: its arrival line now, then its transcription through the node\'s transcriber as the outcome line; the audio saved with the transcript as its caption; the panel message carries the transcript', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'egpt-app-voice-'));
+      live.push(() => rm(root, { recursive: true, force: true }));
+      await mkdir(join(root, 'media'), { recursive: true });
+      const saves = [];
+      const onMedia = async (meta) => { saves.push(meta); const dest = join(root, 'media', `saved-${meta.fileName}`); await copyFile(meta.localPath, dest); return dest; };
+      const heard = [];
+      const transcribe = async (path, cfg, log, meta) => { heard.push(await readFile(path, 'utf8')); meta.durationSec = 4; return 'hola mundo'; };
+      const L = await limb({ folderOf: async () => root, onMedia, mediaDir: join(root, 'uploads'), transcribe, resolveTranscriptionService: async () => ({ enabled: true, postsBack: true }) });
+      const token = await L.pair();
+      await L.call('POST', 'chats', { being: 'wren' });
+      const r = await fetch(`${L.base}chats/app:wren/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/webm;codecs=opus', 'X-Filename': 'voice-2.webm', 'X-Caption': '', 'X-Voice': '1' }, body: 'opus-bytes' });
+      expect(r.status).toBe(200);
+      const { message } = await r.json();
+      await vi.waitFor(() => expect(L.got).toHaveLength(2));
+      expect(L.got[0].text).toMatch(/^\(voice note.*being transcribed/);
+      expect(L.got[0].from).toMatchObject({ chatId: 'app:wren', authorized: true, voiceLine: 'arrival', isTranscriptFromVoice: false, msgKey: message.id });
+      expect(L.got[1].text).toBe('(voice transcription, 4s) hola mundo');
+      expect(L.got[1].from).toMatchObject({ voiceLine: 'outcome', isTranscriptFromVoice: true });
+      expect(heard).toEqual(['opus-bytes']);
+      expect(saves).toEqual([expect.objectContaining({ kind: 'audio', isVoiceNote: true, caption: 'hola mundo', fileName: 'voice-2.webm' })]);
+      const [m] = await said(L.call, 'app:wren');
+      expect(m).toMatchObject({ id: message.id, text: 'hola mundo', transcript: true, file: { name: 'voice-2.webm', ready: true } });
+    });
+  });
+
   // REPRODUCE (kg 2026-12-04, the operator: "the emoji thinking train is not being shown"): the spine's marks and acks are
   // placed on Beeper and never recorded, so a door that shows only the record never had them.
   it("the spine's reactions on a door's line (onReacted): one per account, the last replaced, off when taken off; a line not recorded yet gets them when it is; the holder's mark coming back as the operator's is not shown as his", async () => {
@@ -1249,7 +1359,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'quote.js', 'reader.js', 'status.js', 'viewer.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'quote.js', 'reader.js', 'status.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -1775,6 +1885,32 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     expect((await N.put('note-0001', { body: 'de vuelta', base_rev: 3 }))[1].note).toMatchObject({ rev: 4, deleted: false, title: 'de vuelta' });
     expect((await N.del('nonexistent-1', { base_rev: 0 }))[0]).toBe(404);
     expect(await readdir(N.notesDir)).toEqual(['note-0001.md']);
+  });
+
+  it('POST /app/notes/<id>/files: the file kept beside the note (<id>.files/<name>), a link appended as a rev bump, the note back; a second of the same name does not overwrite; GET serves it; no such note: 404; a guest: 403', async () => {
+    const N = await notesLimb();
+    await N.put('note-0001', { body: '# Foto', base_rev: 0 });
+    const send = (id, name, body, type = 'application/octet-stream') => fetch(`${N.base}notes/${id}/files`, { method: 'POST', headers: { Authorization: `Bearer ${N.token}`, 'X-Egpt-App': '1', 'Content-Type': type, ...(name ? { 'X-Filename': encodeURIComponent(name) } : {}) }, body });
+    const r = await send('note-0001', 'mi foto.png', Buffer.from('PNGDATA'), 'image/png');
+    expect(r.status).toBe(200);
+    const one = await r.json();
+    expect(one.note).toMatchObject({ id: 'note-0001', rev: 2, deleted: false, body: '# Foto\n\n![mi foto.png](note-0001.files/mi%20foto.png)\n' });
+    expect(one.file).toEqual({ name: 'mi foto.png', size: 7, mime: 'image/png', path: 'note-0001.files/mi foto.png' });
+    expect(await readFile(join(N.notesDir, 'note-0001.files', 'mi foto.png'), 'utf8')).toBe('PNGDATA');
+    expect((await readdir(join(N.notesDir, 'note-0001.files')))).toEqual(['mi foto.png']);
+    expect(await readFile(N.fileOf('note-0001'), 'utf8')).toContain('rev: 2');
+    const two = await (await send('note-0001', 'mi foto.png', Buffer.from('OTRA'), 'image/png')).json();
+    expect(two.file.name).toBe('mi foto-2.png');
+    expect(two.note).toMatchObject({ rev: 3, body: expect.stringContaining('![mi foto-2.png](note-0001.files/mi%20foto-2.png)') });
+    expect(await readFile(join(N.notesDir, 'note-0001.files', 'mi foto.png'), 'utf8')).toBe('PNGDATA');
+    const got = await N.call('GET', 'notes/note-0001/files/mi%20foto.png');
+    expect([got.status, await got.text()]).toEqual([200, 'PNGDATA']);
+    expect((await N.call('GET', 'notes/note-0001/files/..%2Fnote-0001.md')).status).toBe(404);
+    expect((await send('note-0002', 'a.txt', 'x')).status).toBe(404);
+    expect((await send('note-0001', null, 'x')).status).toBe(400);
+    const g = await limb({ notesDir: N.notesDir });
+    await g.pairGuest();
+    expect((await g.call('POST', 'notes/note-0001/files', 'x', { 'X-Filename': 'a.txt', 'Content-Type': 'text/plain' })).status).toBe(403);
   });
 
   it('outbox {node, chat, sent_ts} rides in the frontmatter; a PUT without it keeps it, outbox: null drops it', async () => {

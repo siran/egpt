@@ -31,7 +31,8 @@
 //                                                    posted in the chat (502: not posted; 403 {read_only: true}: a door that cannot)
 //                                                    reply_to: the id of a message of that chat, answered as a WhatsApp reply is: the
 //                                                    line reaches the spine with replyToId (`[re #<id>]`), and replyToBot/replyToBeing
-//                                                    when it is a being's; 404 no such message; 400 in a door (it cannot quote)
+//                                                    when it is a being's; 404 no such message; in a door it is posted as a real reply
+//                                                    to that message in its chat (409: the message has no id there yet)
 //   POST /app/chats/<id>/messages/<msgId>/reactions {emoji, on?} → {message}: the person's reaction (on: false takes it off; 400 in
 //                                                    a door); a new one is a human reaction to the spine, as on Beeper
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
@@ -47,6 +48,9 @@
 //                                                    app-notes.mjs): the notes this node took in after since
 //   PUT  /app/notes/<id> {body, base_rev, outbox?}   → {note}; base_rev not its rev: {note: <id>-conflict-<device>-<ts>, conflict: true}
 //   DELETE /app/notes/<id> {base_rev}                → {note}, a tombstone; base_rev not its rev: {note, conflict: true}, not deleted
+//   POST /app/notes/<id>/files  (X-Filename, raw body, up to MAX_FILE_BYTES) → {note, file: {name, size, mime, path}}: the file kept
+//                                                    beside the note (<id>.files/<name>, synced with it), a link to it added to the body
+//                                                    as a rev bump; GET /app/notes/<id>/files/<name> serves it; 404 no such note
 //                                                    /app/notes is an operator device's alone, else 403; /app/events?notes=1 gives
 //                                                    it {notes_changed: now} on each change
 //   GET  /app/contacts                               → [{kind: being|person, id, name, emoji?, node}] (v1.0): an operator's: every
@@ -84,7 +88,7 @@
 // (onReacted), and the chat's recorded ones. A change is no /app/events notification.
 // reply_to: {id, from, text} — the message a line answers (text: its first line, clipped), as the panel quotes it in the bubble.
 // transcript: true — the text is its audio file's transcription (a voice note in a door).
-import { readdir, readFile, stat, mkdir, unlink, open, realpath, rm } from 'node:fs/promises';
+import { readdir, readFile, stat, mkdir, unlink, open, realpath, rm, rename } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, basename, extname, relative, isAbsolute, sep } from 'node:path';
@@ -95,11 +99,12 @@ import { mentionStatus } from '../auto-mode.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
 import { confinedFile } from '../spine/reply-actions.mjs';
-import { savedEntry, withMediaLines } from './limb-intake.mjs';
+import { savedEntry, withMediaLines, startVoiceNote } from './limb-intake.mjs';
+import { makeSerialByKey } from '../serial-by-key.mjs';
 import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS } from './limb-panel.mjs';
 import { SESSION_MS, GUEST_PREFIX, guestKey } from './app-devices.mjs';
 import { HTTP_DEFAULTS } from './http.mjs';
-import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf } from './app-notes.mjs';
+import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf, filesDirOf } from './app-notes.mjs';
 import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID } from './app-phone.mjs';
 import { createDoorMirror } from './app-door.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
@@ -228,7 +233,9 @@ export async function startAppBridge({
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title, transcript (its path), readOnly (why it takes no line, or null) } now, or null: its alias is gone
   transcripts = null,         // { read: async (path) → its text or null, onRecord: (fn({ path, entry } | { path, being, streaming })) }: the transcript service's
   onReacted = null,           // (fn({ chatId, msgId, being, emoji, remove, account })): each reaction the spine places or takes off (sender.mjs makeOutbound)
-  doorSend = null,            // async ({ chatId, text, file }) → { id }: a door's line (file: a path, text its caption) posted in its chat as the operator; throws
+  doorSend = null,            // async ({ chatId, text, file, replyTo }) → { id }: a door's line (file: a path, text its caption; replyTo: the chat's id of the message it answers) posted in its chat as the operator; throws
+  doorReact = null,           // async ({ chatId, msgId, emoji, on }): the operator's reaction on a door's message, in its chat (msgId: the chat's own id of it); throws
+  toOgg = null,               // async (input, output): any audio as Opus/ogg, for a voice note a door posts; null: posted as it came
   timeZone = null,            // the transcript's clock (default_time_zone): a door's lines' times
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
   roomOf = async () => null,     // (chat) → { surface, slug, dir } of its being's room when the being is scoped (agent/<name>), else null; the folder view shows it
@@ -244,6 +251,10 @@ export async function startAppBridge({
   secretsPage = null,         // the secrets page (http-secrets.mjs createSecretsPage, base '/'): (req, res, url, [token, …]) → handled?; /secret/… is served before, and without, the device auth: its own auth is the session token + the chat's code. Falsy return: not served here (404)
   screenPage = null,          // a desktop node's browser screen (browser-screen.mjs createScreenHub): /screen/<token>/… is served before the device auth too (its own: the token + the owner cookie); .serve(req, res, url, [token, …]), .upgrade(req, socket, head, [token, …]) for its WebSocket, .enabled(): limbs.app.public_url is set
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
+  transcribe = null,          // the node's transcriber, resolveTranscriptionService(chatId) its verdict for a chat, transcribeCfg its config: a voice note's transcription, as every limb's (limb-intake startVoiceNote)
+  transcribeCfg = null,
+  resolveTranscriptionService = async () => ({ enabled: false, postsBack: false }),
+  postsBackDelayMs = 0,
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
   batchIdleMs = BATCH_IDLE_MS,   // a batch's wait for its next file
   wakeWords,
@@ -378,6 +389,7 @@ export async function startAppBridge({
     onChange: (n) => inFeed(() => { for (const s of feeds) if (s.notes) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ notes_changed: n })}\n\n`); } }),
   }) : null;
   await notes?.load().catch((e) => log(`notes: not loaded — ${e?.message ?? e}`));
+  const stopNotesWatch = notes?.watch() ?? (() => {});   // a replica another node's Syncthing wrote reaches the devices
   // To every stream whose device sees the chat, but its own person's line.
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
@@ -549,14 +561,14 @@ export async function startAppBridge({
     const again = key && posted.get(key);
     if (again) return json(res, 200, await again);
     const replyId = body.reply_to == null ? null : String(body.reply_to);
-    if (replyId != null && door) return json(res, 400, { error: 'a door cannot quote a message yet' });
     const target = replyId != null ? chat.log.find((x) => x.id === replyId && x.kind !== 'work') : null;
     if (replyId != null && !target) return json(res, 404, { error: 'unknown message' });
+    if (door && target && target.wid == null) return json(res, 409, { error: 'that message has no id in its chat yet' });
     const n = now(), note = body.note === true;
     const wait = guestWait(who, n);
     if (wait) return tooMany(res, wait);
     if (door) {
-      const reply = viaDoor(chat, { text });
+      const reply = viaDoor(chat, { text, ...(target ? { replyTo: target } : {}) });
       if (key) posted.keep(key, reply, n);
       return answer(res, reply);
     }
@@ -571,9 +583,9 @@ export async function startAppBridge({
 
   // A person's reaction to a message of the chat: on the panel (one per person, replaced on change), and a new one reaches
   // the spine as a human reaction does on Beeper (reactionAction, isReaction: the chat's mode decides). Taking it off is
-  // the panel's alone. A door's: not yet (its real chat's reaction is the operator's own send path).
+  // the panel's alone. A door's: made on its real chat as the operator's own (doorReact), and shown as he is there (his name).
   async function react(chat, door, who, req, res, msgId) {
-    if (door) return json(res, 400, { error: 'a door takes no reactions yet' });
+    if (door && (door.readOnly || !doorReact)) { req.resume(); return readOnly(res, door); }
     const body = await bodyOf(req, res, 1024);
     if (!body) return;
     const emoji = typeof body.emoji === 'string' ? body.emoji.trim() : '';
@@ -581,6 +593,14 @@ export async function startAppBridge({
     const m = chat.log.find((x) => x.id === msgId);
     if (!m || m.kind === 'work') return json(res, 404, { error: 'unknown message' });
     const on = body.on ?? true;
+    if (door) {
+      if (m.wid == null) return json(res, 409, { error: 'that message has no id in its chat yet' });
+      try { await doorReact({ chatId: chat.chatId, msgId: m.wid, emoji, on }); }
+      catch (e) { log(`${chat.chatId}: reaction not made — ${e?.message ?? e}`); return json(res, 502, { error: `not reacted: ${e?.message ?? e}` }); }
+      log(`reaction [${chat.chatId}] ${on ? '' : 'off '}${emoji} → #${m.wid}`);
+      setReaction(chat.chatId, m.id, emoji, on, operator);
+      return json(res, 200, { message: view(m, chat) });
+    }
     const fresh = on && m.reactions?.find((r) => r.by === who.id)?.emoji !== emoji;
     const wait = fresh ? guestWait(who, now()) : 0;
     if (wait) return tooMany(res, wait);
@@ -602,15 +622,15 @@ export async function startAppBridge({
   // A door's line or file, posted in its chat as the operator (doorSend), then on the panel: as the chat's record of it
   // if that came first (its id), else the operator's line the record will settle (app-door.mjs entry). file: { path, name,
   // size, mime }, text its caption.
-  async function viaDoor(chat, { text, file = null }) {
+  async function viaDoor(chat, { text, file = null, replyTo = null }) {
     await chat.mirroring;
     let r;
-    try { r = await doorSend({ chatId: chat.chatId, text, file: file?.path ?? null }); }
+    try { r = await doorSend({ chatId: chat.chatId, text, file: file?.path ?? null, ...(replyTo ? { replyTo: replyTo.wid } : {}) }); }
     catch (e) { log(`${chat.chatId}: not posted — ${e?.message ?? e}`); throw refusal(502, `not posted: ${e?.message ?? e}`); }
     const wid = r?.id != null ? String(r.id) : null;
     log(`posted [${chat.chatId}]${wid ? ` #${wid}` : ''}: ${file ? `file ${JSON.stringify(file.name)}` : JSON.stringify(text.slice(0, 60))}`);
     const m = (wid && chat.log.findLast((x) => x.wid === wid))
-      || panels.append(chat, OPERATOR, text, true, { sent: true, ...(wid ? { wid } : {}), ...(file ? { file: { id: newFileId(), name: file.name, size: file.size, mime: file.mime, path: null } } : {}) });
+      || panels.append(chat, OPERATOR, text, true, { sent: true, ...(replyTo ? { reply: replyTo.id } : {}), ...(wid ? { wid } : {}), ...(file ? { file: { id: newFileId(), name: file.name, size: file.size, mime: file.mime, path: null } } : {}) });
     return { message: view(m, chat) };
   }
 
@@ -631,21 +651,28 @@ export async function startAppBridge({
     if (again) { req.resume(); return json(res, 200, await again); }
     const wait = guestWait(who, now());
     if (wait) { req.resume(); return tooMany(res, wait); }
-    const reply = door ? throughDoor(chat, req, name, caption) : receive(chat, who, device, req, name, caption, batch);
+    const voice = headerText(req, 'x-voice') === '1';
+    const reply = door ? throughDoor(chat, req, name, caption, voice) : receive(chat, who, device, req, name, caption, batch, voice);
     if (key) posted.keep(key, reply, now());
     return answer(res, reply);
   }
 
   // A file in a door: kept under its own name until it is posted, one message each (a batch's too), then dropped. The
   // chat's record of it (its media saved by the limb that hears it) gives the message its file.
-  async function throughDoor(chat, req, name, caption) {
+  // A voice note (X-Voice: 1) is posted as an Opus/ogg audio file when the node can convert it (toOgg), else as it came.
+  async function throughDoor(chat, req, name, caption, voice = false) {
     const dir = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
-    const path = join(dir, name.replace(/[<>:"|?*\x00-\x1f]/g, '_'));
+    let path = join(dir, name.replace(/[<>:"|?*\x00-\x1f]/g, '_'));
     try {
       await mkdir(dir, { recursive: true });
-      const size = await bodyToFile(req, path, MAX_FILE_BYTES);
+      let size = await bodyToFile(req, path, MAX_FILE_BYTES);
       if (size == null) throw refusal(413, 'file too large', { max_bytes: MAX_FILE_BYTES });
-      const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || mimeOf(name);
+      let mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || mimeOf(name);
+      if (voice && toOgg && !/\.(ogg|opus|oga)$/i.test(name)) {
+        const ogg = join(dir, `${basename(path, extname(path))}.ogg`);
+        try { await toOgg(path, ogg); path = ogg; name = basename(ogg); mime = 'audio/ogg'; size = (await stat(ogg)).size; }
+        catch (e) { log(`${chat.chatId}: voice note not converted to ogg (${e?.message ?? e}) — posted as it came`); }
+      }
       return await viaDoor(chat, { text: caption, file: { path, name, size, mime } });
     } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
   }
@@ -683,7 +710,7 @@ export async function startAppBridge({
     return b;
   }
 
-  async function receive(chat, who, device, req, name, caption, batch) {
+  async function receive(chat, who, device, req, name, caption, batch, voice = false) {
     const tmp = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
     const drop = () => unlink(tmp).catch(() => {});
     const b = batch ? batchOf(chat, batch) : null;
@@ -697,6 +724,11 @@ export async function startAppBridge({
     const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || mimeOf(name);
     const kind = mediaKind(mime, extname(name).slice(1));
     const m = panels.append(chat, who.id, caption, true, { file: { id: newFileId(), name, size, mime, path: null }, ...byline(chat, who) });
+    if (voice && kind === 'audio' && transcribe) {
+      log(`incoming [${chat.chatId}] ${device}: voice note ${JSON.stringify(name)} (${size} bytes)`);
+      inOrder(chat, () => hear(chat, who, m, { tmp, name, mime, caption, drop }));
+      return { message: view(m, chat) };
+    }
     log(`incoming [${chat.chatId}] ${device}: file ${JSON.stringify(name)} (${size} bytes)${batch ? ` ${batch.index + 1}/${batch.count} of batch ${batch.id}` : ''}`);
     inOrder(chat, async () => {
       let saved = null;
@@ -719,6 +751,51 @@ export async function startAppBridge({
       }
     });
     return { message: view(m, chat) };
+  }
+
+  // A voice note (X-Voice: 1) as a WhatsApp one is: its arrival line now, then the transcription through the node's own
+  // (limb-intake startVoiceNote) as its second line, the audio saved with it as its caption. No 👂 echo: the panel shows it.
+  const transcribing = makeSerialByKey();
+  async function hear(chat, who, m, { tmp, name, mime, caption, drop }) {
+    const meta = {
+      chatID: chat.chatId, chatName: nameOf(chat, null), chatType: 'private', network: 'app', msgId: m.id, senderName: who.name,
+      isSender: false, ts: m.ts, kind: 'audio', mime, fileName: name, isVoiceNote: true, backlog: false,
+    };
+    const save = async (body, heard) => {
+      const r = await onMedia?.({ ...meta, caption: heard, localPath: tmp });
+      const entry = r ? savedEntry(r, { kind: 'audio', localPath: tmp, fileName: name, inText: true }) : null;
+      const f = entry ? await inChat(chat, entry.savedPath) : { why: 'the host saved nothing' };
+      if (f.why) { log(`${chat.chatId}: ${name} not saved (${f.why})`); m.file.failed = true; } else m.file.path = f.rel;
+      panels.changed(chat, m);
+      return entry ? withMediaLines(body, [entry]) : body;
+    };
+    let pending = null;
+    try {
+      const svc = await resolveTranscriptionService(chat.chatId);
+      const started = await startVoiceNote({
+        path: tmp, chatId: chat.chatId, title: nameOf(chat, null), msgId: m.id, tsMs: m.ts, author: who.name, operatorSent: () => who.role === 'operator',
+        svc, echoPlan: () => ({ rank: 0, winner: false }), echoMaxAgeMs: 0, echoTimeoutMs: 0, postsBackDelayMs, audioCfg: transcribeCfg ?? {},
+        transcribe, outboundFor: null, reply: async () => {}, serial: transcribing, onLog: log,
+      });
+      pending = started.pending;
+      const text = pending ? started.text : await save(started.text, null);
+      const from = {
+        ...lineOf(chat, who, text, m), isTranscriptFromVoice: !pending,
+        ...(pending ? { voiceLine: 'arrival', voicePath: tmp, voiceMedia: { ...meta, localPath: tmp }, voiceListening: started.listening } : {}),
+      };
+      deliver(text, from);
+      if (!pending) return;
+      pending.then(async ({ body, caption: heard }) => {
+        if (heard) { m.text = heard; m.transcript = true; }
+        const line = await save(body, heard);
+        const st = mentionStatus(line, wakeWords, { addressWithoutAt });
+        inOrder(chat, () => { deliver(line, { ...from, isTranscriptFromVoice: true, voiceLine: 'outcome', atEStart: st.atEStart, atEAnywhere: st.atEAnywhere }); });
+      }).catch((e) => log(`${chat.chatId}: voice note outcome — ${e?.message ?? e}`)).finally(drop);
+    } catch (e) {
+      m.file.failed = true;
+      panels.changed(chat, m);
+      throw e;
+    } finally { if (!pending) await drop(); }
   }
 
   // A message's file, in the folder of a chat `who` sees; a file an operator's folder listing named; else the offered APK.
@@ -935,8 +1012,50 @@ export async function startAppBridge({
   }
 
   // /app/notes (v0.9): the store's (app-notes.mjs). serve() lets only an operator device in.
-  async function notesCall(req, res, device, url, id, more) {
-    if (!notes || more) return json(res, 404, { error: 'not found' });
+  // A file for a note (POST …/files, GET …/files/<name>): in the notes folder beside the note, so it syncs with it; the upload's own
+  // checks and limit (X-Filename, MAX_FILE_BYTES, bodyToFile), then a markdown link appended to the note.
+  async function noteFile(req, res, device, id, name) {
+    const dir = join(notesDir, filesDirOf(id));
+    if (req.method === 'GET' && name) {
+      const clean = basename(name);
+      const st = clean === name ? await stat(join(dir, clean)).catch(() => null) : null;
+      if (!st?.isFile()) return json(res, 404, { error: 'no such file' });
+      return serveFile({ abs: join(dir, clean), size: st.size, name: clean, mime: mimeOf(clean) }, res, false, `note file ${id}/${clean}`);
+    }
+    if (req.method !== 'POST' || name) { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
+    const given = headerText(req, 'x-filename')?.split(/[\\/]/).pop().trim();
+    if (!given || given === '.' || given === '..') { req.resume(); return json(res, 400, { error: 'X-Filename: the percent-encoded file name' }); }
+    const cur = (await notes.list(0)).notes.find((n) => n.id === id);
+    if (!cur || cur.deleted) { req.resume(); return json(res, 404, { error: 'no such note' }); }
+    let file = given.replace(/[<>:"|?*\x00-\x1f]/g, '_'), path = join(dir, file), n = 1;
+    while (await stat(path).then(() => true, () => false)) {
+      const ext = extname(given);
+      file = `${basename(given, ext)}-${++n}${ext}`.replace(/[<>:"|?*\x00-\x1f]/g, '_');
+      path = join(dir, file);
+    }
+    const tmp = join(dir, `.${randomBytes(6).toString('hex')}.tmp`);
+    try {
+      await mkdir(dir, { recursive: true });
+      const size = await bodyToFile(req, tmp, MAX_FILE_BYTES);
+      if (size == null) { await unlink(tmp).catch(() => {}); return json(res, 413, { error: 'file too large', max_bytes: MAX_FILE_BYTES }); }
+      await rename(tmp, path);
+      const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || mimeOf(file);
+      const link = `(${filesDirOf(id)}/${encodeURIComponent(file)})`;
+      const r = await notes.append(id, `${mediaKind(mime, extname(file).slice(1)) === 'image' ? '!' : ''}[${file.replace(/[\[\]]/g, '')}]${link}`, device);
+      if (!r) return json(res, 404, { error: 'no such note' });
+      log(`note ${id}: file ${JSON.stringify(file)} (${size} bytes) by ${device}`);
+      return json(res, 200, { ...r, file: { name: file, size, mime, path: `${filesDirOf(id)}/${file}` } });
+    } catch (e) { await unlink(tmp).catch(() => {}); throw e; }
+  }
+
+  async function notesCall(req, res, device, url, id, action, more) {
+    if (!notes) return json(res, 404, { error: 'not found' });
+    if (action != null) {
+      if (!id || !NOTE_ID_RE.test(id) || action !== 'files' || more.length > 1) return json(res, 404, { error: 'not found' });
+      let name = more[0];
+      try { name = name == null ? name : decodeURIComponent(name); } catch { return json(res, 404, { error: 'no such file' }); }
+      return noteFile(req, res, device, id, name);
+    }
     if (!id) return req.method === 'GET' ? json(res, 200, await notes.list(Number(url.searchParams.get('since')) || 0)) : json(res, 405, { error: 'method not allowed' });
     if (!NOTE_ID_RE.test(id)) return json(res, 400, { error: 'a note id: 8 to 64 of A-Z a-z 0-9 _ -' });
     if (req.method !== 'PUT' && req.method !== 'DELETE') return json(res, 405, { error: 'method not allowed' });
@@ -1013,7 +1132,7 @@ export async function startAppBridge({
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
-    if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action != null) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await statusOf(who)) : json(res, 405, { error: 'method not allowed' });
@@ -1086,6 +1205,7 @@ export async function startAppBridge({
       if (stopped) return panels.saved();
       stopped = true;
       clearInterval(ping);
+      stopNotesWatch();
       for (const b of batches.values()) b.stop();
       for (const chat of chats.values()) { for (const res of chat.subs) res.end(); chat.subs.clear(); }
       for (const s of feeds) s.res.end();

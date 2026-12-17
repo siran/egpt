@@ -252,13 +252,14 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // mutate an existing message (no new send). A media caption + an edit are E speaking →
     // persona-stamped, exactly like send(). react carries no persona text.
     // No deleteOwn: there is no delete limb (operator 2026-08-24), and no delete at all (2026-10-27).
-    react(chat, msgId, emoji) {
-      return real.sendReaction?.(chat, msgId, emoji);
+    // `own: false`: the operator's own mark (an app door's), not kept as this node's output.
+    react(chat, msgId, emoji, opts = {}) {
+      return opts.own === false ? real.sendReaction?.(chat, msgId, emoji, { own: false }) : real.sendReaction?.(chat, msgId, emoji);
     },
     // …and taking one back off: only the 🎧 listening mark does, through the one placement
     // (src/spine/sender.mjs makeOutbound `react` with `remove`). Still no limb a model can emit.
-    unreact(chat, msgId, emoji) {
-      return real.removeReaction?.(chat, msgId, emoji);
+    unreact(chat, msgId, emoji, opts = {}) {
+      return opts.own === false ? real.removeReaction?.(chat, msgId, emoji, { own: false }) : real.removeReaction?.(chat, msgId, emoji);
     },
     // This account's own reactions on a message (keys), null when unknown: the thinking train's end reads it.
     async ownReactions(chat, msgId) {

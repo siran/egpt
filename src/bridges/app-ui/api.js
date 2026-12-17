@@ -85,11 +85,13 @@ export function openInApp(e, f) {
 
 // A file as the body; its name and caption percent-encoded (encodeURIComponent writes '+' as %2B, which the node needs).
 // batch { id, count, index }: one of the files of a Send, which reach the being as one line.
-export const upload = (chatId, file, caption, id, batch = null) => api(`${chatPath(chatId)}/files`, {
+// voice: a voice note (X-Voice): the node transcribes it for a being, and a door posts it as audio.
+export const upload = (chatId, file, caption, id, batch = null, voice = false) => api(`${chatPath(chatId)}/files`, {
   method: 'POST',
   body: file,
   headers: {
     'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name), 'X-Caption': encodeURIComponent(caption ?? ''), 'X-Id': id,
+    ...(voice ? { 'X-Voice': '1' } : {}),
     ...(batch ? { 'X-Batch': batch.id, 'X-Batch-Count': String(batch.count), 'X-Batch-Index': String(batch.index) } : {}),
   },
 });

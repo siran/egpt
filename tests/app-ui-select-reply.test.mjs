@@ -181,10 +181,11 @@ describe('Reply', () => {
     expect(posts[0].body.reply_to).toBeUndefined();
   });
 
-  it('a door: no Reply in the menu', async () => {
+  it('a door: Reply and the reactions are in the menu too', async () => {
     const t = await open([line(1, 'e', 'hola')], { conversation: 'wa:chat' });
     t.click(t.bubble().find((e) => e.className === 'more'));
-    expect(t.button('Reply')).toBeFalsy();
+    expect(t.button('Reply')).toBeTruthy();
+    expect(t.button('👍')).toBeTruthy();
     expect(t.button('Quote message')).toBeTruthy();
   });
 });

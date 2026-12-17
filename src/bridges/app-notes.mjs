@@ -5,15 +5,27 @@
 // newer rev (a replica); otherwise (a hand edit: no rev bump, or broken frontmatter) it gets the next rev, now as
 // updated, device "hand", written back. seen: when this node first held a version, by its own clock, kept in
 // state/app-notes.json; ?since= filters on it, so a replica whose `updated` is older still reaches every device.
+// With sync on the folder is shared between the nodes, two-way (syncthing.mjs NOTES_FOLDER_ID, notesStignore). A file
+// Syncthing sets aside on a conflict (<id>.sync-conflict-<date>-<time>-<device>.md) becomes the conflict copy a stale PUT
+// makes, <id>-conflict-<device>-<date><time>: its id and content come from the file alone, so every node that sees it
+// makes the same copy; one that says what the note already says is dropped.
 import { readdir, readFile, writeFile, mkdir, rename, unlink, lstat, utimes } from 'node:fs/promises';
+import { watch as fsWatch, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import * as YAML from 'yaml';
 
 export const NOTE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+// A note's files, beside it in the shared folder: <id>.files/<name>.
+export const filesDirOf = (id) => `${id}.files`;
 export const MAX_NOTE_BYTES = 1024 * 1024;
 export const TOMBSTONE_MS = 30 * 86_400_000;
 export const HAND = 'hand';
+export const NOTES_FOLDER_ID = 'egpt-notes';
+// What the notes folder does not share: a write's temporary file, and the conflict files each node settles for itself.
+export const notesStignore = () => ['// egpt writes this file; edits are overwritten', '*.tmp', '*.sync-conflict-*', ''].join('\n');
+const CONFLICT_RE = /^([A-Za-z0-9_-]{8,64})\.sync-conflict-(\d{8})-(\d{6})(?:-([A-Za-z0-9]{1,16}))?\.md$/;
+const WATCH_MS = 1500;   // a change in the folder, taken in this long after the last
 const FILE_RE = /^([A-Za-z0-9_-]{8,64})\.md$/;
 const FM_RE = /^﻿?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m;
 const SLACK_MS = 1000;   // a file's mtime past its updated by more: written by hand
@@ -82,7 +94,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return p;
   };
 
-  async function save(n) {
+  async function save(n, seen = n.updated) {
     const fm = { id: n.id, created: n.created, updated: n.updated, rev: n.rev, deleted: n.deleted, device: n.device, ...(n.outbox ? { outbox: n.outbox } : {}), ...n.extra };
     const text = `---\n${YAML.stringify(fm)}---\n${n.body}`;
     const path = file(n.id), tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
@@ -94,7 +106,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     } catch (e) { await unlink(tmp).catch(() => {}); throw e; }
     const st = await lstat(path);
     cache.set(n.id, { mtimeMs: st.mtimeMs, size: st.size, note: n });
-    held(n, text, n.updated);
+    held(n, text, seen);
     return n;
   }
 
@@ -130,9 +142,32 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return null;
   }
 
-  // Every note on file, tombstones past TOMBSTONE_MS purged.
+  // A conflict file Syncthing set aside: its note kept as the conflict copy, unless it only repeats the note or is a delete.
+  async function settleConflict(name) {
+    const [, id, day, time, by] = CONFLICT_RE.exec(name);
+    const path = join(dir, name), text = await readFile(path, 'utf8');
+    const { fm, body } = parse(text);
+    const cur = await current(id);
+    const outbox = outboxOf(fm?.outbox) ?? null;
+    const copy = conflictId(id, by ?? fm?.device ?? 'sync', `${day}${time}`);
+    if (fm?.deleted === true || (cur && !cur.deleted && cur.body === body && JSON.stringify(cur.outbox ?? null) === JSON.stringify(outbox)) || await current(copy)) {
+      log(`${name}: nothing to keep — dropped`);
+    } else {
+      const t = tick(), st = await lstat(path);
+      const extra = Object.fromEntries(Object.entries(fm ?? {}).filter(([k]) => !OWN.includes(k)));
+      const updated = Number.isFinite(fm?.updated) ? fm.updated : Math.round(st.mtimeMs);
+      await save({ id: copy, created: Number.isFinite(fm?.created) ? fm.created : updated, updated, rev: 1, deleted: false, device: String(fm?.device ?? by ?? 'sync'), outbox, body, extra }, t);
+      log(`${name}: kept as ${copy}`);
+    }
+    await unlink(path);
+  }
+
+  // Every note on file, tombstones past TOMBSTONE_MS purged; Syncthing's conflict files settled first.
   async function scan() {
-    const names = await readdir(dir).catch((e) => { if (e?.code === 'ENOENT') return []; throw e; });
+    let names = await readdir(dir).catch((e) => { if (e?.code === 'ENOENT') return []; throw e; });
+    const conflicts = names.filter((f) => CONFLICT_RE.test(f));
+    for (const name of conflicts) await settleConflict(name).catch((e) => log(`${name}: not settled (${e?.message ?? e}) — left as it is`));
+    if (conflicts.length) names = await readdir(dir).catch(() => []);
     const out = [];
     for (const name of names) {
       const id = FILE_RE.exec(name)?.[1];
@@ -202,5 +237,28 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return { note: viewNote(n) };
   });
 
-  return { load, list, put, remove };
+  // A line added at the end of the note (a file's link), as a rev bump by `device`; null: no such note, or deleted.
+  const append = (id, text, device) => serial(async () => {
+    const cur = await current(id);
+    if (!cur || cur.deleted) return null;
+    const body = `${cur.body.trimEnd()}${cur.body.trim() ? '\n\n' : ''}${text}\n`;
+    const n = await save({ ...cur, updated: tick(), rev: cur.rev + 1, device, body });
+    log(`${id}: rev ${n.rev} by ${device} (a file added)`);
+    return { note: viewNote(n) };
+  });
+
+  // The folder read again: what arrived from another node (Syncthing) reaches the devices.
+  const rescan = () => serial(scan);
+  // Watches the folder, refreshing WATCH_MS after its last change; returns the stop.
+  function watch() {
+    let timer = null;
+    try {
+      mkdirSync(dir, { recursive: true });
+      const w = fsWatch(dir, { persistent: false }, () => { clearTimeout(timer); timer = setTimeout(() => rescan().catch((e) => log(`not refreshed — ${e?.message ?? e}`)), WATCH_MS); timer.unref?.(); });
+      w.on('error', () => {});
+      return () => { clearTimeout(timer); w.close(); };
+    } catch (e) { log(`${dir} is not watched (${e?.message ?? e})`); return () => {}; }
+  }
+
+  return { load, list, put, remove, append, rescan, watch };
 }

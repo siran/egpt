@@ -7,9 +7,12 @@
 // the picker to choose it again.
 // Text selected in a bubble shows Quote (quote.js). A hold on a bubble selects natively; the menu (⋯ in its meta line, or a
 // hold that ends with nothing selected) offers the reactions, Reply, Quote message and Copy. Reply shows a strip over the
-// composer; the next text goes with reply_to, and the bubble quotes its message in a small header (not in a door).
+// composer; the next text goes with reply_to, and the bubble quotes its message in a small header. In a door they are made on
+// its real chat: your reaction there is shown under your name (status.you), a message with no id in the chat yet says so.
 // A message's reactions (the emoji train, the steer ack, yours) are chips at its bubble's corner, redrawn as each edit comes;
 // a bubble held offers a quick row of reactions (👍 👎 ❓ ❤️ 😂 🙏 and any other), yours again takes it off.
+// 🎤 (voice.js) records a voice note and sends it as a file with X-Voice: 1: in a being's chat the node transcribes it for the being,
+// in a door it is posted on the real chat as audio.
 // 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
 // Audio (a voice note) plays inline, one <audio> per file kept across redraws; one ending starts the next below if audio.
 // A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
@@ -22,6 +25,7 @@ import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
 import { MARK, chatWork, minutesOf, settled } from './work.js';
 import { folderHref, pathLinks } from './folder.js';
+import { recorder, voiceSupported } from './voice.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const PRESS_MS = 500;           // a hold this long, ended with nothing selected, opens the menu
@@ -32,6 +36,7 @@ const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3
 
 export function chatView(chatId) {
   let chat = { id: chatId, emoji: '' };
+  let me = null;   // the operator's name: what a reaction of yours in a door is shown under
   // The viewer's own line: the operator's; a guest's (v1.0), whose chats are its own. In a DM, the side the other is not.
   const isGuest = (from) => String(from ?? '').startsWith('guest:');
   const mine = (m) => (chat.kind === 'dm' ? (isGuest(chat.person?.id) ? m.from === 'operator' : isGuest(m.from)) : m.from === 'operator' || isGuest(m.from));
@@ -46,9 +51,10 @@ export function chatView(chatId) {
   const picker = h('input', { type: 'file', multiple: true, class: 'hidden' });
   const chips = h('div', { class: 'chips staged', hidden: true });
   let replying = null;   // the message the next text answers
+  const voice = voiceSupported() ? recorder({ onVoice: (file) => deliver({ file, text: '', id: newId(), voice: true }) }) : null;
   const replyStrip = h('div', { class: 'ref replystrip', hidden: true });
   const box = composer({ key: `egpt-draft:${chatId}`, label: 'Message', onSend: send, above: [replyStrip, chips],
-    lead: h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker) });
+    lead: [h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker), voice?.el] });
   const bubbleOf = (n) => { for (let x = n; x && x !== list; x = x.parentNode) if (x.classList?.contains('bubble')) return x; return null; };
   const quoter = selectionQuoter({
     within: (r) => (bubbleOf(r.commonAncestorContainer) ? {} : null),
@@ -145,9 +151,10 @@ export function chatView(chatId) {
   const stopPress = () => { clearTimeout(pressing); pressing = null; held = false; };
   const closeMenu = () => { menu.hidden = true; document.removeEventListener('pointerdown', outside); };
   function outside(e) { if (!menu.contains(e.target)) closeMenu(); }
-  // Reactions (not in a door): your own again takes it off; one per person, so another replaces it.
+  // Reactions: your own again takes it off; one per person, so another replaces it.
   const QUICK = ['👍', '👎', '❓', '❤️', '😂', '🙏'];
-  const mineOn = (m) => (m.reactions ?? []).filter((r) => mine({ from: r.by })).map((r) => r.emoji);
+  const mineBy = (by) => mine({ from: by }) || (!!chat.conversation && by === me);
+  const mineOn = (m) => (m.reactions ?? []).filter((r) => mineBy(r.by)).map((r) => r.emoji);
   const reactTo = (m, emoji, on) => api(`${chatPath(chatId)}/messages/${encodeURIComponent(m.id)}/reactions`, { method: 'POST', body: { emoji, on } }).then((r) => upsert(r.message)).catch(showError);
   const nameOf = (from) => (mine({ from }) ? 'You' : from);
   const reply = (m) => {
@@ -165,8 +172,8 @@ export function chatView(chatId) {
     const other = h('input', { class: 'emojiin', placeholder: 'emoji', maxlength: 16, 'aria-label': 'Other emoji',
       onkeydown: (e) => { if (e.key === 'Enter' && other.value.trim()) pick(other.value.trim())(); } });
     menu.replaceChildren(
-      ...(chat.conversation ? [] : [h('div', { class: 'reactrow' }, ...QUICK.map((e) => h('button', { type: 'button', class: own.includes(e) ? 'on' : '', onclick: pick(e) }, e)), other)]),
-      ...(chat.conversation ? [] : [h('button', { type: 'button', onclick: act(() => reply(m)) }, 'Reply')]),
+      h('div', { class: 'reactrow' }, ...QUICK.map((e) => h('button', { type: 'button', class: own.includes(e) ? 'on' : '', onclick: pick(e) }, e)), other),
+      h('button', { type: 'button', onclick: act(() => reply(m)) }, 'Reply'),
       ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
         h('button', { type: 'button', onclick: act(() => (navigator.clipboard ? navigator.clipboard.writeText(m.text).catch(showError) : showError(new Error('Copy is not available here')))) }, 'Copy')] : []));
     menu.hidden = false;
@@ -174,7 +181,6 @@ export function chatView(chatId) {
   }
   scroller.addEventListener('scroll', stopPress);
   function holdable(bubble, m) {
-    if (!m.text && chat.conversation) return;
     let at = null;
     bubble.addEventListener('pointerdown', (e) => {
       swallow = false;
@@ -222,9 +228,9 @@ export function chatView(chatId) {
         onclick: () => { if (!opened.delete(m.id)) opened.add(m.id); fill(el, m); keep(); } }, opened.has(m.id) ? 'transcript ▾' : 'transcript ▸') : null,
       m.text && (!m.transcript || opened.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
-        m.text || !chat.conversation ? h('button', { type: 'button', class: 'more', 'aria-label': 'Message options', onclick: () => offer(m) }, '⋯') : null),
+        h('button', { type: 'button', class: 'more', 'aria-label': 'Message options', onclick: () => offer(m) }, '⋯')),
       el === footAt ? foot : null,
-      reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mine({ from: r.by }) ? ' mine' : ''}`, title: r.by, ...(mine({ from: r.by }) && !chat.conversation ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
+      reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
     holdable(bubble, m);
     el.replaceChildren(...(own ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? (person ? person.slice(0, 1).toUpperCase() : chat.emoji)) || '•')]), bubble);
     if (links && !own && m.text && m.done !== false) {
@@ -392,7 +398,7 @@ export function chatView(chatId) {
       try {
         if (p.file && p.file.size > MAX_FILE_BYTES) throw new ApiError(413, `${p.file.name} is ${size(p.file.size)}; the node takes up to ${size(MAX_FILE_BYTES)}`);
         const { message } = p.file
-          ? await upload(chatId, p.file, p.text, p.id, p.batch)
+          ? await upload(chatId, p.file, p.text, p.id, p.batch, p.voice)
           : await sendText(chatId, p.text, p.id, p.reply);
         row.remove();
         box.settled(p.text);
@@ -426,6 +432,7 @@ export function chatView(chatId) {
       const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
       if (gone) return;
       chat = chats.find((c) => c.id === chatId) ?? chat;
+      me = status?.you?.name ?? null;
       if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links = pathLinks(chatId); }
       titleEl.textContent = chat.title ?? chatId;
       avatarEl.textContent = chat.emoji || '•';
@@ -450,6 +457,7 @@ export function chatView(chatId) {
       gone = true; clearTimeout(retry); clearTimeout(tick); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       stopPress(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
+      voice?.dispose();
       viewer?.dispose();
       staged.forEach(release);
     },

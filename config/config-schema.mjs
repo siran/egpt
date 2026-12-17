@@ -1656,8 +1656,9 @@ export const CONFIG_SCHEMA = {
           nu: tcp://nu.example.org:22000
         chats: [whatsapp/eGPT Admin, telegram]   # what is shared: <surface>/<folder> one chat, <surface> its every chat, all every chat; none: Syncthing is not started
         knowledge: true   # default true: share the beings' handoffs and memory; false keeps them on this node
+        notes: true       # default true: the app's notes (EGPT_HOME/notes) are shared two-way between the nodes (see NOTES)
         addressed: false  # default false: outbox/<node>/ and ingest items addressed to a node or a handle sync (see ADDRESSED)
-        min_disk_free_gb: 5          # default 5: both Syncthing folders stop pulling below this much free disk
+        min_disk_free_gb: 5          # default 5: every Syncthing folder stop pulling below this much free disk
         knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes
         knowledge_max_file_mb: 1     # default 1: a published file over this is not copied.
 
@@ -1676,12 +1677,19 @@ export const CONFIG_SCHEMA = {
       <surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's .ssh, .credentials/, local/, .tools/, outbox/, directives/
       node/{config,secrets}/, node/state/*.json and node/syncthing/ (this node's cert.pem, key.pem and config.xml, GUI key and password blanked;
       a peer holding a node's key.pem can impersonate that node in the mesh - the operator chose this)
-    Both Syncthing folders carry minDiskFree (min_disk_free_gb, default 5 GB): below it a node stops pulling (a first sync cannot fill its disk).
+    Every Syncthing folder carries minDiskFree (min_disk_free_gb, default 5 GB): below it a node stops pulling (a first sync cannot fill its disk).
     A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over knowledge_max_file_mb (default 1) is not copied.
     All three knowledge limits are read at boot (restart key). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
     Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. scripts/refresh.x.md is seeded into a
     room that has handoffs (and agent/*): following it, a being reads what the other nodes wrote since its last refresh
     (cursor in the room's local/). RESTART key.
+
+    NOTES (operator 2026-12-17: "las notas son por nodo, y entran naturalmente en syncthing"): with sync on and notes not false, a
+    third folder egpt-notes shares EGPT_HOME/notes in place, two-way, with the sync.nodes (the same peers and minDiskFree). Each note
+    is one file whose frontmatter rev decides: the store (app-notes.mjs) takes a file that arrives with a newer rev as it is, and
+    the devices see it (a watcher on the folder). A file Syncthing sets aside on a conflict (<id>.sync-conflict-...md) is kept as the
+    conflict copy <id>-conflict-<device>-<date><time>, the same on every node, or dropped when it only repeats the note.
+    notes/.stignore keeps *.tmp and *.sync-conflict-* on their node. RESTART key.
 
     ADDRESSED (operator 2026-12-16, off by default; needs knowledge on): with addressed: true,
       - a room's outbox/<node_name>/ syncs (in place) and is drained ONLY by the node of that name, through the same
