@@ -161,6 +161,13 @@ export function editAction({ targetId, oldText, newText } = {}) {
   return `edited #${id}\n    - ${o}\n    + ${n}`;
 }
 
+// …and the NEW text of such a body (the `+` side), or null for any other body. An edit's
+// signature is the edited message's own, so classifiers read this side, not the composite.
+export function editNewText(body) {
+  const m = /^edited #\S+\n {4}- [^\n]*\n {4}\+ ([^\n]*)$/.exec(String(body ?? ''));
+  return m ? m[1] : null;
+}
+
 // The body of a DELETION stage-direction (operator An, 2026-11-25): a message was deleted for
 // everyone after it was recorded →
 //   deleted #<targetId> "<snippet>"

@@ -16,6 +16,13 @@ export const MIME_BY_EXT = {
 // so the bridge and the stats collector read one shape. Group 1 = the kind.
 export const MEDIA_LINE = /^\((image|video|audio|document)(?: [^)]*)?\) \[saved: /;
 
+// A text with the announced-media tail (withMediaLines appends it AFTER the caption, with a
+// video's frames/transcription lines) cut off: what the sender actually wrote.
+const MEDIA_TAIL = new RegExp(`(^|\\n)${MEDIA_LINE.source.slice(1)}[\\s\\S]*$`);
+export function stripMediaTail(text) {
+  return typeof text === 'string' ? text.replace(MEDIA_TAIL, '') : text;
+}
+
 // 'image' | 'video' | 'audio' | 'document' — prefer the mimetype, fall back to
 // the extension, else 'document'.
 export function mediaKind(mime, ext) {
