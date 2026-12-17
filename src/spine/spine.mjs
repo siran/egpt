@@ -35,6 +35,7 @@ import { isHumanTurn, turnKind, parseStopWord, pauseNotice, isStopPhrase, STOP_P
 import { SHELL_SURFACE } from './identity.mjs';
 import { mentionHits, withoutAddress, isDeliberateSilence, isSilenceReply } from '../auto-mode.mjs';
 import { lifecycleExit } from './ingest.mjs';
+import { LIVE_FRAME_MARK } from '../dispatch-line.mjs';
 import { cleanForSpeech } from '../speech-clean.mjs';
 
 // ---------------------------------------------------------------------------
@@ -1081,7 +1082,10 @@ export function createSpine({
     const echo = kindOf(ev) === 'echo';
     if (echo || ev.fromNode != null) {
       const author = echo && fromThisNode(ev) && ev.fromBeing ? String(ev.fromBeing).toLowerCase() : null;
-      const wakes = (t) => !t.fallthrough && String(gateAs(t, '')).toLowerCase() !== author
+      // A STREAMING PARTIAL ADDRESSES NOBODY (operator 2026-12-16): a signed line still carrying the live-frame mark is a
+      // reply being written ("S ⏳" read as the handle `s`, 12-04 and 12-16). Only the settled text wakes or asks.
+      const live = String(ev.body ?? '').includes(LIVE_FRAME_MARK);
+      const wakes = (t) => !live && !t.fallthrough && String(gateAs(t, '')).toLowerCase() !== author
         && (author || !echo || (ev.fromNode != null && t.mention?.atEStart));
       const woke = targets.filter(wakes);
       refused = author ? refused.filter(wakes) : [];
