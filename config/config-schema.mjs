@@ -694,6 +694,11 @@ export const CONFIG_SCHEMA = {
       own_reaction_cap
         Integer. DEFAULT: 500
         Most placed reactions remembered at once (the oldest is forgotten first). Read live.
+      react_without_mouth
+        ear | none. DEFAULT: ear
+        Where a being's /react goes in a chat the mouth account has no room in: ear
+        places it from the account holding the chat (it shows as the operator's own
+        reaction; its echo is dropped as ours), none places nothing, as before. Read live.
       address_without_at
         Boolean. DEFAULT: true
         May a BARE handle OPENING a message address its agent — "d hola",

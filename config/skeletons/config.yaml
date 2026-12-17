@@ -422,6 +422,7 @@ networks:
 #                                   # random = 🤔, then any of Telegram's reaction set but the one showing; or a list, in order.
 #   thinking_frame_ms: 2000
 #   own_reaction_ttl_ms: 60000      # how long a reaction this node placed is remembered so its echo is not read as the operator's (live)
+#   react_without_mouth: ear        # a being's /react in a chat the mouth is not in: ear = placed from the ear account (looks like the operator's), none = not placed (live)
 #   own_reaction_cap: 500           # most such placed reactions remembered at once
 #   silence_ack: "👍"               # a turn ending in '…' (polite silence) leaves this one reaction on the line(s) it answered; off/empty = marks just come off.
 #   address_without_at: true       # a BARE handle opening a message addresses its agent ("d hola" = "@d hola").

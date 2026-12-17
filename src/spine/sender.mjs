@@ -264,7 +264,8 @@ export const RETAINED_SEAM = '\n\n— ↓ reply —\n\n';
  *                 yields — a THUNK for the same reason route() is: the no-mouth path must not pay
  *                 for a read it cannot use. Every failure ends with NO REACTION ANYWHERE and a line
  *                 naming why: a missing reaction is cosmetic, one from the wrong account is the bug.
- *   a mouth with no room in this chat ⇒ nothing, logged (2026-10-18) — never the ear instead.
+ *   a mouth with no room in this chat ⇒ nothing, logged (2026-10-18) — except the /react limb, which
+ *                 reacts from the ear (2026-12-17, dispatch.react_without_mouth; 'none' = nothing).
  * Returns whether it landed (the limb's `ran` is written from it).
  * `{ remove: true }` TAKES ONE BACK OFF the same way — the connection's own bridge, or the mouth on
  * its own copy — and `{ temporary: true }` places one that will be: the 🎧 listening mark
@@ -340,6 +341,12 @@ export function makeOutbound({ bridge, bridgeOf = null, peerMouth = null, onReac
         // be decided), nothing is placed — from the ear it came back as the operator's own reaction.
         // A holder that IS the mouth reacts from its own bridge.
         if (!mouthChat && peerMouth?.mouthIsElsewhere?.(chatId, being)) {
+          // The /react limb only (operator 2026-12-17): dispatch.react_without_mouth 'ear' (default) places it from the
+          // holder through onHolder, so the bridge's own-placement ledger drops the echo; 'none' places nothing.
+          if (what === 'react' && !temporary && !remove && (peerMouth.reactWithoutMouth?.() ?? 'ear') === 'ear') {
+            onLog(`${what} ${being}/${chatId}: the mouth has no room in this chat — ${emoji} placed from the ear account (dispatch.react_without_mouth)`);
+            return onHolder();
+          }
           onLog(`${what} ${being}/${chatId}: the mouth has no room in this chat — no ${emoji} from either account`);
           return false;
         }

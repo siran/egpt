@@ -394,7 +394,7 @@ export function makeLimbAwareBridge(bridge, ...limbs) {
 // connection is going to speak instead. The Self-DM is the honest, permanent case — Rodz is not a
 // participant, there is no room on that account to translate to, and the ear answers forever.
 const COPY_WAIT_MS = 1000;   // ownCopy: how long the mouth's own copy of a message may trail the ear's (= sender QUOTE_WAIT_MS)
-export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => false, localMouth = null, speak = speakThroughPeer, stream = startPeerStream, reactor = reactThroughPeer, mouthRoomFor = null, rememberMouthRoom = null, onLog = () => {} } = {}) {
+export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => false, reactWithoutMouth = () => 'ear', localMouth = null, speak = speakThroughPeer, stream = startPeerStream, reactor = reactThroughPeer, mouthRoomFor = null, rememberMouthRoom = null, onLog = () => {} } = {}) {
   if (!peer && !localMouth) return null;      // no peer_spine and no second account ⇒ no mouth ⇒ createSender is handed none ⇒ nothing changes
   // THE ONE RESOLVER (sender.mjs makeOutbound), built once. No peerMouth is handed to it, so its
   // own route thunk is inert — this IS the peer mouth, and all that is wanted here is which of
@@ -573,6 +573,8 @@ export function makePeerMouth({ peer, bridge, bridgeOf = null, owns = () => fals
     // the mouth and when the mouth is elsewhere but has no room here; a temporary mark (the 🎧) must
     // tell those apart, because only the first may be placed from the holder (sender.mjs `react`).
     mouthIsElsewhere(chatId, being = null) { return !owns(chatId) && localMouth?.(being, chatId) != null; },
+    // dispatch.react_without_mouth, read live: where a /react goes when the mouth has no room in the chat ('ear' | 'none').
+    reactWithoutMouth: () => (String(reactWithoutMouth?.() ?? 'ear').toLowerCase() === 'none' ? 'none' : 'ear'),
     // The chat a LOCAL mouth room was routed from — the send guard counts and pauses the two as one.
     homeChatOf(mouthChatId) { return homeOf.get(mouthChatId) ?? null; },
     // WHICH MOUTH SAYS THIS REPLY, and where. Three answers:
@@ -3358,6 +3360,7 @@ ${more}`, 'utf8');
   // (setAliasMouthChat returns the same state otherwise, so writeState is skipped).
   const peerMouth = makePeerMouth({
     peer: peerSpine, bridge, bridgeOf: rawBridgeOf, owns: limbOwns,
+    reactWithoutMouth: () => getConfig()?.dispatch?.react_without_mouth,
     localMouth: localMouthAvailable ? localMouthFor : null,
     mouthRoomFor: async (chatId) => aliasMouthInfo(await _loadState(), chatId),
     rememberMouthRoom: async (chatId, mouthChatId) => {
