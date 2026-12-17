@@ -457,7 +457,7 @@ describe('the timeline is a conversation folder', () => {
 
   describe('the orchestration beat', () => {
     const beatFile = (o) => join(o.groupDir, 'heartbeats', 'timeline.kg.yaml');
-    const x = (o) => join(o.groupDir, 'timeline', 'orchestrate.x.md');
+    const x = (o) => join(o.groupDir, 'scripts', 'timeline.kg.x.md');
 
     it('on seeds the beat (3h, the timeline\'s agent) and the textecutable into the group folder, and reloads the loader', async () => {
       const o = lay();
@@ -465,12 +465,21 @@ describe('the timeline is a conversation folder', () => {
       const beat = readFileSync(beatFile(o), 'utf8');
       expect(beat).toMatch(/^frequency: "3h"$/m);
       expect(beat).toMatch(/^agent: e$/m);
-      expect(beat).toMatch(/^prompt: Follow timeline\/orchestrate\.x\.md/m);
+      expect(beat).toMatch(/^prompt: Follow scripts\/timeline\.kg\.x\.md/m);
       const text = readFileSync(x(o), 'utf8');
       expect(text).toMatch(/timeline "an" as node kg/);
       expect(text).toMatch(/cursor\.kg\.json/); expect(text).toMatch(/map\.kg\.md/);
-      expect(reply).toMatch(/an: seeded orchestrate\.x\.md, heartbeats\/timeline\.kg\.yaml \(agent e, every 3h\)/);
+      expect(reply).toMatch(/an: seeded scripts\/timeline\.kg\.x\.md, heartbeats\/timeline\.kg\.yaml \(agent e, every 3h\)/);
       expect(o.reloads.length).toBeGreaterThan(0);
+    });
+
+    it('moves a legacy timeline/orchestrate.x.md into scripts/ instead of seeding a second', async () => {
+      const o = lay();
+      mkdirSync(join(o.groupDir, 'timeline'), { recursive: true });
+      writeFileSync(join(o.groupDir, 'timeline', 'orchestrate.x.md'), 'old steps\n');
+      await o.tl.toggled(true); o.tl.stopBackfills();
+      expect(readFileSync(x(o), 'utf8')).toBe('old steps\n');
+      expect(existsSync(join(o.groupDir, 'timeline', 'orchestrate.x.md'))).toBe(false);
     });
 
     it('the timeline\'s own agent is the beat\'s agent, else the group\'s default being', async () => {

@@ -475,13 +475,13 @@ The network in each line tells the surfaces apart. Config (`timelines:`, see `co
         group: "eGPT Timelines"         # the chat the digest goes to
 
 The orchestration is the being's own work, woken by an ordinary agent heartbeat. `/timelines on` seeds, in the group's
-conversation folder, `heartbeats/timeline.<node>.yaml` (every 3h, that agent) and `timeline/orchestrate.x.md`, from
+conversation folder, `heartbeats/timeline.<node>.yaml` (every 3h, that agent) and `scripts/timeline.<node>.x.md`, from
 `config/skeletons/timeline-beat.yaml` and `timeline-orchestrate.x.md`; each node seeds its own beat, so each orchestrates
 separately. The being reads every node's day files from its own cursor (`timeline/cursor.<node>.json`), rewrites
 `timeline/map.<node>.md` (lines of work by project / group / channel / person, open loops, what waits on whom, pending
 decisions, what changed) and replies with a short digest, or `…` for nothing; the heartbeat posts the reply in the group. The
 beat runs boxed like any being-written beat. Seeds are never overwritten, so edit them freely; `/timelines off` removes the
-beat only while it is still the unedited seed (otherwise it says so), and leaves `orchestrate.x.md` and the day files.
+beat only while it is still the unedited seed (otherwise it says so), and leaves the script and the day files.
 Only lines the node receives are captured (a chat set to `off` is not).
 
 - `/timelines` — every node answers with its own timelines: name, what it captures, lines today, group, beat and backfill state.

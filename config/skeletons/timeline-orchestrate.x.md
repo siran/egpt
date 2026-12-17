@@ -1,5 +1,5 @@
 <!--
-  orchestrate.x.md — seeded by /timelines on into the timeline folder; yours to edit, never overwritten.
+  scripts/timeline.{node}.x.md — seeded by /timelines on; yours to edit, never overwritten.
   A textecutable: the heartbeat timeline.{node}.yaml wakes you, you follow these steps in this conversation's folder, and your
   reply is posted in the group by the heartbeat. "…" alone posts nothing.
 -->

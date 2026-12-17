@@ -231,7 +231,7 @@ export const CONFIG_SCHEMA = {
 
     ORCHESTRATION is the being's: /timelines on seeds, in the group's conversation folder,
     heartbeats/timeline.<node>.yaml (an agent beat: frequency 3h, agent: the timeline's
-    agent, else the group's default being) and timeline/orchestrate.x.md (from
+    agent, else the group's default being) and scripts/timeline.<node>.x.md (from
     config/skeletons/timeline-beat.yaml and timeline-orchestrate.x.md). The being reads
     EVERY node's day files from its own cursor (timeline/cursor.<node>.json), rewrites
     timeline/map.<node>.md and replies with a digest, which the heartbeat posts in the
