@@ -58,7 +58,7 @@ function fakeBridge() {
 // `train`: dispatch.thinking_train (unset = the default). '!s' replies into a side group.
 // `mouth(bridge)`: a peer mouth other than the holder itself (the default). `frames`: the train's frames, on `frameTimers`.
 // `wren`: a second being, `w`, in mention mode; `work` gets the being as its third argument.
-function build({ mode = 'on', train, work, turnTimeoutMs = 0, steers = false, now = () => 1, mouth = null, frames = null, wren = false } = {}) {
+function build({ mode = 'on', train, work, turnTimeoutMs = 0, steers = false, now = () => 1, mouth = null, frames = null, wren = false, ack } = {}) {
   const agents = { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], default: true, mode }, ...(wren ? { wren: { configuration: 'wren', handles: ['w', 'wren'], mode: 'mention' } } : {}) };
   const config = { conversation_defaults: { allowed_users: ['u-1'] }, agents, ...(train ? { dispatch: { thinking_train: train } } : {}) };
   const bridge = fakeBridge();
@@ -83,7 +83,7 @@ function build({ mode = 'on', train, work, turnTimeoutMs = 0, steers = false, no
     heartbeats: { runDue() {} }, readTranscript: async () => '', clock: { now },
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, rng: () => 0.5,
     log: { line: onLog },
-    ...(frames ? { turns: createTurns({ brain, bridge, peerMouth, log: { line: onLog }, thinkingFrames: () => frames, setTimeout: frameTimers.setTimeout, clearTimeout: frameTimers.clearTimeout }) } : {}),
+    ...(frames || ack !== undefined ? { turns: createTurns({ brain, bridge, peerMouth, log: { line: onLog }, thinkingFrames: frames ? () => frames : undefined, silenceAck: () => ack, setTimeout: frameTimers.setTimeout, clearTimeout: frameTimers.clearTimeout }) } : {}),
   });
   spine.start();
   // The reactions on one message, in order: '+👾' placed, '-🤔' taken off.
@@ -459,6 +459,80 @@ describe('emoji train: queued and steered', () => {
     expect(b.marks(first.msgId)).toEqual(TRAIN);
     expect(b.marks(steered.msgId)).toEqual(['+✍️', '+👍']);
     expect(b.posts()).toEqual([['!g', 'Listo.']]);
+  });
+});
+
+// Operator 2026-12-16: "perhaps we can change polite silence by an ack reaction" (a reaction, never a message).
+describe('emoji train: a polite silence leaves dispatch.silence_ack on the lines it answered', () => {
+  it('REPRODUCE: a silent turn leaves the ack on its line, one reaction after the train', async () => {
+    const b = build({ mode: 'on', ack: '👍', work: answers('…') });
+    const m = msg('@e hola');
+    await b.bridge.emit(m);
+    await flush();
+    expect(b.marks(m.msgId)).toEqual(['+👾', '+🤔', '-🤔', '+👍']);
+    expect(left(b.marks(m.msgId))).toBe('👍');
+    expect(b.posts()).toEqual([]);
+    expect(b.bridge.streams).toEqual([]);
+  });
+
+  it('a steered line the silent turn took gets the ack too', async () => {
+    const g = gate();
+    const b = build({ mode: 'on', ack: '🙏', steers: true, work: async () => { await g.p; return { text: '…' }; } });
+    const first = msg('@e uno');
+    const done = b.bridge.emit(first);
+    await until(() => b.brain.calls.length);
+    const steered = msg('@e y también esto');
+    await b.bridge.emit(steered);
+    await until(() => b.marks(steered.msgId).length === 2);
+    g.open();
+    await done;
+    await flush();
+    expect(left(b.marks(first.msgId))).toBe('🙏');
+    expect(b.marks(steered.msgId)).toEqual(['+✍️', '+👍', '+🙏']);
+    expect(b.posts()).toEqual([]);
+  });
+
+  for (const off of ['off', '', undefined, null]) {
+    it(`silence_ack ${JSON.stringify(off)}: everything comes off, as before`, async () => {
+      const b = build({ mode: 'on', ack: off, work: answers('…') });
+      const m = msg('@e hola');
+      await b.bridge.emit(m);
+      await flush();
+      expect(b.marks(m.msgId)).toEqual(TRAIN);
+    });
+  }
+
+  it('a /react-only turn keeps its reaction and gets no extra ack', async () => {
+    const b = build({ mode: 'on', ack: '👍', work: async (_, ev) => ({ text: `/react #${ev.msgId} 🔥` }) });
+    const m = msg('@e hola');
+    await b.bridge.emit(m);
+    await flush();
+    expect(b.marks(m.msgId)).not.toContain('+👍');
+  });
+
+  it('a failed turn keeps its loud marker and gets no ack', async () => {
+    const b = build({ mode: 'on', ack: '👍', work: async () => ({ text: '', failed: true, failReason: 'is_error' }) });
+    const m = msg('@e hola');
+    await b.bridge.emit(m);
+    await flush();
+    expect(b.posts().map(([, t]) => t.startsWith('⚠️ the turn failed'))).toEqual([true]);
+    expect(b.marks(m.msgId)).not.toContain('+👍');
+  });
+
+  it('bubble mode (thinking_train: bubble) places no ack', async () => {
+    const b = build({ mode: 'on', train: 'bubble', ack: '👍', work: answers('…') });
+    const m = msg('@e hola');
+    await b.bridge.emit(m);
+    await flush();
+    expect(b.marks(m.msgId)).toEqual([]);
+  });
+
+  it('a chat with no mouth to mark through places no ack', async () => {
+    const b = build({ mode: 'on', ack: '👍', mouth: () => null, work: answers('…') });
+    const m = msg('@e hola');
+    await b.bridge.emit(m);
+    await flush();
+    expect(b.marks(m.msgId)).not.toContain('+👍');
   });
 });
 

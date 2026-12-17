@@ -97,7 +97,7 @@ export const THINKING_FRAME_MS = 2000;
  *        rng — the random frame's pick.
  *        verdictStore — { load() => {chatId: bool}, save(obj) }: the per-chat can-mark verdicts, kept across restarts (boot: state/mark-verdicts.json).
  */
-export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth = null, onReacted = null, log = null, thinkingFrames = () => THINKING_FRAMES, thinkingFrameMs = () => THINKING_FRAME_MS, rng = Math.random, verdictStore = null, setTimeout: setTimeoutFn = (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: clearTimeoutFn = (t) => globalThis.clearTimeout(t) } = {}) {
+export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth = null, onReacted = null, log = null, thinkingFrames = () => THINKING_FRAMES, thinkingFrameMs = () => THINKING_FRAME_MS, silenceAck = () => null, rng = Math.random, verdictStore = null, setTimeout: setTimeoutFn = (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: clearTimeoutFn = (t) => globalThis.clearTimeout(t) } = {}) {
   const note = (s) => { try { log?.line?.(s); } catch {} };
   const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onReacted, onLog: note });
 
@@ -255,9 +255,9 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     let held = true;
     return {
       started: m.started,
-      off(all = false) {
+      off(all = false, ack = null) {
         if (held) { held = false; if (--m.refs === 0) lines.delete(k); }
-        return all || !m.refs ? m.off() : m.settled();
+        return all || !m.refs ? m.off(ack) : m.settled();
       },
     };
   }
@@ -329,8 +329,14 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
         if (first && !done && !begun) { begun = true; show(first); if (frames) arm(); }
         return chain;
       },
-      off() {
-        if (!done) { done = true; if (timer) clearTimeoutFn(timer); step(async () => { await leaving; await clear('here'); await clear('mouth'); }).then(ended, ended); }
+      off(ack = null) {
+        if (!done) {
+          done = true; if (timer) clearTimeoutFn(timer);
+          step(async () => {
+            await leaving; await clear('here'); await clear('mouth');
+            if (ack) await placeReaction(to, ev, ack, { what: 'silence-ack', here: at === 'here' });   // the train's end, as one reaction left on the line
+          }).then(ended, ended);
+        }
         return chain;
       },
     };
@@ -462,17 +468,20 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     // A `steer` seam that answers a bare `true` (an older Brain, every test fake) carries no
     // evidence, so it gets no 👍. That is the contract stated as a default rather than enforced
     // with a branch.
+    const steer = { ev, settled: false };   // a steered line a silent turn answered gets the ack too (answerSilence)
     const evidence = handed?.ack;
     if (typeof evidence?.then === 'function' && !ack) evidence.then((r) => { if (r?.ok) took(handedLine); }, () => {});
     if (ack && typeof evidence?.then === 'function') {
       evidence.then(async (r) => {
         if (r?.ok) {
           took(handedLine);
-          if (handedLine) live.out?.answers?.([handedLine.id]);   // the reply being written answers this line too
+          if (handedLine) live.out?.answers?.([handedLine.id]);
+          (live.steered ??= []).push(steer);   // the reply being written answers this line too
           note(`steer ${to}/${ev.chatId}: the model took the steered message — placing the ${STEER_ACK_EMOJI}`);
           await receipt;
           await lines.get(lineOf(ev))?.gone;
           await placeReaction(to, ev, STEER_ACK_EMOJI);
+          if (steer) { steer.settled = true; if (live.silenceAck) await placeReaction(to, ev, live.silenceAck, { what: 'silence-ack' }); }
         } else {
           note(`steer NEVER INGESTED ${to}/${ev.chatId}: ${who}'s message was handed to the live turn and the model never took it (${r?.reason ?? 'no reason given'}) — the ${RECEIPT_EMOJI} stands alone; there is no ${STEER_ACK_EMOJI} to place`);
         }
@@ -526,6 +535,14 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     // `finally` that drops the train.
     setLive: (key, live) => { liveTurnBy.set(key, live); },
     clearLive: (key) => { liveTurnBy.delete(key); },
+    // The ack a silent turn leaves (dispatch.silence_ack): null = off. Its steered lines get it once their own 👍 is down.
+    silenceAck: () => { const e = silenceAck(); return typeof e === 'string' && e.trim() && e.trim().toLowerCase() !== 'off' ? e.trim() : null; },
+    answerSilence: async (key, to, emoji) => {
+      const live = liveTurnBy.get(key);
+      if (!live) return;
+      live.silenceAck = emoji;
+      await Promise.all((live.steered ?? []).filter((s) => s.settled).map((s) => placeReaction(to, s.ev, emoji, { what: 'silence-ack' })));
+    },
     steerLiveTurn,
     steeredIds,
     steerRelayedTurn,

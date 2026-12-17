@@ -651,6 +651,13 @@ export const CONFIG_SCHEMA = {
       thinking_frame_ms
         Integer, ms. DEFAULT: 2000
         The interval between thinking_frames. Read live.
+      silence_ack
+        String (an emoji, or "off" / empty). DEFAULT: 👍
+        A turn that ends in a polite silence ('…') on the emoji train leaves
+        this one reaction on the line(s) it answered (the trigger and any
+        steered line it took), instead of taking every mark off. Failed and
+        empty turns keep their loud marker; a /react-only turn gets no extra
+        ack. off / empty: everything comes off. Read live.
       address_without_at
         Boolean. DEFAULT: true
         May a BARE handle OPENING a message address its agent — "d hola",
