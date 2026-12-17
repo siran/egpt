@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 const groupsNow = () => YAML.parse(readFileSync(yamlFile, 'utf8')).groups;
 
-async function build({ removeDir, holder = () => null } = {}) {
+async function build({ removeDir, holder = () => null, pollSleep } = {}) {
   const { renameBrowserGroup, readBrowserGroups } = await import('../src/rooms-file.mjs');
   const fake = fakePipeChrome({ listTabs: async () => [] });
   const order = [], sent = [];
@@ -51,7 +51,7 @@ async function build({ removeDir, holder = () => null } = {}) {
   const cmds = createCommands({
     getConfig: () => ({ node_name: 'kg', agents: { e: {} }, whatsapp: { chat_id: '!admin' }, chrome: { bin: 'C:/x/chrome.exe' } }),
     chromeHost: { ...fake.chromeHost, kill: (g) => { order.push(`close:${g}`); return fake.chromeHost.kill(g); } },
-    profileHolder: holder, freeMem: () => 8192 * MB, rssOf: () => null, now: () => NOW,
+    profileHolder: holder, ...(pollSleep && { pollSleep }), freeMem: () => 8192 * MB, rssOf: () => null, now: () => NOW,
     browserGroups: () => readBrowserGroups(io),
     renameGroup: (a, b) => renameBrowserGroup(a, b, io),
     removeDir: removeDir ?? (async (p) => { order.push('delete'); const { rm } = await import('node:fs/promises'); await rm(p, { recursive: true, force: true }); }),
@@ -109,18 +109,13 @@ describe('/browser fresh', () => {
   });
 
   it('a Chrome that never lets go of the profile changes nothing', async () => {
-    const w = await build({ holder: () => 'pid 7' });
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
-    try {
-      const p = w.run('!admin', '/browser fresh fam');
-      let done = false;
-      p.then(() => { done = true; });
-      for (let i = 0; i < 200 && !done; i++) { await vi.advanceTimersByTimeAsync(250); await new Promise((r) => setImmediate(r)); }
-      await p;
-      expect(last(w)).toMatch(/has not exited \(pid 7\) — nothing changed/);
-      expect(groupsNow().fam).toBeDefined();
-      expect(existsSync(famDir)).toBe(true);
-    } finally { vi.useRealTimers(); }
+    const waits = [];
+    const w = await build({ holder: () => 'pid 7', pollSleep: async (ms) => { waits.push(ms); } });
+    await w.run('!admin', '/browser fresh fam');
+    expect(waits).toEqual(Array(40).fill(250));
+    expect(last(w)).toMatch(/has not exited \(pid 7\) — nothing changed/);
+    expect(groupsNow().fam).toBeDefined();
+    expect(existsSync(famDir)).toBe(true);
   });
 
   it('a non-operator is refused', async () => {
