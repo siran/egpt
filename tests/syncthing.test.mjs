@@ -281,7 +281,7 @@ describe('sync: the config, set over REST on every start', () => {
     ]);
     expect(w.calls[3].body).toEqual({
       id: 'egpt-conversations', label: 'eGPT conversations', path: w.root, type: 'sendreceive',
-      devices: [{ deviceID: KG }, { deviceID: NU }, { deviceID: DO }], fsWatcherEnabled: true, versioning: { type: '' },
+      devices: [{ deviceID: KG }, { deviceID: NU }, { deviceID: DO }], fsWatcherEnabled: true, versioning: { type: '' }, minDiskFree: { value: 5, unit: 'GB' },
     });
     expect(w.calls[6].body).toEqual({ user: 'egpt', password: key });
     expect(w.logs).toContain(`this node's Syncthing id: ${KG}`);
