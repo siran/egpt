@@ -1659,26 +1659,26 @@ export const CONFIG_SCHEMA = {
         addressed: false  # default false: outbox/<node>/ and ingest items addressed to a node or a handle sync (see ADDRESSED)
         min_disk_free_gb: 5          # default 5: both Syncthing folders stop pulling below this much free disk
         knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes
-        knowledge_max_file_mb: 1     # default 1: a published file over this is not copied
-        knowledge_max_session_mb: 128   # default 128: the same cap for a being's session file
+        knowledge_max_file_mb: 1     # default 1: a published file over this is not copied.
 
     ON with a chat in chats (or knowledge on), the spine runs Syncthing (src/tools/syncthing.mjs: a pinned release in bin/, its home state/syncthing)
     and shares conversations/ with every other node in nodes that has a device id: tcp 22000, local discovery
     only (no global discovery, relays, NAT, usage or crash reporting, from its first start), REST on
     127.0.0.1:8384 behind a key in state/syncthing/apikey (also the password of the GUI's user egpt).
     It logs this node's device id at start. conversations/.stignore is written from chats; each chat's
-    local/, .tools/, outbox/ and directives/ stay on their node.
+    local/, .tools/, outbox/, directives/ and pi-sessions/ stay on their node.
 
     KNOWLEDGE (operator 2026-12-16: "todo se sincroniza, solo asegura de marcarlo con node_name"): with sync on and
     knowledge not false, a second Syncthing folder egpt-knowledge shares EGPT_HOME/knowledge with the sync.nodes, whatever
     chats lists. Whatever has a fixed name the code reads as its own cannot sync in place, so each node publishes it, one
     way, as node-named copies into knowledge/<node_name>/ (start, then every knowledge_interval_min, default 15, changed files only, no watcher):
-      <surface>/<slug>/handoffs/, memory.<being>/ (Claude Code auto-memory, found by thread id), session.<being>.jsonl
+      <surface>/<slug>/handoffs/, memory.<being>/ (Claude Code auto-memory, found by thread id); no session logs
       <surface>/<slug>/{ssh,local,tools,outbox,directives}/   the room's .ssh, local/, .tools/, outbox/, directives/
-      node/{config,secrets}/ and node/state/*.json
+      node/{config,secrets}/, node/state/*.json and node/syncthing/ (this node's cert.pem, key.pem and config.xml, GUI key and password blanked;
+      a peer holding a node's key.pem can impersonate that node in the mesh - the operator chose this)
     Both Syncthing folders carry minDiskFree (min_disk_free_gb, default 5 GB): below it a node stops pulling (a first sync cannot fill its disk).
-    A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over knowledge_max_file_mb (default 1) is not copied
-    (a session: knowledge_max_session_mb, default 128). All four sync limits are read at boot (restart key). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
+    A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over knowledge_max_file_mb (default 1) is not copied.
+    All three knowledge limits are read at boot (restart key). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
     Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. scripts/refresh.x.md is seeded into a
     room that has handoffs (and agent/*): following it, a being reads what the other nodes wrote since its last refresh
     (cursor in the room's local/). RESTART key.

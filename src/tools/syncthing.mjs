@@ -33,8 +33,8 @@ export const OPTIONS = {
 };
 export const CONFIG_VERSION = 52;   // SYNCTHING_VERSION's config.xml version (lib/config CurrentVersion)
 // Per chat, fixed names the code reads as this node's own: not shared in place, so they cannot clobber or double-act. The
-// knowledge folder (spine/knowledge.mjs) publishes each as a node-named copy.
-export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives', '.ssh'];
+// knowledge folder (spine/knowledge.mjs) publishes each as a node-named copy (pi-sessions, a pi being's session store, is not published).
+export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives', '.ssh', 'pi-sessions'];
 export const CHAT_RE = /^[^/\\]+(\/[^/\\]+)?$/;   // <surface>/<folder> or <surface>
 export const MIN_DISK_FREE = { value: 5, unit: 'GB' };   // both folders stop pulling below this, so a first sync cannot fill the disk
 const STABLE_MS = 60_000;

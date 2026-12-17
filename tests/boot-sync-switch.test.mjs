@@ -307,13 +307,13 @@ describe('boot — sync limits come from config', () => {
   it('absent: nothing is passed, so each module keeps its own default', async () => {
     const { syncthing, knowledge } = await run({ enabled: true, nodes: { kg: null } });
     expect(syncthing).not.toHaveProperty('minDiskFree');
-    expect(knowledge).toMatchObject({ intervalMs: undefined, maxFile: undefined, maxSession: undefined });
+    expect(knowledge).toMatchObject({ intervalMs: undefined, maxFile: undefined });
   });
 
   it('set: min_disk_free_gb and the knowledge_* limits reach Syncthing and the knowledge mirror, in bytes and ms', async () => {
-    const { syncthing, knowledge } = await run({ enabled: true, nodes: { kg: null }, min_disk_free_gb: 20, knowledge_interval_min: 2, knowledge_max_file_mb: 3, knowledge_max_session_mb: 7 });
+    const { syncthing, knowledge } = await run({ enabled: true, nodes: { kg: null }, min_disk_free_gb: 20, knowledge_interval_min: 2, knowledge_max_file_mb: 3 });
     expect(syncthing.minDiskFree).toEqual({ value: 20, unit: 'GB' });
-    expect(knowledge).toMatchObject({ intervalMs: 120_000, maxFile: 3 * 1024 * 1024, maxSession: 7 * 1024 * 1024 });
+    expect(knowledge).toMatchObject({ intervalMs: 120_000, maxFile: 3 * 1024 * 1024 });
   });
 
   it('a value that is not a positive number is ignored', async () => {

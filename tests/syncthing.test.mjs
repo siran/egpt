@@ -153,6 +153,7 @@ describe('sync: the .stignore at the conversations root', () => {
       '/*/*/outbox',
       '/*/*/directives',
       '/*/*/.ssh',
+      '/*/*/pi-sessions',
       '!/whatsapp/eGPT Admin',
       '*',
       '',
@@ -160,15 +161,15 @@ describe('sync: the .stignore at the conversations root', () => {
   });
 
   it('`all` (a word or in the list) shares every chat but the node-only dirs; none shares nothing', () => {
-    const all = ['// egpt writes this file from sync.chats; edits are overwritten', '#escape=\\', '/*/*/local', '/*/*/.tools', '/*/*/outbox', '/*/*/directives', '/*/*/.ssh', ''].join('\n');
+    const all = ['// egpt writes this file from sync.chats; edits are overwritten', '#escape=\\', '/*/*/local', '/*/*/.tools', '/*/*/outbox', '/*/*/directives', '/*/*/.ssh', '/*/*/pi-sessions', ''].join('\n');
     expect(stignoreOf('all')).toBe(all);
     expect(stignoreOf(['whatsapp/x', 'all'])).toBe(all);
-    expect(stignoreOf(undefined).split('\n').slice(-3)).toEqual(['/*/*/.ssh', '*', '']);
-    expect(stignoreOf([]).split('\n').slice(-3)).toEqual(['/*/*/.ssh', '*', '']);
+    expect(stignoreOf(undefined).split('\n').slice(-3)).toEqual(['/*/*/pi-sessions', '*', '']);
+    expect(stignoreOf([]).split('\n').slice(-3)).toEqual(['/*/*/pi-sessions', '*', '']);
   });
 
   it('glob characters in a folder name are escaped; what is not <surface> or <surface>/<folder> is left out', () => {
-    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'a/b/c', 'a\\b', 'x/']).split('\n').slice(7, -1))
+    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'a/b/c', 'a\\b', 'x/']).split('\n').slice(8, -1))
       .toEqual(['!/telegram/Fam \\[2\\] \\{x\\}', '!/app/egpt', '*']);
   });
 
@@ -181,11 +182,12 @@ describe('sync: the .stignore at the conversations root', () => {
       '/*/*/outbox',
       '/*/*/directives',
       '/*/*/.ssh',
+      '/*/*/pi-sessions',
       '!/whatsapp',
       '*',
       '',
     ].join('\n'));
-    expect(stignoreOf(['whatsapp', 'telegram/Fam', 'matrix']).split('\n').slice(7, -1)).toEqual(['!/whatsapp', '!/telegram/Fam', '!/matrix', '*']);
+    expect(stignoreOf(['whatsapp', 'telegram/Fam', 'matrix']).split('\n').slice(8, -1)).toEqual(['!/whatsapp', '!/telegram/Fam', '!/matrix', '*']);
   });
 
   it('start writes it, rewrites it when it differs, and says which chats it left out', async () => {

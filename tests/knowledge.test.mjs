@@ -58,13 +58,13 @@ describe('knowledge: what is found', () => {
 });
 
 describe('knowledge: the mirror', () => {
-  it('publishes handoffs and memory (*.md), the session, and the node-only dirs, node-named, under knowledge/<node>/', async () => {
+  it('publishes handoffs and memory (*.md), and the node-only dirs, node-named, under knowledge/<node>/', async () => {
     const w = world();
     const r = await w.k.pass();
     const mine = join(w.root, 'kg'), wren = join(mine, 'agent', 'wren');
     expect(ls(join(wren, 'handoffs'))).toEqual(['wren.261216-2058.handoff.md']);
     expect(ls(join(wren, 'memory.wren'))).toEqual(['MEMORY.md', 'a.md']);
-    expect(readFileSync(join(wren, 'session.wren.jsonl'), 'utf8')).toBe('session');
+    expect(ls(wren).filter((n) => n.startsWith('session'))).toEqual([]);
     expect(ls(join(wren, 'ssh'))).toEqual(['id_ed25519', 'id_ed25519.pub']);
     expect(ls(join(wren, 'local'))).toEqual(['cards']);
     expect(ls(join(wren, 'outbox'))).toEqual(['pending.md']);
@@ -73,11 +73,12 @@ describe('knowledge: the mirror', () => {
     expect(r.changed).toBeGreaterThan(8);
   });
 
-  it('publishes config/, secrets/ and state/*.json under <node>/node/; never state/ subfolders (Syncthing home) or knowledge/ itself', async () => {
+  it('publishes config/, secrets/ and state/*.json under <node>/node/; state/ subfolders stay out (its identity has its own dir), and knowledge/ itself', async () => {
     const w = world();
     await w.k.pass();
     const at = join(w.root, 'kg', 'node');
-    expect(ls(at)).toEqual(['config', 'secrets', 'state']);
+    expect(ls(at)).toEqual(['config', 'secrets', 'state', 'syncthing']);
+    expect(ls(join(at, 'state'))).toEqual(['alive.json']);
     expect(readFileSync(join(at, 'config', 'config.yaml'), 'utf8')).toBe('tokens: here');
     expect(ls(join(at, 'config'))).toEqual(['config.yaml', 'secrets']);
     expect(ls(join(at, 'secrets'))).toEqual(['b.token']);
@@ -130,13 +131,12 @@ describe('knowledge: the mirror', () => {
   });
 });
 
-describe('knowledge: limits passed in (sync.knowledge_max_file_mb / _max_session_mb)', () => {
-  it('maxFile and maxSession change what is copied', async () => {
+describe('knowledge: limits passed in (sync.knowledge_max_file_mb)', () => {
+  it('maxFile changes what is copied', async () => {
     const w = world();
     const mk = (o) => createKnowledge({ root: w.root, node: 'kg', loadState: async () => w.state, storeRoot: w.store, claudeRoot: w.claude, roomDir: w.roomDir, ...o });
     const wren = join(w.root, 'kg', 'agent', 'wren');
-    await mk({ maxFile: 1, maxSession: 1 }).pass();
-    expect(existsSync(join(wren, 'session.wren.jsonl'))).toBe(false);
+    await mk({ maxFile: 1 }).pass();
     expect(ls(join(wren, 'handoffs'))).toEqual([]);
     await mk({ maxFile: 2 * 1024 * 1024 }).pass();
     expect(existsSync(join(wren, 'local', 'profile', 'huge.bin'))).toBe(true);
@@ -176,5 +176,59 @@ describe('knowledge: the shared .stignore', () => {
   it('isKnowledgeFile admits plain *.md only (handoffs and memory)', () => {
     for (const n of ['a.jsonl', 'a.md.jsonl', 'a.txt', '.egpt-tmp-a.md']) expect(isKnowledgeFile(n), n).toBe(false);
     for (const n of ['MEMORY.md', 'wren.261216-2058.handoff.md']) expect(isKnowledgeFile(n), n).toBe(true);
+  });
+});
+
+describe('knowledge: no session logs, and the Syncthing identity', () => {
+  const syncthing = (w) => join(w.eh, 'state', 'syncthing');
+  const xml = '<configuration><gui><user>egpt</user><apikey>SECRETKEY</apikey><password>$2a$HASH</password></gui><options/></configuration>';
+  function seedSyncthing(w) {
+    const st = syncthing(w);
+    for (const f of ['cert.pem', 'key.pem', 'https-key.pem', 'https-cert.pem', 'apikey', 'syncthing.pid']) put(join(st, f), f);
+    put(join(st, 'config.xml'), xml);
+    put(join(st, 'index-v2', 'db'), 'db');
+  }
+  const mk = (w, o = {}) => createKnowledge({ root: w.root, node: 'kg', egptHome: w.eh, loadState: async () => w.state, storeRoot: w.store, claudeRoot: w.claude, roomDir: w.roomDir, ...o });
+
+  it('removes a session.*.jsonl an earlier pass published under its own node tree, and leaves other nodes alone', async () => {
+    const w = world();
+    put(join(w.root, 'kg', 'agent', 'wren', 'session.wren.jsonl'), 's');
+    put(join(w.root, 'kg', 'agent', 'gone', 'session.old.jsonl'), 's');
+    put(join(w.root, 'nu', 'agent', 'wren', 'session.wren.jsonl'), 'theirs');
+    await mk(w).pass();
+    expect(ls(join(w.root, 'kg', 'agent', 'wren')).filter((n) => n.startsWith('session'))).toEqual([]);
+    expect(ls(join(w.root, 'kg', 'agent', 'gone'))).toEqual([]);
+    expect(existsSync(join(w.root, 'nu', 'agent', 'wren', 'session.wren.jsonl'))).toBe(true);
+  });
+
+  it('publishes cert.pem, key.pem and config.xml into <node>/node/syncthing/, and nothing else of its home', async () => {
+    const w = world();
+    seedSyncthing(w);
+    await mk(w).pass();
+    const at = join(w.root, 'kg', 'node', 'syncthing');
+    expect(ls(at)).toEqual(['cert.pem', 'config.xml', 'key.pem']);
+    expect(readFileSync(join(at, 'key.pem'), 'utf8')).toBe('key.pem');
+    const out = readFileSync(join(at, 'config.xml'), 'utf8');
+    expect(out).toContain('<user>egpt</user>');
+    expect(out).not.toMatch(/SECRETKEY|HASH/);
+    expect(out).toContain('<apikey></apikey>');
+  });
+
+  it('a second pass changes nothing, and a changed config.xml is republished', async () => {
+    const w = world();
+    seedSyncthing(w);
+    const k = mk(w);
+    await k.pass();
+    expect((await k.pass()).changed).toBe(0);
+    put(join(syncthing(w), 'config.xml'), xml.replace('egpt', 'other'));
+    expect((await k.pass()).changed).toBe(1);
+  });
+
+  it("another node's syncthing dir becomes 0600 off Windows", async () => {
+    const w = world();
+    put(join(w.root, 'nu', 'node', 'syncthing', 'key.pem'), 'k');
+    const modes = [];
+    await fixKeyModes(w.root, 'kg', { platform: 'linux', chmod: async (p, m) => { modes.push([p.split(/[\\/]/).pop(), m]); } });
+    expect(modes).toContainEqual(['key.pem', 0o600]);
   });
 });
