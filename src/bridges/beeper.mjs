@@ -70,6 +70,7 @@ import { fileURLToPath } from 'node:url';
 import { join, basename } from 'node:path';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { shortChatId, fullChatId, isChatId } from './chat-id.mjs';
+import { createOwnPlacements } from './own-placements.mjs';
 import { createEarProbe, injectViaTelegram } from '../ear-probe.mjs';
 
 // Profile-aware (NOT hardcoded ~/.egpt): EGPT_HOME selects the node, so two
@@ -1570,11 +1571,14 @@ export async function startBeeperBridge(opts = {}) {
   // These give conversation-E its LIMBS (reply-to already rides sendMessage's
   // replyToMessageID). chatID resolves through the same chokepoint as sendMessage,
   // so a name/slug/room-id all work; a resolve miss logs + returns false.
+  // Noted BEFORE the call: the echo can land before the POST returns. An echo of these is own output.
+  const _placed = createOwnPlacements();
   async function sendReaction(chatIDOrName, messageID, reactionKey) {
     const chatID = await resolveChatId(chatIDOrName);
     if (!chatID || !messageID || !reactionKey) { onLog(`beeper: reaction DROPPED — chat=${JSON.stringify(chatIDOrName)} resolved=${chatID} msg=${messageID} key=${JSON.stringify(reactionKey)}`); return false; }
+    _placed.note(chatID, messageID, reactionKey);
     try { await api('POST', `/v1/chats/${encodeURIComponent(fullChatId(chatID))}/messages/${encodeURIComponent(messageID)}/reactions`, { reactionKey: String(reactionKey) }); return true; }
-    catch (e) { onLog(`beeper: reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
+    catch (e) { _placed.forget(chatID, messageID, reactionKey); onLog(`beeper: reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
   }
   // UN-REACT: DELETE /v1/chats/{c}/messages/{id}/reactions/{reactionKey} (present in the live
   // Desktop OpenAPI spec). The removal half of the 🎧 listening mark — its ONLY caller, reached
@@ -1585,8 +1589,9 @@ export async function startBeeperBridge(opts = {}) {
   async function removeReaction(chatIDOrName, messageID, reactionKey) {
     const chatID = await resolveChatId(chatIDOrName);
     if (!chatID || !messageID || !reactionKey) { onLog(`beeper: un-reaction DROPPED — chat=${JSON.stringify(chatIDOrName)} resolved=${chatID} msg=${messageID} key=${JSON.stringify(reactionKey)}`); return false; }
+    _placed.note(chatID, messageID, reactionKey, true);
     try { await api('DELETE', `/v1/chats/${encodeURIComponent(fullChatId(chatID))}/messages/${encodeURIComponent(messageID)}/reactions/${encodeURIComponent(reactionKey)}`); return true; }
-    catch (e) { onLog(`beeper: un-reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
+    catch (e) { _placed.forget(chatID, messageID, reactionKey, true); onLog(`beeper: un-reaction failed [${chatID}/${messageID}] — ${e?.message ?? e}`); return false; }
   }
   // THIS ACCOUNT'S REACTIONS ON A MESSAGE: GET /v1/chats/{c}/messages/{id} (Desktop API 5.0.0), reactions[]
   // whose participant is one of this install's own identities (the isOneOf test _maybeEmitReactions uses).
@@ -1929,6 +1934,7 @@ export async function startBeeperBridge(opts = {}) {
     _seenReactions.set(msgId, cur);
     _capMap(_seenReactions, REACTION_CAP);
     if (first) return [];   // baseline — record, never surface (don't replay)
+    for (const key of prev) if (!cur.has(key)) _placed.take(msg.chatID, msg.id, key.split('\u0000')[1], true);   // a removal we placed: its echo is spent
     const fresh = [];
     for (const key of cur) if (!prev.has(key)) { const [reactor, emoji] = key.split('\u0000'); fresh.push({ reactor, emoji }); }
     return fresh;
@@ -1955,6 +1961,10 @@ export async function startBeeperBridge(opts = {}) {
     const ours = new Set(((await speakingIdentities()) ?? []).map(idKey).filter((k) => k && !ear.has(k)));
     for (const { reactor, emoji } of fresh) {
       const name = _reactorName(reactor, network);
+      if (_placed.take(msg.chatID, msg.id, emoji)) {
+        onLog(`beeper: reaction ${emoji} by ${name} → #${msg.id} [${info.title}] — placed by this node — dropped`);
+        continue;
+      }
       if (ours.size > 0 && await isOneOf(msg.chatID, idKey(reactor), ours)) {
         onLog(`beeper: reaction ${emoji} by ${name} → #${msg.id} [${info.title}] — a mouth's own — dropped`);
         continue;

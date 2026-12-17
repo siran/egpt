@@ -2617,6 +2617,78 @@ describe('beeper bridge — a reaction placed by an account this node speaks thr
   });
 });
 
+// ── THE EAR'S OWN PLACEMENT COMES BACK AS "BY AN" (live, kg, 2026-12-16) ──
+// The arrival 👾 is placed through the ear account, which is the operator's. Its echo carries no mouth
+// identity, so it read as a human reaction and cost a turn per line. The bridge remembers what it placed.
+describe('beeper bridge — the echo of a reaction this bridge placed is own output', () => {
+  const AN = '@anaprueba:beeper.com';
+  const MOUTH = ['+15550100002', '@mouth-acct:beeper.com'];
+  const EAR = ['+15550100001', AN];
+  const GROUP = CHAT('FakeRoomId0000000009');
+  const post = (over = {}) => ({ id: '141714', chatID: GROUP, accountID: 'whatsapp', type: 'TEXT', senderID: '@whatsapp_lid-3:beeper.local',
+    senderName: 'Lola', isSender: false, text: 'what echo loop?', timestamp: Date.now(), ...over });
+  const withReaction = (msg, by, key) => ({ ...msg, reactions: by ? [{ id: by, participantID: by, reactionKey: key }] : [] });
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+  async function setup() {
+    fake.chats.set(GROUP, { title: 'grupo', type: 'group', isMuted: false, accountID: 'whatsapp', participants: { items: [{ id: AN, isSelf: true }] } });
+    const fed = [], logs = [];
+    const { bridge } = await startBridge({ nodeName: 'kg', speakingIdentities: async () => MOUTH, earIdentities: async () => EAR, onIncoming: async (b, f) => { fed.push(f); }, onLog: (m) => logs.push(m) });
+    const msg = post();
+    fake.emit({ type: 'message.upserted', entries: [msg] });
+    await waitFor(() => fed.length === 1);
+    return { bridge, fed, logs, msg };
+  }
+  const reactionsFed = (fed) => fed.filter((f) => f.isReaction);
+
+  it('REPRODUCE: the arrival 👾 placed on the ear copy, echoed "by An", reaches nobody', async () => {
+    const { bridge, fed, logs, msg } = await setup();
+    await bridge.sendReaction(GROUP, msg.id, '👾');
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '👾')] });
+    await waitFor(() => logs.some((l) => /placed by this node — dropped/.test(l)));
+    expect(reactionsFed(fed)).toEqual([]);
+  });
+
+  it('a train frame placed through the ear (no mouth copy) is dropped too, whatever its glyph', async () => {
+    const { bridge, fed, logs, msg } = await setup();
+    await bridge.sendReaction(GROUP, msg.id, '🤔');
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '🤔')] });
+    await waitFor(() => logs.some((l) => /placed by this node — dropped/.test(l)));
+    expect(reactionsFed(fed)).toEqual([]);
+  });
+
+  it('LOCK: the operator\'s own 👾 with no placement still enters', async () => {
+    const { fed, msg } = await setup();
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '👾')] });
+    await waitFor(() => reactionsFed(fed).length === 1);
+    expect(reactionsFed(fed)[0]).toMatchObject({ isReaction: true });
+  });
+
+  it('one placement spends one echo: the operator\'s own 👾 on the same line afterwards still enters', async () => {
+    const { bridge, fed, logs, msg } = await setup();
+    await bridge.sendReaction(GROUP, msg.id, '👾');
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '👾')] });
+    await waitFor(() => logs.some((l) => /placed by this node — dropped/.test(l)));
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, null)] });   // taken off by someone
+    await settle();
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '👾')] });
+    await waitFor(() => reactionsFed(fed).length === 1);
+  });
+
+  it('a removal this bridge placed is spent by its echo and wakes nobody', async () => {
+    const { bridge, fed, logs, msg } = await setup();
+    await bridge.sendReaction(GROUP, msg.id, '👾');
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '👾')] });
+    await waitFor(() => logs.some((l) => /placed by this node — dropped/.test(l)));
+    await bridge.removeReaction(GROUP, msg.id, '👾');
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, null)] });
+    await settle();
+    expect(reactionsFed(fed)).toEqual([]);
+    // the removal entry is gone: a real 👾 afterwards is a person's
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '👾')] });
+    await waitFor(() => reactionsFed(fed).length === 1);
+  });
+});
+
 // ── THE OUTBOUND TWIN: A BEING WRITES `@Nombre`, THE BRIDGE SENDS A REAL MENTION (2026-09-21) ──
 // Measured live 2026-09-16 from the Rodz account: the plain text `[Nombre](https://matrix.to/#/<id>)`
 // IS the mention — WhatsApp resolved it and the recipient's copy came back with `mentions: [...]`.
