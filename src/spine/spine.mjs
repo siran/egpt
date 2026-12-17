@@ -1821,7 +1821,10 @@ export function createSpine({
       // would replace the mark and the mark's removal would take the /react. Awaited only then: a 👾
       // still waiting for the mouth's copy must not hold the turn. With limbs, off for every turn on the line.
       const limbs = !!parsed?.run.length;
-      const off = Promise.all(marks.map((m) => m.off(limbs)));
+      // A polite silence leaves the train's end as one ack reaction (dispatch.silence_ack) on every line it answered.
+      const ack = d.emoji && !limbs && !turnFailed && isDeliberateSilence(proseText) ? turns.silenceAck?.() ?? null : null;
+      const off = Promise.all(marks.map((m) => m.off(limbs, ack)));
+      if (ack && marks.length) await turns.answerSilence?.(turnKey, to, ack);
       if (limbs) await off;
       // …and to the conversation's chat members seated for its replies (room-relay.mjs fanOutReply).
       if (deliverable && !isDeliberateSilence(proseText)) await roomRelay?.fanOutReply?.(ev, to, proseText);

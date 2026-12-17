@@ -415,6 +415,7 @@ networks:
 #   thinking_frames: random         # the emoji train's started phase, one every thinking_frame_ms until the mark comes off:
 #                                   # random = 🤔, then any of Telegram's reaction set but the one showing; or a list, in order.
 #   thinking_frame_ms: 2000
+#   silence_ack: "👍"               # a turn ending in '…' (polite silence) leaves this one reaction on the line(s) it answered; off/empty = marks just come off.
 #   address_without_at: true       # a BARE handle opening a message addresses its agent ("d hola" = "@d hola").
 #                                   # false = the '@' is required. Node-wide; the '@' form and the quick reply ("r ok") are unaffected.
 

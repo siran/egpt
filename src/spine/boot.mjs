@@ -3856,7 +3856,7 @@ ${more}`, 'utf8');
     load: () => { try { return JSON.parse(readFileSync(markVerdictFile, 'utf8')); } catch { return {}; } },
     save: (o) => { const tmp = `${markVerdictFile}.${process.pid}.tmp`; mkdir(join(EGPT_HOME, 'state'), { recursive: true }).then(() => writeFile(tmp, JSON.stringify(o), 'utf8')).then(() => rename(tmp, markVerdictFile)).catch(() => {}); },
   };
-  const turns = createTurns({ brain, bridge, bridgeOf: shellAwareBridgeOf, peerMouth, verdictStore, onReacted: (r) => appReacted(r), log, thinkingFrames: () => getConfig()?.dispatch?.thinking_frames ?? THINKING_FRAMES, thinkingFrameMs: () => getConfig()?.dispatch?.thinking_frame_ms ?? THINKING_FRAME_MS });
+  const turns = createTurns({ brain, bridge, bridgeOf: shellAwareBridgeOf, peerMouth, verdictStore, onReacted: (r) => appReacted(r), log, thinkingFrames: () => getConfig()?.dispatch?.thinking_frames ?? THINKING_FRAMES, thinkingFrameMs: () => getConfig()?.dispatch?.thinking_frame_ms ?? THINKING_FRAME_MS, silenceAck: () => getConfig()?.dispatch?.silence_ack ?? '👍' });
 
   // operator slash commands (Self DM / authorized) — lifecycle wired now; reuses
   // the same exit codes the daemon respawns on.
