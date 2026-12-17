@@ -97,16 +97,20 @@ export function lockPath(path, { platform = process.platform, dir = false, icacl
   const perm = dir ? '(OI)(CI)F' : 'F';
   icacls([path, '/inheritance:r', '/grant:r', `${user}:${perm}`, `*S-1-5-18:${perm}`]);
 }
+// A group's scope keeps the group bits (770/660): with POSIX ACLs they are the mask, so 700/600 would blank the conversation
+// folder's inherited per-being entries and the group's own beings could not read its secrets. `other` stays 0 in both scopes.
 function lockedDir(path, o) {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (posix(o.platform)) chmodSync(path, 0o700); else lockPath(path, { ...o, dir: true });
+  const m = o.scope ? 0o770 : 0o700;
+  mkdirSync(path, { recursive: true, mode: m });
+  if (posix(o.platform)) chmodSync(path, m); else lockPath(path, { ...o, dir: true });
 }
 function writeFile600(path, text, o) {
   lockedDir(dirname(path), o);
   const tmp = `${path}.tmp-${process.pid}`;
+  const m = o.scope ? 0o660 : 0o600;
   try {
-    writeFileSync(tmp, text, { mode: 0o600 });
-    if (posix(o.platform)) chmodSync(tmp, 0o600); else lockPath(tmp, o);
+    writeFileSync(tmp, text, { mode: m });
+    if (posix(o.platform)) chmodSync(tmp, m); else lockPath(tmp, o);
     renameSync(tmp, path);
   } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
