@@ -3,7 +3,8 @@
 //   - a pinned official release (SYNCTHING_ASSETS: SHA-256 from the release's sha256sum.txt.asc) into EGPT_HOME/bin;
 //   - home EGPT_HOME/state/syncthing; REST on GUI_ADDRESS only, its key in state/syncthing/apikey (never config or logs);
 //   - its first serve already runs OPTIONS and the GUI login (firstConfigOf, then `syncthing generate`): no window of defaults;
-//   - configured over REST on every start: OPTIONS, the peers, ONE folder (FOLDER_ID) at the conversations root;
+//   - configured over REST on every start: OPTIONS, the peers, the folder FOLDER_ID at the conversations root, and, with
+//     `knowledge`, the folder KNOWLEDGE_FOLDER_ID at the knowledge root (src/spine/knowledge.mjs: handoffs and memory, per node);
 //   - the root's .stignore written from sync.chats (stignoreOf): <surface>/<folder>, <surface> (its every chat) or all;
 //   - restarted with backoff while the spine runs, stopped with it; its pid in state/syncthing/syncthing.pid.
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -12,6 +13,7 @@ import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync, rmSync,
 import { join, basename, dirname } from 'node:path';
 import { procArgv } from './screen-tunnel.mjs';
 import { fileFromArchive, RESTART_MIN_MS, RESTART_MAX_MS } from './front-door.mjs';
+import { KNOWLEDGE_FOLDER_ID, knowledgeStignore } from '../spine/knowledge.mjs';
 
 // Bump the version and every hash together, from https://github.com/syncthing/syncthing/releases (sha256sum.txt.asc).
 export const SYNCTHING_VERSION = '2.2.0';
@@ -30,8 +32,9 @@ export const OPTIONS = {
   urAccepted: -1, crashReportingEnabled: false,
 };
 export const CONFIG_VERSION = 52;   // SYNCTHING_VERSION's config.xml version (lib/config CurrentVersion)
-// Per chat, kept on each node: node-only things, Chrome profiles, what this node delivers, the cards it seeds.
-export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives'];
+// Per chat, fixed names the code reads as this node's own: not shared in place, so they cannot clobber or double-act. The
+// knowledge folder (spine/knowledge.mjs) publishes each as a node-named copy.
+export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives', '.ssh'];
 export const CHAT_RE = /^[^/\\]+(\/[^/\\]+)?$/;   // <surface>/<folder> or <surface>
 const STABLE_MS = 60_000;
 const READY_TRIES = 120;
@@ -84,11 +87,12 @@ export function peersOf({ node, nodes = {}, addresses = {} }) {
 }
 
 /**
- * @param {object} o  egptHome; root (the conversations folder); node (node_name); nodes, addresses, chats (config sync); log(line)
+ * @param {object} o  egptHome; root (the conversations folder); node (node_name); nodes, addresses, chats (config sync);
+ *   knowledge (the knowledge root to share too, or null); log(line)
  * Seams (tests): spawn, fetch, platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout, guiAddress, options.
  */
 export function createSyncthing({
-  egptHome, root, node, nodes = {}, addresses = {}, chats = [], log = () => {},
+  egptHome, root, node, nodes = {}, addresses = {}, chats = [], knowledge = null, log = () => {},
   spawn = nodeSpawn, fetch = globalThis.fetch, platform = process.platform, arch = process.arch,
   argvOf = procArgv, kill = (pid) => process.kill(pid), onExit = (fn) => process.once('exit', fn),
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, guiAddress = GUI_ADDRESS, options = OPTIONS,
@@ -167,10 +171,12 @@ export function createSyncthing({
     }
     await rest('PATCH', '/rest/config/options', options);
     await rest('PUT', '/rest/config/devices', [{ deviceID: me, name: node }, ...peers]);
-    await rest('PUT', `/rest/config/folders/${FOLDER_ID}`, {
-      id: FOLDER_ID, label: 'eGPT conversations', path: root, type: 'sendreceive',
+    const folder = (id, label, path, extra = {}) => rest('PUT', `/rest/config/folders/${id}`, {
+      id, label, path, type: 'sendreceive', ...extra,
       devices: [me, ...peers.map((p) => p.deviceID)].map((deviceID) => ({ deviceID })), fsWatcherEnabled: true, versioning: { type: '' },
     });
+    await folder(FOLDER_ID, 'eGPT conversations', root);
+    if (knowledge) await folder(KNOWLEDGE_FOLDER_ID, 'eGPT knowledge', knowledge, { ignorePerms: true });   // the spine sets key modes itself
     if ((await rest('GET', '/rest/config/restart-required')).requiresRestart) {
       log('restarting it for its new config');
       return rest('POST', '/rest/system/restart');
@@ -227,7 +233,7 @@ export function createSyncthing({
     c.on('exit', (code, signal) => end(`exited (${signal ?? code})`));
     c.on('error', (e) => end(`could not run ${exe}: ${e?.message ?? e}`));
     if (c.pid) writeFileSync(pidFile, String(c.pid));
-    log(`running ${exe}: ${root} shared with ${peers.map((p) => p.name).join(', ') || 'no device yet'} (pid ${c.pid})`);
+    log(`running ${exe}: ${root}${knowledge ? ` and ${knowledge}` : ''} shared with ${peers.map((p) => p.name).join(', ') || 'no device yet'} (pid ${c.pid})`);
     stable = later(() => { if (child === c) backoff = RESTART_MIN_MS; }, STABLE_MS);
     try { await configure(c); } catch (e) { log(`not configured: ${e?.message ?? e}`); }
   }
@@ -250,6 +256,11 @@ export function createSyncthing({
       for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>, <surface>/<folder> or all; not shared`);
       const text = stignoreOf(chats);
       if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) rewriteFile(stignore, text);
+      if (knowledge) {
+        mkdirSync(knowledge, { recursive: true });
+        const ignore = join(knowledge, '.stignore'), text = knowledgeStignore();
+        if ((existsSync(ignore) ? readFileSync(ignore, 'utf8') : null) !== text) rewriteFile(ignore, text);
+      }
       key = apiKey();
       reapStale();
       onExit(stop);
