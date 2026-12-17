@@ -183,3 +183,59 @@ describe('a config name is exact, and tried Beeper Telegram, WhatsApp, bot Teleg
     expect(t.sentTo(TG_BEEPER)).toHaveLength(0);
   });
 });
+
+describe('on node N a config name also matches the chat "N <name>"', () => {
+  const TG_NU = 'tg:-800', TG_NU2 = 'tg:-801', WA_ADMIN = '!wa-admin';
+  const say = async (cfg, chats) => {
+    const t = await bootWith(cfg, {}, chats);
+    await t.app.logToGroup('audit line');
+    return t;
+  };
+  const both = [['telegram', TG_NU, 'NU eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']];
+
+  it('nu: the node-named Telegram chat beats a plain WhatsApp one', async () => {
+    const t = await say(config({ node_name: 'nu', log_to_group: 'eGPT Admin' }), both);
+    expect(t.sentTo(TG_NU)).toHaveLength(1);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(0);
+  });
+
+  it('kg: only the plain WhatsApp chat resolves, and a "NU ..." chat is never picked', async () => {
+    const wa = await say(config({ node_name: 'kg', log_to_group: 'eGPT Admin' }), [['whatsapp', WA_ADMIN, 'eGPT Admin']]);
+    expect(wa.sentTo(WA_ADMIN)).toHaveLength(1);
+    app.stop(); app = null;
+    const t = await say(config({ node_name: 'kg', log_to_group: 'eGPT Admin' }), both);
+    expect(t.sentTo(TG_NU)).toHaveLength(0);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(1);
+  });
+
+  it('the node name is compared the way an exact name is (case-insensitive)', async () => {
+    const t = await say(config({ node_name: 'nu', log_to_group: 'eGPT Admin' }), [['telegram', TG_NU, 'nu eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']]);
+    expect(t.sentTo(TG_NU)).toHaveLength(1);
+  });
+
+  it('two node-named chats are ambiguous: logged, nothing sent, no plain fallback', async () => {
+    const t = await say(config({ node_name: 'nu', log_to_group: 'eGPT Admin' }), [['telegram', TG_NU, 'NU eGPT Admin'], ['telegram', TG_NU2, 'NU eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']]);
+    expect([TG_NU, TG_NU2, WA_ADMIN].flatMap((id) => t.sentTo(id))).toHaveLength(0);
+    expect(t.lines.some((l) => /ambiguous/.test(l))).toBe(true);
+  });
+
+  it('default_network: whatsapp tries node-named on WhatsApp first, then plain on WhatsApp', async () => {
+    const cfg = config({ node_name: 'nu', log_to_group: 'eGPT Admin', default_network: 'whatsapp' });
+    const t = await say(cfg, [...both, ['whatsapp', '!wa-nu', 'NU eGPT Admin']]);
+    expect(t.sentTo('!wa-nu')).toHaveLength(1);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(0);
+    expect(t.sentTo(TG_NU)).toHaveLength(0);
+    app.stop(); app = null;
+    const plain = await say(cfg, both);
+    expect(plain.sentTo(WA_ADMIN)).toHaveLength(1);
+    expect(plain.sentTo(TG_NU)).toHaveLength(0);
+  });
+
+  it('a qualified name tries the node-named form then the plain one; a name already starting with the node is not doubled', async () => {
+    const q = await say(config({ node_name: 'nu', log_to_group: 'telegram:eGPT Admin' }), both);
+    expect(q.sentTo(TG_NU)).toHaveLength(1);
+    app.stop(); app = null;
+    const twice = await say(config({ node_name: 'nu', log_to_group: 'NU eGPT Admin' }), [['telegram', TG_NU, 'NU eGPT Admin'], ['telegram', TG_NU2, 'NU NU eGPT Admin']]);
+    expect(twice.sentTo(TG_NU)).toHaveLength(1);
+  });
+});
