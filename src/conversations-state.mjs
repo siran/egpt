@@ -1591,7 +1591,8 @@ export function threadFolders(state) {
 const plain = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 // `skip`: surfaces never searched (/msg and a heartbeat's `to:` skip the chatbox visitors' and the beings' own).
 // `accept(jid)`: only chats it approves (a config lookup picking Beeper's or the bot's chats of one surface).
-function fuzzyHits(state, surface, term, { skip = [], accept = null } = {}) {
+// `byName`: `exact` means the chat's full name only; the slug is shared with a /split's parent, so it is no name.
+function fuzzyHits(state, surface, term, { skip = [], accept = null, byName = false } = {}) {
   if (skip.includes(surface)) return [];
   const bucket = state?.contacts?.[surface] ?? {};
   const needle = plain(term);
@@ -1602,7 +1603,7 @@ function fuzzyHits(state, surface, term, { skip = [], accept = null } = {}) {
     const parent = needle.includes('/') ? bucket[jid.replace(/\/[^/]+$/, '')] : null;
     const full = parent && parent !== entry && parent.slug ? `${parent.pushedName ?? parent.slug}/${name}` : '';
     const fields = [name, entry.slug, full];
-    if (fields.some((s) => plain(s).includes(needle))) hits.push({ jid, name, exact: fields.some((s) => s && plain(s) === needle) });
+    if (fields.some((s) => plain(s).includes(needle))) hits.push({ jid, name, exact: (byName ? [name, full] : fields).some((s) => s && plain(s) === needle) });
   }
   return hits;
 }
@@ -1637,7 +1638,7 @@ function resolveOnSurface(state, q, term, skip, { exact = false, accept = null }
   const c = getContact(state, surface, term) ?? getContact(state, surface, rest);
   if (c) return { jid: c.jid, name: c.slug, surface };
   if (/^-?\d+(\/\d+)?$/.test(rest) || /[@!]|:beeper/.test(rest)) return { error: `no chat matches "${term}" — ${surface} has no chat with that id (E hasn't seen it)` };
-  const all = fuzzyHits(state, surface, rest, { skip, accept });
+  const all = fuzzyHits(state, surface, rest, { skip, accept, byName: exact });
   const hits = exact ? all.filter((h) => h.exact).map(({ exact: _e, ...h }) => h) : narrowExact(all);
   if (hits.length === 1) return { ...hits[0], surface };
   if (hits.length > 1) return { error: `"${rest}" matches ${hits.length} on ${surface}: ${hits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific`, ambiguous: true };
