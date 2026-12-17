@@ -1,0 +1,167 @@
+// tests/knowledge.test.mjs — sync.knowledge (src/spine/knowledge.mjs): each being's handoffs and Claude memory mirrored one way
+// into knowledge/<node>/ as node-named copies, and the key modes after sync. Hermetic: temp dirs, no real profile.
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, utimesSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { createKnowledge, sourcesOf, isKnowledgeFile, fixKeyModes, KNOWLEDGE_IGNORE, knowledgeStignore, REFRESH_SCRIPT } from '../src/spine/knowledge.mjs';
+import { emptyState } from '../src/conversations-state.mjs';
+
+const homes = [];
+afterEach(() => { while (homes.length) rmSync(homes.pop(), { recursive: true, force: true }); });
+const put = (p, text = 'x') => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); };
+const ls = (p) => (existsSync(p) ? readdirSync(p).sort() : []);
+
+// wren (unboxed, ~/.claude) and E in a chat (boxed, its own store)
+function world() {
+  const home = mkdtempSync(join(tmpdir(), 'egpt-knowledge-'));
+  homes.push(home);
+  const rooms = join(home, 'rooms'), claude = join(home, 'claude-projects'), store = join(home, 'jsonl'), root = join(home, 'knowledge');
+  const state = emptyState();
+  state.contacts.agent = { wren: { slug: 'wren', agents: { wren: { threadId: 'T-WREN' } } } };
+  state.contacts.whatsapp = { 'jid-1': { slug: 'Group One', agents: { egpt: { threadId: 'T-E' } } } };
+  const roomDir = (surface, slug) => join(rooms, surface, slug);
+  put(join(roomDir('agent', 'wren'), 'handoffs', 'wren.261216-2058.handoff.md'), 'handoff A');
+  put(join(roomDir('agent', 'wren'), 'handoffs', 'note.txt'), 'not md');
+  put(join(roomDir('agent', 'wren'), 'transcripts', 'big.jsonl'), 'session');
+  put(join(claude, 'C--Users-user', 'T-WREN.jsonl'), 'session');
+  put(join(claude, 'C--Users-user', 'memory', 'MEMORY.md'), '- [a](a.md)');
+  put(join(claude, 'C--Users-user', 'memory', 'a.md'), 'fact a');
+  put(join(claude, 'C--Users-user', 'memory', 'leak.jsonl'), 'session');
+  put(join(store, 'T-E', 'projects', 'C--Users-user--egpt-conversations-whatsapp-Group-One', 'memory', 'MEMORY.md'), '- [b](b.md)');
+  put(join(store, 'T-E', 'projects', 'C--Users-user--egpt-conversations-whatsapp-Group-One', 'T-E.jsonl'), 'session');
+  put(join(roomDir('agent', 'wren'), '.ssh', 'id_ed25519'), 'PRIVATE');
+  put(join(roomDir('agent', 'wren'), '.ssh', 'id_ed25519.pub'), 'public');
+  put(join(roomDir('agent', 'wren'), 'local', 'cards', 'a.json'), '{}');
+  put(join(roomDir('agent', 'wren'), 'local', 'profile', 'huge.bin'), Buffer.alloc(1024 * 1024 + 1));
+  put(join(roomDir('agent', 'wren'), 'outbox', 'pending.md'), 'to send');
+  const eh = join(home, 'egpt-home');
+  put(join(eh, 'config', 'config.yaml'), 'tokens: here');
+  put(join(eh, 'config', 'secrets', 'a.password'), 'pw');
+  put(join(eh, 'secrets', 'b.token'), 'tok');
+  put(join(eh, 'state', 'alive.json'), '{}');
+  put(join(eh, 'state', 'syncthing', 'config.xml'), 'device key');
+  put(join(eh, 'knowledge', 'nu', 'x.md'), 'peer');
+  const k = createKnowledge({ root, node: 'kg', egptHome: eh, loadState: async () => state, storeRoot: store, claudeRoot: claude, roomDir, log: () => {} });
+  return { home, rooms, claude, store, root, state, roomDir, k, eh };
+}
+
+describe('knowledge: what is found', () => {
+  it('each thread resolves to its room, its being, and its Claude project dir by thread id (boxed store first, else ~/.claude)', async () => {
+    const w = world();
+    const found = await sourcesOf(w.state, { storeRoot: w.store, claudeRoot: w.claude, roomDir: w.roomDir });
+    expect(found.map((s) => [s.room, s.being, s.project])).toEqual([
+      ['agent/wren', 'wren', join(w.claude, 'C--Users-user')],
+      ['whatsapp/Group One', 'egpt', join(w.store, 'T-E', 'projects', 'C--Users-user--egpt-conversations-whatsapp-Group-One')],
+    ]);
+  });
+});
+
+describe('knowledge: the mirror', () => {
+  it('publishes handoffs and memory (*.md), the session, and the node-only dirs, node-named, under knowledge/<node>/', async () => {
+    const w = world();
+    const r = await w.k.pass();
+    const mine = join(w.root, 'kg'), wren = join(mine, 'agent', 'wren');
+    expect(ls(join(wren, 'handoffs'))).toEqual(['wren.261216-2058.handoff.md']);
+    expect(ls(join(wren, 'memory.wren'))).toEqual(['MEMORY.md', 'a.md']);
+    expect(readFileSync(join(wren, 'session.wren.jsonl'), 'utf8')).toBe('session');
+    expect(ls(join(wren, 'ssh'))).toEqual(['id_ed25519', 'id_ed25519.pub']);
+    expect(ls(join(wren, 'local'))).toEqual(['cards']);
+    expect(ls(join(wren, 'outbox'))).toEqual(['pending.md']);
+    expect(existsSync(join(wren, 'local', 'profile', 'huge.bin'))).toBe(false);
+    expect(ls(join(mine, 'whatsapp', 'Group One', 'memory.egpt'))).toEqual(['MEMORY.md']);
+    expect(r.changed).toBeGreaterThan(8);
+  });
+
+  it('publishes config/, secrets/ and state/*.json under <node>/node/; never state/ subfolders (Syncthing home) or knowledge/ itself', async () => {
+    const w = world();
+    await w.k.pass();
+    const at = join(w.root, 'kg', 'node');
+    expect(ls(at)).toEqual(['config', 'secrets', 'state']);
+    expect(readFileSync(join(at, 'config', 'config.yaml'), 'utf8')).toBe('tokens: here');
+    expect(ls(join(at, 'config'))).toEqual(['config.yaml', 'secrets']);
+    expect(ls(join(at, 'secrets'))).toEqual(['b.token']);
+    expect(ls(join(at, 'state'))).toEqual(['alive.json']);
+  });
+
+  it('copies only what changed: a second pass writes nothing, an edit writes one file, a deleted source is removed', async () => {
+    const w = world();
+    await w.k.pass();
+    expect((await w.k.pass()).changed).toBe(0);
+    const a = join(w.claude, 'C--Users-user', 'memory', 'a.md');
+    writeFileSync(a, 'fact a, changed');
+    utimesSync(a, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+    expect((await w.k.pass()).changed).toBe(1);
+    expect(readFileSync(join(w.root, 'kg', 'agent', 'wren', 'memory.wren', 'a.md'), 'utf8')).toBe('fact a, changed');
+    rmSync(a);
+    expect((await w.k.pass()).changed).toBe(1);
+    expect(ls(join(w.root, 'kg', 'agent', 'wren', 'memory.wren'))).toEqual(['MEMORY.md']);
+  });
+
+  it("writes only this node's folder, and leaves another node's files as they are", async () => {
+    const w = world();
+    put(join(w.root, 'nu', 'agent', 'granan', 'handoffs', 'granan.1.handoff.md'), 'from nu');
+    await w.k.pass();
+    expect(readFileSync(join(w.root, 'nu', 'agent', 'granan', 'handoffs', 'granan.1.handoff.md'), 'utf8')).toBe('from nu');
+    expect(ls(w.root)).toEqual(['kg', 'nu']);
+  });
+
+  it('seeds scripts/refresh.x.md into a room with handoffs, never over an existing one', async () => {
+    const w = world();
+    await w.k.pass();
+    const at = join(w.roomDir('agent', 'wren'), 'scripts', REFRESH_SCRIPT);
+    expect(readFileSync(at, 'utf8')).toContain('refresh.cursor.json');
+    expect(existsSync(join(w.roomDir('whatsapp', 'Group One'), 'scripts', REFRESH_SCRIPT))).toBe(false);
+    writeFileSync(at, 'mine');
+    await w.k.pass();
+    expect(readFileSync(at, 'utf8')).toBe('mine');
+  });
+
+  it('runs a pass on start and again after the interval, once; stop() ends it', async () => {
+    const w = world();
+    const timers = [];
+    const k = createKnowledge({ root: w.root, node: 'kg', loadState: async () => w.state, storeRoot: w.store, claudeRoot: w.claude, roomDir: w.roomDir, intervalMs: 123,
+      setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: (t) => { timers.splice(timers.indexOf(t), 1); } });
+    await k.start();
+    expect(existsSync(join(w.root, 'kg', 'agent', 'wren', 'handoffs'))).toBe(true);
+    expect(timers.map((t) => t.ms)).toEqual([123]);
+    k.stop();
+    expect(timers).toEqual([]);
+  });
+});
+
+describe('knowledge: private keys that arrive from another node', () => {
+  it("off Windows, every file in another node's ssh/ dir becomes 0600 and its dirs 0700; this node's own and other dirs are left alone", async () => {
+    const w = world();
+    put(join(w.root, 'nu', 'agent', 'granan', 'ssh', 'id_ed25519'), 'k');
+    put(join(w.root, 'nu', 'agent', 'granan', 'ssh', 'sub', 'k2'), 'k');
+    put(join(w.root, 'nu', 'agent', 'granan', 'handoffs', 'h.md'), 'h');
+    put(join(w.root, 'kg', 'agent', 'wren', 'ssh', 'id_ed25519'), 'own');
+    const calls = [];
+    const n = await fixKeyModes(w.root, 'kg', { platform: 'linux', chmod: async (p, m) => { calls.push([p.slice(w.root.length + 1).replace(/\\/g, '/'), m]); } });
+    expect(n).toBe(2);
+    expect(calls.sort()).toEqual([
+      ['nu/agent/granan/ssh/id_ed25519', 0o600], ['nu/agent/granan/ssh/sub', 0o700], ['nu/agent/granan/ssh/sub/k2', 0o600],
+    ]);
+    expect(await fixKeyModes(w.root, 'kg', { platform: 'win32', chmod: async () => { throw new Error('no'); } })).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('really chmods a synced private key to 0600', async () => {
+    const w = world();
+    const key = join(w.root, 'nu', 'agent', 'granan', 'ssh', 'id_ed25519');
+    put(key, 'k');
+    await fixKeyModes(w.root, 'kg');
+    expect(statSync(key).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe('knowledge: the shared .stignore', () => {
+  it('ignores only the mirror\'s temp files (everything else syncs, node-named); no negated pattern', () => {
+    expect(KNOWLEDGE_IGNORE).toEqual(['.egpt-tmp-*']);
+    expect(knowledgeStignore()).toBe('// egpt writes this file; edits are overwritten\n.egpt-tmp-*\n');
+  });
+  it('isKnowledgeFile admits plain *.md only (handoffs and memory)', () => {
+    for (const n of ['a.jsonl', 'a.md.jsonl', 'a.txt', '.egpt-tmp-a.md']) expect(isKnowledgeFile(n), n).toBe(false);
+    for (const n of ['MEMORY.md', 'wren.261216-2058.handoff.md']) expect(isKnowledgeFile(n), n).toBe(true);
+  });
+});

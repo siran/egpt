@@ -149,6 +149,7 @@ wake_up:
 #   enabled: true
 #   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)
 #   addresses: { nu: tcp://nu.example.org:22000 }   # optional: where to dial a node (else the LAN finds it)
+#   knowledge: true   # default true: also share node-named copies of handoffs, memory, sessions, keys, config, secrets (knowledge/<node>/); false = keep them here
 #   chats: [whatsapp/eGPT Admin, telegram]   # shared: <surface>/<folder> one chat, <surface> its every chat, all every chat (none: Syncthing not started); local/ .tools/ outbox/ directives/ stay per node
 
 # egpt_nodes - the eGPT nodes YOU run, and HOW TO REACH each one. OPTIONAL: a

@@ -145,6 +145,7 @@ import { createScreenTunnel } from '../tools/screen-tunnel.mjs';
 import { createSshTunnel } from '../tools/ssh-tunnel.mjs';
 import { createFrontDoor, frontDoorOf, upstreamOf } from '../tools/front-door.mjs';
 import { createSyncthing, sharedChats } from '../tools/syncthing.mjs';
+import { createKnowledge } from './knowledge.mjs';
 import { logLine, languagePack, fill } from '../tools/template.mjs';
 
 // STRAY WHISPER-SERVER REAP (operator 2026-07-10): dropping `local` from a
@@ -1208,6 +1209,7 @@ export async function boot({
 
   ingest = true,                      // watch EGPT_HOME/state/ingest for /restart, /upgrade, /rewind (tests pass false)
   reconcileRooms = ingest ? reconcileRoomFiles : null,   // room file names follow the sync switch (src/room-files-reconcile.mjs); real node only unless a test injects it
+  createKnowledge: createKnowledgeFn = ingest ? createKnowledge : null,   // handoffs + memory mirrored for sync.knowledge (spine/knowledge.mjs)
   createSyncthing: createSyncthingFn = ingest ? createSyncthing : null,   // config sync's Syncthing (src/tools/syncthing.mjs); real node only unless a test injects it
   exit = (code) => process.exit(code),// how a lifecycle command leaves (the daemon respawns on 42/43/44)
   setInterval: setIntervalFn = globalThis.setInterval,       // the spine tick-timer seam; injected so a test can observe the effective cadence
@@ -2786,11 +2788,17 @@ ${more}`, 'utf8');
   // config sync: a Syncthing shares the conversation folders while sync is on and sync.chats names one. Not awaited: a first start fetches it.
   const syncChats = sharedChats(cfg.sync?.chats);
   const syncShares = syncChats === null || syncChats.length > 0;
-  if (syncMode.on && !syncShares) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
-  const syncthing = syncMode.on && syncShares && createSyncthingFn
-    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, log: (m) => log.line?.(`[sync] ${m}`) })
+  const syncKnowledge = syncMode.on && cfg.sync?.knowledge !== false;   // sync.knowledge: handoffs + memory, on with sync
+  if (syncMode.on && !syncShares && !syncKnowledge) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
+  const knowledgeRoot = join(EGPT_HOME, 'knowledge');
+  const syncthing = syncMode.on && (syncShares || syncKnowledge) && createSyncthingFn
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
+  const knowledgeMirror = syncKnowledge && createKnowledgeFn
+    ? createKnowledgeFn({ root: knowledgeRoot, egptHome: EGPT_HOME, node: syncNamesOf(cfg).node, loadState: _loadState, log: (m) => log.line?.(`[knowledge] ${m}`) })
+    : null;
+  knowledgeMirror?.start().catch((e) => log.line?.(`[knowledge] not started: ${e?.message ?? e}`));
   // /<handle> secret: with limbs.app.public_url the app limb serves the page, else with limbs.http.public_url the http limb; else, the last resort, a localhost.run tunnel over ssh
   // (tools/ssh-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
   const secretDoor = createSecretsDoor({ page: secretPage, json: httpJson });
@@ -5059,6 +5067,7 @@ ${more}`, 'utf8');
       screenHub.stop();
       frontDoor?.stop();
       syncthing?.stop();
+      knowledgeMirror?.stop();
       spine.stop();
       return Promise.all([background?.flush(), statsSettled()]);   // the last state/background.json and state/stats writes: await them before removing the profile
     },

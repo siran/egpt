@@ -252,9 +252,9 @@ describe('boot — Syncthing follows the sync switch', () => {
     expect(made[0].stopped).toBe(1);
   });
 
-  it('sync on but sync.chats names no chat (none, empty, or only what is not <surface>, <surface>/<folder> or all): none made, said once; `all` or a surface makes one', async () => {
+  it('sync on but sync.chats names no chat (none, empty, or only what is not <surface>, <surface>/<folder> or all) and sync.knowledge false: none made, said once; `all` or a surface makes one', async () => {
     for (const chats of [undefined, [], ['a/b/c']]) {
-      const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null }, ...(chats ? { chats } : {}) } }));
+      const { app, made, lines } = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, nodes: { kg: null }, ...(chats ? { chats } : {}) } }));
       expect(made).toEqual([]);
       expect(lines.filter((l) => l.startsWith('[sync] Syncthing'))).toEqual(['[sync] Syncthing not started: sync.chats lists no chat']);
       app.stop();
@@ -266,6 +266,17 @@ describe('boot — Syncthing follows the sync switch', () => {
       expect(lines.some((l) => l.includes('sync.chats lists no chat'))).toBe(false);
       app.stop();
     }
+  });
+
+  it('sync.knowledge: on by default with sync on (the knowledge root is handed to Syncthing, even with no chat), off with false', async () => {
+    const on = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null } } }));
+    expect(on.made).toHaveLength(1);
+    expect(on.made[0].o.knowledge).toBe(join(_PRIVATE_HOME, 'knowledge'));
+    expect(on.lines.some((l) => l.includes('sync.chats lists no chat'))).toBe(false);
+    on.app.stop();
+    const off = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, nodes: { kg: null }, chats: 'all' } }));
+    expect(off.made[0].o.knowledge).toBeNull();
+    off.app.stop();
   });
 
   it('sync off, or asked for but refused: none made', async () => {

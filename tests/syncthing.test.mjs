@@ -13,6 +13,7 @@ import {
   SYNCTHING_VERSION, SYNCTHING_ASSETS, GUI_ADDRESS, FOLDER_ID, OPTIONS, createSyncthing, stignoreOf, peersOf, firstConfigOf,
 } from '../src/tools/syncthing.mjs';
 import { RESTART_MAX_MS } from '../src/tools/front-door.mjs';
+import { KNOWLEDGE_FOLDER_ID, knowledgeStignore } from '../src/spine/knowledge.mjs';
 
 const homes = [];
 afterEach(() => { while (homes.length) rmSync(homes.pop(), { recursive: true, force: true }); });
@@ -68,7 +69,7 @@ function world({ platform = 'linux', arch = 'x64', archive = null, installed = t
     'GET /rest/config/gui': { body: { user: '', password: '' } },
     ...rest,
   };
-  const st = createSyncthing({
+  const opts = {
     egptHome: home, root, node: 'kg', nodes, addresses, chats, platform, arch,
     log: (m) => logs.push(m),
     fetch: async (u, o = {}) => {
@@ -100,12 +101,39 @@ function world({ platform = 'linux', arch = 'x64', archive = null, installed = t
     onExit: (fn) => exits.push(fn),
     setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
     clearTimeout: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
-  });
+  };
+  const st = createSyncthing(opts);
   if (installed) { mkdirSync(join(home, 'bin'), { recursive: true }); writeFileSync(st.bin, SYNCTHING); }
   const fire = (ms) => { const t = timers.find((x) => x.ms === ms); timers.splice(timers.indexOf(t), 1); return t.fn(); };
   const key = () => readFileSync(join(home, 'state', 'syncthing', 'apikey'), 'utf8');
-  return { home, root, st, urls, calls, spawns, generates, kills, logs, timers, exits, procs, fire, key };
+  return { home, root, st, opts, urls, calls, spawns, generates, kills, logs, timers, exits, procs, fire, key };
 }
+
+describe('sync: the knowledge folder', () => {
+  it('only sync.nodes are peers: a node not listed (om, her) is on neither folder and no device', async () => {
+    const w = world();
+    const st = createSyncthing({ ...w.opts, knowledge: join(w.home, 'knowledge') });
+    await st.start();
+    const ids = [KG, NU, DO];
+    const devices = w.calls.find((c) => c.path === '/rest/config/devices').body.map((d) => d.deviceID);
+    expect(devices.sort()).toEqual([...ids].sort());
+    for (const c of w.calls.filter((x) => x.path.startsWith('/rest/config/folders/'))) expect(c.body.devices.map((d) => d.deviceID).sort()).toEqual([...ids].sort());
+    expect(w.calls.find((c) => c.path.endsWith(KNOWLEDGE_FOLDER_ID)).body.ignorePerms).toBe(true);
+  });
+
+  it('with knowledge: a second send-receive folder at the knowledge root, the same peers, and its own .stignore', async () => {
+    const w = world();
+    const knowledge = join(w.home, 'knowledge');
+    const st = createSyncthing({ ...w.opts, knowledge });
+    await st.start();
+    const put = w.calls.filter((c) => c.method === 'PUT' && c.path.startsWith('/rest/config/folders/'));
+    expect(put.map((c) => c.path)).toEqual([`/rest/config/folders/${FOLDER_ID}`, `/rest/config/folders/${KNOWLEDGE_FOLDER_ID}`]);
+    expect(put[1].body).toMatchObject({ id: KNOWLEDGE_FOLDER_ID, path: knowledge, type: 'sendreceive', fsWatcherEnabled: true });
+    expect(put[1].body.devices).toEqual(put[0].body.devices);
+    expect(put.map((c) => c.body.minDiskFree)).toEqual([{ value: 5, unit: 'GB' }, { value: 5, unit: 'GB' }]);
+    expect(readFileSync(join(knowledge, '.stignore'), 'utf8')).toBe(knowledgeStignore());
+  });
+});
 
 describe('sync: the .stignore at the conversations root', () => {
   it('a chat list: the per-chat node-only dirs first, then each chat, then everything else', () => {
@@ -116,6 +144,7 @@ describe('sync: the .stignore at the conversations root', () => {
       '/*/*/.tools',
       '/*/*/outbox',
       '/*/*/directives',
+      '/*/*/.ssh',
       '!/whatsapp/eGPT Admin',
       '*',
       '',
@@ -123,15 +152,15 @@ describe('sync: the .stignore at the conversations root', () => {
   });
 
   it('`all` (a word or in the list) shares every chat but the node-only dirs; none shares nothing', () => {
-    const all = ['// egpt writes this file from sync.chats; edits are overwritten', '#escape=\\', '/*/*/local', '/*/*/.tools', '/*/*/outbox', '/*/*/directives', ''].join('\n');
+    const all = ['// egpt writes this file from sync.chats; edits are overwritten', '#escape=\\', '/*/*/local', '/*/*/.tools', '/*/*/outbox', '/*/*/directives', '/*/*/.ssh', ''].join('\n');
     expect(stignoreOf('all')).toBe(all);
     expect(stignoreOf(['whatsapp/x', 'all'])).toBe(all);
-    expect(stignoreOf(undefined).split('\n').slice(-3)).toEqual(['/*/*/directives', '*', '']);
-    expect(stignoreOf([]).split('\n').slice(-3)).toEqual(['/*/*/directives', '*', '']);
+    expect(stignoreOf(undefined).split('\n').slice(-3)).toEqual(['/*/*/.ssh', '*', '']);
+    expect(stignoreOf([]).split('\n').slice(-3)).toEqual(['/*/*/.ssh', '*', '']);
   });
 
   it('glob characters in a folder name are escaped; what is not <surface> or <surface>/<folder> is left out', () => {
-    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'a/b/c', 'a\\b', 'x/']).split('\n').slice(6, -1))
+    expect(stignoreOf(['telegram/Fam [2] {x}', ' app/egpt ', 'a/b/c', 'a\\b', 'x/']).split('\n').slice(7, -1))
       .toEqual(['!/telegram/Fam \\[2\\] \\{x\\}', '!/app/egpt', '*']);
   });
 
@@ -143,11 +172,12 @@ describe('sync: the .stignore at the conversations root', () => {
       '/*/*/.tools',
       '/*/*/outbox',
       '/*/*/directives',
+      '/*/*/.ssh',
       '!/whatsapp',
       '*',
       '',
     ].join('\n'));
-    expect(stignoreOf(['whatsapp', 'telegram/Fam', 'matrix']).split('\n').slice(6, -1)).toEqual(['!/whatsapp', '!/telegram/Fam', '!/matrix', '*']);
+    expect(stignoreOf(['whatsapp', 'telegram/Fam', 'matrix']).split('\n').slice(7, -1)).toEqual(['!/whatsapp', '!/telegram/Fam', '!/matrix', '*']);
   });
 
   it('start writes it, rewrites it when it differs, and says which chats it left out', async () => {
@@ -251,7 +281,7 @@ describe('sync: the config, set over REST on every start', () => {
     ]);
     expect(w.calls[3].body).toEqual({
       id: 'egpt-conversations', label: 'eGPT conversations', path: w.root, type: 'sendreceive',
-      devices: [{ deviceID: KG }, { deviceID: NU }, { deviceID: DO }], fsWatcherEnabled: true, versioning: { type: '' },
+      devices: [{ deviceID: KG }, { deviceID: NU }, { deviceID: DO }], fsWatcherEnabled: true, versioning: { type: '' }, minDiskFree: { value: 5, unit: 'GB' },
     });
     expect(w.calls[6].body).toEqual({ user: 'egpt', password: key });
     expect(w.logs).toContain(`this node's Syncthing id: ${KG}`);

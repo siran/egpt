@@ -1620,13 +1620,28 @@ export const CONFIG_SCHEMA = {
         addresses:        # optional, node_name -> where to dial it; else found on the LAN
           nu: tcp://nu.example.org:22000
         chats: [whatsapp/eGPT Admin, telegram]   # what is shared: <surface>/<folder> one chat, <surface> its every chat, all every chat; none: Syncthing is not started
+        knowledge: true   # default true: share the beings' handoffs and memory; false keeps them on this node
 
-    ON with a chat in chats, the spine runs Syncthing (src/tools/syncthing.mjs: a pinned release in bin/, its home state/syncthing)
+    ON with a chat in chats (or knowledge on), the spine runs Syncthing (src/tools/syncthing.mjs: a pinned release in bin/, its home state/syncthing)
     and shares conversations/ with every other node in nodes that has a device id: tcp 22000, local discovery
     only (no global discovery, relays, NAT, usage or crash reporting, from its first start), REST on
     127.0.0.1:8384 behind a key in state/syncthing/apikey (also the password of the GUI's user egpt).
     It logs this node's device id at start. conversations/.stignore is written from chats; each chat's
     local/, .tools/, outbox/ and directives/ stay on their node.
+
+    KNOWLEDGE (operator 2026-12-16: "todo se sincroniza, solo asegura de marcarlo con node_name"): with sync on and
+    knowledge not false, a second Syncthing folder egpt-knowledge shares EGPT_HOME/knowledge with the sync.nodes, whatever
+    chats lists. Whatever has a fixed name the code reads as its own cannot sync in place, so each node publishes it, one
+    way, as node-named copies into knowledge/<node_name>/ (start, then every 15 min, changed files only, no watcher):
+      <surface>/<slug>/handoffs/, memory.<being>/ (Claude Code auto-memory, found by thread id), session.<being>.jsonl
+      <surface>/<slug>/{ssh,local,tools,outbox,directives}/   the room's .ssh, local/, .tools/, outbox/, directives/
+      node/{config,secrets}/ and node/state/*.json
+    Both Syncthing folders carry minDiskFree 5 GB: below it a node stops pulling (a first sync cannot fill its disk).
+    A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over 1 MB is not copied
+    (a session, 128 MB). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
+    Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. scripts/refresh.x.md is seeded into a
+    room that has handoffs (and agent/*): following it, a being reads what the other nodes wrote since its last refresh
+    (cursor in the room's local/). RESTART key.
 
     A node ALWAYS writes only files named for it (sync on or off): transcript.<node>.md, transcripts/
     transcript.<node>.<yymmddhhmm>.md, directives/config.readonly.<node>.yaml,
