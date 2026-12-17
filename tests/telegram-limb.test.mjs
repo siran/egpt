@@ -8,6 +8,12 @@ import { startTelegramBridge, readTelegramToken, telegramTokenPath, isTelegramCh
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { encodeNodeSignature } from '../src/node-signature.mjs';
 import { TELEGRAM_REACTIONS } from '../src/spine/turns.mjs';
+import { createSignal } from './event-signal.mjs';
+
+// Each fake below calls emit() when it records something; until() re-checks after every emit (no clock).
+const { emit, until } = createSignal();
+// No event to await (a fire-and-forget fs unlink): poll, bounded by the test's own timeout rather than vi.waitFor's 1 s default.
+const NO_EVENT = { timeout: 120_000 };
 
 const TOKEN = '123456:FAKE-bot-token-never-logged';
 const ME = { id: 99, is_bot: true, username: 'edw_bot', can_read_all_group_messages: true };
@@ -18,6 +24,7 @@ function fakeApi({ me = ME } = {}) {
   let parked = null;
   let nextId = 500;
   let updateId = 1000;
+  let handed = 0;   // batches the poll loop has been given
   const ok = (result) => ({ status: 200, json: async () => ({ ok: true, result }) });
   const err = (code, description, parameters) => ({ status: code, json: async () => ({ ok: false, error_code: code, description, ...(parameters ? { parameters } : {}) }) });
   const answers = {
@@ -46,16 +53,19 @@ function fakeApi({ me = ME } = {}) {
     const body = init.body instanceof FormData ? formFields(init.body) : JSON.parse(init.body);
     calls.push({ url, method, body, headers: init.headers ?? null });
     if (method === 'getUpdates') {
-      if (queue.length) { const r = queue.shift(); if (r.reject) throw r.reject; return r; }
+      api.dispatched = handed;   // asking again means the loop has dispatched every batch it was given
+      emit();
+      if (queue.length) { const r = queue.shift(); handed++; if (r.reject) throw r.reject; return r; }
       return new Promise((resolve, reject) => {
         parked = (r) => (r.reject ? reject(r.reject) : resolve(r));
         init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
       });
     }
-    return answers[method](body);
+    try { return answers[method](body); } finally { emit(); }
   };
-  const push = (r) => { if (parked) { const p = parked; parked = null; p(r); } else queue.push(r); };
-  return {
+  const push = (r) => { api.batches++; if (parked) { const p = parked; parked = null; handed++; p(r); } else queue.push(r); };
+  const api = {
+    batches: 0, dispatched: 0,
     fetch, calls, answers, ok, err, files, downloads,
     updates: (...msgs) => push(ok(msgs.map((message) => ({ update_id: ++updateId, message })))),
     raw: (...ups) => push(ok(ups.map((u) => ({ update_id: ++updateId, ...u })))),
@@ -64,6 +74,13 @@ function fakeApi({ me = ME } = {}) {
     pushNetError: (e) => push({ reject: e }),
     of: (method) => calls.filter((c) => c.method === method),
   };
+  return api;
+}
+
+// Every update pushed has been taken by the poll loop and handled to the end (handed to onIncoming and settled).
+async function handled(api, bridge) {
+  await until(() => expect(api.dispatched).toBe(api.batches));
+  await bridge.idle();
 }
 
 // A multipart body as plain fields; a file part as { name, type, size }.
@@ -81,8 +98,8 @@ function start(api, extra = {}) {
     isAllowedUser: (id, net) => net === 'telegram' && id === '42',
     wakeWords: ['ed'], nodeName: 'EDW',
     personaStamps: () => [{ being: 'lark', bodyEmoji: '🐦', label: 'Lark' }, { being: 'ed', bodyEmoji: '🦉', label: 'ED' }],
-    onIncoming: (body, from) => { incoming.push({ body, from }); },
-    onLog: (m) => lines.push(m),
+    onIncoming: (body, from) => { incoming.push({ body, from }); emit(); },
+    onLog: (m) => { lines.push(m); emit(); },
     ...extra,
   });
   return { bridge, lines, incoming };
@@ -97,7 +114,7 @@ describe('telegram limb — boot: getMe names the bot, never the token', () => {
     const api = fakeApi();
     const { bridge, lines } = start(api);
     await bridge.startupReady;
-    await vi.waitFor(() => expect(api.of('getUpdates')).toHaveLength(1));
+    await until(() => expect(api.of('getUpdates')).toHaveLength(1));
     expect(lines.some((l) => l.includes('@edw_bot'))).toBe(true);
     expect(lines.join('\n')).not.toContain(TOKEN);
     expect(api.of('getUpdates')[0].body).toMatchObject({ offset: 0, timeout: 25, allowed_updates: ['message', 'edited_message', 'message_reaction'] });
@@ -129,7 +146,7 @@ describe('telegram limb — boot: getMe names the bot, never the token', () => {
     await bridge.startupReady;
     expect(lines.filter((l) => /privacy mode ON/.test(l) && /@BotFather/.test(l) && /setprivacy/.test(l))).toHaveLength(1);
     api.updates(groupMsg(), groupMsg({ message_id: 9 }));
-    await vi.waitFor(() => expect(lines.filter((l) => /first group message/.test(l))).toHaveLength(1));
+    await until(() => expect(lines.filter((l) => /first group message/.test(l))).toHaveLength(1));
     bridge.stop();
   });
 });
@@ -140,7 +157,7 @@ describe('telegram limb — inbound', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates(privateMsg());
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     const { body, from } = incoming[0];
     expect(body).toBe('@ed hola');
     expect(from).toMatchObject({
@@ -157,7 +174,7 @@ describe('telegram limb — inbound', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates(groupMsg());
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     expect(incoming[0].from).toMatchObject({ chatId: 'tg:-1001234', chatName: 'SI+Contoso', chatType: 'group', userId: '77', authorized: false });
     bridge.stop();
   });
@@ -173,7 +190,7 @@ describe('telegram limb — inbound', () => {
       groupMsg({ message_id: 21, text: 'ok', reply_to_message: { message_id: 6, from: bot, text: '📨 status line' } }),
       groupMsg({ message_id: 22, text: 'lol', reply_to_message: { message_id: 4, from: { id: 77 }, text: `🦉 ED: pasted${encodeNodeSignature('EDW', 'ed')}` } }),
     );
-    await vi.waitFor(() => expect(incoming).toHaveLength(3));
+    await until(() => expect(incoming).toHaveLength(3));
     expect(incoming[0].from).toMatchObject({ replyToId: '5', replyToBot: true, replyToBeing: 'ed', replyToNode: 'EDW' });
     expect(incoming[1].from).toMatchObject({ replyToId: '6', replyToBot: true, replyToBeing: null, replyToNode: 'EDW' });
     expect(incoming[2].from).toMatchObject({ replyToId: '4', replyToBot: false, replyToBeing: null, replyToNode: null });
@@ -185,7 +202,7 @@ describe('telegram limb — inbound', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates(groupMsg({ text: '/status@edw_bot now' }));
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     expect(incoming[0].body).toBe('/status now');
     bridge.stop();
   });
@@ -195,7 +212,7 @@ describe('telegram limb — inbound', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates({ message_id: 9, date: NOW_S, chat: { id: -100555, type: 'channel', title: 'news' }, text: 'post' }, privateMsg());
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     expect(incoming[0].body).toBe('@ed hola');
     bridge.stop();
   });
@@ -205,7 +222,7 @@ describe('telegram limb — inbound', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates(privateMsg({ date: NOW_S - 3600 }));
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     expect(incoming[0].from.backlog).toBe(true);
     bridge.stop();
   });
@@ -215,8 +232,8 @@ describe('telegram limb — inbound', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates(privateMsg());
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
-    await vi.waitFor(() => expect(api.of('getUpdates')).toHaveLength(2));
+    await until(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(api.of('getUpdates')).toHaveLength(2));
     expect(api.of('getUpdates')[1].body.offset).toBe(api.lastUpdateId() + 1);
     bridge.stop();
   });
@@ -241,11 +258,11 @@ describe('telegram limb — inbound media (the shared intake)', () => {
       const { bridge, incoming } = start(api, { onMedia, mediaDir: dir });
       await bridge.startupReady;
       api.updates(privateMsg({ text: undefined, photo: [{ file_id: 'small' }, { file_id: 'p1', file_size: 9 }], caption: 'look' }));
-      await vi.waitFor(() => expect(incoming).toHaveLength(1));
+      await until(() => expect(incoming).toHaveLength(1));
       expect(api.of('getFile')[0].body).toEqual({ file_id: 'p1' });
       expect(saved[0]).toMatchObject({ chatID: 'tg:42', network: 'telegram', kind: 'image', mime: 'image/jpeg', caption: 'look', msgId: '7', isVoiceNote: false });
       expect(incoming[0].body).toBe('look\n(image) [saved: media/image-7.bin]');
-      await vi.waitFor(() => expect(readdirSync(dir)).toEqual([]));
+      await vi.waitFor(() => expect(readdirSync(dir)).toEqual([]), NO_EVENT);
       bridge.stop();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -259,7 +276,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
       const { bridge, incoming } = start(api, { onMedia, mediaDir: dir });
       await bridge.startupReady;
       api.updates(privateMsg({ text: undefined, document: { file_id: 'd1', file_name: 'plan.pdf', mime_type: 'application/pdf' } }));
-      await vi.waitFor(() => expect(incoming).toHaveLength(1));
+      await until(() => expect(incoming).toHaveLength(1));
       expect(incoming[0].body).toBe('(document plan.pdf) [saved: media/document-7.pdf]');
       bridge.stop();
 
@@ -267,7 +284,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
       const o = start(off, { onMedia, media: { download: 'off' }, mediaDir: dir });
       await o.bridge.startupReady;
       off.updates(privateMsg({ text: undefined, document: { file_id: 'd1', file_name: 'plan.pdf', mime_type: 'application/pdf' }, caption: 'the plan' }));
-      await vi.waitFor(() => expect(o.incoming).toHaveLength(1));
+      await until(() => expect(o.incoming).toHaveLength(1));
       expect(o.incoming[0].body).toBe('the plan');
       expect(off.of('getFile')).toHaveLength(0);
       expect(saved).toHaveLength(1);
@@ -287,7 +304,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
         privateMsg({ text: undefined, video: { file_id: 'big', file_size: 25 * 1024 * 1024 }, caption: 'huge' }),
         privateMsg({ message_id: 8, text: undefined, video: { file_id: 'v1', file_size: 10 }, caption: 'small' }),
       );
-      await vi.waitFor(() => expect(incoming).toHaveLength(2));
+      await until(() => expect(incoming).toHaveLength(2));
       expect(incoming.map((m) => m.body).sort()).toEqual(['huge', 'small']);
       expect(lines.filter((l) => /over the Bot API's 20 MB/.test(l))).toHaveLength(1);
       expect(lines.some((l) => /video download failed/.test(l))).toBe(true);
@@ -321,7 +338,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
       });
       await bridge.startupReady;
       api.updates(privateMsg({ text: undefined, voice: { file_id: 'n1', duration: 3, mime_type: 'audio/ogg' } }));
-      await vi.waitFor(() => expect(incoming).toHaveLength(2));
+      await until(() => expect(incoming).toHaveLength(2));
       expect(incoming[0].body).toBe('(voice note, 3s — being transcribed…)');
       expect(incoming[0].from).toMatchObject({ voiceLine: 'arrival', isTranscriptFromVoice: false, voiceListening: true, msgKey: '7' });
       expect(incoming[0].from.voicePath).toContain(dir);
@@ -335,7 +352,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
         { chatId: 'tg:42', msgId: '7', emoji: '🎧', remove: false },
         { chatId: 'tg:42', msgId: '7', emoji: '🎧', remove: true },
       ]);
-      await vi.waitFor(() => expect(readdirSync(dir)).toEqual([]));
+      await vi.waitFor(() => expect(readdirSync(dir)).toEqual([]), NO_EVENT);
       bridge.stop();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -354,7 +371,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
       });
       await bridge.startupReady;
       api.updates(privateMsg({ date: NOW_S - 3600, text: undefined, voice: { file_id: 'n1', duration: 3, mime_type: 'audio/ogg' } }));
-      await vi.waitFor(() => expect(incoming).toHaveLength(1));
+      await until(() => expect(incoming).toHaveLength(1));
       expect(incoming[0].body).toBe('(voice note not transcribed: backlog)\n(audio) [saved: media/audio-7.bin]');
       expect(incoming[0].from).toMatchObject({ backlog: true });
       expect(incoming[0].from).not.toHaveProperty('voiceLine');
@@ -378,7 +395,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
         privateMsg({ message_id: 7, date: NOW_S - 3600, text: undefined, video: { file_id: 'v1', file_size: 10 } }),
         privateMsg({ message_id: 8, text: undefined, video: { file_id: 'v2', file_size: 10 } }),
       );
-      await vi.waitFor(() => expect(incoming).toHaveLength(2));
+      await until(() => expect(incoming).toHaveLength(2));
       expect(saved.find((m) => m.msgId === '7')).toMatchObject({ kind: 'video', backlog: true });
       expect(saved.find((m) => m.msgId === '8')).toMatchObject({ kind: 'video', backlog: false });
       bridge.stop();
@@ -392,9 +409,9 @@ describe('telegram limb — inbound media (the shared intake)', () => {
     const { bridge, incoming, lines } = start(api, { readTranscript: async (chatId, o) => (chatId === 'tg:42' && o.network === 'telegram' ? doc : null) });
     await bridge.startupReady;
     api.updates(privateMsg({ text: 'ed', reply_to_message: { message_id: 5, from: { id: 42 }, voice: { file_id: 'old' } } }));
-    await vi.waitFor(() => expect(api.of('sendMessage')).toHaveLength(1));
+    await until(() => expect(api.of('sendMessage')).toHaveLength(1));
     expect(api.of('sendMessage')[0].body).toMatchObject({ text: '👂 hola que tal', reply_parameters: { message_id: 5 } });
-    await vi.waitFor(() => expect(lines.some((l) => /👂 transcript sent/.test(l))).toBe(true));
+    await until(() => expect(lines.some((l) => /👂 transcript sent/.test(l))).toBe(true));
     expect(incoming).toEqual([]);
     bridge.stop();
   });
@@ -406,7 +423,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
     const { bridge, incoming } = start(api, { synthesize, voice: 'es_MX', readTranscript: async () => '' });
     await bridge.startupReady;
     api.updates(privateMsg({ text: '@ed', reply_to_message: { message_id: 6, from: { id: 77 }, text: 'lee esto' } }));
-    await vi.waitFor(() => expect(api.of('editMessageText')).toHaveLength(1));
+    await until(() => expect(api.of('editMessageText')).toHaveLength(1));
     expect(synthesize.mock.calls[0][0]).toBe('lee esto');
     expect(api.of('sendMessage')[0].body).toMatchObject({ text: '🔊 reading…', reply_parameters: { message_id: 6 } });
     const v = api.of('sendVoice')[0].body;
@@ -423,7 +440,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
     const { bridge, incoming } = start(api, { readTranscript: async () => 'x #5: (voice transcription) hola\n' });
     await bridge.startupReady;
     api.updates(groupMsg({ text: 'ed', reply_to_message: { message_id: 5, from: { id: 1 }, voice: { file_id: 'o' } } }));
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     expect(incoming[0].body).toBe('ed');
     expect(api.of('sendMessage')).toHaveLength(0);
     bridge.stop();
@@ -439,9 +456,9 @@ describe('telegram limb — inbound reactions and edits', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates(privateMsg({ text: 'nos vemos mañana' }));
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     api.raw(reaction());
-    await vi.waitFor(() => expect(incoming).toHaveLength(2));
+    await until(() => expect(incoming).toHaveLength(2));
     expect(incoming[1].body).toBe('reacted 👍 to #7 "nos vemos mañana"');
     expect(incoming[1].from).toMatchObject({ chatId: 'tg:42', isReaction: true, authorized: true, msgKey: '7', userId: '42', replyToBot: false });
     bridge.stop();
@@ -458,8 +475,8 @@ describe('telegram limb — inbound reactions and edits', () => {
       reaction({ message_id: 3, date: NOW_S - 3600 }),
       reaction({ message_id: 4, new_reaction: [{ type: 'custom_emoji', custom_emoji_id: 'x' }] }),
     );
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
-    await new Promise((res) => setTimeout(res, 20));
+    await until(() => expect(incoming).toHaveLength(1));
+    await handled(api, bridge);
     expect(incoming).toHaveLength(1);
     expect(incoming[0].body).toBe(`reacted 👍 to #${r.messageId} "🐦 Lark: hola"`);
     expect(api.of('sendMessage')[0].body.text).toBe('🐦 Lark: hola');
@@ -472,13 +489,13 @@ describe('telegram limb — inbound reactions and edits', () => {
     const { bridge, incoming } = start(api);
     await bridge.startupReady;
     api.updates(privateMsg({ text: 'imbécil' }));
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     api.raw(
       { edited_message: privateMsg({ text: 'pobrecito', edit_date: NOW_S }) },
       { edited_message: privateMsg({ message_id: 99, text: 'never seen', edit_date: NOW_S }) },
     );
-    await vi.waitFor(() => expect(incoming).toHaveLength(2));
-    await new Promise((res) => setTimeout(res, 20));
+    await until(() => expect(incoming).toHaveLength(2));
+    await handled(api, bridge);
     expect(incoming).toHaveLength(2);
     expect(incoming[1].body).toBe('edited #7\n    - imbécil\n    + pobrecito');
     expect(incoming[1].from).toMatchObject({ isStageDirection: true, isReaction: false, atEAnywhere: false, authorized: true, msgKey: '7' });
@@ -488,12 +505,12 @@ describe('telegram limb — inbound reactions and edits', () => {
   it('the raw edit hook (the mesh mirror) consumes an edit before it is surfaced', async () => {
     const api = fakeApi();
     const seen = [];
-    const { bridge, incoming } = start(api, { onMessageEdit: async (...a) => { seen.push(a); return true; } });
+    const { bridge, incoming } = start(api, { onMessageEdit: async (...a) => { seen.push(a); emit(); return true; } });
     await bridge.startupReady;
     api.updates(privateMsg({ text: 'a' }));
-    await vi.waitFor(() => expect(incoming).toHaveLength(1));
+    await until(() => expect(incoming).toHaveLength(1));
     api.raw({ edited_message: privateMsg({ text: 'b', edit_date: NOW_S }) });
-    await vi.waitFor(() => expect(seen).toEqual([['tg:42', '7', 'b', 'a']]));
+    await until(() => expect(seen).toEqual([['tg:42', '7', 'b', 'a']]));
     expect(incoming).toHaveLength(1);
     bridge.stop();
   });
@@ -503,11 +520,11 @@ describe('telegram limb — polling never fights', () => {
   it('409 Conflict backs off (60s, then 120s), logs it, and never polls concurrently', async () => {
     const api = fakeApi();
     const delays = [];
-    const { bridge, lines } = start(api, { setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(fn); return delays.length; }, clearTimeout: () => {} });
+    const { bridge, lines } = start(api, { setTimeout: (fn, ms) => { delays.push(ms); emit(); queueMicrotask(fn); return delays.length; }, clearTimeout: () => {} });
     await bridge.startupReady;
     api.pushError(409, 'Conflict: terminated by other getUpdates request');
     api.pushError(409, 'Conflict: terminated by other getUpdates request');
-    await vi.waitFor(() => expect(api.of('getUpdates')).toHaveLength(3));
+    await until(() => expect(api.of('getUpdates')).toHaveLength(3));
     expect(delays).toEqual([60_000, 120_000]);
     expect(lines.filter((l) => /409 Conflict/.test(l) && /not fighting/.test(l))).toHaveLength(2);
     bridge.stop();
@@ -516,13 +533,13 @@ describe('telegram limb — polling never fights', () => {
   it('a network failure retries with backoff; isAlive follows the poll', async () => {
     const api = fakeApi();
     const delays = [];
-    const { bridge } = start(api, { setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(fn); return delays.length; }, clearTimeout: () => {} });
+    const { bridge } = start(api, { setTimeout: (fn, ms) => { delays.push(ms); emit(); queueMicrotask(fn); return delays.length; }, clearTimeout: () => {} });
     await bridge.startupReady;
     api.pushError(502, 'Bad Gateway');
-    await vi.waitFor(() => expect(api.of('getUpdates')).toHaveLength(2));
+    await until(() => expect(api.of('getUpdates')).toHaveLength(2));
     expect(delays).toEqual([3_000]);
     api.updates();
-    await vi.waitFor(() => expect(bridge.isAlive()).toBe(true));
+    await until(() => expect(bridge.isAlive()).toBe(true));
     bridge.stop();
   });
 
@@ -530,9 +547,9 @@ describe('telegram limb — polling never fights', () => {
     const api = fakeApi();
     const { bridge } = start(api);
     await bridge.startupReady;
-    await vi.waitFor(() => expect(api.of('getUpdates')).toHaveLength(1));
+    await until(() => expect(api.of('getUpdates')).toHaveLength(1));
     bridge.stop();
-    await new Promise((r) => setTimeout(r, 10));
+    await bridge.pollEnded();
     expect(api.of('getUpdates')).toHaveLength(1);
   });
 });
@@ -568,7 +585,7 @@ describe('telegram limb — outbound', () => {
     const real = api.answers.sendMessage;
     api.answers.sendMessage = (b) => (n++ === 0 ? api.err(429, 'Too Many Requests: retry after 2', { retry_after: 2 }) : real(b));
     const delays = [];
-    const { bridge } = start(api, { setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(fn); return 1; }, clearTimeout: () => {} });
+    const { bridge } = start(api, { setTimeout: (fn, ms) => { delays.push(ms); emit(); queueMicrotask(fn); return 1; }, clearTimeout: () => {} });
     const r = await bridge.send('hi', { chatId: 'tg:42' });
     expect(r).toBeTruthy();
     expect(delays).toContain(2000);
@@ -815,10 +832,10 @@ describe('telegram limb — formatting: Markdown goes out as Telegram HTML', () 
     const { bridge } = start(api, { now: () => clock });
     const h = bridge.startStreamMessage('⏳', { chatId: 'tg:42' });
     h.update('here is **bol');
-    await vi.waitFor(() => expect(api.of('editMessageText')).toHaveLength(1));
+    await until(() => expect(api.of('editMessageText')).toHaveLength(1));
     clock += 2000;
     h.update('here is **bold** and <b>ha');
-    await vi.waitFor(() => expect(api.of('editMessageText')).toHaveLength(2));
+    await until(() => expect(api.of('editMessageText')).toHaveLength(2));
     await h.finish('here is **bold** and <b>half</b>');
     expect(api.of('editMessageText').map((c) => c.body.text)).toEqual([
       'here is **bol',
@@ -980,7 +997,7 @@ const MAY_HAVE_LANDED = {
   closed: () => netErr(Object.assign(new Error('other side closed'), { name: 'SocketError', code: 'UND_ERR_SOCKET' })),
   readTimeout: () => netErr(sysErr('ETIMEDOUT', 'read')),
 };
-const fastTimers = (delays) => ({ setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(fn); return delays.length; }, clearTimeout: () => {} });
+const fastTimers = (delays) => ({ setTimeout: (fn, ms) => { delays.push(ms); emit(); queueMicrotask(fn); return delays.length; }, clearTimeout: () => {} });
 
 describe('telegram limb — no answer from the network: retried, never posted twice', () => {
   it('an edit with no answer twice lands on the third try, each retry logged', async () => {
@@ -1074,9 +1091,9 @@ describe('telegram limb — no answer from the network: retried, never posted tw
     const delays = [];
     const { bridge, lines } = start(api, fastTimers(delays));
     await bridge.startupReady;
-    await vi.waitFor(() => expect(api.of('getUpdates')).toHaveLength(1));
+    await until(() => expect(api.of('getUpdates')).toHaveLength(1));
     api.pushNetError(NEVER_LEFT.eyeballs());
-    await vi.waitFor(() => expect(api.of('getUpdates')).toHaveLength(2));
+    await until(() => expect(api.of('getUpdates')).toHaveLength(2));
     expect(delays).toEqual([3_000]);
     expect(lines.filter((l) => /poll failed/.test(l))).toEqual(['poll failed — fetch failed (ETIMEDOUT); retrying in 3s']);
     expect(lines.filter((l) => /got no answer/.test(l))).toEqual([]);
@@ -1097,7 +1114,7 @@ describe('telegram limb — no answer from the network: retried, never posted tw
     const { bridge } = start(api, fastTimers(delays));
     const h = bridge.startStreamMessage('⏳ Thinking…', { chatId: 'tg:42' });
     h.update('hola ⏳');
-    await vi.waitFor(() => expect(shown).toBe('hola ⏳'));
+    await until(() => expect(shown).toBe('hola ⏳'));
     await h.finish('hola mundo');
     expect(whileRetrying).toEqual(['hola ⏳', 'hola ⏳']);
     expect(shown).toBe('hola mundo');
@@ -1125,14 +1142,14 @@ describe('telegram limb — no answer from the network: retried, never posted tw
     api.answers.editMessageText = () => { if (fail) { fail = false; throw MAY_HAVE_LANDED.reset(); } return api.ok(true); };
     const held = [];
     let clock = 10_000;
-    const { bridge } = start(api, { now: () => clock, setTimeout: (fn, ms) => { held.push({ fn, ms }); return held.length; }, clearTimeout: () => {} });
+    const { bridge } = start(api, { now: () => clock, setTimeout: (fn, ms) => { held.push({ fn, ms }); emit(); return held.length; }, clearTimeout: () => {} });
     const h = bridge.startStreamMessage('⏳ Thinking…', { chatId: 'tg:42' });
     h.update('a ⏳');
-    await vi.waitFor(() => expect(held.map((t) => t.ms)).toEqual([1_000]));   // the edit's first retry wait
+    await until(() => expect(held.map((t) => t.ms)).toEqual([1_000]));   // the edit's first retry wait
     clock += 1_000; h.update('ab ⏳');
     clock += 1_000; h.update('abc ⏳');
     held[0].fn();
-    await vi.waitFor(() => expect(api.of('editMessageText').map((c) => c.body.text)).toEqual(['a ⏳', 'a ⏳', 'abc ⏳']));
+    await until(() => expect(api.of('editMessageText').map((c) => c.body.text)).toEqual(['a ⏳', 'a ⏳', 'abc ⏳']));
     await h.finish('abc');
     expect(api.of('editMessageText').at(-1).body.text).toBe('abc');
     bridge.stop();

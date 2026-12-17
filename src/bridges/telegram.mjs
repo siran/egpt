@@ -293,7 +293,9 @@ export function startTelegramBridge({
   };
   const nameOf = (u, fallback) => [u?.first_name, u?.last_name].filter(Boolean).join(' ') || (u?.username ? `@${u.username}` : fallback);
   const stale = (dateS) => (Number(dateS) || 0) * 1000 < Math.max(startedAt, resumedAt?.() ?? 0) - WAKE_WINDOW_MS;
-  const hand = (body, from, what) => Promise.resolve().then(() => onIncoming?.(body, from)).catch((e) => log(`${what} onIncoming threw — ${e?.message ?? e}`));
+  const handling = new Set();   // seam (idle): the updates being handled, and the hand-offs to onIncoming they started
+  const track = (p) => { handling.add(p); p.then(() => handling.delete(p), () => handling.delete(p)); return p; };
+  const hand = (body, from, what) => track(Promise.resolve().then(() => onIncoming?.(body, from)).catch((e) => log(`${what} onIncoming threw — ${e?.message ?? e}`)));
 
   // OUR OWN POST, AS BEEPER'S ECHO WOULD BRING IT BACK (the Bot API never does): a being's settled line
   // that names a handle (read past its stamp, as the router reads it), signed with this node and that
@@ -497,7 +499,7 @@ export function startTelegramBridge({
     log(`incoming [${title}] ${senderName}: ${JSON.stringify(text.slice(0, 60))} (atE=${st.atEAnywhere}${replyToBot ? ' replyToBot' : ''}${replyToId ? ` ↩${replyToId}` : ''}${backlog ? ' backlog' : ''}${isVoice ? ' voice' : ''})`);
     // Not awaited: the spine owns per-chat ordering (enqueue), as with Beeper.
     const deliver = (body, f) => {
-      try { Promise.resolve(onIncoming?.(body, f)).catch((e) => log(`onIncoming threw — ${e?.message ?? e}`)); }
+      try { track(Promise.resolve(onIncoming?.(body, f)).catch((e) => log(`onIncoming threw — ${e?.message ?? e}`))); }
       catch (e) { log(`onIncoming threw — ${e?.message ?? e}`); }
     };
     deliver(text, from);
@@ -523,7 +525,7 @@ export function startTelegramBridge({
         for (const u of updates ?? []) {
           offset = Math.max(offset, Number(u.update_id) + 1);
           const done = u.message ? handle(u) : u.edited_message ? edited(u.edited_message) : Promise.resolve(reacted(u.message_reaction));
-          done.catch((e) => log(`an update could not be handled — ${e?.message ?? e}`));
+          track(done.catch((e) => log(`an update could not be handled — ${e?.message ?? e}`)));
         }
       } catch (e) {
         if (stopped) return;
@@ -544,6 +546,7 @@ export function startTelegramBridge({
     }
   }
 
+  let pollEnded = Promise.resolve();   // seam: settles when the poll loop has exited (after stop())
   // getMe first: it proves the token and names the bot. Never the token itself in a line.
   const startupReady = (async () => {
     if (!token) { log(`'${connection}': no token — limb inert`); return; }
@@ -563,7 +566,7 @@ export function startTelegramBridge({
     if (me.can_read_all_group_messages === false) {
       log(`@${me.username} has privacy mode ON: in groups it hears only /commands, replies to it and @${me.username} mentions. To hear every message: @BotFather → /setprivacy → Disable (then re-add the bot to each group), or make it a group admin.`);
     }
-    poll();
+    pollEnded = poll();
   })();
 
   // --- outbound ---
@@ -767,6 +770,8 @@ export function startTelegramBridge({
 
   return {
     startupReady,
+    pollEnded: () => pollEnded,
+    idle: async () => { while (handling.size) await Promise.allSettled([...handling]); },   // seam: resolves once every update taken from the poll has been handled and handed on
     visibleOnly: true,   // read by the port (beeper-port.mjs): its wrap adds no invisible frame here
     send,
     async sendAndGetId(text, { chatId } = {}) { return (await send(text, { chatId }))?.messageId ?? null; },
