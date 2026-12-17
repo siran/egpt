@@ -46,7 +46,6 @@ const TAG_CANCEL = '\u{E007F}';   // CANCEL TAG — the terminator
 // tag-encoded printable-ASCII range (U+E0020..U+E007E) only, so the terminator can never be eaten.
 const FRAME_SOURCE = '\u{E0001}[\u{E0020}-\u{E007E}]*\u{E007F}';
 const FRAME_G = new RegExp(FRAME_SOURCE, 'gu');
-const FRAME_1 = new RegExp(FRAME_SOURCE, 'u');    // same frame, non-global: .test() must not carry lastIndex
 const BEING_SEP = '/';                            // `<node>/<being>` — see the header for why '/'
 
 /**
@@ -66,21 +65,35 @@ export function encodeNodeSignature(node, being = null) {
   return out ? `${TAG_BEGIN}${out}${TAG_CANCEL}` : '';
 }
 
-// The decoded interior of the FIRST frame in `text` (`kg`, or `kg/egpt`), or null when there is none.
-function frameInterior(text) {
-  const m = String(text ?? '').match(FRAME_G);
-  if (!m?.length) return null;
+const interiorOf = (frame) => {
   let out = '';
-  for (const ch of m[0].slice(TAG_BEGIN.length, -TAG_CANCEL.length)) out += String.fromCodePoint(ch.codePointAt(0) - TAG_BASE);
+  for (const ch of frame.slice(TAG_BEGIN.length, -TAG_CANCEL.length)) out += String.fromCodePoint(ch.codePointAt(0) - TAG_BASE);
   return out;
+};
+
+// The decoded interior of the text's SIGNATURE (`kg`, or `kg/egpt`), or null when it has none.
+// A signature is what a spine writes (persona-wrap): exactly ONE node frame, appended LAST, with
+// only the canary frame (and whitespace) after it. A text with two node frames, or one that is
+// followed by more words, was assembled by a PERSON — a pasted quote of signed lines (operator
+// 2026-12-16: "w pls fix" + three copied lines each ending in a frame was read as a being's line
+// and got no reaction train) — so it carries no signature, whatever frames it happens to contain.
+// KNOWN LIMIT: a message that is nothing but ONE pasted signed line, or ends with one, is
+// byte-identical to a real signature, and still reads signed.
+function frameInterior(text) {
+  const t = String(text ?? '');
+  const frames = [...t.matchAll(FRAME_G)].map((m) => ({ at: m.index, end: m.index + m[0].length, interior: interiorOf(m[0]) }));
+  const nodes = frames.filter((f) => !f.interior.startsWith(CANARY_LEAD));
+  if (nodes.length !== 1) return null;
+  const rest = t.slice(nodes[0].end).replace(FRAME_G, (m) => (interiorOf(m).startsWith(CANARY_LEAD) ? '' : m));
+  return rest.trim() === '' ? nodes[0].interior : null;
 }
 
-/** The node name carried by the FIRST frame in `text`, or null when there is none (the ordinary case). */
+/** The node name carried by the signature in `text`, or null when there is none (the ordinary case). */
 export function decodeNodeSignature(text) {
   return frameInterior(text)?.split(BEING_SEP)[0] || null;
 }
 
-/** The being key carried by the FIRST frame in `text`, or null when it names none (a node-only frame, or no frame). */
+/** The being key carried by the signature in `text`, or null when it names none (a node-only frame, or no signature). */
 export function decodeBeingSignature(text) {
   const s = frameInterior(text);
   const i = s ? s.indexOf(BEING_SEP) : -1;
@@ -96,7 +109,7 @@ export function decodeBeingSignature(text) {
  * U+E0001 opener, and a pasted ZWSP/BOM is not in the block at all. Both stay human.
  */
 export function hasNodeSignature(text) {
-  return FRAME_1.test(String(text ?? ''));
+  return frameInterior(text) != null;
 }
 
 /** Remove EVERY frame — total, so no invisible byte survives into a prompt. */
