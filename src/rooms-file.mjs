@@ -90,6 +90,20 @@ export async function setBrowserGroup(chatName, group, { path = registryPath(BRO
   if (YAML.isSeq(members)) members.add(chatName); else doc.setIn([BROWSERS.root, group], [chatName]);
   await write(path, String(doc), 'utf8');
 }
+// /<handle> browser fresh: the whole group `from` becomes `to` (its chats move together, `from` is gone), in one write.
+// → the chats moved. A `to` that is already a group, or a missing `from`, changes nothing and returns null.
+export async function renameBrowserGroup(from, to, { path = registryPath(BROWSERS), read = readFile, write = writeFile } = {}) {
+  let text = '';
+  try { text = await read(path, 'utf8'); } catch { return null; }
+  const doc = YAML.parseDocument(text);
+  const groups = doc.get(BROWSERS.root);
+  if (!YAML.isMap(groups) || !YAML.isSeq(groups.get(from)) || groups.has(to)) return null;
+  const chats = groups.get(from).toJSON();
+  groups.delete(from);
+  doc.setIn([BROWSERS.root, to], chats);
+  await write(path, String(doc), 'utf8');
+  return chats;
+}
 // Its optional `colors: { <group>: "#RRGGBB" }` (chrome-launcher.groupColor). {} when absent. Never throws.
 export async function readBrowserColors({ path = registryPath(BROWSERS), read = readFile } = {}) {
   try { const c = YAML.parse(await read(path, 'utf8'))?.colors; return isPlainObject(c) ? c : {}; } catch { return {}; }
