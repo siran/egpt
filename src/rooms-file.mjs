@@ -122,18 +122,32 @@ export async function readRoomConfig(ns, deps = {}) {
   return isPlainObject(row) ? row : {};
 }
 
+// Each edit below reads the file, changes one row and writes it back: two in flight at once would
+// both start from the same text and the later write would drop the earlier one (a lost team-topic
+// member made the next line open a second topic). One at a time per file, in call order.
+const editing = new Map();
+const serialized = (path, edit) => {
+  const run = (editing.get(path) ?? Promise.resolve()).then(edit);
+  const tail = run.catch(() => {});
+  editing.set(path, tail);
+  tail.then(() => { if (editing.get(path) === tail) editing.delete(path); });
+  return run;
+};
+
 /**
  * Set ONE top-level block for ONE room, preserving every other row and the
  * operator's comments. Creates the file (and config/) when absent.
  */
 export async function setRoomConfigBlock(ns, key, value, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
-  await ensureDir(dirname(path), { recursive: true });
-  let text = '';
-  try { text = await read(path, 'utf8'); } catch { /* new file */ }
-  const doc = YAML.parseDocument(text || `${reg.root}:\n`);
-  if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
-  doc.setIn([reg.root, String(ns), key], value);
-  await write(path, String(doc), 'utf8');
+  return serialized(path, async () => {
+    await ensureDir(dirname(path), { recursive: true });
+    let text = '';
+    try { text = await read(path, 'utf8'); } catch { /* new file */ }
+    const doc = YAML.parseDocument(text || `${reg.root}:\n`);
+    if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
+    doc.setIn([reg.root, String(ns), key], value);
+    await write(path, String(doc), 'utf8');
+  });
 }
 
 /**
@@ -145,22 +159,26 @@ export async function setRoomConfigBlock(ns, key, value, { reg = registryOf(ns),
  * splitting the whole path would shatter it into nested maps.
  */
 export async function setRoomConfigKey(ns, dottedKey, value, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
-  await ensureDir(dirname(path), { recursive: true });
-  let text = '';
-  try { text = await read(path, 'utf8'); } catch { /* new file */ }
-  const doc = YAML.parseDocument(text || `${reg.root}:\n`);
-  if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
-  doc.setIn([reg.root, String(ns), ...String(dottedKey).split('.')], value);
-  await write(path, String(doc), 'utf8');
+  return serialized(path, async () => {
+    await ensureDir(dirname(path), { recursive: true });
+    let text = '';
+    try { text = await read(path, 'utf8'); } catch { /* new file */ }
+    const doc = YAML.parseDocument(text || `${reg.root}:\n`);
+    if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
+    doc.setIn([reg.root, String(ns), ...String(dottedKey).split('.')], value);
+    await write(path, String(doc), 'utf8');
+  });
 }
 
 /** Drop one room's whole row (used when a room is deleted). */
 export async function removeRoomRow(ns, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile } = {}) {
-  let text = '';
-  try { text = await read(path, 'utf8'); } catch { return; }
-  const doc = YAML.parseDocument(text || '');
-  doc.deleteIn([reg.root, String(ns)]);
-  await write(path, String(doc), 'utf8');
+  return serialized(path, async () => {
+    let text = '';
+    try { text = await read(path, 'utf8'); } catch { return; }
+    const doc = YAML.parseDocument(text || '');
+    doc.deleteIn([reg.root, String(ns)]);
+    await write(path, String(doc), 'utf8');
+  });
 }
 
 /**
@@ -168,44 +186,50 @@ export async function removeRoomRow(ns, { reg = registryOf(ns), path = registryP
  * blocks kept and the moved row's others added. → false when no row moved, else { before: { from, to }, after } (rows).
  */
 export async function renameRoomRow(fromNs, toNs, { reg = registryOf(fromNs), path = registryPath(reg), read = readFile, write = writeFile } = {}) {
-  let text = '';
-  try { text = await read(path, 'utf8'); } catch { return false; }
-  const doc = YAML.parseDocument(text || '');
-  const rows = doc.get(reg.root) ?? doc.contents;   // the wrapped `rooms:` map, or a bare one
-  if (!YAML.isMap(rows) || !rows.has(String(fromNs))) return false;
-  const before = { from: rows.get(String(fromNs))?.toJSON?.() ?? rows.get(String(fromNs)) ?? null, to: rows.get(String(toNs))?.toJSON?.() ?? rows.get(String(toNs)) ?? null };
-  const pair = rows.items.find((p) => String(YAML.isScalar(p.key) ? p.key.value : p.key) === String(fromNs));
-  const onto = rows.get(String(toNs));
-  if (!rows.has(String(toNs))) { if (YAML.isScalar(pair.key)) pair.key.value = String(toNs); else pair.key = String(toNs); }
-  else {
-    if (!YAML.isMap(onto) || !YAML.isMap(pair.value)) return false;
-    for (const p of pair.value.items) if (!onto.has(YAML.isScalar(p.key) ? p.key.value : p.key)) onto.items.push(p);
-    rows.delete(String(fromNs));
-  }
-  await write(path, String(doc), 'utf8');
-  return { before, after: rows.get(String(toNs))?.toJSON?.() ?? null };
+  return serialized(path, async () => {
+    let text = '';
+    try { text = await read(path, 'utf8'); } catch { return false; }
+    const doc = YAML.parseDocument(text || '');
+    const rows = doc.get(reg.root) ?? doc.contents;   // the wrapped `rooms:` map, or a bare one
+    if (!YAML.isMap(rows) || !rows.has(String(fromNs))) return false;
+    const before = { from: rows.get(String(fromNs))?.toJSON?.() ?? rows.get(String(fromNs)) ?? null, to: rows.get(String(toNs))?.toJSON?.() ?? rows.get(String(toNs)) ?? null };
+    const pair = rows.items.find((p) => String(YAML.isScalar(p.key) ? p.key.value : p.key) === String(fromNs));
+    const onto = rows.get(String(toNs));
+    if (!rows.has(String(toNs))) { if (YAML.isScalar(pair.key)) pair.key.value = String(toNs); else pair.key = String(toNs); }
+    else {
+      if (!YAML.isMap(onto) || !YAML.isMap(pair.value)) return false;
+      for (const p of pair.value.items) if (!onto.has(YAML.isScalar(p.key) ? p.key.value : p.key)) onto.items.push(p);
+      rows.delete(String(fromNs));
+    }
+    await write(path, String(doc), 'utf8');
+    return { before, after: rows.get(String(toNs))?.toJSON?.() ?? null };
+  });
 }
 
 /** Set one whole row, or drop it (null): a folder move undone (src/tools/folder-moves-undo.mjs). */
 export async function putRoomRow(ns, row, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
-  await ensureDir(dirname(path), { recursive: true });
-  let text = '';
-  try { text = await read(path, 'utf8'); } catch { /* new file */ }
-  const doc = YAML.parseDocument(text || `${reg.root}:\n`);
-  if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
-  if (row == null) doc.deleteIn([reg.root, String(ns)]); else doc.setIn([reg.root, String(ns)], row);
-  await write(path, String(doc), 'utf8');
+  return serialized(path, async () => {
+    await ensureDir(dirname(path), { recursive: true });
+    let text = '';
+    try { text = await read(path, 'utf8'); } catch { /* new file */ }
+    const doc = YAML.parseDocument(text || `${reg.root}:\n`);
+    if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
+    if (row == null) doc.deleteIn([reg.root, String(ns)]); else doc.setIn([reg.root, String(ns)], row);
+    await write(path, String(doc), 'utf8');
+  });
 }
 
 /** Drop ONE block from one room's row, leaving the row and its siblings alone. */
 export async function deleteRoomConfigBlock(ns, key, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile } = {}) {
-  let text = '';
-  try { text = await read(path, 'utf8'); } catch { return; }
-  const doc = YAML.parseDocument(text || '');
-  // Both shapes readRoomsFile tolerates: the wrapped `rooms:` map and a bare top-level one.
-  const gone = doc.deleteIn([reg.root, String(ns), key]) || doc.deleteIn([String(ns), key]);
-  if (!gone) return;
-  await write(path, String(doc), 'utf8');
+  return serialized(path, async () => {
+    let text = '';
+    try { text = await read(path, 'utf8'); } catch { return; }
+    const doc = YAML.parseDocument(text || '');
+    // Both shapes readRoomsFile tolerates: the wrapped `rooms:` map and a bare top-level one.
+    const gone = doc.deleteIn([reg.root, String(ns), key]) || doc.deleteIn([String(ns), key]);
+    if (!gone) return;
+    await write(path, String(doc), 'utf8');
+  });
 }
 
 // ── THE RUNG'S PER-BEING STATE (operator 2026-08-26) ────────────────────────
