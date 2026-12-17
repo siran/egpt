@@ -1402,6 +1402,8 @@ export function getBeing(state, surface, jid, being) {
     // beside identityInjectedAt after the turn that carried the feed succeeded; a resumed thread is
     // re-fed when it differs from the hash of the feed now). null = unrecorded -> never re-fed on it.
     identityFeedHash: b?.identityFeedHash ?? null,
+    // /<handle> metasplit: this chat runs a pinned being on its OWN forked thread (threadId above), not the pin's.
+    metasplit:          b?.metasplit === true,
     // THE WELCOME armed ALONGSIDE a COMPACTION re-feed (operator 2026-10-04): the resolved welcome
     // text the compaction service handed to brainpool's armIdentityRefresh, stored on this block
     // beside the null identityInjectedAt. A string → brainpool's wrapFresh appends it after the

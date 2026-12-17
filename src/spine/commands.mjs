@@ -12,6 +12,7 @@ import { lifecycleExit, lifecycleForce } from './ingest.mjs';
 import { isAutoMode, AUTO_MODES, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
 import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
 import { stripFrontMatter } from '../transcript-meta.mjs';
+import { scopePinOf } from './identity-scope.mjs';
 // WHERE A SANDBOXED BEING'S CLI STORE LIVES — the ONE formula, taken from the module that
 // CREATES it (src/sandbox-cli-session.mjs) rather than rebuilt here, so the two verbs that retire
 // a thread can move the store instead of orphaning it. See moveCliStore below.
@@ -1139,6 +1140,8 @@ export function createCommands({
       await send?.(ev.chatId, `/join is retired — ${hintOf('split', ev)}${joinMatch[1].trim() ? ` ${joinMatch[1].trim()}` : ''} makes a fork: same agents and files, its own thread.`);
       return 'retired — pointed to /split';
     }
+    const metasplitMatch = /^\/metasplit\b[ \t]*(.*)$/i.exec(line);
+    if (metasplitMatch) return await metasplitCmd(ev, metasplitMatch[1].trim());
     const splitMatch = /^\/split\b[\s\S]*$/i.exec(line);
     if (splitMatch) { await splitGroup(ev); return; }
     const sendMatch = /^\/send\b[\s\S]*$/i.exec(line);
@@ -3961,6 +3964,65 @@ export function createCommands({
     await postOpener({ verb: '/split', newChatId: splitChatId, openerText: openerOf(cfg().split, SPLIT_OPENER_DEFAULT, cTitle, ev), origin: ev.chatId, kind: 'split' });
   }
 
+  const userTurnsOf = (raw) => raw.split('\n').filter((l) => {
+    try { const m = JSON.parse(l); return m?.type === 'user' && !(Array.isArray(m.message?.content) && m.message.content.every((c) => c?.type === 'tool_result')); } catch { return false; }
+  }).length;
+  // Copy a session file under a new thread id, beside its source (the boxed store of the new id, or the same
+  // ~/.claude project dir: the same cwd). `wx` never clobbers. → { ok, missing, turns } (turns = user records).
+  async function copyThread(srcThreadId, newThreadId, verb, being) {
+    const src = findSessionFile(srcThreadId, { storeRoot: jsonlStoreRoot, ...(claudeProjectsRoot ? { claudeProjects: claudeProjectsRoot } : {}) });
+    if (!src) return { ok: false, missing: true, turns: 0 };
+    const srcStore = jsonlStoreDirOf(srcThreadId, { jsonlStoreRoot });
+    const boxed = !!srcStore && src.startsWith(srcStore + sep);
+    const projDir = boxed ? join(jsonlStoreDirOf(newThreadId, { jsonlStoreRoot }), 'projects', basename(dirname(src))) : dirname(src);
+    const destJsonl = join(projDir, `${newThreadId}.jsonl`);
+    try {
+      await mkdir(projDir, { recursive: true });
+      const srcRaw = await readFile(src, 'utf8');
+      await writeFile(destJsonl, rewriteForkSessionJsonl(srcRaw, { sessionId: newThreadId }), { flag: 'wx' });
+      return { ok: true, missing: false, turns: userTurnsOf(srcRaw) };
+    } catch (e) {
+      onLog(`${verb}: thread copy for ${being} ${src} -> ${destJsonl} failed — ${e?.message ?? e}`);
+      return { ok: false, missing: false, turns: 0 };
+    }
+  }
+
+  // /<handle> metasplit [end] (owner only, a PINNED being): fork the pin's current thread into a new one that THIS chat
+  // alone runs (agents.<being>.metasplit on the chat's block; identity-scope's forkedHere reads it). `end` drops it;
+  // the forked session file stays. Other chats keep the pinned thread.
+  async function metasplitCmd(ev, arg) {
+    const reply = async (t, audit) => { await send?.(ev.chatId, t); return audit ?? t; };
+    if (!loadState || !writeState) return;
+    if (!isOwner(ev, cfg() ?? {})) return await reply('/metasplit is for the owner only');
+    const being = ev.commandBeing;
+    const pin = being ? scopePinOf(being, cfg() ?? {}) : null;
+    if (!pin) return await reply(`/metasplit: ${being ?? 'this being'} is not pinned to one thread; ${hintOf('split', ev)} forks a normal being`);
+    const surface = surfaceOf(ev);
+    let state = await loadState();
+    const here = getBeing(state, surface, ev.chatId, being);
+    const end = /^end$/i.test(arg);
+    if (arg && !end) return await reply(`usage: ${hintOf('metasplit', ev)} [end]`);
+    if (end) {
+      if (!here?.metasplit) return await reply(`/metasplit: ${being} has no fork here`);
+      await writeState(patchBeing(state, surface, ev.chatId, being, { metasplit: null }));
+      return await reply(`🍴 ${being} is back on the pinned thread here (fork #${String(here.threadId).slice(0, 8)} kept)`);
+    }
+    if (here?.metasplit) return await reply(`/metasplit: ${being} already runs its own fork here (thread #${String(here.threadId).slice(0, 8)}); \`end\` drops it`);
+    const srcThreadId = getBeing(state, pin.surface, pin.chatId, being)?.threadId;
+    if (!srcThreadId) return await reply(`/metasplit: ${being} has no thread yet to fork`);
+    const newThreadId = randomUUID();
+    const r = await copyThread(srcThreadId, newThreadId, '/metasplit', being);
+    if (!r.ok) return await reply(`/metasplit: could not copy ${being}'s session #${String(srcThreadId).slice(0, 8)}${r.missing ? ' (not found)' : ''}`);
+    state = await loadState();
+    // identityInjectedAt: null arms an identity re-feed from THIS chat's own folder, so its pointers (./transcript.md) name the chat's log.
+    state = recordThread(state, surface, ev.chatId, newThreadId, undefined, being, { metasplit: true, identityInjectedAt: null });
+    await writeState(state);
+    const slug = getContact(state, surface, ev.chatId)?.slug;
+    if (slug) await stampThreadId(surface, slug, newThreadId, { key: forkKeyOf(state, surface, ev.chatId), io: { readFile, writeFile } });
+    onLog(`/metasplit: ${being} in ${surface}/${ev.chatId}: #${newThreadId} from #${srcThreadId} (${r.turns} turns)`);
+    return await reply(`🍴 ${being} forked here: thread ${newThreadId.slice(0, 8)}, from ${String(srcThreadId).slice(0, 8)} (${r.turns} turns of context)`);
+  }
+
   // A being block's thread/session bookkeeping: a fork gets its own, never the parent's.
   const THREAD_FIELDS = new Set(['threadId', 'threadCreatedAt', 'identityInjectedAt', 'compactionWelcome']);
   // A /split group's fork, on the creator (/split) and on the other node (linkSideGroup):
@@ -3999,23 +4061,9 @@ export function createCommands({
     let lastThread = null;
     for (const [being, srcThreadId] of residents) {
       const newThreadId = randomUUID();
-      const src = findSessionFile(srcThreadId, { storeRoot: jsonlStoreRoot, ...(claudeProjectsRoot ? { claudeProjects: claudeProjectsRoot } : {}) });
-      if (src) {
-        const srcStore = jsonlStoreDirOf(srcThreadId, { jsonlStoreRoot });
-        const boxed = !!srcStore && src.startsWith(srcStore + sep);
-        const projDir = boxed ? join(jsonlStoreDirOf(newThreadId, { jsonlStoreRoot }), 'projects', basename(dirname(src))) : dirname(src);
-        const destJsonl = join(projDir, `${newThreadId}.jsonl`);
-        try {
-          await mkdir(projDir, { recursive: true });
-          const srcRaw = await readFile(src, 'utf8');
-          await writeFile(destJsonl, rewriteForkSessionJsonl(srcRaw, { sessionId: newThreadId }), { flag: 'wx' });
-          copied.push(being);
-        } catch (e) {
-          onLog(`${verb}: thread copy for ${being} ${src} -> ${destJsonl} failed — ${e?.message ?? e}`);
-        }
-      } else {
-        onLog(`${verb}: can't find ${being}'s session for #${srcThreadId} — recording the new thread id without a copy`);
-      }
+      const r = await copyThread(srcThreadId, newThreadId, verb, being);
+      if (r.ok) copied.push(being);
+      else if (r.missing) onLog(`${verb}: can't find ${being}'s session for #${srcThreadId} — recording the new thread id without a copy`);
       state = recordThread(state, surface, splitChatId, newThreadId, undefined, being);
       lastThread = newThreadId;
     }
