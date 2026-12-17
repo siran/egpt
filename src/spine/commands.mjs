@@ -551,6 +551,7 @@ export function createCommands({
   assignBrowserGroup = setBrowserGroup,  // (chat name, group): `/browser <profile>` records the chat in that table (rooms-file.setBrowserGroup)
   profileFolders = defaultProfileFolders,   // the folder names under the profiles root
   renameGroup = renameBrowserGroup,      // (from, to): `/browser fresh` moves a whole group in browsers.yaml (rooms-file.renameBrowserGroup)
+  pollSleep = (ms) => new Promise((r) => setTimeout(r, ms)),   // seam: the waits for a Chrome to let go of its profile
   removeDir = (p) => fsRm(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }),   // seam: `/browser fresh` deletes the old profile
   browserColors = readBrowserColors,     // its optional colors: map, read at each launch
   // A SCREEN PER BROWSER GROUP (plans/2611022204-BROWSER-SCREENS.md): browserScreens starts the group's virtual
@@ -1411,7 +1412,7 @@ export function createCommands({
     // Gone = the daemon reported its exit (onExit drops it) and the profile lock is free.
     const holderOf = () => (closed && _groups.get(profileDir) === live ? `pid ${live.pid}, closing` : profileHolder(profileDir));
     let holder = holderOf();
-    for (let i = 0; holder && closed && i < 40; i++) { await new Promise((r) => setTimeout(r, 250)); holder = holderOf(); }
+    for (let i = 0; holder && closed && i < 40; i++) { await pollSleep(250); holder = holderOf(); }
     try {
       if (holder) throw new Error(`another Chrome holds the "${group}" profile (${holder}) — close it first`);
       const spawned = await chromeHost.launchPlain({ group, profileDir, bin: chromeBinOf(cfg()), argv: chromePlainArgs({ userDataDir: profileDir, url }), ...(display && { display }) });
@@ -1638,7 +1639,7 @@ export function createCommands({
     if (!chromeHost) return `browser fresh: ${NO_CHROME_HOST}`;
     await closeGroupBrowser(group, profileDir);
     let holder = profileHolder(profileDir);   // closeGroupBrowser only waits on a container node
-    for (let i = 0; holder && i < 40; i++) { await new Promise((r) => setTimeout(r, 250)); holder = profileHolder(profileDir); }
+    for (let i = 0; holder && i < 40; i++) { await pollSleep(250); holder = profileHolder(profileDir); }
     if (holder) return `browser fresh: the "${group}" Chrome has not exited (${holder}) — nothing changed`;
     const d = new Date(now());
     const p2 = (n) => String(n).padStart(2, '0');
@@ -1668,7 +1669,7 @@ export function createCommands({
     if (tracked) { chromeHost?.kill(group); _groups.delete(profileDir); }
     else if (holderPid) killProcessTree(Number(holderPid));
     // Its X server goes only once Chrome has written its profile and let go of it (as /browser refresh waits).
-    for (let i = 0; chrome && hasScreens() && profileHolder(profileDir) && i < 40; i++) await new Promise((r) => setTimeout(r, 250));
+    for (let i = 0; chrome && hasScreens() && profileHolder(profileDir) && i < 40; i++) await pollSleep(250);
     _keep.delete(group); _linkChat.delete(group);
     const link = hasScreens() ? screenTunnel.close(group) : !!desktopScreen?.close?.(group, '/browser close');
     const screen = hasScreens() && browserScreens.close(group);
