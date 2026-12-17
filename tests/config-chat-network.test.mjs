@@ -1,0 +1,113 @@
+// A config value that names a chat takes the /msg qualifier (`<network>:<name>`), and a bare name goes to default_network first.
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+const _HOME = vi.hoisted(() => {
+  const dir = `${process.env.TEMP || process.env.TMP || process.env.TMPDIR || '/tmp'}/egpt-config-chat-network-home`;
+  process.env.EGPT_HOME = dir;
+  return dir;
+});
+import { promises as fs } from 'node:fs';
+import { dirname } from 'node:path';
+let boot, emptyState, ensureContact;
+beforeAll(async () => {
+  ({ boot } = await import('../src/spine/boot.mjs'));
+  ({ emptyState, ensureContact } = await import('../src/conversations-state.mjs'));
+});
+afterAll(async () => {
+  delete process.env.EGPT_HOME;
+  try { await fs.rm(_HOME, { recursive: true, force: true }); } catch {}
+});
+
+const WA_LOGS = '!wa-logs', TG_LOGS = 'tg:-500', TG_TL = 'tg:-600';
+const config = (extra = {}) => ({
+  node_name: 'kg', user_name: 'An',
+  limbs: { beeper: { main: { account: 'you@example.com', token: 'TOK-b' } }, telegram: { main: { account: 'edw_bot' } } },
+  networks: { telegram: { allowed_users: [42] } },
+  agents: { egpt: { configuration: 'egpt', default: true, handles: ['e'], name: 'E' } },
+  ...extra,
+});
+function memIo() {
+  const files = new Map(), dirs = new Set();
+  const missing = (path) => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+  return {
+    files,
+    appendFile: async (path, data) => files.set(path, `${files.get(path) ?? ''}${data}`),
+    writeFile: async (path, data) => files.set(path, String(data)),
+    readFile: async (path) => { if (!files.has(path)) throw missing(path); return files.get(path); },
+    mkdir: async (path) => { dirs.add(path); },
+    existsSync: (path) => files.has(path) || dirs.has(path),
+    readdir: async (path) => [...files.keys()].filter((f) => dirname(f) === path).map((f) => f.slice(path.length + 1)),
+    rename: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); },
+  };
+}
+const fakeSession = (opts) => ({ sessionId: opts.sessionId ?? 'sess-1', async turn(m) { return { text: `↩ ${m}`, sessionId: 'sess-1' }; }, close() {} });
+function fakeTransport(names = {}) {
+  const built = [];
+  const start = async (opts) => {
+    const spy = { sent: [] };
+    built.push(spy);
+    return {
+      async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return { ok: true }; },
+      async sendAndGetId(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return 'id-1'; },
+      startStreamMessage(init, o) { return { delivered: true, chatId: o?.chatId, update() {}, async finish() {} }; },
+      async resolveChatId(n) { const s = String(n); return s.startsWith('!') || s.startsWith('tg:') ? s : (names[s] ?? null); },
+      async chatHasParticipant() { return null; }, async chatRaw() { return null; }, async listChatsRaw() { return []; },
+      wasSentByUs: () => false, isAlive: () => true, stop() {},
+    };
+  };
+  return { start, built };
+}
+// The same title on both networks, so which one a name reaches is the thing under test.
+const stateWithChats = () => {
+  let st = emptyState();
+  for (const [surface, jid, name] of [['whatsapp', WA_LOGS, 'eGPT Logs'], ['telegram', TG_LOGS, 'eGPT Logs'], ['telegram', TG_TL, 'eGPT Timelines']]) {
+    st = ensureContact(st, surface, jid, { pushedName: name, slugHint: name.toLowerCase().replace(/\W+/g, '-') }).state;
+  }
+  return st;
+};
+let app = null;
+afterEach(() => { try { app?.stop(); } catch {} app = null; });
+async function bootWith(cfg) {
+  await fs.mkdir(`${_HOME}/secrets`, { recursive: true });
+  await fs.writeFile(`${_HOME}/secrets/telegram-main.token`, '123456:FAKE-telegram-token\n');
+  const wa = fakeTransport({ 'eGPT Logs': WA_LOGS }), tg = fakeTransport();
+  const lines = [];
+  let st = stateWithChats();
+  app = await boot({
+    readConfig: () => cfg, startBridge: wa.start, startTelegram: tg.start, makeSession: fakeSession,
+    probeEndpoint: async () => ({ ok: false, status: 0 }),
+    loadState: async () => st, writeState: async (s) => { st = s; },
+    io: memIo(), ingest: false, tickMs: 0, exit: () => {}, now: () => Date.UTC(2026, 11, 16, 12, 0), log: { line: (l) => lines.push(l) },
+  });
+  const sentTo = (id) => [...wa.built, ...tg.built].flatMap((b) => b.sent).filter((s) => s.chatId === id);
+  return { app, sentTo, lines };
+}
+
+describe('config chat references take <network>:<name>', () => {
+  it('log_to_group with telegram: resolves to the Telegram chat', async () => {
+    for (const v of ['telegram:eGPT Logs', 'telegram:"eGPT Logs"', 'tg:"eGPT Logs"']) {
+      const t = await bootWith(config({ log_to_group: v }));
+      await t.app.logToGroup('audit line');
+      expect(t.sentTo(TG_LOGS)).toHaveLength(1);
+      expect(t.sentTo(WA_LOGS)).toHaveLength(0);
+      app.stop(); app = null;
+    }
+  });
+
+  it('a bare name stays on WhatsApp when default_network is unset, and follows default_network when set', async () => {
+    const wa = await bootWith(config({ log_to_group: 'eGPT Logs' }));
+    await wa.app.logToGroup('audit line');
+    expect(wa.sentTo(WA_LOGS)).toHaveLength(1);
+    expect(wa.sentTo(TG_LOGS)).toHaveLength(0);
+    app.stop(); app = null;
+    const tg = await bootWith(config({ log_to_group: 'eGPT Logs', default_network: 'telegram' }));
+    await tg.app.logToGroup('audit line');
+    expect(tg.sentTo(TG_LOGS)).toHaveLength(1);
+    expect(tg.sentTo(WA_LOGS)).toHaveLength(0);
+  });
+
+  it('a timelines group: "telegram:eGPT Timelines" resolves to that chat', async () => {
+    const t = await bootWith(config({ default_time_zone: 'UTC', timelines: { an: { who: ['operator'], chats: 'all', group: 'telegram:eGPT Timelines' } } }));
+    await t.app.timelines.folder('an');
+    expect((await t.app.timelines.stateOf('an')).chatId).toBe(TG_TL);
+  });
+});

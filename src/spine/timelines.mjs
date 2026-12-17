@@ -9,29 +9,30 @@
 //     an: { who: [operator], chats: all, agent: e, group: "eGPT Timelines", configuration: opus-xhigh, names: [An] }
 //
 // WHERE IT LIVES (operator 2026-12-16: "timelines should be a conversation folder"). In the conversation folder of its `group`
-// chat: <conversation folder>/timeline/ — a subfolder, so the day files stay out of the being's transcript*.md naming. The group's
+// chat: the conversation folder itself, the data files named timeline-<day>.<node>.md, timeline-map.<node>.md, timeline-cursor.<node>.json,
+// timeline-state.<node>.json — the prefix keeps them grouped and apart from the being's transcript*.md. The group's
 // name is resolved ONCE to a chat id (injected `locate`: the registry's resolveTarget, then the entry's Room), the id is stored
-// (chat.<node>.json beside the fallback, and in state.<node>.json), and every later use finds the folder by that id — a renamed group
+// (chat.<node>.json beside the fallback, and in timeline-state.<node>.json), and every later use finds the folder by that id — a renamed group
 // breaks nothing. Until the group exists the folder is <home>/timelines/<name>/; when it appears the fallback's files are moved into
 // the group folder once, and the log says so. As a conversation folder it is covered by `sync.chats` like any other.
 //
 // CAPTURE (structural, no model). The spine's one ingestion point (spine.mjs handleFast, beside transcript.log) hands every
 // recorded line here, whatever its surface. A line whose sender a timeline's `who` names, in a chat its `chats` admits, is appended to
-// <timeline folder>/<YYYY-MM-DD>.<node>.md:  `HH:MM · <network>/<chat> · #<msg id> · <text>`. The operator is the existing
+// <group folder>/timeline-<YYYY-MM-DD>.<node>.md:  `HH:MM · <network>/<chat> · #<msg id> · <text>`. The operator is the existing
 // operator logic (router.isOwner, injected). A failing write is logged once and never reaches ingestion.
 //
 // BACKFILL. The first time a timeline is on, a background pass reads this node's transcripts (every conversation folder's
 // transcript*.md and transcripts/*.md) and adds each past line of `who` to the day file of its original date and time, skipping lines
 // already there. Transcripts carry display names, not ids, so `operator` is recognised by the timeline's name, operator_name and
-// `names`. GENTLE: one file at a time, a pause between files, never parallel. RESUMABLE: state.<node>.json keeps the files done.
+// `names`. GENTLE: one file at a time, a pause between files, never parallel. RESUMABLE: timeline-state.<node>.json keeps the files done.
 //
 // ORCHESTRATION is the being's, not the spine's (operator 2026-12-16: "the spine wakes what the heartbeat tells it"). `/timelines on`
 // seeds, in the group's conversation folder, a normal agent beat — heartbeats/timeline.<node>.yaml, every 3h, the timeline's agent
 // (else the group's default being) — and the textecutable scripts/timeline.<node>.x.md it follows: read the day files since the being's
-// own cursor (timeline/cursor.<node>.json), rewrite timeline/map.<node>.md, reply with a short digest (or …), which the heartbeat
+// own cursor (timeline-cursor.<node>.json), rewrite timeline-map.<node>.md, reply with a short digest (or …), which the heartbeat
 // path posts in the group. Each node seeds its own file, so each node orchestrates separately. Seeds are never overwritten; `off`
 // removes the beat only while it is still byte-for-byte what was seeded. `update` fires that beat now (the loader's runNow).
-import { appendFile as fsAppend, mkdir as fsMkdir, readFile as fsRead, readdir as fsReaddir, writeFile as fsWrite, rename as fsRename, stat as fsStat, unlink as fsUnlink } from 'node:fs/promises';
+import { appendFile as fsAppend, mkdir as fsMkdir, readFile as fsRead, readdir as fsReaddir, writeFile as fsWrite, rename as fsRename, stat as fsStat, unlink as fsUnlink, rmdir as fsRmdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +48,9 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const LINE_RE = /^[0-9]{2}:[0-9]{2} · /;
 const MAX_TEXT = 2000;
 const BACKFILL_PAUSE_MS = 40;
-export const TIMELINE_DIR = 'timeline';
+export const TIMELINE_DIR = 'timeline';   // the retired subfolder, migrated away
+// Pre-flat names → timeline-*; null for anything that is not a timeline data file.
+const flatName = (f) => /^timeline-/.test(f) ? f : /^\d{4}-\d\d-\d\d\..+\.md$/.test(f) || /^(map|cursor|state)\./.test(f) ? `timeline-${f}` : null;
 const FOLDER_TTL_MS = 60_000;
 const BACKFILL_SKIP_DIRS = new Set(['_archive', 'archive', 'test']);
 // A being speaking through the operator's own account: a node signature (rendered 🏰<node>) or its stamp (`🐶 egpt: …`).
@@ -152,7 +155,7 @@ const lineKey = (line) => { const [hm, , id, ...text] = line.split(' · '); retu
  */
 export function createTimelines({ getConfig, dir, locate = null, reloadBeats = null, conversationsDir = null, node, isOperator, timeZone = null, now = Date.now, io = {}, notify = null, beingOf = null, runBeat = null, skeletons = SKELETONS, onLog = () => {} } = {}) {
   const appendFile = io.appendFile ?? fsAppend, mkdir = io.mkdir ?? fsMkdir, readFile = io.readFile ?? fsRead;
-  const readdir = io.readdir ?? fsReaddir, writeFile = io.writeFile ?? fsWrite, rename = io.rename ?? fsRename, stat = io.stat ?? fsStat, unlink = io.unlink ?? fsUnlink;
+  const rmdir = io.rmdir ?? fsRmdir, readdir = io.readdir ?? fsReaddir, writeFile = io.writeFile ?? fsWrite, rename = io.rename ?? fsRename, stat = io.stat ?? fsStat, unlink = io.unlink ?? fsUnlink;
   const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const seen = new Set();
   let chain = Promise.resolve();
@@ -178,8 +181,9 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
         const at = await locate(chatId ? { chatId } : { group: groupOf(name) });
         if (at?.dir) {
           if (!chatId) { await mkdir(fallbackDir(name), { recursive: true }); await writeFile(pointerFile(name), JSON.stringify({ chatId: at.chatId }), 'utf8'); const st = states.get(name); if (st) st.chatId = at.chatId; }
-          path = join(at.dir, TIMELINE_DIR);
-          await migrate(name, path);
+          path = at.dir;
+          await migrate(name, fallbackDir(name), path, basename(pointerFile(name)));
+          await migrate(name, join(path, TIMELINE_DIR), path);
         }
       } catch (e) { onLog(`timelines ${name}: folder lookup failed, using ${path} — ${e?.message ?? e}`); }
     }
@@ -192,24 +196,26 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     if (!resolving.has(name)) resolving.set(name, resolveFolder(name).finally(() => resolving.delete(name)));
     return resolving.get(name);
   }
-  // The fallback's files into the group folder, once: what is already there stays, and the log says what moved.
-  async function migrate(name, target) {
-    const from = fallbackDir(name);
+  // Timeline files from `from` (the fallback, or the retired timeline/ subfolder) into the group folder under their flat names, once:
+  // what is already there stays, the log says what moved, and an emptied timeline/ is removed.
+  async function migrate(name, from, target, skip = null) {
     let names = [];
-    try { names = (await readdir(from)).filter((f) => f !== basename(pointerFile(name))); } catch { return; }
+    try { names = (await readdir(from)).filter((f) => f !== skip); } catch { return; }
     const moves = [];
-    for (const f of names) { try { if ((await stat(join(from, f))).isFile()) moves.push(f); } catch { /* gone */ } }
+    for (const f of names) { try { if (flatName(f) && (await stat(join(from, f))).isFile()) moves.push(f); } catch { /* gone */ } }
     if (!moves.length) return;
     await mkdir(target, { recursive: true });
     let moved = 0;
     for (const f of moves) {
-      try { await stat(join(target, f)); onLog(`timelines ${name}: ${f} is in both ${from} and ${target} — left in place`); continue; } catch { /* free */ }
-      await rename(join(from, f), join(target, f)); moved++;
+      const to = flatName(f);
+      try { await stat(join(target, to)); onLog(`timelines ${name}: ${f} is in both ${from} and ${target} — left in place`); continue; } catch { /* free */ }
+      await rename(join(from, f), join(target, to)); moved++;
     }
-    onLog(`timelines ${name}: the group exists now — moved ${moved} files from ${from} to ${target}`);
+    onLog(`timelines ${name}: moved ${moved} files from ${from} to ${target}`);
+    if (basename(from) === TIMELINE_DIR) await rmdir(from).catch(() => {});
   }
-  const stateFile = async (name) => join(await folder(name), `state.${node}.json`);
-  const mapFile = async (name) => join(await folder(name), `map.${node}.md`);
+  const stateFile = async (name) => join(await folder(name), `timeline-state.${node}.json`);
+  const mapFile = async (name) => join(await folder(name), `timeline-map.${node}.md`);
 
   // ── capture ──
   const operatorNames = (t) => new Set([t.name, operatorNameOf(getConfig?.() ?? {}), ...t.names].map(norm));
@@ -229,7 +235,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
       if (seen.has(key)) return Promise.resolve(0);
       seen.add(key);
       if (seen.size > 5000) seen.delete(seen.values().next().value);
-      const file = `${dayKey(ts, timeZone)}.${node}.md`;
+      const file = `timeline-${dayKey(ts, timeZone)}.${node}.md`;
       const job = chain.then(async () => {
         for (const t of hit) {
           try { const d = await folder(t.name); await mkdir(d, { recursive: true }); await appendFile(join(d, file), `${line}\n`, 'utf8'); }
@@ -263,7 +269,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   }
 
   async function linesToday(name) {
-    const f = join(await folder(name), `${dayKey(now(), timeZone)}.${node}.md`);
+    const f = join(await folder(name), `timeline-${dayKey(now(), timeZone)}.${node}.md`);
     try { return String(await readFile(f, 'utf8')).split('\n').filter((l) => LINE_RE.test(l)).length; } catch { return 0; }
   }
 
@@ -303,7 +309,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     }
     let added = 0;
     for (const [day, lines] of byDay) {
-      const path = join(await folder(t.name), `${day}.${node}.md`);
+      const path = join(await folder(t.name), `timeline-${day}.${node}.md`);
       const job = chain.then(async () => {
         let have = '';
         try { have = String(await readFile(path, 'utf8')); } catch { /* new day */ }

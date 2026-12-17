@@ -60,7 +60,7 @@ import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT
 import { reconcileRoomFiles } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
-  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, defaultBeingOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
+  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, defaultBeingOf, residentsOf, answersIn, resolveTarget, surfaceQualifier, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
   aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry, aliasContact, getBeing, recentContacts, sanitizeSlug, statsSettled,
   folderChatIds, FOLDER_MOVES_DIR,
 } from '../conversations-state.mjs';
@@ -3704,8 +3704,23 @@ ${more}`, 'utf8');
   // CLOSED in its own words: the notice stays in the log, a silent beat posts nothing. GENERALIZED
   // 2026-10-08 to resolve ANY channel NAME (resolveConfiguredChat), so the per-command audit resolves
   // log_to_group through the EXACT same lookup; resolveAdminChat is just that call bound to admin_channel.
+  // A config chat reference is `<network>:<name>` / `<network>:<chat id>` (the /msg qualifier, one parser: surfaceQualifier via
+  // resolveTarget), or a bare name on default_network (default whatsapp) — that network's chats first, else as it always resolved.
+  const defaultNetwork = async (fallback = 'whatsapp') => {
+    const dn = String(getConfig()?.default_network ?? '').trim();
+    return (dn && surfaceQualifier(await _loadState(), `${dn}:x`)?.surface) || fallback;
+  };
   const resolveConfiguredChat = async (to) => {
     if (!to) return { reason: 'unset' };
+    try {
+      const state = await _loadState();
+      const dn = await defaultNetwork(null);
+      const term = surfaceQualifier(state, to) || !dn || /[@!]|:beeper/.test(to) ? to : `${dn}:${to}`;
+      if (term !== to || surfaceQualifier(state, to)) {
+        const hit = resolveTarget(state, term, dn ?? 'whatsapp', { skip: MSG_SKIP_SURFACES });
+        if (!hit.error) return { chatId: hit.jid, to };
+      }
+    } catch { /* the bridge's own lookup below */ }
     const on = outbound(null, to).bridge;
     if (typeof on?.resolveChatId !== 'function') return { chatId: to, to };
     try {
@@ -3951,7 +3966,7 @@ ${more}`, 'utf8');
     const state = await _loadState();
     const surfaceOf = chatId ? Object.keys(state.contacts ?? {}).find((s) => getContact(state, s, chatId)) : null;   // the stored id, not the title
     if (surfaceOf) return { surface: surfaceOf, chatId, name: getContact(state, surfaceOf, chatId).slug, state };
-    const hit = resolveTarget(state, to, 'whatsapp', { skip: MSG_SKIP_SURFACES });
+    const hit = resolveTarget(state, to, await defaultNetwork(), { skip: MSG_SKIP_SURFACES });
     return hit.error ? null : { surface: hit.surface, chatId: hit.jid, name: hit.name, state };
   };
   // The group's conversation: by its stored chat id, else by name (the one time it is resolved). Its folder and entity.
@@ -4303,7 +4318,7 @@ ${more}`, 'utf8');
     if (!own) throw new Error(`no conversation for ${ns} — not registered in conversations.yaml`);
     const ownEv = await services.identity.spineEvent(own.surface, own.chatId);
     if (!to) return { ev: ownEv, ownEv, name: ns };
-    const hit = resolveTarget(state, to, own.surface, { skip: MSG_SKIP_SURFACES });
+    const hit = resolveTarget(state, to, await defaultNetwork(own.surface), { skip: MSG_SKIP_SURFACES });
     if (hit.error) throw new Error(`to: ${hit.error}`);
     const entry = getContact(state, hit.surface, hit.jid)?.entry;
     const allowed = being
@@ -5017,6 +5032,7 @@ ${more}`, 'utf8');
     get cfg() { return cfg; },                           // the LIVE config (swapped by applyConfig)
     peerMouth,                                           // null on a node with no peer_spine — exposed for the same reason: "absent means absent" is assertable
     noticeToAdmin,                                       // the notice compaction says (log_to_group, else admin_channel) — exposed so it is assertable without a cooling timer
+    timelines,                                           // the operator's timelines — exposed so the group's resolution is assertable
     logToGroup,                                          // the per-command audit sink (config.log_to_group) — exposed for the same reason: the generalized resolve+post is assertable without running the whole dispatch
     requestLogin,                                        // the spine's being-facing auto-login entry ("egpt can request to log in") — exposed so its outcome is assertable without a live Chrome
     dispatchHeartbeatPost, dispatchHeartbeatTurn,        // the heartbeat send paths — exposed so silent-vs-own-chat routing is assertable (like noticeToAdmin), no spine tick needed
