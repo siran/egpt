@@ -9,14 +9,14 @@
 //   3. the persona stamp — unchanged (persona-wrap.test.mjs)
 import { describe, it, expect } from 'vitest';
 import {
-  encodeNodeSignature, decodeNodeSignature, stripNodeSignature, renderNodeSignature, decodeBeingSignature,
+  encodeNodeSignature, decodeNodeSignature, stripNodeSignature, renderNodeSignature, decodeBeingSignature, encodeChatCanary,
 } from '../src/node-signature.mjs';
 import { fromOtherNode } from '../src/spine/node-names.mjs';
 import { isHumanTurn } from '../src/stop-guard.mjs';
 import { makeWrapPersona } from '../src/bridges/persona-wrap.mjs';
 import { encodeMesh, parseMesh } from '../src/mesh/relay.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
-import { isLiveStreamFrame, LIVE_FRAME_MARK } from '../src/dispatch-line.mjs';
+import { isLiveStreamFrame, LIVE_FRAME_MARK, editAction } from '../src/dispatch-line.mjs';
 import { transcriptAppend } from '../src/transcript-log.mjs';
 import { htmlToMarkdown } from '../src/html-to-markdown.mjs';
 import { normEchoText } from '../src/bridges/beeper.mjs';
@@ -243,5 +243,84 @@ describe('node-signature — a being\'s post names the being (operator 2026-09-1
     const wrap = makeWrapPersona({ nodeName: 'kg' });
     expect(wrap({ bodyEmoji: '🐶', label: 'egpt', persona: 'egpt' }, 'hola')).toBe(`🐶 egpt: hola${KG_EGPT}`);
     expect(wrap({}, 'primo del día')).toBe(`primo del día${KG}`);
+  });
+});
+
+// A HUMAN WHO QUOTES SIGNED LINES IS STILL A HUMAN (operator 2026-12-16: "w pls fix" + three
+// pasted lines, each ending in a node frame, got no reaction train because the whole message read
+// as a being's). A real signature is ONE node frame, appended LAST (persona-wrap), optionally
+// followed by the canary frame; anything else was assembled by a person.
+describe('node-signature — a pasted quote of signed lines is not a signature', () => {
+  const DO = encodeNodeSignature('do');
+  const NU = encodeNodeSignature('nu');
+  const KG_EGPT = encodeNodeSignature('kg', 'egpt');
+  const quote = (l, f) => `[16/12, 20:51] Rodz: timelines commands work only in the admin chat ${f}`;
+  const PASTE = `w pls fix\n\n${quote(1, DO)}\n${quote(2, KG)}\n${quote(3, NU)}`;
+  const FROM = { chatId: '!r:beeper.com', chatName: 'fam', network: 'whatsapp', userId: 'u', senderName: 'An' };
+
+  it('three pasted signed lines, the last at the very end, are an unsigned human message', () => {
+    const ev = createIdentity().build({ body: PASTE, from: FROM });
+    expect(ev.fromNode).toBeNull();
+    expect(ev.fromBeing).toBeNull();
+    expect(isHumanTurn(ev)).toBe(true);
+    expect(isHumanTurn({ body: PASTE })).toBe(true);
+  });
+
+  it('a single frame in the middle of the text is not a signature either', () => {
+    const ev = createIdentity().build({ body: `w ${KG} and then more words`, from: FROM });
+    expect(ev.fromNode).toBeNull();
+    expect(isHumanTurn(ev)).toBe(true);
+  });
+
+  it('what a spine really writes still reads signed: one frame last, with or without the canary', () => {
+    const canary = encodeChatCanary({ group: 'g1' });
+    for (const body of [`🐶 egpt: hola${KG_EGPT}`, `hola${KG}`, `hola${KG}${canary}`, `hola ${KG}\n`]) {
+      const ev = createIdentity().build({ body, from: FROM });
+      expect(ev.fromNode).toBe('kg');
+      expect(isHumanTurn(ev)).toBe(false);
+    }
+    expect(decodeNodeSignature(`hola${KG}${canary}`)).toBe('kg');
+  });
+
+  it('the decoders agree with the test: a pasted block names no node and no being', () => {
+    expect(decodeNodeSignature(PASTE)).toBeNull();
+    expect(decodeBeingSignature(`${quote(1, KG_EGPT)}\n${quote(2, KG_EGPT)}`)).toBeNull();
+  });
+});
+
+describe('an edit is classified by the edited message\'s own signature', () => {
+  const identity = createIdentity({ now: () => Date.UTC(2026, 5, 29, 14, 5) });
+  const FROM = {
+    chatId: '!r:x', chatName: 'g', network: 'whatsapp', userId: 'u1', senderName: 'P',
+    isSender: true, authorized: true, isReaction: false, isStageDirection: true, msgKey: 'm1',
+  };
+  const edit = (o, n) => editAction({ targetId: 'm1', oldText: o, newText: n });
+  const sig = (t, node = 'kg', being = 'egpt') => t + encodeNodeSignature(node, being);
+
+  it('a signed message edited (old + new, each framed) stays signed, never human', () => {
+    const ev = identity.build({ body: edit(sig('thinking'), sig('done')), from: FROM });
+    expect(ev.kind).toBe('edit');
+    expect(ev.fromNode).toBe('kg');
+    expect(ev.fromBeing).toBe('egpt');
+    expect(isHumanTurn(ev)).toBe(false);
+  });
+
+  it('a peer node\'s signed edit stays signed too', () => {
+    const ev = identity.build({ body: edit(sig('wait', 'do', null), sig('ok', 'do', null)), from: FROM });
+    expect(ev.fromNode).toBe('do');
+    expect(isHumanTurn(ev)).toBe(false);
+  });
+
+  it('an edit of an unsigned message is still human', () => {
+    const ev = identity.build({ body: edit('helo', 'hello'), from: FROM });
+    expect(ev.fromNode).toBeNull();
+    expect(isHumanTurn(ev)).toBe(true);
+  });
+
+  it('an edit whose new text is a pasted signed quote is human', () => {
+    const paste = `${sig('a')} ${sig('b')} ${sig('c')}`;
+    const ev = identity.build({ body: edit('x', paste), from: FROM });
+    expect(ev.fromNode).toBeNull();
+    expect(isHumanTurn(ev)).toBe(true);
   });
 });

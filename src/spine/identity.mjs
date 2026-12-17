@@ -6,7 +6,7 @@
 // Input is the bridge port's `{ body, from }` (beeper-port.mjs). `from` already
 // carries the bridge's classification (chat, sender, mention status, network,
 // kind flags); identity normalizes it into the loop's surface-agnostic shape.
-import { formatDispatchLine } from '../dispatch-line.mjs';
+import { formatDispatchLine, editNewText } from '../dispatch-line.mjs';
 // THE DECODE (operator 2026-07-26: "the transcript must decode the signature into a <node>").
 // It belongs HERE, not in dispatch-line.mjs or transcript-log.mjs: those are pure byte-builders
 // handed a body that has already been decided, whereas this is the ONE place inbound text is
@@ -101,7 +101,10 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
       // (typeof-guarded so a null/undefined body stays null/undefined — the envelope's shape is
       // unchanged for every non-string caller.)
       // Read the PROVENANCE off the raw text BEFORE the render erases it (see the import note).
-      const signed = typeof rawBody === 'string' && hasNodeSignature(rawBody);
+      // An EDIT body holds the old AND new text (two frames when signed): its signature is the
+      // edited message's own, read off the new side.
+      const sigText = (from?.isStageDirection && editNewText(rawBody)) ?? rawBody;
+      const signed = typeof sigText === 'string' && hasNodeSignature(sigText);
       const body = typeof rawBody === 'string' ? renderNodeSignature(rawBody) : rawBody;
       const f = from ?? {};
       const key = netKey(f.network);
@@ -167,12 +170,12 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         // the fact can no longer be re-read from the text, so it has to ride the payload or one
         // of our own sends that escaped the bridge's echo gate would read HUMAN in the room.
         // Every genuine bridge inbound carries no `from.fromNode` → null, exactly as before.
-        fromNode: signed ? (decodeNodeSignature(rawBody) ?? '') : (f.fromNode ?? null),
+        fromNode: signed ? (decodeNodeSignature(sigText) ?? '') : (f.fromNode ?? null),
         // WHICH BEING authored this, off the SAME frame (`<node>/<being>`) — the per-being echo
         // gate reads it to suppress a wake of the AUTHOR only (spine.mjs). null = a node-only frame
         // or an unsigned message. A synthetic may hand it over as f.fromBeing (the Telegram limb's echo,
         // which carries no frame to read it off).
-        fromBeing: signed ? decodeBeingSignature(rawBody) : (f.fromBeing ?? null),
+        fromBeing: signed ? decodeBeingSignature(sigText) : (f.fromBeing ?? null),
         // ALREADY ON THE RECORD (the Telegram limb's echo of a being's own post): the ingestion point
         // skips it (spine.mjs handleFast). false on every genuine inbound.
         recorded: !!f.recorded,
