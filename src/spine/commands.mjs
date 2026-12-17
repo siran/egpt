@@ -10,7 +10,7 @@
 // with a short note.
 import { lifecycleExit, lifecycleForce } from './ingest.mjs';
 import { isAutoMode, AUTO_MODES, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
-import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
+import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, roomOfChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
 import { stripFrontMatter } from '../transcript-meta.mjs';
 import { scopePinOf } from './identity-scope.mjs';
 // WHERE A SANDBOXED BEING'S CLI STORE LIVES — the ONE formula, taken from the module that
@@ -1004,8 +1004,12 @@ export function createCommands({
     if (timelinesMatch) {
       if (!timelines) { if (ev.commandBeing) await send?.(ev.chatId, 'timelines are not available on this node'); return NO_AUDIT; }
       const here = shortChatId(ev.chatId);
+      // the Self chat, or the admin_channel group: boot's resolveAdminChat may return the mouth's id of it, so compare the rooms
+      const state = loadState ? await loadState().catch(() => null) : null;
+      const roomId = (id) => shortChatId(roomOfChat(state, id));
+      const adminId = (await adminChat().catch(() => null))?.chatId;
       const inAdmin = commandChatIds(ev.surface ?? 'whatsapp').some((id) => shortChatId(id) === here)
-        || (here !== '' && shortChatId((await adminChat().catch(() => null))?.chatId) === here);   // the Self chat, or the admin_channel group (boot's resolveAdminChat)
+        || (here !== '' && !!adminId && roomId(adminId) === roomId(ev.chatId));
       if (!inAdmin || !isOwner(ev, cfg() ?? {})) {
         await send?.(ev.chatId, 'timelines commands work only in the admin chat, from the owner');
         return 'timelines refused';
