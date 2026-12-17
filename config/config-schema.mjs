@@ -211,12 +211,13 @@ export const CONFIG_SCHEMA = {
     who: [operator], chats: all, nothing excluded. This block overrides it (same name) or
     adds others: a map of <name> -> one timeline. Every line the node records (any surface)
     whose sender who: names, in a chat chats: admits, is appended to
-    <timeline folder>/<YYYY-MM-DD>.<node>.md as
+    <group folder>/timeline-<YYYY-MM-DD>.<node>.md as
       HH:MM · <network>/<chat> · #<msg id> · <text>
-    (day boundary in default_time_zone). The timeline folder is timeline/ inside the
+    (day boundary in default_time_zone). The files sit directly in the
     conversation folder of the group chat (group:, default "eGPT Timelines"), found by the
     chat id stored when the name first resolved; until the group exists it is
-    ~/.egpt/timelines/<name>/ and its files move into the group folder once. It is a part
+    ~/.egpt/timelines/<name>/ and its files move into the group folder once
+    (a retired timeline/ subfolder too, under the flat names). It is a part
     of a conversation folder, so sync.chats covers it. No model is involved in capture;
     a failing write is logged once and never touches ingestion.
 
@@ -233,8 +234,8 @@ export const CONFIG_SCHEMA = {
     heartbeats/timeline.<node>.yaml (an agent beat: frequency 3h, agent: the timeline's
     agent, else the group's default being) and scripts/timeline.<node>.x.md (from
     config/skeletons/timeline-beat.yaml and timeline-orchestrate.x.md). The being reads
-    EVERY node's day files from its own cursor (timeline/cursor.<node>.json), rewrites
-    timeline/map.<node>.md and replies with a digest, which the heartbeat posts in the
+    EVERY node's day files from its own cursor (timeline-cursor.<node>.json), rewrites
+    timeline-map.<node>.md and replies with a digest, which the heartbeat posts in the
     group. Each node seeds its own beat, so each orchestrates separately. Seeds are never
     overwritten; /timelines off removes the beat only while unedited.
 
@@ -452,6 +453,17 @@ export const CONFIG_SCHEMA = {
 
     Paste-ready templates live in config/skeletons/ (script.x.md,
     heartbeats.yaml).
+  `,
+
+  default_network: `
+    The network a bare chat name in config is looked up on first (default
+    "whatsapp"): log_to_group, admin_channel, a heartbeat's  to:  and a timeline's
+    group:  — every config value that names a chat. A value may also say its network:
+    <network>:<name> or <network>:<chat id>, e.g. telegram:"eGPT Timelines", tg:"eGPT
+    Logs", whatsapp:Ops (the same qualifier /msg takes). Unset, a bare name resolves as
+    it always did; a name not found on default_network falls back to that.
+
+    EXAMPLE:  default_network: telegram
   `,
 
   default_time_zone: `

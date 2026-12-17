@@ -50,7 +50,7 @@ describe('capture — every surface, the operator only', () => {
       const { tl, read } = mk();
       await tl.capture(build(f));
       const [[file, text]] = read();
-      expect(file).toBe('2026-12-16.kg.md');
+      expect(file).toBe('timeline-2026-12-16.kg.md');
       expect(text).toBe(`10:05 · ${f.network}/${f.chatName} · #${f.msgKey} · hello world\n`);   // Caracas is UTC-4
     });
   }
@@ -105,7 +105,7 @@ describe('capture — every surface, the operator only', () => {
     const { tl, read } = mk();
     await tl.capture(build(SURFACES['Beeper whatsapp'], 'late', { ts: Date.UTC(2026, 11, 17, 3, 30), msgKey: 'a' }));    // 23:30 on the 16th
     await tl.capture(build(SURFACES['Beeper whatsapp'], 'next', { ts: Date.UTC(2026, 11, 17, 4, 30), msgKey: 'b' }));    // 00:30 on the 17th
-    expect(read().map(([f]) => f)).toEqual(['2026-12-16.kg.md', '2026-12-17.kg.md']);
+    expect(read().map(([f]) => f)).toEqual(['timeline-2026-12-16.kg.md', 'timeline-2026-12-17.kg.md']);
   });
 
   it('edits and reactions are short lines; an attachment with no body names its file', async () => {
@@ -220,7 +220,7 @@ describe('backfill from the transcripts', () => {
   }
   function bf({ conv = fixture(), cfg = CFG, dir = mkdtempSync(join(tmpdir(), 'tlb-')), io = {}, notes = [] } = {}) {
     const tl = createTimelines({ getConfig: () => cfg, dir, conversationsDir: conv, node: 'kg', timeZone: 'America/Caracas', now: () => T, isOperator: (ev) => isOwner(ev, cfg), io, notify: async (m) => notes.push(m), onLog: () => {} });
-    const day = (d) => { try { return readFileSync(join(dir, 'an', `${d}.kg.md`), 'utf8'); } catch { return null; } };
+    const day = (d) => { try { return readFileSync(join(dir, 'an', `timeline-${d}.kg.md`), 'utf8'); } catch { return null; } };
     return { tl, dir, conv, notes, day };
   }
 
@@ -267,7 +267,7 @@ describe('backfill from the transcripts', () => {
     expect(sleeps).toHaveLength(1);
     expect(sleeps[0]).toBeGreaterThan(0);
     expect(a.notes).toEqual([]);
-    const state = JSON.parse(readFileSync(join(dir, 'an', 'state.kg.json'), 'utf8'));
+    const state = JSON.parse(readFileSync(join(dir, 'an', 'timeline-state.kg.json'), 'utf8'));
     expect(Object.keys(state.backfill.files)).toHaveLength(1);
     expect(state.backfill.done).toBe(false);
 
@@ -276,7 +276,7 @@ describe('backfill from the transcripts', () => {
     expect(await b.tl.backfill(b.tl.list()[0])).toMatchObject({ done: true });
     expect(read).toHaveLength(2);                                          // the third file was done before the interruption
     expect(b.notes[0]).toMatch(/done — 4 past lines from 3 transcripts/);
-    const total = readdirSync(join(dir, 'an')).filter((f) => /^\d{4}-/.test(f)).map((f) => readFileSync(join(dir, 'an', f), 'utf8')).join('').split('\n').filter(Boolean);
+    const total = readdirSync(join(dir, 'an')).filter((f) => /^timeline-\d{4}-/.test(f)).map((f) => readFileSync(join(dir, 'an', f), 'utf8')).join('').split('\n').filter(Boolean);
     expect(total).toHaveLength(4);
   });
 
@@ -290,7 +290,7 @@ describe('backfill from the transcripts', () => {
   });
 });
 
-function rmStateOf(dir) { try { rmSync(join(dir, 'an', 'state.kg.json')); } catch { /* none */ } }
+function rmStateOf(dir) { try { rmSync(join(dir, 'an', 'timeline-state.kg.json')); } catch { /* none */ } }
 
 describe('/timelines commands — admin chat, owner only', () => {
   const OPERATOR = { chatId: '!admin', surface: 'whatsapp', node: 'wa', chatName: 'eGPT Admin', kind: 'text', senderId: OP, senderName: 'An', isSender: true, authorized: true, fromNode: null, msgId: 'c1', raw: {}, mention: {} };
@@ -416,29 +416,40 @@ describe('the timeline is a conversation folder', () => {
   const op = (text, key) => build(SURFACES['Beeper whatsapp'], text, { msgKey: key });
   const names = (d) => { try { return readdirSync(d).sort(); } catch { return null; } };
 
-  it('writes day files into <conversation folder>/timeline/, found by the stored chat id — a group rename breaks nothing', async () => {
+  it('writes day files into <conversation folder> as timeline-*, found by the stored chat id — a group rename breaks nothing', async () => {
     const o = lay();
     await o.tl.capture(op('one', 'a1')); await o.tl.flush();
-    expect(names(join(o.groupDir, 'timeline'))).toEqual(['2026-12-16.kg.md']);
+    expect(names(o.groupDir).filter((f) => f.startsWith('timeline-'))).toEqual(['timeline-2026-12-16.kg.md']);
     expect(o.w.byGroup).toBe(1);
     expect(JSON.parse(readFileSync(join(o.dir, 'an', 'chat.kg.json'), 'utf8'))).toEqual({ chatId: CHAT });
     o.w.renamed = true; o.wait();                                   // the title no longer resolves; the id does
     await o.tl.capture(op('two', 'a2')); await o.tl.flush();
-    expect(readFileSync(join(o.groupDir, 'timeline', '2026-12-16.kg.md'), 'utf8').split('\n').filter(Boolean)).toHaveLength(2);
+    expect(readFileSync(join(o.groupDir, 'timeline-2026-12-16.kg.md'), 'utf8').split('\n').filter(Boolean)).toHaveLength(2);
     expect(o.w.byGroup).toBe(1);                                    // never a title lookup again
     expect(o.w.byId).toBeGreaterThan(0);
     expect((await o.tl.stateOf('an')).chatId).toBe(CHAT);
   });
 
+  it('a retired timeline/ subfolder is moved into the group folder under the flat names, once, and removed', async () => {
+    const o = lay();
+    const old = join(o.groupDir, 'timeline');
+    mkdirSync(old, { recursive: true });
+    for (const f of ['2026-12-15.kg.md', 'map.kg.md', 'cursor.kg.json', 'state.kg.json']) writeFileSync(join(old, f), 'x\n');
+    await o.tl.capture(op('now', 'm1')); await o.tl.flush();
+    expect(names(o.groupDir).filter((f) => f.startsWith('timeline-'))).toEqual(
+      ['timeline-2026-12-15.kg.md', 'timeline-2026-12-16.kg.md', 'timeline-cursor.kg.json', 'timeline-map.kg.md', 'timeline-state.kg.json']);
+    expect(existsSync(old)).toBe(false);
+  });
+
   it('until the group exists it writes the fallback; when it appears the files move once and the log says so', async () => {
     const o = lay({ exists: false });
     await o.tl.capture(op('early', 'b1')); await o.tl.flush();
-    const s = await o.tl.stateOf('an'); s.cursors = { '2026-12-16.kg.md': 5 };
-    expect(names(join(o.dir, 'an'))).toEqual(['2026-12-16.kg.md']);
+    const s = await o.tl.stateOf('an'); s.cursors = { 'timeline-2026-12-16.kg.md': 5 };
+    expect(names(join(o.dir, 'an'))).toEqual(['timeline-2026-12-16.kg.md']);
     o.w.exists = true; o.wait();
     await o.tl.capture(op('late', 'b2')); await o.tl.flush();
     expect(names(join(o.dir, 'an'))).toEqual(['chat.kg.json']);
-    const day = readFileSync(join(o.groupDir, 'timeline', '2026-12-16.kg.md'), 'utf8');
+    const day = readFileSync(join(o.groupDir, 'timeline-2026-12-16.kg.md'), 'utf8');
     expect(day).toMatch(/early/); expect(day).toMatch(/late/);
     expect(o.logs.filter((l) => /moved 1 files/.test(l))).toHaveLength(1);
     await o.tl.capture(op('again', 'b3')); await o.tl.flush();
@@ -450,8 +461,8 @@ describe('the timeline is a conversation folder', () => {
     mkdirSync(join(o.conv, 'whatsapp', 'team'), { recursive: true });
     writeFileSync(join(o.conv, 'whatsapp', 'team', 'transcript.kg.md'), '---\nname: Team\nsurface: whatsapp\nchat_id: c1\n---\n\n[ 2026-12-14 ]\n\nAn@[Team].wa (08:05) #1: back then\n');
     expect(await o.tl.backfill(o.tl.list()[0])).toMatchObject({ done: true, lines: 1 });
-    expect(readFileSync(join(o.groupDir, 'timeline', '2026-12-14.kg.md'), 'utf8')).toMatch(/back then/);
-    expect(existsSync(join(o.groupDir, 'timeline', 'state.kg.json'))).toBe(true);
+    expect(readFileSync(join(o.groupDir, 'timeline-2026-12-14.kg.md'), 'utf8')).toMatch(/back then/);
+    expect(existsSync(join(o.groupDir, 'timeline-state.kg.json'))).toBe(true);
     expect(names(join(o.dir, 'an'))).toEqual(['chat.kg.json']);
   });
 
@@ -518,7 +529,7 @@ describe('the timeline is a conversation folder', () => {
       expect(await o.tl.toggled(false)).toMatch(/an: beat removed/);
       expect(existsSync(beatFile(o))).toBe(false);
       expect(existsSync(x(o))).toBe(true);
-      expect(names(join(o.groupDir, 'timeline'))).toContain('2026-12-16.kg.md');
+      expect(names(o.groupDir)).toContain('timeline-2026-12-16.kg.md');
     });
 
     it('off leaves an edited beat, and one this node did not seed, and says so', async () => {
