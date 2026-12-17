@@ -3735,8 +3735,7 @@ ${more}`, 'utf8');
   };
   // Config names (config.yaml `config_chat`, read live on each resolution). Defaults: EXACT (never a fuzzy single hit); with
   // default_network unset, tried in network_order - Telegram via Beeper (Beeper ids), WhatsApp, Telegram via the bot (`tg:` ids).
-  // Two hits on one step: logged, nothing. On node N the name "N <name>" is tried first on that whole order, then the plain name
-  // (node_prefixed); ambiguity on the first is an error, no fallback.
+  // Two hits on one step: logged, nothing.
   const isBotChat = isTelegramChatId;
   const CONFIG_CHAT_NETWORKS = {
     telegram: (n) => [`telegram:${n}`, (j) => !isBotChat(j)],
@@ -3761,17 +3760,10 @@ ${more}`, 'utf8');
       const chatCfg = getConfig()?.config_chat ?? {};
       const order = networkOrder();
       const exact = chatCfg.exact !== false;
-      const plainTries = (name) => (surfaceQualifier(state, name) ? [[name, null]]
-        : /[@!]|:beeper/.test(name) ? []
-        : dn ? [[`${dn}:${name}`, null]]
-        : order.map((net) => CONFIG_CHAT_NETWORKS[net](name)));
-      // "<node> <name>" is tried first across the whole order (an id, or a name already starting with the node, is not prefixed).
-      const node = String(nodeName()).trim();
-      const q = surfaceQualifier(state, to);
-      const rest = q ? q.rest : to;
-      const prefixable = chatCfg.node_prefixed !== false && node && node !== '?' && !/^-?\d+(\/\d+)?$/.test(rest) && !/[@!]|:beeper/.test(rest) && !rest.toLowerCase().startsWith(`${node.toLowerCase()} `);
-      const nodeNamed = `${node} ${rest}`;
-      const tries = [...(prefixable ? plainTries(q ? `${q.prefix}:${nodeNamed}` : nodeNamed) : []), ...plainTries(to)];
+      const tries = surfaceQualifier(state, to) ? [[to, null]]
+        : /[@!]|:beeper/.test(to) ? []
+        : dn ? [[`${dn}:${to}`, null]]
+        : order.map((net) => CONFIG_CHAT_NETWORKS[net](to));
       for (const [term, accept] of tries) {
         const hit = resolveTarget(state, term, dn ?? 'whatsapp', { skip: MSG_SKIP_SURFACES, exact, accept });
         if (!hit.error) return { chatId: hit.jid, to };
