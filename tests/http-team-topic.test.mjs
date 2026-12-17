@@ -23,6 +23,11 @@ import { Room } from '../src/room-core.mjs';
 import { ROOMS_FILE } from '../src/rooms-file.mjs';
 import { HTTP_STRINGS } from '../src/bridges/http.mjs';
 
+// Every wait budget: a fixed 5 s expired when a loaded box slowed fs and child spawns, and the test then
+// failed on the deadline, not on a defect. A real hang still fails, after WAIT.
+const WAIT = 30000;
+vi.setConfig({ testTimeout: 120000, hookTimeout: 120000 });
+
 // A test ends on its last reply; the chatbox limb's stop then settles once that is in state/http-messages.
 let stopHttp = null;
 let stopApp = null;
@@ -32,9 +37,10 @@ afterEach(async () => {
   await stopHttp?.();
   await stopApp?.();
   stopHttp = null; stopApp = null; idleApp = null;
-  await fs.rm(ROOMS_FILE, { force: true });
-  await fs.rm(join(_HOME, 'state'), { recursive: true, force: true });
-  await fs.rm(join(_HOME, 'conversations'), { recursive: true, force: true });   // a surviving folder is never re-written: each test starts on none
+  const RM = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };   // Windows: a handle just closed can still answer ENOTEMPTY
+  await fs.rm(ROOMS_FILE, RM);
+  await fs.rm(join(_HOME, 'state'), RM);
+  await fs.rm(join(_HOME, 'conversations'), RM);   // a surviving folder is never re-written: each test starts on none
 });
 afterAll(async () => { try { await fs.rm(_HOME, { recursive: true, force: true }); } catch {} });
 
@@ -161,8 +167,8 @@ async function bootTeam(client = { team_group: GROUP, team_name: 'Equipo Contoso
   const stopOnce = app.stop; let stopping = null;
   app.stop = () => (stopping ??= Promise.resolve(stopOnce()));
   stopApp = () => app.stop();
-  idleApp = () => vi.waitFor(() => expect(app.turnsIdle()).toBe(true), { timeout: 10000 });
-  await vi.waitFor(() => expect(api.of('getUpdates').length).toBeGreaterThan(0));
+  idleApp = () => vi.waitFor(() => expect(app.turnsIdle()).toBe(true), { timeout: WAIT });
+  await vi.waitFor(() => expect(api.of('getUpdates').length).toBeGreaterThan(0), { timeout: WAIT });
   const url = `http://127.0.0.1:${port}/chat/contoso/`;
   const post = (body) => fetch(`${url}messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
   const messages = async (session, identity) => (await fetch(`${url}messages?session=${encodeURIComponent(session)}${identity ? `&identity=${encodeURIComponent(identity)}` : ''}`).then((r) => r.json())).messages;
@@ -203,32 +209,32 @@ describe('a chatbox client with a team_group', () => {
   it('a new session opens exactly one topic, named from the title and the session, seated as a chat member', async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     await n.post({ session: a.session, text: 'somos un colegio' });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     const made = n.api.of('createForumTopic');
     expect(made).toHaveLength(1);
     const slug = n.slugOf(n.turns[0]);
     expect(made[0].body).toEqual({ chat_id: String(GROUP), name: `Contoso · ${slug.slice('contoso-'.length, 'contoso-'.length + 6)}` });
-    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toEqual([{ kind: 'tg-group', id: TOPIC, state: 'active', replies: true, title: 'Equipo Contoso' }]), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toEqual([{ kind: 'tg-group', id: TOPIC, state: 'active', replies: true, title: 'Equipo Contoso' }]), { timeout: WAIT });
     // the session's being answers its visitor in mode mention; the topic is only a view: no entry, no folder
     expect(getContact(n.state(), 'http', `http:${slug}`).entry.agents.ed).toMatchObject({ default: true, mode: 'mention', allowed_users: ['*'] });
     expect(getContact(n.state(), 'telegram', TOPIC)).toBeNull();
     expect([...n.io.files.keys()].filter((k) => k.includes(join('conversations', 'telegram')))).toEqual([]);
     // another visitor, another topic
     const b = await n.post({ text: 'otra visita' });
-    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(2), { timeout: 5000 });
-    await vi.waitFor(async () => expect(answered(await n.messages(b.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(2), { timeout: WAIT });
+    await vi.waitFor(async () => expect(answered(await n.messages(b.session))).toBe(true), { timeout: WAIT });
     n.app.stop();
   });
 
   it('a top-level chatbox block (limbs.http.chatboxes) opens and seats its topic as a clients entry does', async () => {
     const n = await bootTeam(undefined, { block: true });
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
-    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body)).toEqual([{ chat_id: String(GROUP), name: `Contoso · ${slug.slice('contoso-'.length, 'contoso-'.length + 6)}` }]), { timeout: 5000 });
-    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toEqual([{ kind: 'tg-group', id: TOPIC, state: 'active', replies: true, title: 'Equipo Contoso' }]), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body)).toEqual([{ chat_id: String(GROUP), name: `Contoso · ${slug.slice('contoso-'.length, 'contoso-'.length + 6)}` }]), { timeout: WAIT });
+    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toEqual([{ kind: 'tg-group', id: TOPIC, state: 'active', replies: true, title: 'Equipo Contoso' }]), { timeout: WAIT });
     expect(getContact(n.state(), 'http', `http:${slug}`).entry.agents.ed).toMatchObject({ default: true, mode: 'mention', allowed_users: ['*'] });
     n.app.stop();
   });
@@ -236,28 +242,28 @@ describe('a chatbox client with a team_group', () => {
   it("a new session's topic opens with its first line (no header); later lines and replies appear live, the reply in the being's own stamp", async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola, quiero una demo' });
-    await vi.waitFor(() => expect(n.inThread()[0]?.text.split('\n')[0]).toBe('visitor: hola, quiero una demo'), { timeout: 5000 });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.inThread()[0]?.text.split('\n')[0]).toBe('visitor: hola, quiero una demo'), { timeout: WAIT });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     await n.post({ session: a.session, text: 'somos un colegio' });
     await vi.waitFor(() => expect(n.inThread().map((m) => m.text).slice(-2)).toEqual([
       expect.stringMatching(/visitor: somos un colegio$/),
       expect.stringMatching(/^🦉 respuesta a .*somos un colegio$/),
-    ]), { timeout: 5000 });
+    ]), { timeout: WAIT });
     n.app.stop();
   });
 
   it("a team line in the topic shows in the widget as the team and lands in the transcript, without a being turn", async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
     const stream = sse(`${n.url}events?session=${encodeURIComponent(a.session)}`);
     n.api.updates(inTopic('Hola, soy Ana del equipo'));
     const team = (m) => m.from === 'being' && /Equipo Contoso: Hola, soy Ana del equipo$/.test(m.text);
-    await vi.waitFor(async () => expect((await n.messages(a.session)).some(team)).toBe(true), { timeout: 5000 });
-    await vi.waitFor(() => expect(stream.events.some(team)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await n.messages(a.session)).some(team)).toBe(true), { timeout: WAIT });
+    await vi.waitFor(() => expect(stream.events.some(team)).toBe(true), { timeout: WAIT });
     await stream.close();
-    await vi.waitFor(() => expect(n.transcript(slug)).toContain('Hola, soy Ana del equipo'), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.transcript(slug)).toContain('Hola, soy Ana del equipo'), { timeout: WAIT });
     await settle();
     expect(n.turns).toHaveLength(1);
     expect((await n.messages(a.session)).filter((m) => m.from === 'being')).toHaveLength(2);   // the first answer, the team's line
@@ -267,30 +273,30 @@ describe('a chatbox client with a team_group', () => {
   it('a team line that names the being wakes it in the chatbox, and the answer reaches the visitor', async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     n.api.updates(inTopic('@ed envíale el enlace de la demo'));
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(n.turns[1].cwd).toBe(n.turns[0].cwd);
     expect(n.turns[1].m).toContain('envíale el enlace de la demo');
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: WAIT });
     // …and the team sees that answer in the topic too
-    await vi.waitFor(() => expect(n.inThread().map((m) => m.text)).toContainEqual(expect.stringMatching(/^🦉 respuesta a .*envíale el enlace de la demo$/)), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.inThread().map((m) => m.text)).toContainEqual(expect.stringMatching(/^🦉 respuesta a .*envíale el enlace de la demo$/)), { timeout: WAIT });
     n.app.stop();
   });
 
   it("our own copies in the topic (the recap, the visitor's line, the being's reply), handed back by Telegram, re-enter nowhere (a view tunnels no echo)", async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
-    await vi.waitFor(() => expect(n.inThread().length).toBeGreaterThan(0), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
+    await vi.waitFor(() => expect(n.inThread().length).toBeGreaterThan(0), { timeout: WAIT });
     await n.post({ session: a.session, text: 'otra' });
-    await vi.waitFor(() => expect(n.inThread().map((m) => m.text).slice(-2)).toEqual([expect.stringMatching(/visitor: otra$/), expect.stringMatching(/^🦉 respuesta a .*otra$/)]), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.inThread().map((m) => m.text).slice(-2)).toEqual([expect.stringMatching(/visitor: otra$/), expect.stringMatching(/^🦉 respuesta a .*otra$/)]), { timeout: WAIT });
     await settle();
     const slug = n.slugOf(n.turns[0]);
     const before = n.transcript(slug);
     const copies = n.inThread();
     n.api.updates(...copies.map((copy) => inTopic(copy.text, { message_id: copy.id, from: ME })));
-    await vi.waitFor(() => expect(n.lines.filter((l) => /view: .*team topic; not tunnelled/.test(l))).toHaveLength(copies.length), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.lines.filter((l) => /view: .*team topic; not tunnelled/.test(l))).toHaveLength(copies.length), { timeout: WAIT });
     await settle();
     expect(n.transcript(slug)).toBe(before);
     expect(n.turns).toHaveLength(2);
@@ -303,10 +309,10 @@ describe('a chatbox client with a team_group', () => {
     state = recordThread(state, 'telegram', `tg:${GROUP}`, 'general-thread', '2026-10-01T00:00:00Z', 'ed');
     const n = await bootTeam(undefined, { state });
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
     n.api.updates(inTopic('Hola, soy Ana del equipo'));
-    await vi.waitFor(() => expect(n.transcript(slug)).toContain('Hola, soy Ana del equipo'), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.transcript(slug)).toContain('Hola, soy Ana del equipo'), { timeout: WAIT });
     expect(getContact(n.state(), 'telegram', TOPIC)).toBeNull();   // a view: not a fork, not an entry
     expect(n.turns).toHaveLength(1);
     n.app.stop();
@@ -315,12 +321,12 @@ describe('a chatbox client with a team_group', () => {
   it('a team topic is a view: a line in it is logged once in the visitor\'s transcript, shown in the widget, wakes the being in the visitor\'s folder, and makes no telegram entry or folder', async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
-    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toHaveLength(1), { timeout: WAIT });
     n.api.updates(inTopic('@ed manda el enlace'));
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: WAIT });
     await settle();
     expect(n.turns[1].cwd).toBe(n.turns[0].cwd);
     expect(n.turns[1].m).toContain('manda el enlace');
@@ -337,16 +343,16 @@ describe('a chatbox client with a team_group', () => {
   it('two visitors, two topics: a line in topic B reaches only conversation B', async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'visita A' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const b = await n.post({ text: 'visita B' });
-    await vi.waitFor(async () => expect(answered(await n.messages(b.session))).toBe(true), { timeout: 5000 });
-    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(b.session))).toBe(true), { timeout: WAIT });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(2), { timeout: WAIT });
     const slugA = n.slugOf(n.turns.find((t) => t.m.includes('visita A')));
     const slugB = n.slugOf(n.turns.find((t) => t.m.includes('visita B')));
-    await vi.waitFor(async () => expect(await Room.forChat('http', slugB).members()).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await Room.forChat('http', slugB).members()).toHaveLength(1), { timeout: WAIT });
     const before = n.transcript(slugA);
     n.api.updates(inTopic('@ed solo para B', { message_thread_id: 78 }));
-    await vi.waitFor(() => expect(n.turns).toHaveLength(3), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(3), { timeout: WAIT });
     await settle();
     expect(n.turns[2].cwd.split(/[\\/]/).at(-1)).toBe(slugB);
     expect(n.transcript(slugB)).toContain('solo para B');
@@ -360,12 +366,12 @@ describe('a chatbox client with a team_group', () => {
     const old = ensureContact(emptyState(), 'telegram', TOPIC, { pushedName: 'Contoso · old' });
     const n = await bootTeam(undefined, { state: old.state });
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
-    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toHaveLength(1), { timeout: WAIT });
     const entryBefore = JSON.stringify(getContact(n.state(), 'telegram', TOPIC).entry);
     n.api.updates(inTopic('@ed desde el tema viejo'));
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     await settle();
     expect(n.turns[1].cwd).toBe(n.turns[0].cwd);
     expect(n.transcript(slug)).toContain('desde el tema viejo');
@@ -377,11 +383,11 @@ describe('a chatbox client with a team_group', () => {
   it('a topic that is NOT a room member behaves as before: its own conversation, registered by its first line, its own transcript', async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
     const before = n.transcript(slug);
     n.api.updates(inTopic('una linea suelta', { message_thread_id: 90 }));
-    await vi.waitFor(() => expect(getContact(n.state(), 'telegram', `tg:${GROUP}/90`)).not.toBeNull(), { timeout: 5000 });
+    await vi.waitFor(() => expect(getContact(n.state(), 'telegram', `tg:${GROUP}/90`)).not.toBeNull(), { timeout: WAIT });
     await settle();
     expect(n.transcript(slug)).toBe(before);
     expect(n.turns).toHaveLength(1);
@@ -393,21 +399,21 @@ describe('a chatbox client with a team_group', () => {
     let release;
     n.api.answers.createForumTopic = (b) => new Promise((r) => { release = () => r({ status: 200, json: async () => ({ ok: true, result: { message_thread_id: 77, name: b.name } }) }); });
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     await n.post({ session: a.session, text: 'somos un colegio' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: WAIT });
     expect(n.api.of('createForumTopic')).toHaveLength(1);
     expect(n.inThread()).toEqual([]);
     release();
     await vi.waitFor(() => expect(n.inThread()[0]?.text.split('\n')).toEqual([
       'visitor: hola', expect.stringMatching(/^ed: 🦉 respuesta a .*: hola$/),
       'visitor: somos un colegio', expect.stringMatching(/^ed: 🦉 respuesta a .*: somos un colegio$/),
-    ]), { timeout: 5000 });
+    ]), { timeout: WAIT });
     await n.post({ session: a.session, text: 'tercera' });
     await vi.waitFor(() => expect(n.inThread().map((m) => m.text).slice(1)).toEqual([
       expect.stringMatching(/visitor: tercera$/),
       expect.stringMatching(/^🦉 respuesta a .*tercera$/),
-    ]), { timeout: 5000 });
+    ]), { timeout: WAIT });
     expect(n.api.of('createForumTopic')).toHaveLength(1);
     n.app.stop();
   });
@@ -417,27 +423,27 @@ describe('a chatbox client with a team_group', () => {
     const n = await bootTeam(undefined, { now: () => Date.now() + skew });
     n.api.answers.createForumTopic = () => n.api.err(502, 'Bad Gateway');
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
-    await vi.waitFor(() => expect(n.lines.filter((l) => /^\[http\] http:contoso-[0-9a-f]{16}: no team topic — Telegram did not make the topic \(Bad Gateway\)$/.test(l))).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
+    await vi.waitFor(() => expect(n.lines.filter((l) => /^\[http\] http:contoso-[0-9a-f]{16}: no team topic — Telegram did not make the topic \(Bad Gateway\)$/.test(l))).toHaveLength(1), { timeout: WAIT });
     n.api.answers.createForumTopic = (b) => ({ status: 200, json: async () => ({ ok: true, result: { message_thread_id: 77, name: b.name } }) });
     skew = 110_000;
     await n.post({ session: a.session, text: 'dos' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 2)).toBe(true), { timeout: WAIT });
     await settle();
     expect(n.api.of('createForumTopic')).toHaveLength(1);
     skew = 125_000;
     await n.post({ session: a.session, text: 'tres' });
-    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(2), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
     expect(n.lines.filter((l) => l.endsWith(`http:${slug}: no team topic yet — trying again`))).toHaveLength(1);
-    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toEqual([{ kind: 'tg-group', id: TOPIC, state: 'active', replies: true, title: 'Equipo Contoso' }]), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await Room.forChat('http', slug).members()).toEqual([{ kind: 'tg-group', id: TOPIC, state: 'active', replies: true, title: 'Equipo Contoso' }]), { timeout: WAIT });
     await vi.waitFor(() => {
       const recap = n.inThread()[0]?.text.split('\n') ?? [];
       expect(recap[0]).toMatch(/^\(conversación iniciada antes: [56] mensajes\)$/);
       expect(recap).toContain('visitor: dos');
       expect(recap).toContain('visitor: tres');
-    }, { timeout: 5000 });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 3)).toBe(true), { timeout: 5000 });
+    }, { timeout: WAIT });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session), 3)).toBe(true), { timeout: WAIT });
     n.app.stop();
   });
 
@@ -445,7 +451,7 @@ describe('a chatbox client with a team_group', () => {
     const n = await bootTeam();
     n.api.answers.createForumTopic = () => n.api.err(400, 'Bad Request: the chat is not a forum');
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     expect(n.lines.some((l) => /^\[http\] http:contoso-[0-9a-f]{16}: no team topic — .*Topics/.test(l))).toBe(true);
     expect(await Room.forChat('http', n.slugOf(n.turns[0])).members()).toEqual([]);
     n.app.stop();
@@ -456,12 +462,12 @@ describe('the visitor ends the conversation (POST end)', () => {
   it('a fresh thread in the same conversation: thread cleared, transcript rolled under the boundary, history empty, the team told; the same token keeps its folder and topic', async () => {
     const n = await bootTeam(undefined, { realFs: true });
     const a = await n.post({ text: 'hola, quiero una demo' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
     const chatId = `http:${slug}`;
     const dir = join(_HOME, 'conversations', 'http', slug);
-    await vi.waitFor(() => expect(getContact(n.state(), 'http', chatId).entry.agents.ed.threadId).toBe('sess-1'), { timeout: 5000 });
-    await vi.waitFor(async () => expect(await fs.readFile(join(dir, 'transcript.edw.md'), 'utf8')).toMatch(/thread_id: sess-1[\s\S]*respuesta a/), { timeout: 5000 });
+    await vi.waitFor(() => expect(getContact(n.state(), 'http', chatId).entry.agents.ed.threadId).toBe('sess-1'), { timeout: WAIT });
+    await vi.waitFor(async () => expect(await fs.readFile(join(dir, 'transcript.edw.md'), 'utf8')).toMatch(/thread_id: sess-1[\s\S]*respuesta a/), { timeout: WAIT });
 
     const r = await fetch(`${n.url}end`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: a.session }) });
     expect(r.status).toBe(200);
@@ -472,17 +478,17 @@ describe('the visitor ends the conversation (POST end)', () => {
     expect(fresh).toContain('rethreaded — fresh session from here; nothing above this line is in context');
     expect(fresh).not.toContain('quiero una demo');
     expect(await n.messages(a.session)).toEqual([]);
-    await vi.waitFor(() => expect(n.inThread().map((m) => m.text).at(-1)).toBe(HTTP_STRINGS.ended), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.inThread().map((m) => m.text).at(-1)).toBe(HTTP_STRINGS.ended), { timeout: WAIT });
 
     const b = await n.post({ session: a.session, text: 'otra pregunta' });
     expect(b.session).toBe(a.session);
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(n.turns[1]).toMatchObject({ cwd: n.turns[0].cwd, session: 'sess-2', resumed: null });
     expect(n.turns[1].m).not.toContain('quiero una demo');
     await vi.waitFor(() => expect(n.inThread().map((m) => m.text).slice(-2)).toEqual([
       expect.stringMatching(/visitor: otra pregunta$/),
       expect.stringMatching(/^🦉 respuesta a .*otra pregunta$/),
-    ]), { timeout: 5000 });
+    ]), { timeout: WAIT });
     expect(n.api.of('createForumTopic')).toHaveLength(1);
     expect((await n.messages(a.session)).map((m) => m.from)).toEqual(['visitor', 'being']);
     n.app.stop();
@@ -493,7 +499,7 @@ describe('a chatbox client with no team_group', () => {
   it('nothing changes: no topic, nothing sent to Telegram, the session seeded mode on', async () => {
     const n = await bootTeam({});
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
     expect(n.api.of('createForumTopic')).toEqual([]);
     expect(n.api.of('sendMessage')).toEqual([]);
@@ -515,12 +521,12 @@ describe('a signed visitor (identity)', () => {
     const n = await bootTeam({ ...client(), chat_title: TITLE });
     const identity = signed(JD);
     const a = await n.post({ text: 'hola', identity });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: WAIT });
     expect(dirOf(n.turns[0].cwd)).toBe('abc-P-jdoe-Jane Doe');
     const card = JSON.parse(await fs.readFile(join(n.turns[0].cwd, 'desktop', 'user.json'), 'utf8'));
     expect(card).toMatchObject({ abrin: 'abc', username: 'jdoe', title: 'abc-P-jdoe-Jane Doe' });
-    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(1), { timeout: 5000 });
-    await vi.waitFor(async () => expect(await fs.readFile(ROOMS_FILE, 'utf8')).toContain('abc-P-jdoe-Jane Doe'), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(1), { timeout: WAIT });
+    await vi.waitFor(async () => expect(await fs.readFile(ROOMS_FILE, 'utf8')).toContain('abc-P-jdoe-Jane Doe'), { timeout: WAIT });
     expect(Object.values(n.state().contacts.http).map((e) => e.slug)).toEqual(['abc-P-jdoe-Jane Doe']);
     expect(Object.keys(n.state().contacts.http)[0]).toMatch(/^http:contoso-[0-9a-f]{16}$/);   // the chat id is unchanged
     n.app.stop();
@@ -529,7 +535,7 @@ describe('a signed visitor (identity)', () => {
   it('folder: an unsigned visitor keeps <client>-<key>', async () => {
     const n = await bootTeam({ ...client('optional'), chat_title: TITLE });
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     expect(dirOf(n.turns[0].cwd)).toMatch(/^contoso-[0-9a-f]{16}$/);
     n.app.stop();
   });
@@ -537,11 +543,11 @@ describe('a signed visitor (identity)', () => {
   it('folder: a changed claim renames the folder and keeps the thread', async () => {
     const n = await bootTeam({ ...client(), chat_title: TITLE }, { realFs: true });
     const a = await n.post({ text: 'uno', identity: signed(JD) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JD)))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JD)))).toBe(true), { timeout: WAIT });
     const b = await n.post({ session: a.session, text: 'dos', identity: signed({ ...JD, short_name: 'Jane Roe' }) });
     expect(b.session).toBe(a.session);
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(dirOf(n.turns[0].cwd)).toBe('abc-P-jdoe-Jane Doe');
     expect(dirOf(n.turns[1].cwd)).toBe('abc-P-jdoe-Jane Roe');
     expect(n.turns[1].session).toBe(n.turns[0].session);
@@ -554,7 +560,7 @@ describe('a signed visitor (identity)', () => {
   const cardOf = (cwd) => ({ json: join(cwd, 'desktop', 'user.json'), md: join(cwd, 'desktop', 'user.md') });
   const firstLine = async (n, claims = JD) => {
     const a = await n.post({ text: 'uno', identity: signed(claims) });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(claims)))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(claims)))).toBe(true), { timeout: WAIT });
     return a;
   };
   const chatIdOf = (n, cwd) => Object.keys(n.state().contacts.http).find((k) => n.state().contacts.http[k].slug === dirOf(cwd));
@@ -565,7 +571,7 @@ describe('a signed visitor (identity)', () => {
     const cwd = n.turns[0].cwd;
     await fs.rm(cwd, { recursive: true, force: true });
     await n.post({ session: a.session, text: 'dos', identity: signed(JD) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(JSON.parse(await fs.readFile(cardOf(cwd).json, 'utf8'))).toMatchObject({ username: 'jdoe' });
     expect(await fs.readFile(cardOf(cwd).md, 'utf8')).toMatch(/^Verified by the site: Jane Doe/);
     n.app.stop();
@@ -579,7 +585,7 @@ describe('a signed visitor (identity)', () => {
     await fs.writeFile(md, 'nota del operador\n');
     delete n.state().contacts.http[chatIdOf(n, cwd)];
     await n.post({ session: a.session, text: 'dos', identity: signed(JD) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(await fs.readFile(json, 'utf8')).toBe('{"abrin":"abc","nota":"del operador"}\n');
     expect(await fs.readFile(md, 'utf8')).toBe('nota del operador\n');
     n.app.stop();
@@ -593,7 +599,7 @@ describe('a signed visitor (identity)', () => {
     await fs.writeFile(json, JSON.stringify({ ...card, nota: 'del operador' }));
     await fs.writeFile(md, 'nota del operador\n');
     await n.post({ session: a.session, text: 'dos', identity: signed({ ...JD, cuentas: [1, 2] }) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(JSON.parse(await fs.readFile(json, 'utf8'))).toMatchObject({ nota: 'del operador', cuentas: [1, 2], username: 'jdoe' });
     expect(await fs.readFile(md, 'utf8')).toBe('nota del operador\n');
     n.app.stop();
@@ -609,7 +615,7 @@ describe('a signed visitor (identity)', () => {
       await fs.rm(join(n.turns[0].cwd, 'notas.md'));
       n.lines.length = 0;
       await n.post({ session: a.session, text: 'dos', identity: signed({ ...JD, short_name: 'Jane Roe' }) });
-      await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+      await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
       expect(dirOf(n.turns[1].cwd)).toBe('abc-P-jdoe-Jane Roe');
       expect(existsSync(join(n.turns[1].cwd, 'notas.md'))).toBe(false);
       expect(n.lines.some((l) => /its desk is seeded/.test(l))).toBe(false);
@@ -623,9 +629,9 @@ describe('a signed visitor (identity)', () => {
   it('folder: by default (unique_title off) two chats with one title never share a folder: the second takes its chat id tail', async () => {
     const n = await bootTeam({ ...client(), chat_title: '{abrin}' });
     const a = await n.post({ text: 'uno', identity: signed(JD) });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JD)))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JD)))).toBe(true), { timeout: WAIT });
     const b = await n.post({ text: 'dos', identity: signed(who2) });
-    await vi.waitFor(async () => expect(answered(await n.messages(b.session, signed(who2)))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(b.session, signed(who2)))).toBe(true), { timeout: WAIT });
     expect(a.session).not.toBe(b.session);
     const [d1, d2] = n.turns.map((t) => dirOf(t.cwd));
     expect(d1).toBe('abc');
@@ -637,7 +643,7 @@ describe('a signed visitor (identity)', () => {
   it('folder: unique_title refuses the second visitor with 409 title_taken (no holder in the body, holder in the log, nothing made); the first returns freely; other titles are fine', async () => {
     const n = await bootTeam({ ...client(), chat_title: '{abrin}', unique_title: true });
     const a = await n.post({ text: 'uno', identity: signed(JD) });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JD)))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JD)))).toBe(true), { timeout: WAIT });
     const r = await raw(n, { text: 'dos', identity: signed(who2) });
     expect(r.status).toBe(409);
     expect(await r.json()).toEqual({ error: 'title_taken', message: 'this name is already in use here' });
@@ -647,9 +653,9 @@ describe('a signed visitor (identity)', () => {
     expect(Object.values(n.state().contacts.http).map((e) => e.slug)).toEqual(['abc']);
     const again = await n.post({ session: a.session, text: 'tres', identity: signed(JD) });   // the holder itself is never refused
     expect(again.session).toBe(a.session);
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     const c = await n.post({ text: 'cuatro', identity: signed({ ...JD, abrin: 'xyz' }) });
-    await vi.waitFor(async () => expect(answered(await n.messages(c.session, signed({ ...JD, abrin: 'xyz' })))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(c.session, signed({ ...JD, abrin: 'xyz' })))).toBe(true), { timeout: WAIT });
     expect(Object.values(n.state().contacts.http).map((e) => e.slug).sort()).toEqual(['abc', 'xyz']);
     n.app.stop();
   });
@@ -658,7 +664,7 @@ describe('a signed visitor (identity)', () => {
     const n = await bootTeam({ ...client(), chat_title: '{short_name} {short_name} {short_name} {short_name}' });   // each claim is cut at 80 first
     const who = { ...JD, short_name: 'N'.repeat(400) };
     const a = await n.post({ text: 'uno', identity: signed(who) });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(who)))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(who)))).toBe(true), { timeout: WAIT });
     expect(dirOf(n.turns[0].cwd).length).toBeLessThanOrEqual(255);
     expect(dirOf(n.turns[0].cwd).length).toBeGreaterThan(200);
     n.app.stop();
@@ -668,8 +674,8 @@ describe('a signed visitor (identity)', () => {
     const n = await bootTeam(client());
     const identity = signed({ ...JP, user_id: 4711 });
     const a = await n.post({ text: 'hola', identity });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: 5000 });
-    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['IEV P Juan Pérez (jperez)']), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: WAIT });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['IEV P Juan Pérez (jperez)']), { timeout: WAIT });
     const dir = n.turns[0].cwd;
     const usuario = JSON.parse(await fs.readFile(join(dir, 'desktop', 'user.json'), 'utf8'));
     expect(usuario).toMatchObject({ abrin: 'IEV', user_type: 'P', short_name: 'Juan Pérez', username: 'jperez', user_id: '4711' });
@@ -689,7 +695,7 @@ describe('a signed visitor (identity)', () => {
     try {
       const n = await bootTeam({ ...client(), seed: 'seeds/contoso' });
       await n.post({ text: 'hola', identity: signed(JP) });
-      await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
       const dir = n.turns[0].cwd;
       expect(await fs.readFile(join(dir, 'identidad.md'), 'utf8')).toBe('v1');
       expect(existsSync(join(dir, 'desktop', 'user.json'))).toBe(true);
@@ -702,7 +708,7 @@ describe('a signed visitor (identity)', () => {
     const n = await bootTeam({ ...client(), card_claims: ['cuentas', 'exp'] });
     const cuentas = [{ abrin: 'IEV', usuario: 'jperez', tipo: 'P' }, { abrin: 'IEV', usuario: 'jperezr', tipo: 'R' }];
     await n.post({ text: 'hola', identity: signed({ ...JP, cuentas, otra: 'x' }) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
     const dir = n.turns[0].cwd;
     const card = JSON.parse(await fs.readFile(join(dir, 'desktop', 'user.json'), 'utf8'));
     expect(card.cuentas).toEqual(cuentas);
@@ -716,16 +722,16 @@ describe('a signed visitor (identity)', () => {
     const n = await bootTeam({ ...client(), card_claims: ['cuentas'] });
     const uno = [{ abrin: 'IEV', usuario: 'jperez', tipo: 'P' }], dos = [...uno, { abrin: 'IEV', usuario: 'jperezr', tipo: 'R' }];
     const a = await n.post({ text: 'hola', identity: signed({ ...JP, cuentas: uno }) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
     const file = join(n.turns[0].cwd, 'desktop', 'user.json');
     const b = await n.post({ session: a.session, text: 'agregué otra cuenta', identity: signed({ ...JP, cuentas: dos }) });
     expect(b.session).toBe(a.session);
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(n.turns[1].cwd).toBe(n.turns[0].cwd);
     expect(JSON.parse(await fs.readFile(file, 'utf8')).cuentas).toEqual(dos);
     const antes = await fs.readFile(file, 'utf8');
     await n.post({ session: a.session, text: 'sigo', identity: signed({ ...JP, cuentas: dos }) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(3), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(3), { timeout: WAIT });
     expect(await fs.readFile(file, 'utf8')).toBe(antes);
     n.app.stop();
   });
@@ -733,12 +739,12 @@ describe('a signed visitor (identity)', () => {
   it('no card_claims: a later line with new claims leaves the card as it was', async () => {
     const n = await bootTeam(client());
     const a = await n.post({ text: 'hola', identity: signed({ ...JP, cuentas: [1] }) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
     const file = join(n.turns[0].cwd, 'desktop', 'user.json');
     const antes = await fs.readFile(file, 'utf8');
     expect(JSON.parse(antes)).not.toHaveProperty('cuentas');
     await n.post({ session: a.session, text: 'otra', identity: signed({ ...JP, cuentas: [1, 2] }) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(await fs.readFile(file, 'utf8')).toBe(antes);
     n.app.stop();
   });
@@ -746,29 +752,29 @@ describe('a signed visitor (identity)', () => {
   it("another user's token on the same session: a new session, folder and topic; the first user keeps theirs", async () => {
     const n = await bootTeam(client());
     const a = await n.post({ text: 'hola', identity: signed(JP) });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
     const b = await n.post({ session: a.session, text: 'soy otra', identity: signed(ML) });
     expect(b.session).not.toBe(a.session);
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(n.turns[1].cwd).not.toBe(n.turns[0].cwd);
     expect(JSON.parse(await fs.readFile(join(n.turns[1].cwd, 'desktop', 'user.json'), 'utf8')).username).toBe('mlopez');
-    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['IEV P Juan Pérez (jperez)', 'IEV R María López (mlopez)']), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['IEV P Juan Pérez (jperez)', 'IEV R María López (mlopez)']), { timeout: WAIT });
     const a2 = await n.post({ session: a.session, text: 'sigo', identity: signed(JP) });
     expect(a2.session).toBe(a.session);
-    await vi.waitFor(() => expect(n.turns).toHaveLength(3), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(3), { timeout: WAIT });
     expect(n.turns[2].cwd).toBe(n.turns[0].cwd);
     expect(n.api.of('createForumTopic')).toHaveLength(2);
-    await vi.waitFor(async () => expect(answered(await n.messages(b.session, signed(ML)))).toBe(true), { timeout: 5000 });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JP)), 2)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(b.session, signed(ML)))).toBe(true), { timeout: WAIT });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JP)), 2)).toBe(true), { timeout: WAIT });
     n.app.stop();
   });
 
   it('optional, unsigned: the visitor is answered, the topic has the default title, no user files', async () => {
     const n = await bootTeam(client('optional'));
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     const slug = n.slugOf(n.turns[0]);
-    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual([`Contoso · ${slug.slice('contoso-'.length, 'contoso-'.length + 6)}`]), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual([`Contoso · ${slug.slice('contoso-'.length, 'contoso-'.length + 6)}`]), { timeout: WAIT });
     await expect(fs.access(join(n.turns[0].cwd, 'desktop', 'user.json'))).rejects.toThrow();
     await expect(fs.access(join(n.turns[0].cwd, 'desktop', 'user.md'))).rejects.toThrow();
     n.app.stop();
@@ -789,21 +795,21 @@ describe('a signed visitor (identity)', () => {
     const n = await bootTeam({ ...client({ mode: 'required', required: ['user_id'], key: ['user_id'] }), topic_title: '{org} #{user_id}' });
     const identity = signed({ user_id: 7, org: 'Acme' });
     const a = await n.post({ text: 'hola', identity });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: 5000 });
-    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['Acme #7']), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: WAIT });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['Acme #7']), { timeout: WAIT });
     n.app.stop();
   });
 
   it('conversation_by: identity — two sessions of one user are one folder, one thread and one topic', async () => {
     const n = await bootTeam({ ...client(), conversation_by: 'identity' });
     const a = await n.post({ text: 'desde el portátil', identity: signed(JP) });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JP)))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JP)))).toBe(true), { timeout: WAIT });
     const b = await n.post({ text: 'desde el móvil', identity: signed(JP) });
     expect(b.session).not.toBe(a.session);
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: WAIT });
     expect(n.turns[1].cwd).toBe(n.turns[0].cwd);
     expect(n.turns[1].session).toBe(n.turns[0].session);
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JP)), 2)).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, signed(JP)), 2)).toBe(true), { timeout: WAIT });
     await settle();
     expect(n.api.of('createForumTopic')).toHaveLength(1);
     n.app.stop();
@@ -816,11 +822,11 @@ describe('a signed visitor (identity)', () => {
       const n = await bootTeam({ ...team, identity: 'required', init: 'prime' });
       const identity = signed(JP);
       const i = await n.post({ kind: 'init', identity, prime_text: 'revisa mis notas' });
-      await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
       expect(n.turns[0].cwd).toMatch(/conversations[\\/]http[\\/]IEV · Juan Pérez · jperez$/);   // the folder: the visitor's chat_title
       expect(n.turns[0].m).toContain('revisa mis notas');
       expect(n.turns[0].m).not.toMatch(/opened the chatbox|nothing to answer yet/);
-      await vi.waitFor(async () => expect((await n.messages(i.session, identity)).filter((m) => m.from === 'being' && m.done)).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(async () => expect((await n.messages(i.session, identity)).filter((m) => m.from === 'being' && m.done)).toHaveLength(1), { timeout: WAIT });
       const all = await n.messages(i.session, identity);
       expect(all.find((m) => m.from === 'visitor')).toMatchObject({ text: 'revisa mis notas' });
       expect(all.find((m) => m.from === 'being').text).toContain('revisa mis notas');
@@ -853,9 +859,9 @@ describe('a signed visitor (identity)', () => {
       hold.p = new Promise((r) => { release = r; });
       try {
         await n.post({ session: i.session, text: 'ESPERA hola', identity });
-        await vi.waitFor(async () => expect((await n.messages(i.session, identity)).filter((m) => m.from === 'being' && !m.done)).toHaveLength(1), { timeout: 5000 });
+        await vi.waitFor(async () => expect((await n.messages(i.session, identity)).filter((m) => m.from === 'being' && !m.done)).toHaveLength(1), { timeout: WAIT });
       } finally { release(); hold.p = null; }
-      await vi.waitFor(async () => expect(answered(await n.messages(i.session, identity))).toBe(true), { timeout: 5000 });
+      await vi.waitFor(async () => expect(answered(await n.messages(i.session, identity))).toBe(true), { timeout: WAIT });
       n.app.stop();
     });
   }
@@ -866,9 +872,9 @@ describe('a signed visitor (identity)', () => {
     const i = await n.post({ kind: 'init', identity });
     expect(i.session).toEqual(expect.any(String));
     const folders = () => [...n.io.files.keys()].filter((f) => /[\\/]conversations[\\/]http[\\/][^\\/]+[\\/]transcript\.edw\.md$/.test(f));
-    await vi.waitFor(() => expect(folders()).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(folders()).toHaveLength(1), { timeout: WAIT });
     const slug = folders()[0].split(/[\\/]/).at(-2);
-    await vi.waitFor(() => expect(n.transcript(slug)).toContain('(opened the chatbox, signed in as {"abrin":"IEV","user_type":"P","short_name":"Juan Pérez","username":"jperez","user_id":4711})'), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.transcript(slug)).toContain('(opened the chatbox, signed in as {"abrin":"IEV","user_type":"P","short_name":"Juan Pérez","username":"jperez","user_id":4711})'), { timeout: WAIT });
     expect((await n.post({ kind: 'init', session: i.session, identity })).session).toBe(i.session);
     await settle();
     expect(n.turns).toEqual([]);
@@ -877,10 +883,10 @@ describe('a signed visitor (identity)', () => {
     expect(n.transcript(slug).split('opened the chatbox')).toHaveLength(2);
     const a = await n.post({ session: i.session, text: 'hola', identity });
     expect(a.session).toBe(i.session);
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: WAIT });
     expect(n.turns).toHaveLength(1);
     expect(n.slugOf(n.turns[0])).toBe(slug);
-    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['IEV P Juan Pérez (jperez)']), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic').map((c) => c.body.name)).toEqual(['IEV P Juan Pérez (jperez)']), { timeout: WAIT });
     n.app.stop();
   });
 
@@ -888,11 +894,11 @@ describe('a signed visitor (identity)', () => {
     const n = await bootTeam(client());
     const identity = signed({ ...JP, short_name: 'Nombre '.repeat(30), username: 'u'.repeat(100) });
     const a = await n.post({ text: 'hola', identity });
-    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.api.of('createForumTopic')).toHaveLength(1), { timeout: WAIT });
     const name = n.api.of('createForumTopic')[0].body.name;
     expect(name).toHaveLength(128);
     expect(name).toMatch(/^IEV P Nombre Nombre .*…$/);
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: WAIT });
     n.app.stop();
   });
 });
@@ -927,7 +933,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     const { n, seen } = await hooked('ok');
     const identity = signed(JP);
     const a = await n.post({ text: 'hola', identity });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session, identity))).toBe(true), { timeout: WAIT });
     const [one] = await seen();
     expect(one.folder).toBe(folderOf(n));
     const stdin = JSON.parse(one.stdin);
@@ -943,7 +949,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
   it('an unsigned visitor: claims is null on stdin', async () => {
     const n = await bootTeam({ identity: 'optional', before_line: { command: [process.execPath, '-e', "process.stdin.pipe(require('fs').createWriteStream(process.argv[1]))", join(_HOME, 'seen-unsigned.json')] } });
     await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(JSON.parse(await fs.readFile(join(_HOME, 'seen-unsigned.json'), 'utf8'))).toMatchObject({ claims: null, client: 'contoso' }), { timeout: 5000 });
+    await vi.waitFor(async () => expect(JSON.parse(await fs.readFile(join(_HOME, 'seen-unsigned.json'), 'utf8'))).toMatchObject({ claims: null, client: 'contoso' }), { timeout: WAIT });
     n.app.stop();
   });
 
@@ -952,7 +958,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     const identity = signed(JP);
     const a = await n.post({ text: 'abre mis notas', identity });
     expect(a.message).toMatchObject({ from: 'visitor', text: 'abre mis notas' });
-    await vi.waitFor(async () => expect((await n.messages(a.session, identity)).filter((m) => m.from === 'being' && m.text.includes(FAIL))).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await n.messages(a.session, identity)).filter((m) => m.from === 'being' && m.text.includes(FAIL))).toHaveLength(1), { timeout: WAIT });
     await settle();
     expect(n.turns).toEqual([]);
     const all = await n.messages(a.session, identity);
@@ -961,7 +967,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     const t = n.transcript(slug);
     expect(t.indexOf('abre mis notas')).toBeGreaterThan(-1);
     expect(t.indexOf(FAIL)).toBeGreaterThan(t.indexOf('abre mis notas'));
-    await vi.waitFor(() => expect(n.inThread().map((m) => m.text).slice(-2)).toEqual([expect.stringMatching(/visitor: abre mis notas$/), expect.stringContaining(FAIL)]), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.inThread().map((m) => m.text).slice(-2)).toEqual([expect.stringMatching(/visitor: abre mis notas$/), expect.stringContaining(FAIL)]), { timeout: WAIT });
     const mine = n.lines.filter((l) => /before the line — before_line: /.test(l));
     expect(mine).toHaveLength(1);
     expect(mine[0]).toContain('before_line: exit 1: no access: ');
@@ -975,7 +981,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     const identity = signed(JP);
     const a = await n.post({ text: 'hola', identity });
     expect(a.message).toMatchObject({ from: 'visitor' });
-    await vi.waitFor(async () => expect((await n.messages(a.session, identity)).filter((m) => m.text?.includes(FAIL))).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await n.messages(a.session, identity)).filter((m) => m.text?.includes(FAIL))).toHaveLength(1), { timeout: WAIT });
     expect(n.turns).toEqual([]);
     expect(n.lines.join('\n')).toMatch(/before the line — before_line: timeout/);
     const [one] = await seen();
@@ -987,7 +993,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     const n = await bootTeam({ identity: 'required', team_group: GROUP, before_line: { command: '/nonexistent/acme-refresh', fail_text: FAIL } });
     const identity = signed(JP);
     const a = await n.post({ text: 'hola', identity });
-    await vi.waitFor(async () => expect((await n.messages(a.session, identity)).filter((m) => m.text?.includes(FAIL))).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await n.messages(a.session, identity)).filter((m) => m.text?.includes(FAIL))).toHaveLength(1), { timeout: WAIT });
     expect(n.turns).toEqual([]);
     n.app.stop();
   });
@@ -1000,7 +1006,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     expect(await seen()).toEqual([]);
     expect(n.turns).toEqual([]);
     await n.post({ kind: 'init', session: bare.session, identity, prime_text: 'revisa mis notas' });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: WAIT });
     expect(await seen()).toHaveLength(1);
     n.app.stop();
     const t = await bootTeam({ identity: 'required', init: true, before_line: { command: '/nonexistent/acme-refresh' } });
@@ -1014,7 +1020,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
     const { n } = await hooked('fail');
     const identity = signed(JP);
     const i = await n.post({ kind: 'init', identity, prime_text: 'revisa mis notas' });
-    await vi.waitFor(async () => expect((await n.messages(i.session, identity)).map((m) => m.text.replace(/^🦉 /, ''))).toEqual(['revisa mis notas', FAIL]), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await n.messages(i.session, identity)).map((m) => m.text.replace(/^🦉 /, ''))).toEqual(['revisa mis notas', FAIL]), { timeout: WAIT });
     expect(n.turns).toEqual([]);
     n.app.stop();
   });
@@ -1022,7 +1028,7 @@ if (mode === 'sleep') setInterval(() => {}, 1000);
   it('unset: a line is dispatched as today and nothing about before_line is logged', async () => {
     const n = await bootTeam();
     const a = await n.post({ text: 'hola' });
-    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(answered(await n.messages(a.session))).toBe(true), { timeout: WAIT });
     expect(n.lines.join('\n')).not.toMatch(/before_line/);
     n.app.stop();
   });
