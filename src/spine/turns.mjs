@@ -104,7 +104,8 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   const turnBy = makeSerialByKey();           // per-conversation turn FIFO (the §7 "one turn at a time per key")
   const trains = new Map();                    // convKey -> in-flight+queued turn count (drives the queued placeholder)
   function bumpTrain(key) { const ahead = trains.get(key) ?? 0; trains.set(key, ahead + 1); return ahead; }
-  function dropTrain(key) { const n = (trains.get(key) ?? 1) - 1; if (n <= 0) trains.delete(key); else trains.set(key, n); }
+  const idleWaiters = [];                      // seam: whenIdle() callers, released when the last train drops
+  function dropTrain(key) { const n = (trains.get(key) ?? 1) - 1; if (n <= 0) trains.delete(key); else trains.set(key, n); if (!trains.size) for (const release of idleWaiters.splice(0)) release(); }
   // WHOSE message is the turn currently STREAMING on this key answering (operator 2026-08-30,
   // allow_new_input)? `trains` cannot answer that: it is a COUNT of in-flight+queued turns,
   // which is all the queued-placeholder needs, and it says nothing about identity. The
@@ -529,6 +530,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     // and context turns, a fired auto-mode dwell, and the mesh responder's relayed turns.
     // A QUEUED turn counts on purpose: its placeholder is already open in the chat.
     busy: () => [...trains],
+    whenIdle: () => (trains.size ? new Promise((resolve) => idleWaiters.push(resolve)) : Promise.resolve()),   // seam: resolves once no turn is in flight or queued
     // { key, pinned } — the key every seam below takes, and the pin the prompt is built from
     keyOf,
     // the live-turn identity register. Set as the turn body's FIRST act, cleared in the same

@@ -17,6 +17,7 @@ import { promises as fs } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { stripNodeSignature } from '../src/node-signature.mjs';
 import { reactionAction } from '../src/dispatch-line.mjs';
+import { createSignal } from './event-signal.mjs';
 
 let boot, emptyState, ensureContact, slugDir;
 beforeAll(async () => {
@@ -41,36 +42,36 @@ const FORK = '!side:beeper.com';         // a /split fork of ORIGIN: parent_chat
 const AGENTS = { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], name: 'E' }, other: { configuration: 'egpt', handles: ['o'], name: 'O' } };
 const CONFIG = (extra = {}) => ({ node_name: 'kg', user_name: 'An', limbs: { beeper: { main: { account: 'you@example.com', token: 'TOK-b' } } }, agents: AGENTS, ...extra });
 
-function memIo() {
+function memIo(emit = () => {}) {
   const files = new Map();
   const dirs = new Set();
   const missing = (path) => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
   return {
     files,
-    appendFile: async (path, data) => files.set(path, `${files.get(path) ?? ''}${data}`),
-    writeFile: async (path, data) => files.set(path, String(data)),
+    appendFile: async (path, data) => { files.set(path, `${files.get(path) ?? ''}${data}`); emit(); },
+    writeFile: async (path, data) => { files.set(path, String(data)); emit(); },
     readFile: async (path) => { if (!files.has(path)) throw missing(path); return files.get(path); },
     mkdir: async (path) => { dirs.add(path); },
     existsSync: (path) => files.has(path) || dirs.has(path),
     readdir: async (path) => [...files.keys()].filter((f) => dirname(f) === path).map((f) => f.slice(path.length + 1)),
-    rename: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); },
-    copyFile: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); },
+    rename: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); emit(); },
+    copyFile: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); emit(); },
   };
 }
-function fakeTransport() {
+function fakeTransport(emit = () => {}) {
   const built = [];
   let n = 0;
   const start = async (opts) => {
     const spy = { opts, sent: [], streams: [], media: [], edits: [] };
     built.push(spy);
     return {
-      async editMessage(chatId, id, text) { spy.edits.push({ chatId, id, text }); return true; },
-      async send(text, o) { const id = `m${++n}`; spy.sent.push({ text, chatId: o?.chatId, id }); return { ok: true, confirmedId: id }; },
-      async sendMedia(chatId, path, o) { const id = `m${++n}`; spy.media.push({ chatId, path, caption: o?.caption ?? null, id }); return { ok: true, confirmedId: id }; },
+      async editMessage(chatId, id, text) { spy.edits.push({ chatId, id, text }); emit(); return true; },
+      async send(text, o) { const id = `m${++n}`; spy.sent.push({ text, chatId: o?.chatId, id }); emit(); return { ok: true, confirmedId: id }; },
+      async sendMedia(chatId, path, o) { const id = `m${++n}`; spy.media.push({ chatId, path, caption: o?.caption ?? null, id }); emit(); return { ok: true, confirmedId: id }; },
       async sendReaction() { return true; },
       startStreamMessage(init, o) {
-        const h = { init, finals: [], chatId: o?.chatId, update() {}, async finish(t) { this.finals.push(t); } };
-        spy.streams.push(h); return h;
+        const h = { init, finals: [], chatId: o?.chatId, update() {}, async finish(t) { this.finals.push(t); emit(); } };
+        spy.streams.push(h); emit(); return h;
       },
       wasSentByUs: (chatId, id) => spy.sent.some((m) => m.id === id) || spy.media.some((m) => m.id === id),
       isAlive: () => true, stop() {},
@@ -96,8 +97,10 @@ const stateWithChats = () => {
 
 // `reply`: what the being answers with, whatever it is asked.
 // `bareFork`: every read of the state shows the fork's entry without a slug, as a live node's topic entries are (arrival would otherwise heal one in).
-async function bootWith(config, { reply = '', io = memIo(), bareFork = false } = {}) {
-  const beeper = fakeTransport();
+async function bootWith(config, { reply = '', bareFork = false } = {}) {
+  const { emit, until } = createSignal();
+  const io = memIo(emit);
+  const beeper = fakeTransport(emit);
   const lines = [];
   let clock = T0;
   let convState = stateWithChats();
@@ -114,7 +117,7 @@ async function bootWith(config, { reply = '', io = memIo(), bareFork = false } =
     },
     writeState: async (s) => { convState = s; },
     io, ingest: false, tickMs: 0, exit: () => {},
-    now: () => clock, log: { line: (s) => lines.push(s) },
+    now: () => clock, log: { line: (s) => { lines.push(s); emit(); } },
   });
   const spy = beeper.built[0];
   let seq = 0;
@@ -128,9 +131,9 @@ async function bootWith(config, { reply = '', io = memIo(), bareFork = false } =
   const question = () => sentTo(ORIGIN).find((s) => s.text.startsWith('✋'));
   const transcriptOf = (needle) => [...io.files].filter(([p]) => /transcript/.test(p) && p.includes(needle)).map(([, t]) => t).join('\n');
   const pulse = async () => { await app.asksIdle(); app.spine.tick(); await app.asksIdle(); };
-  return { app, spy, lines, io, human, answer, react, sentTo, finalsIn, quiet, question, transcriptOf, pulse, advance: (ms) => { clock += ms; } };
+  return { app, spy, lines, io, until, human, answer, react, sentTo, finalsIn, quiet, question, transcriptOf, pulse, advance: (ms) => { clock += ms; } };
 }
-const settle = async (t) => { await vi.waitFor(() => expect(t.question() ?? t.sentTo(ORIGIN).find((s) => /^\/msg:/.test(s.text))).toBeTruthy()); };
+const settle = async (t) => { await t.until(() => expect(t.question() ?? t.sentTo(ORIGIN).find((s) => /^\/msg:/.test(s.text))).toBeTruthy()); };
 const DRAFT = 'Sure.\n/e msg "Contoso HQ" hola\nsegunda línea';
 
 describe('a being\'s /msg action asks first', () => {
@@ -148,11 +151,11 @@ describe('a being\'s /msg action asks first', () => {
     const t = await bootWith(CONFIG(), { reply: DRAFT });
     await t.human('hello'); await settle(t);
     await t.answer(t.question().id, 'yes');
-    await vi.waitFor(() => expect(t.sentTo(TARGET)).toHaveLength(1));
+    await t.until(() => expect(t.sentTo(TARGET)).toHaveLength(1));
     expect(t.spy.sent.find((s) => s.chatId === TARGET).text).toBe('hola\nsegunda línea');   // not even a signature
     expect(t.transcriptOf('Contoso HQ')).toContain('E@[Contoso HQ].wa');
     expect(t.transcriptOf('Contoso HQ')).toContain('hola\nsegunda línea');
-    await vi.waitFor(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
+    await t.until(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
     // answered once: a second yes is ordinary chat
     await t.answer(t.question().id, 'yes');
     expect(t.sentTo(TARGET)).toHaveLength(1);
@@ -162,13 +165,13 @@ describe('a being\'s /msg action asks first', () => {
     const a = await bootWith(CONFIG(), { reply: DRAFT });
     await a.human('hello'); await settle(a);
     await a.react(a.question().id, '👍');
-    await vi.waitFor(() => expect(a.sentTo(TARGET)).toHaveLength(1));
+    await a.until(() => expect(a.sentTo(TARGET)).toHaveLength(1));
     a.app.stop();
 
     const b = await bootWith(CONFIG(), { reply: DRAFT });
     await b.human('hello'); await settle(b);
     await b.react(b.question().id, '👎');
-    await vi.waitFor(() => expect(b.sentTo(ORIGIN).map((s) => s.text)).toContain('🚫 dropped'));
+    await b.until(() => expect(b.sentTo(ORIGIN).map((s) => s.text)).toContain('🚫 dropped'));
     expect(b.quiet(TARGET)).toBe(0);
   });
 
@@ -176,7 +179,7 @@ describe('a being\'s /msg action asks first', () => {
     const t = await bootWith(CONFIG(), { reply: DRAFT });
     await t.human('hello'); await settle(t);
     await t.answer(t.question().id, 'no');
-    await vi.waitFor(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('🚫 dropped'));
+    await t.until(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('🚫 dropped'));
     expect(t.quiet(TARGET)).toBe(0);
     await t.answer(t.question().id, 'yes');       // too late: the question is gone
     expect(t.quiet(TARGET)).toBe(0);
@@ -189,7 +192,7 @@ describe('a being\'s /msg action asks first', () => {
     await t.react(t.question().id, '👍', { owner: false });
     expect(t.quiet(TARGET)).toBe(0);
     await t.answer(t.question().id, 'yes');       // the owner still can
-    await vi.waitFor(() => expect(t.sentTo(TARGET)).toHaveLength(1));
+    await t.until(() => expect(t.sentTo(TARGET)).toHaveLength(1));
   });
 
   it('unanswered it expires: the post says so, nothing is sent, and a late yes is ordinary chat', async () => {
@@ -209,7 +212,7 @@ describe('a being\'s /msg action asks first', () => {
 /e msg "Contoso HQ" ${long}` });
     await t.human('hello'); await settle(t);
     expect(t.question()).toBeUndefined();
-    await vi.waitFor(() => expect(t.sentTo(ORIGIN).some((s) => /^\/msg: too long to ask approval for/.test(s.text))).toBe(true));
+    await t.until(() => expect(t.sentTo(ORIGIN).some((s) => /^\/msg: too long to ask approval for/.test(s.text))).toBe(true));
     expect(t.quiet(TARGET)).toBe(0);
   });
 
@@ -221,21 +224,21 @@ describe('a being\'s /msg action asks first', () => {
     expect(t.question().text).toContain(full);
     expect(t.question().text).not.toContain('…');
     await t.answer(t.question().id, 'yes');
-    await vi.waitFor(() => expect(t.sentTo(TARGET)).toHaveLength(1));
+    await t.until(() => expect(t.sentTo(TARGET)).toHaveLength(1));
     expect(t.sentTo(TARGET)[0].text).toBe(full);
   });
 
   it('a being has at most 3 /msg questions open in a chat; the next is refused', async () => {
     const t = await bootWith(CONFIG(), { reply: ['ok', '/e msg "Contoso HQ" 1', '/e msg "Contoso HQ" 2', '/e msg "Contoso HQ" 3', '/e msg "Contoso HQ" 4'].join('\n') });
     await t.human('hello');
-    await vi.waitFor(() => expect(t.sentTo(ORIGIN).some((s) => /^\/msg: 3 \/msg questions from .* already waiting/.test(s.text))).toBe(true));
+    await t.until(() => expect(t.sentTo(ORIGIN).some((s) => /^\/msg: 3 \/msg questions from .* already waiting/.test(s.text))).toBe(true));
     expect(t.sentTo(ORIGIN).filter((s) => s.text.startsWith('✋'))).toHaveLength(3);
   });
 
   it('several msg lines are several questions, each its own', async () => {
     const t = await bootWith(CONFIG(), { reply: 'ok\n/e msg "Contoso HQ" uno\n/e msg "Quiet Room" dos' });
     await t.human('hello');
-    await vi.waitFor(() => expect(t.sentTo(ORIGIN).filter((s) => s.text.startsWith('✋') || /^\/msg:/.test(s.text)).length).toBe(2));
+    await t.until(() => expect(t.sentTo(ORIGIN).filter((s) => s.text.startsWith('✋') || /^\/msg:/.test(s.text)).length).toBe(2));
     expect(t.sentTo(ORIGIN).some((s) => /^\/msg: e does not answer in Quiet Room|^\/msg: egpt does not answer in Quiet Room/.test(s.text))).toBe(true);
   });
 });
@@ -244,10 +247,10 @@ describe('msg_approval and refusals', () => {
   it('msg_approval: false sends at once, no question', async () => {
     const t = await bootWith(CONFIG({ msg_approval: false }), { reply: DRAFT });
     await t.human('hello');
-    await vi.waitFor(() => expect(t.sentTo(TARGET)).toHaveLength(1));
+    await t.until(() => expect(t.sentTo(TARGET)).toHaveLength(1));
     expect(t.sentTo(TARGET)[0].text).toBe('hola\nsegunda línea');
     expect(t.question()).toBeUndefined();
-    await vi.waitFor(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
+    await t.until(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
   });
 
   it('a chat the being does not answer in: a /msg: line in the source, recorded, no question, nothing sent', async () => {
@@ -272,7 +275,7 @@ describe('msg_approval and refusals', () => {
   it('another being\'s handle is not this being\'s msg: it stays in the post as prose, nothing asked', async () => {
     const t = await bootWith(CONFIG(), { reply: 'ok\n/o msg "Contoso HQ" hola' });
     await t.human('hello');
-    await vi.waitFor(() => expect(t.finalsIn(ORIGIN).join('\n')).toContain('/o msg "Contoso HQ" hola'));
+    await t.until(() => expect(t.finalsIn(ORIGIN).join('\n')).toContain('/o msg "Contoso HQ" hola'));
     expect(t.question()).toBeUndefined();
     expect(t.quiet(TARGET)).toBe(0);
   });
@@ -292,25 +295,25 @@ describe('/media inside an approved msg', () => {
     await t.human('hello'); await settle(t);
     expect(t.question().text).toContain('/media out/a.png');
     await t.answer(t.question().id, 'yes');
-    await vi.waitFor(() => expect(t.spy.media.filter((m) => m.chatId === TARGET)).toHaveLength(1));
+    await t.until(() => expect(t.spy.media.filter((m) => m.chatId === TARGET)).toHaveLength(1));
     expect(t.spy.media.find((m) => m.chatId === TARGET).path).toBe(join(dirOf('fam'), 'out', 'a.png'));
     expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['mira']);
-    await vi.waitFor(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
+    await t.until(() => expect(t.sentTo(ORIGIN).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
   });
 
   it("REPRODUCE: written in a fork or topic (no slug of its own), the text AND the parent's file reach the target", async () => {
     const t = await bootWith(CONFIG(), { reply: 'ok\n/e msg "Contoso HQ" mira\n/media out/a.png', bareFork: true });
     const inFork = (body, over = {}) => t.human(body, { chatId: FORK, chatName: 'Side', ...over });
     await inFork('hello');
-    await vi.waitFor(() => expect(t.sentTo(FORK).some((s) => s.text.startsWith('✋') || s.text.startsWith('/msg:'))).toBe(true));
+    await t.until(() => expect(t.sentTo(FORK).some((s) => s.text.startsWith('✋') || s.text.startsWith('/msg:'))).toBe(true));
     const q = t.sentTo(FORK).find((s) => s.text.startsWith('✋'));
     expect(q, t.sentTo(FORK).map((s) => s.text).join(' | ')).toBeTruthy();
     expect(t.quiet(TARGET)).toBe(0);
     await inFork('yes', { replyToId: q.id });
-    await vi.waitFor(() => expect(t.spy.media.filter((m) => m.chatId === TARGET)).toHaveLength(1));
+    await t.until(() => expect(t.spy.media.filter((m) => m.chatId === TARGET)).toHaveLength(1));
     expect(t.spy.media.find((m) => m.chatId === TARGET).path).toBe(join(dirOf('fam'), 'out', 'a.png'));
     expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['mira']);
-    await vi.waitFor(() => expect(t.sentTo(FORK).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
+    await t.until(() => expect(t.sentTo(FORK).map((s) => s.text)).toContain('✅ sent to Contoso HQ'));
   });
 
   it("a file outside the being's folder (the target's own, a traversal) is refused: not sent, the source is told", async () => {
@@ -318,7 +321,7 @@ describe('/media inside an approved msg', () => {
       const t = await bootWith(CONFIG(), { reply: `ok\n/e msg "Contoso HQ" mira\n/media ${path}` });
       await t.human('hello'); await settle(t);
       await t.answer(t.question().id, 'yes');
-      await vi.waitFor(() => expect(t.sentTo(ORIGIN).some((s) => s.text.startsWith('⚠️ /msg not delivered to Contoso HQ: /media not sent'))).toBe(true));
+      await t.until(() => expect(t.sentTo(ORIGIN).some((s) => s.text.startsWith('⚠️ /msg not delivered to Contoso HQ: /media not sent'))).toBe(true));
       expect(t.spy.media.filter((m) => m.chatId === TARGET)).toHaveLength(0);
       app.stop();
     }
@@ -335,20 +338,20 @@ describe('a being\'s node-signed line, and the operator\'s own', () => {
     expect(t.question().text).toMatch(/^✋ E → Contoso HQ:\nhola\n/);
     expect(t.quiet(TARGET)).toBe(0);
     await t.answer(t.question().id, 'yes');
-    await vi.waitFor(() => expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['hola']));
+    await t.until(() => expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['hola']));
   });
 
   it('...and with msg_approval: false it sends at once', async () => {
     const t = await bootWith(CONFIG({ msg_approval: false }), { reply: '…' });
     await beingLine(t, '/e msg "Contoso HQ" hola');
-    await vi.waitFor(() => expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['hola']));
+    await t.until(() => expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['hola']));
     expect(t.question()).toBeUndefined();
   });
 
   it("the operator's own typed line still sends at once, no question", async () => {
     const t = await bootWith(CONFIG(), { reply: '…' });
     await t.human('/e msg "Contoso HQ" hola\nsegunda');
-    await vi.waitFor(() => expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['hola\nsegunda']));
+    await t.until(() => expect(t.sentTo(TARGET).map((s) => s.text)).toEqual(['hola\nsegunda']));
     expect(t.question()).toBeUndefined();
   });
 });

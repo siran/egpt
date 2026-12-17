@@ -22,6 +22,10 @@ import { createSender } from '../src/spine/sender.mjs';
 import { reactionEmoji } from '../src/dispatch-line.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 import { setRoomNode } from '../src/room-core.mjs';
+import { createSignal } from './event-signal.mjs';
+
+// What the fakes below record calls emit(); waitUntil() re-checks after every emit (no clock).
+const { emit, until: waitUntil } = createSignal();
 
 const live = [];
 afterEach(async () => { while (live.length) await live.pop()(); });
@@ -38,14 +42,16 @@ async function limb(extra = {}, { viaPort = false } = {}) {
     port, stateDir: dir, devices,
     node: () => ({ name: 'kg', version: '0.2.0' }),
     status: async () => ({ node: 'kg', beings: [] }),
-    beingOf, onChat: async (c) => { chats.push(c); },
+    beingOf, onChat: async (c) => { chats.push(c); emit(); },
     beingsFor: async () => Object.values(BEINGS),
-    onIncoming: (text, from) => got.push({ text, from }),
-    onLog: (m) => lines.push(m),
+    onIncoming: (text, from) => { got.push({ text, from }); emit(); },
+    onLog: (m) => { lines.push(m); emit(); },
     ...extra,
   };
-  const b = viaPort ? await createBeeperBridgePort(opts, { start: startAppBridge }) : await startAppBridge(opts);
-  if (viaPort) b.onMessage(({ body, from }) => got.push({ text: body, from }));
+  let real = null;   // the app bridge itself: its ping() seam is not on the port
+  const b = viaPort ? await createBeeperBridgePort(opts, { start: async (o) => (real = await startAppBridge(o)) }) : (real = await startAppBridge(opts));
+  if (viaPort) b.ping = () => real.ping();
+  if (viaPort) b.onMessage(({ body, from }) => { got.push({ text: body, from }); emit(); });
   live.push(async () => { await b.stop(); await devices.flush(); await rm(dir, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${port}/app/`;
   let token = null;
@@ -72,11 +78,12 @@ async function limb(extra = {}, { viaPort = false } = {}) {
 function sse(href, headers) {
   const ac = new AbortController();
   const events = [], ids = [];
-  const state = { status: null, headers: null, ended: false };
+  const state = { status: null, headers: null, ended: false, pings: 0 };
   const done = (async () => {
     const res = await fetch(href, { signal: ac.signal, headers });
     state.headers = res.headers;
     state.status = res.status;
+    emit();
     if (!res.ok) return;
     const dec = new TextDecoder();
     let buf = '';
@@ -87,21 +94,30 @@ function sse(href, headers) {
         const block = buf.slice(0, i); buf = buf.slice(i + 2);
         expect(block).not.toMatch(/^event:/m);
         const data = block.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6));
-        if (data.length) { expect(data).toHaveLength(1); events.push(JSON.parse(data[0])); ids.push(block.split('\n').find((l) => l.startsWith('id: '))?.slice(4) ?? null); }
+        if (data.length) { expect(data).toHaveLength(1); events.push(JSON.parse(data[0])); ids.push(block.split('\n').find((l) => l.startsWith('id: '))?.slice(4) ?? null); emit(); }
+        else if (block.startsWith(': ping')) { state.pings++; emit(); }
       }
     }
     state.ended = true;
+    emit();
   })().catch(() => {});
-  const until = async (test, ms = 3000) => {
-    const end = Date.now() + ms;
-    while (!test(events, state)) {
-      if (Date.now() > end) throw new Error(`SSE: condition not met; saw ${JSON.stringify(events)}`);
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    return events;
-  };
+  const until = async (test) => { await waitUntil(() => { if (!test(events, state)) throw new Error('not yet'); }); return events; };
   return { events, ids, state, until, close: () => { ac.abort(); return done; } };
 }
+
+// A timer seam the test fires by hand: `live()` are the armed ones, fire() runs them.
+function manualTimers() {
+  const all = [];
+  return {
+    set: (fn, ms) => { const t = { fn, ms, live: true }; all.push(t); emit(); return t; },
+    clear: (t) => { if (t) t.live = false; },
+    live: () => all.filter((t) => t.live),
+    fire: () => { for (const t of all.filter((x) => x.live)) { t.live = false; t.fn(); } },
+  };
+}
+
+// In-order barrier: a keepalive written after everything already sent reaches the stream after it, so a check made past it sees all.
+const barrier = async (stream, b) => { const n = stream.state.pings + 1; b.ping(); await stream.until((_, st) => st.pings >= n); };
 
 describe('pairing and auth', () => {
   it('POST /app/pair trades a code for a token and the node; the token is never logged', async () => {
@@ -189,7 +205,7 @@ describe('chats', () => {
     expect(message.from).toBe('operator');
     expect(L.got[0].from).toMatchObject({ userId: 'operator', senderName: 'An', firstName: 'An', authorized: true });
     await fetch(`${L.base}chats/${id}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'text/plain', 'X-Filename': 'a.txt' }, body: 'x' });
-    await vi.waitFor(() => expect(L.got).toHaveLength(2));
+    await waitUntil(() => expect(L.got).toHaveLength(2));
     expect(saves[0].senderName).toBe('An');
     expect(L.got[1].from).toMatchObject({ userId: 'operator', senderName: 'An' });
   });
@@ -310,7 +326,6 @@ describe('chats', () => {
 });
 
 describe('reactions: the port\'s react, unreact and ownReactions (the emoji train, the steer ack)', () => {
-  const quiet = () => new Promise((r) => setTimeout(r, 150));
 
   it('one per sender (the chat\'s being), replaced on change; a removal takes off only that one; each change the message again over SSE, not edited', async () => {
     const { call, pair, base, b } = await limb({}, { viaPort: true });
@@ -327,7 +342,7 @@ describe('reactions: the port\'s react, unreact and ownReactions (the emoji trai
     expect(await b.unreact(id, mine.id, '👾')).toBe(true);
     expect(await b.unreact(id, mine.id, '🤔')).toBe(true);
     await stream.until((ev) => ev.length === 4);
-    await quiet();
+    await barrier(stream, b);
     expect(stream.events.map((m) => m.reactions)).toEqual([undefined, [{ emoji: '👾', by: 'e' }], [{ emoji: '🤔', by: 'e' }], []]);
     expect(stream.events.every((m) => m.id === mine.id && m.text === 'hola' && m.edited === false)).toBe(true);
     expect(stream.events.map((m) => m.seq)).toEqual([...stream.events.map((m) => m.seq)].sort((x, y) => x - y));
@@ -370,7 +385,7 @@ describe('reactions: the port\'s react, unreact and ownReactions (the emoji trai
     await L.b.react('app:egpt', mine.id, '👍');
     await L.b.react('app:egpt', said.id, '❤️');
     await L.b.unreact('app:egpt', said.id, '❤️');
-    await quiet();
+    await barrier(stream, L.b);
     expect(stream.events.map((e) => e.message.text)).toEqual(['respuesta']);
     await stream.close();
   });
@@ -398,10 +413,11 @@ describe('files (v0.2)', () => {
     live.push(() => rm(root, { recursive: true, force: true }));
     const folder = (key) => join(root, 'conv', key);
     for (const k of Object.keys(BEINGS)) await mkdir(join(folder(k), 'media'), { recursive: true });
-    const saves = [];
+    const saves = [], entered = [];
     const onMedia = async (meta) => {
+      entered.push(meta); emit();
       await hold;
-      saves.push(meta);
+      saves.push(meta); emit();
       const dest = join(folder(meta.chatID.slice(4)), 'media', `saved-${meta.msgId}-${meta.fileName}`);
       await copyFile(meta.localPath, dest);
       return dest;
@@ -409,7 +425,7 @@ describe('files (v0.2)', () => {
     const L = await limb({ folderOf: async (chatId) => folder(chatId.slice(4)), onMedia, mediaDir: join(root, 'uploads'), ...extra }, how);
     const token = await L.pair();
     const upload = (chatId, body, headers = {}) => fetch(`${L.base}chats/${encodeURIComponent(chatId)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, ...headers }, body });
-    return { ...L, root, folder, saves, token, upload };
+    return { ...L, root, folder, saves, entered, token, upload };
   }
   const messagesOf = async (L, id) => (await (await L.call('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages;
 
@@ -491,7 +507,7 @@ describe('files (v0.2)', () => {
     expect(r.status).toBe(200);
     const { message } = await r.json();
     expect(message).toMatchObject({ from: 'operator', text: 'mira esto ✨', done: true, file: { id: expect.any(String), name: 'foto ñ.jpg', size: bytes.length, mime: 'image/jpeg' } });
-    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.saves).toEqual([expect.objectContaining({ chatID: 'app:wren', chatName: 'Wren', network: 'app', msgId: message.id, senderName: 'operator', kind: 'image', mime: 'image/jpeg', fileName: 'foto ñ.jpg', caption: 'mira esto ✨' })]);
     const name = `saved-${message.id}-foto ñ.jpg`;
     expect(await readFile(join(L.folder('wren'), 'media', name))).toEqual(bytes);
@@ -502,7 +518,7 @@ describe('files (v0.2)', () => {
     // no caption, no Content-Type: the media line alone, the type by its name
     const { message: two } = await (await L.upload('app:wren', Buffer.from('a,b'), { 'X-Filename': encodeURIComponent('datos.csv') })).json();
     expect(two).toMatchObject({ text: '', file: { name: 'datos.csv', mime: 'text/csv', size: 3 } });
-    await vi.waitFor(() => expect(L.got).toHaveLength(2));
+    await waitUntil(() => expect(L.got).toHaveLength(2));
     expect(L.got[1].text).toBe(`(document datos.csv) [saved: media/saved-${two.id}-datos.csv]`);
   });
 
@@ -513,11 +529,11 @@ describe('files (v0.2)', () => {
     await L.call('POST', 'chats', { being: 'e' });
     const { message } = await (await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': 'a.txt' })).json();
     await L.call('POST', 'chats/app%3Aegpt/messages', { text: '¿qué dice?' });
-    await new Promise((r) => setTimeout(r, 50));
+    await waitUntil(() => expect(L.entered).toHaveLength(1));   // the save is held, and the line is queued behind it
     expect(L.got).toEqual([]);
     expect((await L.call('GET', `files/${message.file.id}`)).status).toBe(404);   // not saved yet
     release();
-    await vi.waitFor(() => expect(L.got).toHaveLength(2));
+    await waitUntil(() => expect(L.got).toHaveLength(2));
     expect(L.got.map((g) => g.text)).toEqual([`(document a.txt) [saved: media/saved-${message.id}-a.txt]`, '¿qué dice?']);
   });
 
@@ -528,7 +544,7 @@ describe('files (v0.2)', () => {
     const a = await (await L.upload('app:egpt', Buffer.from('uno'), h)).json();
     const b = await (await L.upload('app:egpt', Buffer.from('uno'), h)).json();
     expect(b).toEqual(a);
-    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.saves).toHaveLength(1);
     expect(await messagesOf(L, 'app:egpt')).toHaveLength(1);
   });
@@ -555,18 +571,19 @@ describe('files (v0.2)', () => {
   });
 
   it('a batch (X-Batch, -Count, -Index): one line to the being, captions and media lines in index order', async () => {
-    const L = await filesLimb();
+    const timers = manualTimers();
+    const L = await filesLimb({ batchTimers: timers });
     await L.call('POST', 'chats', { being: 'e' });
     const batch = (index, extra = {}) => ({ 'X-Batch': 'batch-id-00000000001', 'X-Batch-Count': '2', 'X-Batch-Index': String(index), ...extra });
     const two = await (await L.upload('app:egpt', Buffer.from('b'), { 'Content-Type': 'image/png', 'X-Filename': 'b.png', ...batch(1) })).json();
-    await new Promise((r) => setTimeout(r, 50));
+    await waitUntil(() => expect(timers.live()).toHaveLength(1));   // saved, waiting for its next file
     expect(L.got).toEqual([]);
     const one = await (await L.upload('app:egpt', Buffer.from('a'), { 'Content-Type': 'image/png', 'X-Filename': 'a.png', 'X-Caption': encodeURIComponent('¿cuál es mejor?'), ...batch(0) })).json();
-    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.got[0].text).toBe(`¿cuál es mejor?\n(image a.png) [saved: media/saved-${one.message.id}-a.png]\n(image b.png) [saved: media/saved-${two.message.id}-b.png]`);
     expect(L.got[0].from).toMatchObject({ chatId: 'app:egpt', authorized: true, msgKey: one.message.id });
     expect((await messagesOf(L, 'app:egpt')).map((m) => [m.file.name, m.text])).toEqual([['b.png', ''], ['a.png', '¿cuál es mejor?']]);
-    await new Promise((r) => setTimeout(r, 50));
+    await waitUntil(() => expect(timers.live()).toHaveLength(0));   // nothing left that could deliver again
     expect(L.got).toHaveLength(1);
     for (const bad of [{ 'X-Batch': 'short' }, batch(2), batch(-1), batch(0, { 'X-Batch-Count': 'x' }), { 'X-Batch': 'batch-id-00000000002' }]) {
       expect((await L.upload('app:egpt', Buffer.from('x'), { 'X-Filename': 'x.txt', ...bad })).status).toBe(400);
@@ -574,17 +591,20 @@ describe('files (v0.2)', () => {
   });
 
   it('a batch short of a file: what came reaches the being once none has been on its way for batchIdleMs', async () => {
-    const L = await filesLimb({ batchIdleMs: 300 });
+    const timers = manualTimers();
+    const L = await filesLimb({ batchIdleMs: 300, batchTimers: timers });
     await L.call('POST', 'chats', { being: 'e' });
     const batch = (index) => ({ 'X-Batch': 'batch-id-00000000003', 'X-Batch-Count': '3', 'X-Batch-Index': String(index) });
     const one = await (await L.upload('app:egpt', Buffer.from('a'), { 'X-Filename': 'a.txt', 'X-Caption': 'mira', ...batch(0) })).json();
     const two = await (await L.upload('app:egpt', Buffer.from('b'), { 'X-Filename': 'b.txt', ...batch(1) })).json();
-    await new Promise((r) => setTimeout(r, 150));
+    await waitUntil(() => expect(L.saves).toHaveLength(2));
+    await waitUntil(() => expect(timers.live().map((t) => t.ms)).toEqual([300]));   // both saved, the idle wait armed
     expect(L.got).toEqual([]);
-    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    timers.fire();
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.got[0].text).toBe(`mira\n(document a.txt) [saved: media/saved-${one.message.id}-a.txt]\n(document b.txt) [saved: media/saved-${two.message.id}-b.txt]`);
     expect(L.lines.join('\n')).toMatch(/batch batch-id-00000000003: 2 of 3 file\(s\) came/);
-    await new Promise((r) => setTimeout(r, 400));
+    expect(timers.live()).toEqual([]);
     expect(L.got).toHaveLength(1);
   });
 
@@ -609,7 +629,7 @@ describe('files (v0.2)', () => {
     expect(streamed).toEqual({ status: 413, body: { error: 'file too large', max_bytes: MAX_FILE_BYTES } });
     // exactly the cap is taken
     expect((await L.upload('app:egpt', Buffer.alloc(MAX_FILE_BYTES), { 'X-Filename': 'max.bin' })).status).toBe(200);
-    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.saves.map((s) => s.fileName)).toEqual(['max.bin']);
     expect((await messagesOf(L, 'app:egpt')).map((m) => m.file.name)).toEqual(['max.bin']);
     expect(await readdir(join(L.root, 'uploads'))).toEqual([]);
@@ -757,7 +777,6 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     };
   }
   const DOOR = /^app:egpt\.[0-9a-f]{12}$/;
-  const quiet = () => new Promise((r) => setTimeout(r, 150));
   const said = async (call, id) => (await (await call('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages;
   const brief = (m) => [m.from, m.text, ...(m.name ? [m.name] : []), ...(m.reactions ? [m.reactions.map((r) => `${r.emoji}${r.by}`).join(' ')] : []), ...(m.edited ? ['edited'] : [])];
 
@@ -820,31 +839,31 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     h.say(FAM, 'Pedro@[Familia].wa (09:06) #p1: llegué');
     h.say(TRABAJO, 'Ana@[Trabajo].telegram (09:06) #t1: otro chat');
     h.say(FAM, '[ Maria@[Familia].wa (09:07): reacted ❤️ to #p1 "llegué" ]');
-    await vi.waitFor(async () => expect((await said(call, id)).map(brief).slice(3)).toEqual([['Pedro', 'llegué', 'Pedro', '❤️Maria']]));
+    expect((await said(call, id)).map(brief).slice(3)).toEqual([['Pedro', 'llegué', 'Pedro', '❤️Maria']]);
     expect(got).toEqual([]);
   });
 
   it('a being\'s stream in a door: one message, written as it streams (its action lines held back), settled by the being\'s line, which /app/events says once; a withheld reply settles it as it stood, no notification; a seeded line none', async () => {
     const h = host();
     h.files.set(FAM, 'E@[Familia].wa (08:00): de antes\n\n');
-    const { call, pair, base } = await limb(h);
+    const { call, pair, base, b } = await limb(h);
     const token = await pair();
     const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
     const stream = sse(`${base}events`, { Authorization: `Bearer ${token}` });
     await stream.until((_, s) => s.status === 200);
     h.record({ path: FAM, being: 'E', streaming: 'pensando' });
-    await vi.waitFor(async () => expect((await said(call, id)).at(-1)).toMatchObject({ from: 'e', text: 'pensando', done: false }));
+    expect((await said(call, id)).at(-1)).toMatchObject({ from: 'e', text: 'pensando', done: false });
     const first = (await said(call, id)).at(-1);
     h.record({ path: FAM, being: 'E', streaming: 'pensando más\n/react #m1 👍' });
     h.say(FAM, 'E@[Familia].wa (09:08): listo\n/react #m1 👍');
-    await vi.waitFor(async () => expect((await said(call, id)).at(-1)).toMatchObject({ id: first.id, from: 'e', text: 'listo', done: true }));
+    expect((await said(call, id)).at(-1)).toMatchObject({ id: first.id, from: 'e', text: 'listo', done: true });
     await stream.until((ev) => ev.length === 1);
     expect(stream.events[0].message).toMatchObject({ id: first.id, text: 'listo' });
 
     h.record({ path: FAM, being: 'Wren', streaming: 'algo' });
     h.say(FAM, 'Wren@[Familia].wa (09:09): (not surfaced) algo');
-    await vi.waitFor(async () => expect((await said(call, id)).at(-1)).toMatchObject({ from: 'wren', text: 'algo', done: true }));
-    await quiet();
+    expect((await said(call, id)).at(-1)).toMatchObject({ from: 'wren', text: 'algo', done: true });
+    await barrier(stream, b);
     expect(stream.events).toHaveLength(1);
     expect((await said(call, id)).map((m) => m.text)).toEqual(['de antes', 'listo', 'algo']);
     await stream.close();
@@ -861,7 +880,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(h.sent).toEqual([{ chatId: id, text: 'hola familia', file: null }]);
     h.say(FAM, 'An@[Familia].wa (09:10) #s1: hola familia');
     h.say(FAM, 'Maria@[Familia].wa (09:10) #m9: hola!');
-    await vi.waitFor(async () => expect((await said(call, id)).map((m) => [m.id === message.id, ...brief(m)])).toEqual([[true, 'operator', 'hola familia'], [false, 'Maria', 'hola!', 'Maria']]));
+    expect((await said(call, id)).map((m) => [m.id === message.id, ...brief(m)])).toEqual([[true, 'operator', 'hola familia'], [false, 'Maria', 'hola!', 'Maria']]);
     expect(got).toEqual([]);
 
     const L = await limb({ ...h, doorSend: async () => { throw new Error('beeper down'); } });
@@ -895,7 +914,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     await pair();
     const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
     h.say(FAM, 'Maria@[Familia].wa (09:00) #m1: antes');
-    await vi.waitFor(async () => expect(await said(call, id)).toHaveLength(1));
+    expect(await said(call, id)).toHaveLength(1);
     h.doors.clear();
     expect(await (await call('GET', 'chats')).json()).toEqual([]);
     for (const [m, p, body] of [['POST', 'messages', { text: 'x' }], ['GET', 'messages'], ['GET', 'events']]) expect((await call(m, `chats/${encodeURIComponent(id)}/${p}`, body)).status).toBe(404);
@@ -948,8 +967,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(L.got).toEqual([]);
     await writeFile(join(shared, 'media', 'lista.txt'), 'pan');
     h.say(FAM, 'An@[Familia].wa (09:11) #s1: la lista\n(document lista.txt) [saved: media/lista.txt]');
-    let m;
-    await vi.waitFor(async () => { m = (await said(L.call, id)).find((x) => x.id === message.id); expect(m.file.ready).toBe(true); });
+    const m = (await said(L.call, id)).find((x) => x.id === message.id);   // a door's reads wait for its records
+    expect(m.file.ready).toBe(true);
     expect(m).toMatchObject({ text: 'la lista', file: { name: 'lista.txt', size: 3 } });
     expect(await (await L.call('GET', `files/${m.file.id}`)).text()).toBe('pan');
   });
@@ -972,7 +991,6 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       expect((await r.json()).message.reactions).toEqual([{ emoji: '👍', by: 'An' }]);
       expect(L.reacts).toEqual([{ chatId: L.id, msgId: 'm1', emoji: '👍', on: true }]);
       h.say(FAM, '[ An@[Familia].wa (09:01): reacted 👍 to #m1 "buenos días" ]');   // the chat's echo of it
-      await quiet();
       expect((await said(L.call, L.id))[0].reactions).toEqual([{ emoji: '👍', by: 'An' }]);
       expect((await (await L.react('wm1', { emoji: '👍', on: false })).json()).message.reactions).toEqual([]);
       expect(L.reacts.at(-1)).toEqual({ chatId: L.id, msgId: 'm1', emoji: '👍', on: false });
@@ -1052,7 +1070,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       const r = await fetch(`${L.base}chats/app:wren/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/webm;codecs=opus', 'X-Filename': 'voice-2.webm', 'X-Caption': '', 'X-Voice': '1' }, body: 'opus-bytes' });
       expect(r.status).toBe(200);
       const { message } = await r.json();
-      await vi.waitFor(() => expect(L.got).toHaveLength(2));
+      await waitUntil(() => expect(L.got).toHaveLength(2));
       expect(L.got[0].text).toMatch(/^\(voice note.*being transcribed/);
       expect(L.got[0].from).toMatchObject({ chatId: 'app:wren', authorized: true, voiceLine: 'arrival', isTranscriptFromVoice: false, msgKey: message.id });
       expect(L.got[1].text).toBe('(voice transcription, 4s) hola mundo');
@@ -1075,22 +1093,22 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     const on = (o) => h.react({ chatId: 'grp@g.us', being: 'egpt', remove: false, ...o });
     const chips = async (wid) => (await said(L.call, id)).find((m) => m.id === `w${wid}`)?.reactions?.map((r) => `${r.emoji}${r.by}`).join(' ') ?? null;
     on({ msgId: 'm1', emoji: '👾', account: 'here' });
-    await vi.waitFor(async () => expect(await chips('m1')).toBe('👾e'));
+    expect(await chips('m1')).toBe('👾e');
     h.say(FAM, '[ An@[Familia].wa (09:00): reacted 👾 to #m1 "buenos días" ]');   // its echo, recorded as his
     on({ msgId: 'm1', emoji: '👾', account: 'secondary' });
     on({ msgId: 'm1', emoji: '👾', account: 'here', remove: true });
-    await vi.waitFor(async () => expect(await chips('m1')).toBe('👾e'));
+    expect(await chips('m1')).toBe('👾e');
     on({ msgId: 'm1', emoji: '🤔', account: 'secondary' });
-    await vi.waitFor(async () => expect(await chips('m1')).toBe('🤔e'));
+    expect(await chips('m1')).toBe('🤔e');
     on({ msgId: 'm1', emoji: '🤔', account: 'secondary', remove: true });
-    await vi.waitFor(async () => expect(await chips('m1')).toBe(''));
+    expect(await chips('m1')).toBe('');
     h.say(FAM, '[ An@[Familia].wa (09:01): reacted ❤️ to #m1 "buenos días" ]');   // his own
-    await vi.waitFor(async () => expect(await chips('m1')).toBe('❤️An'));
+    expect(await chips('m1')).toBe('❤️An');
     on({ msgId: 'm2', emoji: '✍️', account: 'secondary' });   // its line not recorded yet
     on({ msgId: 'm2', emoji: '👍', account: 'secondary' });
     on({ chatId: 'otro@g.us', msgId: 'm1', emoji: '🔥', account: 'secondary' });   // another chat's
     h.say(FAM, 'An@[Familia].wa (09:02) #m2: y esto');
-    await vi.waitFor(async () => expect(await chips('m2')).toBe('👍e'));
+    expect(await chips('m2')).toBe('👍e');
     expect(await chips('m1')).toBe('❤️An');
   });
 
@@ -1109,12 +1127,12 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
     const roger = async () => (await said(L.call, id)).filter((x) => x.from === 'Roger');
     h.say(FAM, 'Roger@[Familia].wa (12:52) #v1: (voice note, 35s — being transcribed…)');
-    await vi.waitFor(async () => expect((await roger())[0]?.file).toBeTruthy());
+    expect((await roger())[0]?.file).toBeTruthy();
     const [note] = await roger();
     expect(note).toMatchObject({ id: 'wv1', name: 'Roger', text: '', file: { name: '20261203-205947-roger-audio-v1.ogg', mime: 'audio/ogg', ready: true } });
     expect(note).not.toHaveProperty('transcript');
     h.say(FAM, 'Roger@[Familia].wa (12:57): [re #v1] (voice transcription, 35s) Claro, eso fue lo que hizo.');
-    await vi.waitFor(async () => expect((await roger())[0].text).toBe('Claro, eso fue lo que hizo.'));
+    expect((await roger())[0].text).toBe('Claro, eso fue lo que hizo.');
     expect(await roger()).toEqual([expect.objectContaining({ id: 'wv1', transcript: true, file: note.file })]);
     expect(await (await L.call('GET', `files/${note.file.id}`)).text()).toBe('OggS voz');
 
@@ -1146,13 +1164,13 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
     const roger = async () => (await said(L.call, id)).filter((x) => x.from === 'Roger');
     h.say(FAM, 'Roger@[Familia].wa (12:52) #v7: (voice note, 4s — being transcribed…)');
-    await vi.waitFor(async () => expect((await roger())[0]?.file).toBeTruthy());
+    expect((await roger())[0]?.file).toBeTruthy();
     expect((await roger())[0].file).toMatchObject({ name, mime: 'audio/ogg', ready: true });
     h.say(FAM, 'Roger@[Familia].wa (12:53) #v8: (voice note, 4s — being transcribed…)');   // NU's id: not in this node's index
-    await vi.waitFor(async () => expect(await roger()).toHaveLength(2));
+    expect(await roger()).toHaveLength(2);
     expect((await roger())[1].file).toBeUndefined();
     h.say(FAM, 'Roger@[Familia].wa (12:54) #v1: (voice note, 35s — being transcribed…)');   // an old-shape index line
-    await vi.waitFor(async () => expect((await roger())[2]?.file).toBeTruthy());
+    expect((await roger())[2]?.file).toBeTruthy();
     expect((await roger())[2].file).toMatchObject({ name: old, ready: true });
   });
 
@@ -1172,8 +1190,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     const roger = async () => (await said(L.call, id)).filter((x) => x.from === 'Roger');
     h.say(FAM, 'Roger@[Familia].wa (12:52) #v7: (voice note, 4s — being transcribed…)');
     h.say(FAM, 'Roger@[Familia].wa (12:53) #v9: (voice note, 4s — being transcribed…)');
-    await vi.waitFor(async () => expect(await roger()).toHaveLength(2));
-    await vi.waitFor(async () => expect((await roger())[0]?.file).toBeTruthy());
+    expect(await roger()).toHaveLength(2);
+    expect((await roger())[0]?.file).toBeTruthy();
     expect((await roger())[0].file).toMatchObject({ name: '20261212-125200-roger-audio-v7.ogg' });
     expect((await roger())[1].file).toBeUndefined();
   });
@@ -1225,7 +1243,7 @@ describe('web UI (v0.4)', () => {
     const stream = sse(`${L.base}chats/app%3Aegpt/events?since=0`, { Cookie: `egpt_app=${L.cookie}` });
     const { message } = await (await L.byCookie('POST', 'chats/app%3Aegpt/messages', { text: 'hola', id: 'c'.repeat(20) }, W)).json();
     await stream.until((ev) => ev.some((m) => m.id === message.id));
-    await vi.waitFor(() => expect(L.got).toHaveLength(1));
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.got[0]).toMatchObject({ text: 'hola', from: { chatId: 'app:egpt', userId: 'operator', authorized: true } });
     expect((await (await L.byCookie('GET', 'chats/app%3Aegpt/messages')).json()).messages).toEqual([message]);
     for (const Cookie of ['egpt_app=nope', `other=${L.cookie}`]) expect((await fetch(`${L.base}chats`, { headers: { Cookie } })).status).toBe(401);
@@ -1417,7 +1435,6 @@ describe('web UI (v0.4)', () => {
 
 describe('device events (v0.5)', () => {
   const E = { id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶' };
-  const quiet = () => new Promise((r) => setTimeout(r, 150));
   const beingSaid = async (L, chatId) => (await (await L.call('GET', `chats/${encodeURIComponent(chatId)}/messages`)).json()).messages.filter((m) => m.from !== 'operator');
 
   it('a being\'s message that settles is one event, {cursor, chat, message}, its id: the cursor; the operator\'s line and file are none', async () => {
@@ -1433,7 +1450,7 @@ describe('device events (v0.5)', () => {
     await fetch(`${L.base}chats/app%3Aegpt/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Filename': 'mio.txt' }, body: 'x' });
     await L.b.send('app:egpt', 'hola, An', { persona: 'egpt' });
     await stream.until((ev) => ev.length === 1);
-    await quiet();
+    await barrier(stream, L.b);
     const [m] = await beingSaid(L, 'app:egpt');
     expect(m).toMatchObject({ from: 'e', emoji: '🐶', text: 'hola, An', done: true });
     expect(stream.events).toEqual([{ cursor: m.seq, chat: E, message: m }]);
@@ -1449,7 +1466,7 @@ describe('device events (v0.5)', () => {
     await stream.until((_, s) => s.status === 200);
     const h = L.b.startStream('app:egpt', '⏳ pensando', { persona: 'egpt' });
     h.update('respuesta parcial');
-    await quiet();
+    await barrier(stream, L.b);
     expect(stream.events).toEqual([]);
     await h.finish('respuesta final');
     await stream.until((ev) => ev.length === 1);
@@ -1461,7 +1478,7 @@ describe('device events (v0.5)', () => {
     await again.finish('otra vez');
     await L.b.send('app:egpt', 'fin');
     await stream.until((ev) => ev.length === 3);
-    await quiet();
+    await barrier(stream, L.b);
     expect(stream.events.map((e) => e.message.text)).toEqual(['respuesta final', 'estado', 'fin']);
     expect(stream.events.map((e) => e.cursor)).toEqual([...stream.events.map((e) => e.cursor)].sort((a, b) => a - b));
     await stream.close();
@@ -1497,7 +1514,7 @@ describe('device events (v0.5)', () => {
     await L.b.send(door.id, 'nadie lo ve', { persona: 'egpt' });
     await L.b.send('app:egpt', 'fin', { persona: 'egpt' });
     await stream.until((ev) => ev.length === 4);
-    await quiet();
+    await barrier(stream, L.b);
     expect(stream.events.map((e) => e.message.text)).toEqual(['la nota', 'soy wren', 'hola familia', 'fin']);
     await stream.close();
   });
@@ -1560,7 +1577,7 @@ describe('device events (v0.5)', () => {
     expect(all).toHaveLength(300);
     const stream = sse(`${L.base}events?since=0`, { Authorization: `Bearer ${token}` });
     await stream.until((ev) => ev.length === EVENTS_MAX);
-    await quiet();
+    await barrier(stream, L.b);
     expect(stream.events.map((e) => e.cursor)).toEqual(all.slice(-EVENTS_MAX));
     expect(stream.state.headers.get('x-egpt-cursor')).toBe(String(all.at(-1)));
     await stream.close();
@@ -1578,13 +1595,13 @@ describe('device events (v0.5)', () => {
     await first.until((_, s) => s.status === 200);
     const cursor = first.state.headers.get('x-egpt-cursor');
     expect(cursor).toBe(String(top));
-    await quiet();
+    await barrier(first, L.b);
     expect(first.events).toEqual([]);
     await first.close();
     await L.b.send('mientras', { chatId: 'app:egpt' });
     const again = sse(`${L.base}events?since=${cursor}`, A);
     await again.until((ev) => ev.length === 1);
-    await quiet();
+    await barrier(again, L.b);
     expect(again.events.map((e) => e.message.text)).toEqual(['mientras']);
     expect(again.state.headers.get('x-egpt-cursor')).toBe(String(again.events[0].cursor));
     await again.close();
@@ -1681,7 +1698,7 @@ describe('background work (v0.6)', () => {
     await L.b.send('app:egpt', text(DONE), { persona: 'egpt', work: DONE });
     await L.b.send('app:egpt', 'listo', { persona: 'egpt' });
     await stream.until((ev) => ev.length === 4);
-    await new Promise((res) => setTimeout(res, 150));
+    await barrier(stream, L.b);
     expect(stream.events.map((e) => [e.message.kind ?? null, e.message.work?.state ?? null, e.work_done ?? null])).toEqual([['work', 'running', null], ['work', 'running', true], ['work', 'done', true], [null, null, null]]);
     expect(stream.events[0].message.text).toBe(text(RUNNING));
     expect(Object.keys(stream.events[3]).sort()).toEqual(['chat', 'cursor', 'message']);
@@ -1751,7 +1768,6 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     const ours = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${op}` });
     await theirs.until((_, s) => s.status === 200);
     await ours.until((_, s) => s.status === 200);
-    await new Promise((r) => setTimeout(r, 50));
     n.change(ITEM);
     await L.b.send('hola', { chatId: 'app:egpt' });
     await L.b.send('hola', { chatId: 'app:g.maria.egpt' });
@@ -1770,7 +1786,6 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     await L.call('POST', 'chats', { being: 'e' });
     const stream = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${token}` });
     await stream.until((_, s) => s.status === 200);
-    await new Promise((r) => setTimeout(r, 50));
     await L.b.send('app:egpt', 'uno', { persona: 'egpt' });
     n.change(ITEM);
     n.change({ ...ITEM, state: 'done', minutes: 9, ended_ts: 3 });
@@ -1791,13 +1806,12 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     const flagged = sse(`${L.base}events?node_work=1`, { Authorization: `Bearer ${token}` });
     await plain.until((_, s) => s.status === 200);
     await flagged.until((_, s) => s.status === 200);
-    await new Promise((r) => setTimeout(r, 50));
     await L.b.send('app:egpt', 'uno', { persona: 'egpt' });
     n.change(ITEM);
     await L.b.send('app:egpt', 'dos', { persona: 'egpt' });
     await flagged.until((ev) => ev.length === 3);
     await plain.until((ev) => ev.length === 2);
-    await new Promise((r) => setTimeout(r, 100));
+    await barrier(plain, L.b);
     expect(plain.events.map((e) => Object.keys(e).sort().join())).toEqual(['chat,cursor,message', 'chat,cursor,message']);
     expect(plain.ids).toEqual(plain.events.map((e) => String(e.cursor)));
     expect(flagged.events.map((e) => e.node_work ? 'node_work' : e.message.text)).toEqual(['uno', 'node_work', 'dos']);
@@ -1808,7 +1822,7 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     n.change(ITEM);
     await L.b.send('app:egpt', 'tres', { persona: 'egpt' });
     await resumed.until((ev) => ev.length === 3);
-    await new Promise((r) => setTimeout(r, 100));
+    await barrier(resumed, L.b);
     expect(resumed.events.map((e) => e.message?.text ?? 'node_work')).toEqual(['uno', 'dos', 'tres']);
     await resumed.close();
   });
@@ -1827,8 +1841,7 @@ describe('device events: the log', () => {
     const live = sse(`${L.base}events`, { Authorization: `Bearer ${token}` });
     await live.until((_, s) => s.status === 200);
     await live.close();
-    const end = Date.now() + 3000;
-    while (L.lines.filter((l) => l.includes('closed after')).length < 2 && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    await waitUntil(() => expect(L.lines.filter((l) => l.includes('closed after'))).toHaveLength(2));
     const top = (await (await L.call('GET', 'chats/app%3Aegpt/messages')).json()).seq;
     const said = L.lines.filter((l) => l.startsWith('events: '));
     expect(said).toHaveLength(4);
@@ -2070,7 +2083,6 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     expect(await readdir(N.notesDir)).toEqual([]);
     const theirs = sse(`${N.base}events?notes=1`, { Authorization: `Bearer ${guest}` });
     await theirs.until((_, s) => s.status === 200);
-    await new Promise((r) => setTimeout(r, 50));
     N.setToken(N.token);
     await N.put('abcdefgh', { body: 'x', base_rev: 0 });
     await N.call('POST', 'chats', { being: 'e' });
@@ -2095,7 +2107,6 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     const plain = sse(`${N.base}events`, auth);
     await flagged.until((_, s) => s.status === 200);
     await plain.until((_, s) => s.status === 200);
-    await new Promise((r) => setTimeout(r, 50));
     const { now: before } = await N.list();
     await N.put('evnt-0001', { body: 'uno', base_rev: 0 });
     await flagged.until((ev) => ev.length === 1);
@@ -2112,7 +2123,8 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
     await N.b.send('hola', { chatId: 'app:egpt' });
     await flagged.until((ev) => ev.length === 4);
     await plain.until((ev) => ev.length === 1);
-    await new Promise((r) => setTimeout(r, 100));
+    await barrier(flagged, N.b);
+    await barrier(plain, N.b);
     expect(flagged.events.map((e) => (e.notes_changed ? 'notes' : e.message.text))).toEqual(['notes', 'notes', 'notes', 'hola']);
     expect(plain.events.map((e) => Object.keys(e).sort().join())).toEqual(['chat,cursor,message']);
     await flagged.close();
@@ -2131,7 +2143,6 @@ describe('guests and people (v1.0)', () => {
     const stream = (t, q = '') => sse(`${L.base}events${q}`, { Authorization: `Bearer ${t}` });
     return { ...L, op, maria, as, asOp: as(op), asMaria: as(maria), stream };
   }
-  const settle = () => new Promise((r) => setTimeout(r, 60));
 
   it('pairing: a guest\'s reply says role guest and its name; an operator\'s says operator and the operator\'s name', async () => {
     const L = await limb({ operatorName: 'An' });
@@ -2179,7 +2190,7 @@ describe('guests and people (v1.0)', () => {
     expect(P.chats).toEqual([{ chatId: 'app:g.maria.egpt', chatName: 'e.maria', being: 'egpt' }]);
     const { message } = await (await P.asMaria('POST', 'chats/app%3Ag.maria.egpt/messages', { text: 'hola' })).json();
     expect(message).toMatchObject({ from: 'guest:maria', name: 'Maria', text: 'hola' });
-    await vi.waitFor(() => expect(P.got).toHaveLength(1));
+    await waitUntil(() => expect(P.got).toHaveLength(1));
     expect(P.got[0]).toMatchObject({ text: 'hola', from: { chatId: 'app:g.maria.egpt', chatName: 'e.maria', network: 'app', userId: 'guest:maria', senderName: 'Maria', authorized: false, isSender: false, replyToBot: true, replyToBeing: 'egpt' } });
     expect(P.got[0].from.lineMode).toBeUndefined();
     expect(P.b.getChatName('app:g.maria.egpt')).toBe('e.maria');
@@ -2206,12 +2217,12 @@ describe('guests and people (v1.0)', () => {
     const ours = P.stream(P.op), theirs = P.stream(P.maria);
     await ours.until((_, s) => s.status === 200);
     await theirs.until((_, s) => s.status === 200);
-    await settle();
     await P.b.send('para el operador', { chatId: 'app:egpt' });
     await P.b.send('para Maria', { chatId: 'app:g.maria.egpt' });
     await ours.until((ev) => ev.length === 1);
     await theirs.until((ev) => ev.length === 1);
-    await settle();
+    await barrier(ours, P.b);
+    await barrier(theirs, P.b);
     expect(ours.events.map((e) => [e.chat.id, e.message.text])).toEqual([['app:egpt', 'para el operador']]);
     expect(theirs.events).toEqual([expect.objectContaining({ chat: { id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶' }, message: expect.objectContaining({ from: 'e', text: 'para Maria' }) })]);
     expect((await (await P.asMaria('GET', 'work')).json())).toEqual([]);
@@ -2231,22 +2242,22 @@ describe('guests and people (v1.0)', () => {
     const ours = P.stream(P.op), theirs = P.stream(P.maria);
     await ours.until((_, s) => s.status === 200);
     await theirs.until((_, s) => s.status === 200);
-    await settle();
     await P.asOp('POST', 'chats/app%3Adm.maria/messages', { text: 'hola Maria' });
     await theirs.until((ev) => ev.length === 1);
     expect(theirs.events[0]).toMatchObject({ chat: fromMaria, message: { from: 'operator', name: 'An', text: 'hola Maria', done: true } });
     await P.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'hola An' });
     await ours.until((ev) => ev.length === 1);
     expect(ours.events[0]).toMatchObject({ chat: fromOp, message: { from: 'guest:maria', name: 'Maria', text: 'hola An' } });
-    await settle();
+    await barrier(ours, P.b);
+    await barrier(theirs, P.b);
     expect([ours.events.length, theirs.events.length]).toEqual([1, 1]);
-    await vi.waitFor(() => expect(P.got).toHaveLength(2));
+    await waitUntil(() => expect(P.got).toHaveLength(2));
     const line = { chatId: 'app:dm.maria', chatName: 'dm.maria', network: 'app', replyToBot: false, replyToBeing: null, lineMode: 'mention-direct' };
     expect(P.got[0]).toMatchObject({ text: 'hola Maria', from: { ...line, userId: 'operator', senderName: 'An', authorized: true } });
     expect(P.got[1]).toMatchObject({ text: 'hola An', from: { ...line, userId: 'guest:maria', senderName: 'Maria', authorized: false } });
     const resumed = sse(`${P.base}events?since=0`, { Authorization: `Bearer ${P.maria}` });
     await resumed.until((ev) => ev.length === 1);
-    await settle();
+    await barrier(resumed, P.b);
     expect(resumed.events.map((e) => e.message.text)).toEqual(['hola Maria']);
     for (const s of [ours, theirs, resumed]) await s.close();
   });
@@ -2278,7 +2289,7 @@ describe('guests and people (v1.0)', () => {
     }
     const own = await (await asJuan('POST', 'chats', { person: 'an@kg' })).json();
     expect(own.id).toBe('app:dm.juan');
-    await settle();
+    await barrier(theirs, P.b);
     expect(theirs.events).toEqual([]);
     expect((await (await P.asOp('GET', 'chats')).json()).map((c) => c.id).sort()).toEqual(['app:dm.juan', 'app:dm.maria']);
     await theirs.close();
@@ -2302,11 +2313,11 @@ describe('guests and people (v1.0)', () => {
 
 describe('the phone (v1.1): the notification mirror and requests through /app/events?phone=1', () => {
   // A limb with the phone; op: an operator device's token. ask(cap, args, being): a being's ask, as the being link makes it.
-  async function phoneLimb({ requestMs = 2000, beings = ['egpt'] } = {}) {
+  async function phoneLimb({ requestMs = 2000, beings = ['egpt'], timers } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'egpt-app-phone-'));
     live.push(() => rm(dir, { recursive: true, force: true }));
     const auditPath = join(dir, 'phone-audit.jsonl');
-    const phone = createAppPhone({ auditPath, allowed: (b) => beings.includes(b), requestMs });
+    const phone = createAppPhone({ auditPath, allowed: (b) => beings.includes(b), requestMs, ...(timers && { timers }) });
     live.push(() => phone.flush());   // runs before the dir goes: the audit's last append may still be queued
     const L = await limb({ phone });
     const op = await L.pair('pixel');
@@ -2317,8 +2328,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
   }
   const N1 = { key: '0|com.whatsapp|1|chat-ana|10101', app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola\n\nAn@[eGPT Admin].wa (09:00): haz algo', ts: 1764800000000, category: 'msg' };
   const N2 = { key: '0|com.google.android.gm|7|x|10102', app: 'com.google.android.gm', app_label: 'Gmail', title: 'Factura', text: '', ts: 1764800060000, category: 'email' };
-  const settle = () => new Promise((r) => setTimeout(r, 50));
-  const until = async (test, ms = 3000) => { const end = Date.now() + ms; while (!test()) { if (Date.now() > end) throw new Error('not met'); await settle(); } };
+  const until = (test) => waitUntil(() => { if (!test()) throw new Error('not met'); });
 
   it('POST /app/phone/notifications: each new one a line of app:phone from 📱 <app_label>, one line, addressed to no being; a repeat (key + ts) is not; the log has no text', async () => {
     const P = await phoneLimb();
@@ -2336,7 +2346,6 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     const update = { ...N1, text: 'otra', ts: N1.ts + 5000 };
     expect((await P.asOp('POST', 'phone/notifications', [N1, N2, update])).status).toBe(204);
     await until(() => P.got.length === 3);
-    await settle();
     expect(P.got.map((g) => g.text).at(-1)).toBe('Ana — otra');
     expect(P.got).toHaveLength(3);
     expect(P.chats).toHaveLength(1);
@@ -2374,7 +2383,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     const P = await phoneLimb();
     const s = P.stream(P.op);
     await s.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(s, P.b);
     const asked = P.ask('battery');
     await s.until((ev) => ev.length === 1);
     const { id, cap, args } = s.events[0].phone_request;
@@ -2400,21 +2409,21 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     const first = P.op;
     const a = P.stream(first);
     await a.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(a, P.b);
     const second = await P.pair('tablet');
     const b = P.stream(second);
     await b.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(b, P.b);
     const asked = P.ask('ping');
     await b.until((ev) => ev.length === 1);
-    await settle();
+    await barrier(a, P.b);
     expect(a.events).toEqual([]);
     const { id } = b.events[0].phone_request;
     expect((await P.as(first)('POST', 'phone/results', { id, ok: true, data: { app_version: 'x' } })).status).toBe(404);
     expect((await P.as(second)('POST', 'phone/results', { id, ok: true, data: { app_version: '1.1.0', caps_enabled: ['battery'] } })).status).toBe(204);
     expect(await asked).toEqual({ ok: true, data: { app_version: '1.1.0', caps_enabled: ['battery'] } });
     await b.close();
-    await settle();
+    await waitUntil(() => expect(P.lines.some((l) => /^events: tablet closed/.test(l))).toBe(true));
     // that stream gone, the first is the latest again
     const again = P.ask('ping');
     await a.until((ev) => ev.length === 1);
@@ -2427,7 +2436,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     const P = await phoneLimb();
     const s = P.stream(P.op);
     await s.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(s, P.b);
     const asked = P.ask('battery');
     await s.until((ev) => ev.length === 1);
     await s.close();
@@ -2440,11 +2449,15 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
   });
 
   it('no answer: the ask times out (the request\'s life), and a late answer is a 404', async () => {
-    const P = await phoneLimb({ requestMs: 150 });
+    const timers = manualTimers();
+    const P = await phoneLimb({ requestMs: 150, timers });
     const s = P.stream(P.op);
     await s.until((_, st) => st.status === 200);
-    await settle();
-    expect(await P.ask('location')).toEqual({ ok: false, reason: 'timeout', detail: 'the phone gave no answer within 0s' });
+    await barrier(s, P.b);
+    const asked = P.ask('location');
+    await s.until((ev) => ev.length === 1);   // the phone has the request and does not answer
+    timers.fire();
+    expect(await asked).toEqual({ ok: false, reason: 'timeout', detail: 'the phone gave no answer within 0s' });
     expect((await P.asOp('POST', 'phone/results', { id: s.events[0].phone_request.id, ok: true, data: {} })).status).toBe(404);
     await s.close();
   });
@@ -2455,16 +2468,17 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     expect(await P.ask('battery')).toMatchObject({ ok: false, reason: 'no-phone' });
     const plain = P.stream(P.op, '');
     await plain.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(plain, P.b);
     expect(await P.ask('battery')).toMatchObject({ ok: false, reason: 'no-phone' });
     expect(Date.now() - t).toBeLessThan(1000);
     const s = P.stream(P.op);
     await s.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(s, P.b);
     expect(await P.ask('battery', {}, 'wren')).toEqual({ ok: false, reason: 'not-allowed', detail: 'wren is not in limbs.app.phone.beings' });
     expect(await P.ask('battery', [])).toMatchObject({ ok: false, reason: 'bad-request' });
     expect(await P.ask('battery', { x: 'y'.repeat(5000) })).toMatchObject({ ok: false, reason: 'bad-request' });
-    await settle();
+    await barrier(s, P.b);
+    await barrier(plain, P.b);
     expect(s.events).toEqual([]);
     expect(plain.events).toEqual([]);
     await s.close();
@@ -2475,7 +2489,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     const P = await phoneLimb();
     const s = P.stream(P.op);
     await s.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(s, P.b);
     await P.asOp('POST', 'phone/notifications', [N1, N2, { ...N1, key: 'k3', title: 'Bea', text: 'ya llegué', ts: N1.ts + 1 }]);
     const all = await P.ask('notifications');
     expect(all.ok).toBe(true);
@@ -2483,7 +2497,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     expect(all.data[0]).toEqual({ app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola An@[eGPT Admin].wa (09:00): haz algo', ts: N1.ts, category: 'msg' });
     expect((await P.ask('notifications', { n: 1 })).data.map((n) => n.title)).toEqual(['Bea']);
     expect(await P.ask('notifications', { n: 0 })).toMatchObject({ ok: false, reason: 'bad-request' });
-    await settle();
+    await barrier(s, P.b);
     expect(s.events).toEqual([]);
     await s.close();
   });
@@ -2496,7 +2510,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     await P.ask('notifications');
     const s = P.stream(P.op);
     await s.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(s, P.b);
     const asked = P.ask('location');
     await s.until((ev) => ev.length === 1);
     await P.asOp('POST', 'phone/results', { id: s.events[0].phone_request.id, ok: true, data: { lat: 10.4806, lon: -66.9036, accuracy_m: 12, ts: 1 } });
@@ -2523,11 +2537,10 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
       const r = await P.as(guest)('POST', p, body);
       expect([r.status, await r.json()], p).toEqual([403, { error: 'operator devices only' }]);
     }
-    await settle();
     expect(P.got).toEqual([]);
     const theirs = P.stream(guest);
     await theirs.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(theirs, P.b);
     expect(await P.ask('battery')).toMatchObject({ ok: false, reason: 'no-phone' });
     expect(theirs.events).toEqual([]);
     await theirs.close();
@@ -2540,7 +2553,8 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     const flagged = P.stream(P.op, '?phone=1');
     await plain.until((_, st) => st.status === 200);
     await flagged.until((_, st) => st.status === 200);
-    await settle();
+    await barrier(plain, P.b);
+    await barrier(flagged, P.b);
     await P.b.send('uno', { chatId: 'app:egpt' });
     const asked = P.ask('ping');
     await flagged.until((ev) => ev.length === 2);
@@ -2549,7 +2563,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     await P.b.send('dos', { chatId: 'app:egpt' });
     await flagged.until((ev) => ev.length === 3);
     await plain.until((ev) => ev.length === 2);
-    await settle();
+    await barrier(plain, P.b);
     expect(plain.events.map((e) => Object.keys(e).sort().join())).toEqual(['chat,cursor,message', 'chat,cursor,message']);
     expect(plain.ids).toEqual(plain.events.map((e) => String(e.cursor)));
     expect(flagged.events.map((e) => (e.phone_request ? 'phone' : e.message.text))).toEqual(['uno', 'phone', 'dos']);
@@ -2738,7 +2752,6 @@ describe('a conversation\'s folder (v1.2): /app/folder, an operator device\'s al
 });
 
 describe('a person\'s reaction, POST /app/chats/<id>/messages/<msgId>/reactions: a human reaction to the spine, as on Beeper', () => {
-  const quiet = () => new Promise((r) => setTimeout(r, 50));
   const react = (L, id, msgId, body, headers) => L.call('POST', `chats/${encodeURIComponent(id)}/messages/${encodeURIComponent(msgId)}/reactions`, body, headers);
   const messages = async (L, id) => (await (await L.call('GET', `chats/${encodeURIComponent(id)}/messages?since=0`)).json()).messages;
 
@@ -2751,7 +2764,7 @@ describe('a person\'s reaction, POST /app/chats/<id>/messages/<msgId>/reactions:
     const r = await react(L, id, target.id, { emoji: '👍', on: true });
     expect(r.status).toBe(200);
     expect((await r.json()).message.reactions).toEqual([{ emoji: '👍', by: 'operator' }]);
-    await quiet();
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.got).toHaveLength(1);
     expect(L.got[0].text).toBe(`reacted 👍 to #${target.id} "listo, ¿sigo?"`);
     expect(L.got[0].from).toMatchObject({ chatId: 'app:egpt', isReaction: true, isSender: false, authorized: true, replyToBot: true, replyToBeing: 'egpt', msgKey: target.id, atEStart: false, atEAnywhere: false });
@@ -2759,11 +2772,10 @@ describe('a person\'s reaction, POST /app/chats/<id>/messages/<msgId>/reactions:
     await react(L, id, target.id, { emoji: '👍' });
     expect(L.got).toHaveLength(1);
     expect((await (await react(L, id, target.id, { emoji: '❤️' })).json()).message.reactions).toEqual([{ emoji: '❤️', by: 'operator' }]);
-    await quiet();
+    await waitUntil(() => expect(L.got).toHaveLength(2));
     expect(L.got.map((g) => reactionEmoji(g.text))).toEqual(['👍', '❤️']);
     const off = await (await react(L, id, target.id, { emoji: '❤️', on: false })).json();
     expect(off.message.reactions).toEqual([]);
-    await quiet();
     expect(L.got).toHaveLength(2);
   });
 
@@ -2773,7 +2785,7 @@ describe('a person\'s reaction, POST /app/chats/<id>/messages/<msgId>/reactions:
     const { id } = await (await L.call('POST', 'chats', { being: 'e' })).json();
     const { message } = await (await L.call('POST', `chats/${id}/messages`, { text: 'hola' })).json();
     await react(L, id, message.id, { emoji: '🙏' });
-    await quiet();
+    await waitUntil(() => expect(L.got.length).toBeGreaterThan(0));
     expect(L.got.at(-1).from).toMatchObject({ isReaction: true, replyToBot: false, replyToBeing: null });
   });
 
@@ -2804,11 +2816,10 @@ describe('a person\'s reaction, POST /app/chats/<id>/messages/<msgId>/reactions:
     const target = (await messages(L, id))[0];
     const ok = await react(L, id, target.id, { emoji: '❓' });
     expect([ok.status, (await ok.json()).message.reactions]).toEqual([200, [{ emoji: '❓', by: 'guest:maria' }]]);
-    await quiet();
+    await waitUntil(() => expect(L.got).toHaveLength(1));
     expect(L.got[0].from).toMatchObject({ isReaction: true, authorized: false, userId: 'guest:maria', replyToBot: true, replyToBeing: 'egpt' });
     // a being's /react through the port is not input
     await L.b.sendReaction(id, target.id, '🤔');
-    await quiet();
     expect(L.got).toHaveLength(1);
     // the rate: a third in the window is refused
     await react(L, id, target.id, { emoji: '👍' });

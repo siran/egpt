@@ -30,13 +30,12 @@ import { editAction } from '../src/dispatch-line.mjs';
 import { encodeNodeSignature } from '../src/node-signature.mjs';
 import { emptyState, ensureContact, recordThread } from '../src/conversations-state.mjs';
 import { Room } from '../src/room-core.mjs';
+import { createSignal } from './event-signal.mjs';
 
 // each node boots on a clean profile: the ask store and the transcripts live under it
 const clean = async () => { try { await fs.rm(HOME, { recursive: true, force: true }); } catch {} };
 afterEach(clean);
 afterAll(clean);
-
-const settle = () => new Promise((r) => setTimeout(r, 30));
 
 // ── 1. the spine ─────────────────────────────────────────────────────────────────────────────────────────
 // finch and owl answer only user 42; lark and wren answer anyone (lark is the being "on" chats hand every line to).
@@ -123,7 +122,8 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
   it('the chat is asked once about that being; nothing runs', async () => {
     const { spine, brain, asks } = buildSpine();
     await spine.handleInbound(echo(LINE));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     expect(asks[0].asked.map((a) => a.being)).toEqual(['finch']);
     expect(asks[0].asked[0].target).toMatchObject({ being: 'finch', mention: { atEStart: true, atEAnywhere: true } });
     expect(asks[0].ev).toMatchObject({ chatId: 'tg:42', senderId: '99', fromBeing: 'lark', fromNode: 'nodeA', body: LINE });
@@ -134,7 +134,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     const { spine, brain, asks, inbound } = buildSpine();
     await spine.handleInbound(person('@finch hola'));
     await spine.handleInbound(person('@finch @owl hola', '77', { msgKey: '8' }));
-    await settle();
+    await spine.idle();
     expect(asks).toEqual([]);
     expect(brain.calls).toEqual([]);
     expect(inbound()).toHaveLength(2);
@@ -144,7 +144,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     const { spine, brain, asks } = buildSpine();
     await spine.handleInbound(person('@finch hola', '77', { fromNode: 'nodeB', fromBeing: 'ren', isSender: true }));
     await spine.handleInbound(echo(LINE, null));   // this node's frame with no author wakes nobody
-    await settle();
+    await spine.idle();
     expect(asks).toEqual([]);
     expect(brain.calls).toEqual([]);
   });
@@ -152,7 +152,8 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
   it('one question per refused being per line; a being the sender may wake just runs', async () => {
     const { spine, brain, asks } = buildSpine();
     await spine.handleInbound(echo('🐦 Lark: @finch @owl @wren hola'));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     expect(asks[0].asked.map((a) => a.being).sort()).toEqual(['finch', 'owl']);
     expect(ran(brain)).toEqual(['wren']);
   });
@@ -161,7 +162,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     const { spine, brain, asks } = buildSpine();
     await spine.handleInbound(echo('🐦 Lark: @wren hola'));
     await spine.handleInbound(person('@finch hola', '42'));
-    await settle();
+    await spine.idle();
     expect(ran(brain).sort()).toEqual(['finch', 'wren']);
     expect(asks).toEqual([]);
   });
@@ -169,7 +170,8 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
   it('a quote of the being\'s post addresses it too', async () => {
     const { spine, asks } = buildSpine();
     await spine.handleInbound(echo('🐦 Lark: de acuerdo', 'lark', { replyToBot: true, replyToBeing: 'finch', replyToId: '55', atEAnywhere: false }));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     expect(asks[0].asked.map((a) => a.being)).toEqual(['finch']);
   });
 
@@ -177,7 +179,8 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     const guard = createStopGuard({ turns: 6 });
     const { spine, brain, asks, inbound } = buildSpine({ mode: 'on', guard });
     await spine.handleInbound(echo('🐦 Lark: @finch @lark can you check the plan?'));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     expect(asks[0].asked.map((a) => a.being)).toEqual(['finch']);
     expect(brain.calls).toEqual([]);
     expect(inbound()).toEqual([]);                              // an echo is already on the record
@@ -188,7 +191,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     const { spine, brain, asks } = buildSpine({ mode: 'on' });
     await spine.handleInbound(echo('🐦 Lark: @lark nota para mí'));
     await spine.handleInbound(echo('🐦 Lark: hola a todos'));
-    await settle();
+    await spine.idle();
     expect(asks).toEqual([]);
     expect(brain.calls).toEqual([]);
   });
@@ -203,7 +206,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
       await spine.handleInbound(echo(frame('S'), 'wren', { msgKey: '501' }));
       await spine.handleInbound(echo(frame('Sí, es eso:'), 'wren', { msgKey: '502' }));
       await spine.handleInbound(echo('Sí, es eso: lo demás sigue igual.', 'wren', { msgKey: '503' }));
-      await settle();
+      await spine.idle();
       expect(asks).toEqual([]);
       expect(brain.calls).toEqual([]);
     });
@@ -212,18 +215,20 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
       const { spine, brain, asks } = buildSpine({ agents: SUPER });
       await spine.handleInbound(echo(frame('@finch can you'), 'wren', { msgKey: '501' }));
       await spine.handleInbound(echo(frame('@wren hola'), 'lark', { msgKey: '502' }));
-      await settle();
+      await spine.idle();
       expect(asks).toEqual([]);
       expect(brain.calls).toEqual([]);
       await spine.handleInbound(echo('@finch can you check the plan?', 'wren', { msgKey: '503' }));
-      await vi.waitFor(() => expect(asks).toHaveLength(1));
+      await spine.idle();
+    expect(asks).toHaveLength(1);
       expect(asks[0].asked.map((a) => a.being)).toEqual(['finch']);
     });
 
     it('a settled reply that opens with the handle as a standalone word still asks, as before', async () => {
       const { spine, asks } = buildSpine({ agents: SUPER });
       await spine.handleInbound(echo('S, can you check the plan?', 'wren', { msgKey: '504' }));
-      await vi.waitFor(() => expect(asks).toHaveLength(1));
+      await spine.idle();
+    expect(asks).toHaveLength(1);
       expect(asks[0].asked.map((a) => a.being)).toEqual(['super']);
     });
   });
@@ -231,7 +236,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
   it('a being whose gate would ignore the line is no question (mention-direct, named mid-sentence)', async () => {
     const { spine, brain, asks } = buildSpine({ mode: 'mention-direct' });
     await spine.handleInbound(echo('🐦 Lark: hola @finch'));
-    await settle();
+    await spine.idle();
     expect(brain.calls).toEqual([]);
     expect(asks).toEqual([]);
   });
@@ -243,7 +248,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     await b.spine.handleInbound(echo(LINE));
     const c = buildSpine({ isTransit: () => true });
     await c.spine.handleInbound(echo(LINE));
-    await settle();
+    await Promise.all([a, b, c].map((n) => n.spine.idle()));
     for (const n of [a, b, c]) { expect(n.asks).toEqual([]); expect(n.brain.calls).toEqual([]); }
   });
 
@@ -252,7 +257,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     guard.stopChannel('telegram:tg:42');
     const { spine, asks } = buildSpine({ guard });
     await spine.handleInbound(echo(LINE));
-    await settle();
+    await spine.idle();
     expect(asks).toEqual([]);
   });
 
@@ -266,7 +271,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     const { spine, brain, asks } = buildSpine();
     await spine.handleInbound(echo(mentionAsk('lark', 'finch'), null, { msgKey: '501', recorded: false }));
     await spine.handleInbound(echo(mentionAsk('lark', 'wren'), null, { msgKey: '502', recorded: false }));
-    await settle();
+    await spine.idle();
     expect(brain.calls).toEqual([]);
     expect(asks).toEqual([]);
   });
@@ -280,7 +285,7 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
       // a Beeper edit event: our own account, a stage direction on our own message #500, naming nobody (beeper.mjs _maybeEmitEdits)
       await spine.handleInbound(echo(editAction({ targetId: '500', oldText: first, newText: t }), null, { msgKey: '500', recorded: false, isStageDirection: true, atEStart: false, atEAnywhere: false, fromNode: undefined }));
     }
-    await settle();
+    await spine.idle();
     expect(brain.calls).toEqual([]);
     expect(asks).toEqual([]);
   });
@@ -299,7 +304,8 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
   it('an echo naming a being with NO list asks (it used to pass by isSender); nothing runs', async () => {
     const { spine, brain, asks } = buildSpine({ agents, config: root });
     await spine.handleInbound(echo('🐦 Lark: @ghost can you check the plan?'));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     expect(asks[0].asked.map((a) => a.being)).toEqual(['ghost']);
     expect(brain.calls).toEqual([]);
   });
@@ -307,7 +313,8 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
   it('an echo naming a being with an id list asks too, whoever the root names', async () => {
     const { spine, brain, asks } = buildSpine({ agents, config: root });
     await spine.handleInbound(echo(LINE));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     expect(asks[0].asked.map((a) => a.being)).toEqual(['finch']);
     expect(brain.calls).toEqual([]);
   });
@@ -316,7 +323,7 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
     const { spine, brain, asks } = buildSpine({ agents, config: root });
     await spine.handleInbound(person('@ghost hola', '42'));
     await spine.handleInbound(person('@ghost hola otra vez', '77', { isSender: true, authorized: true, msgKey: '8' }));
-    await settle();
+    await spine.idle();
     expect(ran(brain)).toEqual(['ghost', 'ghost']);
     expect(asks).toEqual([]);
   });
@@ -334,7 +341,8 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
     it('a being\'s post naming a being whose list holds the account id wakes nobody, and the chat is asked', async () => {
       const { spine, brain, asks } = buildSpine(world([ACCT]));
       await spine.handleInbound(beingPost('🐦 Lark: @finch can you check the plan?'));
-      await vi.waitFor(() => expect(asks).toHaveLength(1));
+      await spine.idle();
+    expect(asks).toHaveLength(1);
       expect(asks[0].asked.map((a) => a.being)).toEqual(['finch']);
       expect(asks[0].ev).toMatchObject({ senderId: ACCT, fromBeing: 'lark', fromNode: 'nodeA' });
       expect(brain.calls).toEqual([]);
@@ -343,7 +351,7 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
     it('the same post with "*" on that being wakes it, no question', async () => {
       const { spine, brain, asks } = buildSpine(world(['*']));
       await spine.handleInbound(beingPost('🐦 Lark: @finch can you check the plan?'));
-      await settle();
+      await spine.idle();
       expect(ran(brain)).toEqual(['finch']);
       expect(asks).toEqual([]);
     });
@@ -352,7 +360,7 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
       const { spine, brain, asks } = buildSpine(world([ACCT]));
       await spine.handleInbound(typed('@finch hola'));
       await spine.handleInbound(typed('@finch hola otra vez', { msgKey: '501' }));
-      await settle();
+      await spine.idle();
       expect(ran(brain)).toEqual(['finch', 'finch']);
       expect(asks).toEqual([]);
     });
@@ -360,7 +368,7 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
     it('LOCK: another node\'s relayed frame (a node, no being) keeps its id behaviour: an id on the list wakes', async () => {
       const { spine, brain, asks } = buildSpine(world([ACCT]));
       await spine.handleInbound({ body: `@finch hola${encodeNodeSignature('nodeB')}`, from: beeper({ atEStart: true }) });
-      await settle();
+      await spine.idle();
       expect(ran(brain)).toEqual(['finch']);
       expect(asks).toEqual([]);
     });
@@ -369,7 +377,7 @@ describe('a being\'s own line is never the Operator: it asks, a person does not'
   it('LOCK: the Operator wakes a being whose list does not name it, no question', async () => {
     const { spine, brain, asks } = buildSpine({ agents: { ...agents, finch: { handles: ['finch'], conversation_defaults: { allowed_users: ['88'] } } }, config: root });
     await spine.handleInbound(person('@finch hola', '42'));
-    await settle();
+    await spine.idle();
     expect(ran(brain)).toEqual(['finch']);
     expect(asks).toEqual([]);
   });
@@ -411,7 +419,8 @@ describe('dispatchApproved', () => {
     const guard = createStopGuard({ turns: 6 });
     const { spine, brain, asks, inbound } = buildSpine({ mode: 'on', guard });
     await spine.handleInbound(echo('🐦 Lark: @finch @lark can you check the plan?'));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     const out = await spine.dispatchApproved(kept(asks[0]));
     await out.turn;
     expect(brain.calls).toEqual([{ being: 'finch', body: '🐦 Lark: @finch @lark can you check the plan?', senderId: '99', senderName: 'NodeA' }]);
@@ -424,7 +433,8 @@ describe('dispatchApproved', () => {
     const guard = createStopGuard({ turns: 6 });
     const { spine, brain, asks } = buildSpine({ guard });
     await spine.handleInbound(echo(LINE));
-    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    await spine.idle();
+    expect(asks).toHaveLength(1);
     guard.stopChannel('telegram:tg:42');
     expect(await spine.dispatchApproved(kept(asks[0]))).toBe(null);
     expect(brain.calls).toEqual([]);
@@ -441,7 +451,7 @@ const OPERATOR = { id: 42, is_bot: false, first_name: 'Operator' };
 const STRANGER = { id: 77, is_bot: false, first_name: 'Maya' };
 const MEMBER = { id: 88, is_bot: false, first_name: 'Sam' };   // on Finch's list, not an owner of the node
 
-function fakeApi() {
+function fakeApi(emit = () => {}) {
   const calls = [];
   const queue = [];
   let parked = null, nextId = 500, updateId = 1000;
@@ -457,6 +467,7 @@ function fakeApi() {
     const body = JSON.parse(init.body);
     const call = { method, body };
     calls.push(call);
+    emit();
     if (method === 'getUpdates') {
       if (queue.length) return queue.shift();
       return new Promise((resolve, reject) => {
@@ -466,12 +477,13 @@ function fakeApi() {
     }
     const res = answers[method](body);
     if (method === 'sendMessage') call.id = nextId - 1;
+    emit();
     return res;
   };
   const push = (r) => { if (parked) { const p = parked; parked = null; p(r); } else queue.push(r); };
   const api = {
-    fetch, calls, editsRefused: false,
-    updates: (...msgs) => push(ok(msgs.map((message) => ({ update_id: ++updateId, message })))),
+    fetch, calls, editsRefused: false, pushed: 0,
+    updates: (...msgs) => { api.pushed += msgs.length; push(ok(msgs.map((message) => ({ update_id: ++updateId, message })))); },
     of: (method) => calls.filter((c) => c.method === method),
   };
   return api;
@@ -504,7 +516,8 @@ function topicState() {
 async function bootNode(script, { io = null, now = null, finchList, ingest } = {}) {
   await fs.mkdir(join(HOME, 'secrets'), { recursive: true });
   await fs.writeFile(join(HOME, 'secrets', 'telegram-main.token'), `${TOKEN}\n`);
-  const api = fakeApi();
+  const { emit, until } = createSignal();
+  const api = fakeApi(emit);
   const turns = [];
   const lines = [];
   let st = topicState();
@@ -513,7 +526,7 @@ async function bootNode(script, { io = null, now = null, finchList, ingest } = {
     startTelegram: (opts) => startTelegramBridge({ ...opts, fetch: api.fetch }),
     makeSession: (opts) => {
       const being = String(opts.sessionId ?? '').split('-')[0];
-      return { sessionId: opts.sessionId, async turn(m) { turns.push({ being, prompt: m }); return { text: script[being](m), sessionId: this.sessionId }; }, close() {} };
+      return { sessionId: opts.sessionId, async turn(m) { turns.push({ being, prompt: m }); emit(); return { text: script[being](m), sessionId: this.sessionId }; }, close() {} };
     },
     probeEndpoint: async () => ({ ok: false, status: 0 }),
     loadState: async () => st,
@@ -521,9 +534,9 @@ async function bootNode(script, { io = null, now = null, finchList, ingest } = {
     ingest: false, tickMs: 0,
     ...(io ? { io } : {}),
     ...(now ? { now } : {}),
-    log: { line: (l) => lines.push(l) },
+    log: { line: (l) => { lines.push(l); emit(); } },
   });
-  await vi.waitFor(() => expect(api.of('getUpdates').length).toBeGreaterThan(0));
+  await until(() => expect(api.of('getUpdates').length).toBeGreaterThan(0));
   const posted = () => [...api.of('sendMessage'), ...api.of('editMessageText')].map((c) => c.body.text);
   const questions = () => api.of('sendMessage').filter((c) => c.body.text?.includes('pass it on?'));
   const answerTo = (q, text, from = MEMBER) => api.updates(inTopic(text, from, { message_id: q.id, chat: CHAT, from: ME, text: q.body.text, is_topic_message: true, message_thread_id: 77 }));
@@ -533,16 +546,19 @@ async function bootNode(script, { io = null, now = null, finchList, ingest } = {
   // the spine's own pulse, awaited (the tick starts the pass over the open questions and does not wait for it): wait out
   // any pass already running, tick, wait for the one that tick started. Every edit and write it made has landed on return.
   const pulse = async () => { await app.asksIdle(); app.spine.tick(); await app.asksIdle(); };
-  return { app, api, turns, lines, posted, questions, answerTo, transcript, edits, pulse, of: (being) => turns.filter((t) => t.being === being) };
+  // Everything pushed has reached the spine (the limb logged each one's arrival, then handed it on), and the spine has
+  // finished with it: nothing queued, no turn in flight, no question being asked. What a negative check waits for.
+  const quiesce = async () => { await until(() => expect(lines.filter((l) => /incoming \[/.test(l))).toHaveLength(api.pushed)); await app.spine.idle(); };
+  return { app, api, until, quiesce, turns, lines, posted, questions, answerTo, transcript, edits, pulse, of: (being) => turns.filter((t) => t.being === being) };
 }
 const SCRIPT = { lark: () => '@finch can you check the plan?', finch: () => 'checked: the plan is fine' };
 const count = (s, part) => s.split(part).length - 1;
 // Lark answers the operator naming Finch; the bot is not on Finch's list, so the chat is asked.
 async function larkNamesFinch(n) {
   n.api.updates(inTopic('@lark ask finch about the plan'));
-  await vi.waitFor(() => expect(n.questions()).toHaveLength(1), { timeout: 10_000 });
+  await n.until(() => expect(n.questions()).toHaveLength(1));
   // the question is on the store only once boot logs "asked" (after the post's id came back and the entry was written)
-  await vi.waitFor(() => expect(n.lines.some((l) => /\[ingest\] @finch .*: asked \(#/.test(l))).toBe(true), { timeout: 10_000 });
+  await n.until(() => expect(n.lines.some((l) => /\[ingest\] @finch .*: asked \(#/.test(l))).toBe(true));
   return n.questions()[0];
 }
 
@@ -554,7 +570,7 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     expect(q.body.text).toBe('❓ lark → finch: "@finch can you check the plan?" pass it on? reply yes / no · ⏳ 10 min');
     // it answers under the being's own post (operator 2026-11-20), the id the limb handed the spine as the line's msgId
     expect(q.body.reply_parameters?.message_id).toBeGreaterThan(0);
-    await settle();
+    await n.quiesce();
     expect(n.of('finch')).toEqual([]);
     expect(n.of('lark')).toHaveLength(1);
     expect(n.questions()).toHaveLength(1);                      // the question woke nobody and raised no question of its own
@@ -564,8 +580,7 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
   it('a person off Finch\'s list who names it is not asked about: ignored, as before', async () => {
     const n = await bootNode(SCRIPT);
     n.api.updates(inTopic('@finch hola', STRANGER));
-    await settle();
-    await new Promise((r) => setTimeout(r, 300));
+    await n.quiesce();
     expect(n.questions()).toEqual([]);
     expect(n.turns).toEqual([]);
     n.app.stop();
@@ -581,7 +596,6 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     });
     await bridge.startupReady;
     await bridge.send(mentionAsk('lark', 'finch'), { chatId: 'tg:42' });
-    await settle();
     expect(api.of('sendMessage')).toHaveLength(1);
     expect(incoming).toEqual([]);
     bridge.stop();
@@ -591,13 +605,14 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const n = await bootNode(SCRIPT);
     const q = await larkNamesFinch(n);
     n.answerTo(q, 'yes');
-    await vi.waitFor(() => expect(n.posted().some((t) => t?.includes('🐤 Finch: checked: the plan is fine'))).toBe(true), { timeout: 10_000 });
+    await n.until(() => expect(n.posted().some((t) => t?.includes('🐤 Finch: checked: the plan is fine'))).toBe(true));
     expect(n.of('finch')).toHaveLength(1);
     expect(n.of('finch')[0].prompt).toContain('can you check the plan?');
     expect(n.of('lark')).toHaveLength(1);
     expect(n.posted()).toContainEqual(expect.stringContaining('✅ dispatched'));
     expect(n.lines.some((l) => /\[ingest\] @finch tg:-1001234\/77: dispatched by Sam/.test(l))).toBe(true);
-    await vi.waitFor(async () => expect(await n.transcript()).toContain('checked: the plan is fine'));
+    await n.app.spine.idle();                                  // the turn's reply line is written before its turn ends
+    expect(await n.transcript()).toContain('checked: the plan is fine');
     expect(count(await n.transcript(), 'can you check the plan?')).toBe(1);
     expect(n.questions()).toHaveLength(1);
     n.app.stop();
@@ -608,12 +623,11 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const q = await larkNamesFinch(n);
     n.answerTo(q, 'yes', STRANGER);
     n.answerTo(q, 'no', STRANGER);
-    await settle();
-    await new Promise((r) => setTimeout(r, 300));
+    await n.quiesce();
     expect(n.of('finch')).toEqual([]);
     expect(n.posted().some((t) => t?.includes('dispatched') || t?.includes('dropped'))).toBe(false);
     n.answerTo(q, 's');                                         // Sam, on Finch's list
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await n.until(() => expect(n.of('finch')).toHaveLength(1));
     expect(n.lines.some((l) => /\[ingest\] @finch .*: dispatched by Sam/.test(l))).toBe(true);
     expect(n.lines.some((l) => /dispatched by Maya/.test(l))).toBe(false);
     n.app.stop();
@@ -623,7 +637,7 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const n = await bootNode(SCRIPT);
     const q = await larkNamesFinch(n);
     n.answerTo(q, 'yes', OPERATOR);
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await n.until(() => expect(n.of('finch')).toHaveLength(1));
     expect(n.lines.some((l) => /\[ingest\] @finch .*: dispatched by Operator/.test(l))).toBe(true);
     n.app.stop();
   });
@@ -632,7 +646,7 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const n = await bootNode(SCRIPT);
     const q = await larkNamesFinch(n);
     n.answerTo(q, 'yes', OPERATOR);
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await n.until(() => expect(n.of('finch')).toHaveLength(1));
     expect(n.of('finch')[0].prompt).toContain('can you check the plan?');
     expect(n.lines.some((l) => /\[ingest\] @finch tg:-1001234\/77: dispatched by Operator/.test(l))).toBe(true);
     expect(n.of('lark')).toHaveLength(1);                       // the owner's yes woke nobody else
@@ -642,7 +656,7 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
   it('the owner\'s "no" drops it too; the list\'s member may still answer a question the owner left open', async () => {
     const a = await bootNode(SCRIPT);
     await larkNamesFinch(a).then((q) => a.answerTo(q, 'no', OPERATOR));
-    await vi.waitFor(() => expect(a.posted().some((t) => t?.includes('🚫 dropped'))).toBe(true), { timeout: 10_000 });
+    await a.until(() => expect(a.posted().some((t) => t?.includes('🚫 dropped'))).toBe(true));
     expect(a.of('finch')).toEqual([]);
     a.app.stop();
   });
@@ -652,11 +666,10 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const q = await larkNamesFinch(n);
     n.answerTo(q, 'yes', STRANGER);
     n.answerTo(q, 'yes', MEMBER);
-    await settle();
-    await new Promise((r) => setTimeout(r, 300));
+    await n.quiesce();
     expect(n.of('finch')).toEqual([]);
     n.answerTo(q, 'yes', OPERATOR);
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await n.until(() => expect(n.of('finch')).toHaveLength(1));
     n.app.stop();
   });
 
@@ -664,13 +677,12 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const n = await bootNode(SCRIPT, { finchList: [88] });
     const q = await larkNamesFinch(n);
     n.answerTo(q, 'yes', OPERATOR);
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await n.until(() => expect(n.of('finch')).toHaveLength(1));
     n.api.updates(inTopic('@finch hola', STRANGER));             // Finch\'s lists still decide for anyone who is not the Operator
-    await settle();
-    await new Promise((r) => setTimeout(r, 300));
+    await n.quiesce();
     expect(n.of('finch')).toHaveLength(1);                      // answering the question made nobody a waker of Finch
     n.api.updates(inTopic('@finch hola, again', OPERATOR));
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(2), { timeout: 10_000 });   // the Operator is on none of Finch\'s lists and wakes it all the same
+    await n.until(() => expect(n.of('finch')).toHaveLength(2));   // the Operator is on none of Finch\'s lists and wakes it all the same
     n.app.stop();
   });
 
@@ -678,9 +690,9 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const n = await bootNode(SCRIPT);
     const q = await larkNamesFinch(n);
     n.answerTo(q, 'non');
-    await vi.waitFor(() => expect(n.posted().some((t) => t?.includes('🚫 dropped'))).toBe(true), { timeout: 10_000 });
+    await n.until(() => expect(n.posted().some((t) => t?.includes('🚫 dropped'))).toBe(true));
     n.answerTo(q, 'yes');
-    await settle();
+    await n.quiesce();
     expect(n.of('finch')).toEqual([]);
     n.app.stop();
   });
@@ -696,7 +708,7 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
 
     const second = await bootNode(SCRIPT, { io });
     second.answerTo(q, 'yes');
-    await vi.waitFor(() => expect(second.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await second.until(() => expect(second.of('finch')).toHaveLength(1));
     expect(JSON.parse(files.get(join(HOME, 'state', 'ingest-asks.json')))).toEqual([]);
     second.app.stop();
   });
@@ -705,16 +717,16 @@ describe('a Telegram node: Lark\'s post names Finch, whose list the bot is not o
     const n = await bootNode(SCRIPT);
     const q = await larkNamesFinch(n);
     await n.app.ingestLine(`/to ${TOPIC}\nlark, resume the thread`);
-    await vi.waitFor(() => expect(n.api.of('sendMessage').some((c) => c.body.text?.includes('received message, dispatch?'))).toBe(true), { timeout: 10_000 });
+    await n.until(() => expect(n.api.of('sendMessage').some((c) => c.body.text?.includes('received message, dispatch?'))).toBe(true));
     const ingestQ = n.api.of('sendMessage').find((c) => c.body.text?.includes('received message, dispatch?'));
     n.answerTo(ingestQ, 'yes', MEMBER);                         // not an owner: ordinary chat
-    await settle();
+    await n.quiesce();
     expect(n.of('lark')).toHaveLength(1);
     n.answerTo(ingestQ, 'yes', OPERATOR);
-    await vi.waitFor(() => expect(n.of('lark')).toHaveLength(2), { timeout: 10_000 });
+    await n.until(() => expect(n.of('lark')).toHaveLength(2));
     expect(n.of('finch')).toEqual([]);                         // the owner's yes was for the ingest line, not for Finch
     n.answerTo(q, 'yes');                                       // Sam, on Finch's list: answers Finch's question
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await n.until(() => expect(n.of('finch')).toHaveLength(1));
     n.app.stop();
   });
 });
@@ -767,8 +779,7 @@ describe('a Telegram node: the open question expires', () => {
     expect(n.lines.some((l) => /\[ingest\] @finch tg:-1001234\/77: expired \(#501\) — lark's line not passed on$/.test(l))).toBe(true);
     n.answerTo(q, 'yes');                                       // Sam, on the list: too late
     n.answerTo(q, 'yes', OPERATOR);                             // the owner: too late
-    await settle();
-    await new Promise((r) => setTimeout(r, 300));
+    await n.quiesce();
     expect(n.of('finch')).toEqual([]);
     expect(n.posted().some((t) => t?.includes('dispatched'))).toBe(false);
     expect(n.edits(q).filter((t) => t.includes('expired'))).toHaveLength(1);
@@ -781,8 +792,7 @@ describe('a Telegram node: the open question expires', () => {
     const q = await larkNamesFinch(n);
     clock.advance(10 * MIN);
     n.answerTo(q, 'yes');
-    await settle();
-    await new Promise((r) => setTimeout(r, 300));
+    await n.quiesce();
     expect(n.of('finch')).toEqual([]);
     await n.pulse();
     expect(n.edits(q).at(-1)).toBe(mentionExpired('lark', 'finch', QUOTE));
@@ -832,7 +842,7 @@ describe('a Telegram node: the open question expires', () => {
     expect(n.edits(q)).toEqual([]);                             // no post of its own is known: nothing to count down
     clock.advance(9 * MIN);
     n.answerTo(q, 'yes');
-    await vi.waitFor(() => expect(n.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await n.until(() => expect(n.of('finch')).toHaveLength(1));
     n.app.stop();
   });
 
@@ -847,8 +857,7 @@ describe('a Telegram node: the open question expires', () => {
     expect(n.api.of('sendMessage')).toHaveLength(said);          // no line, however many were open
     expect(n.lines.some((l) => /@finch .* expired \(#501\) — lark's line not passed on \(asked before expiry existed: nothing said in the chat\)$/.test(l))).toBe(true);
     n.answerTo(q, 'yes');                                       // Sam, on the list: too late
-    await settle();
-    await new Promise((r) => setTimeout(r, 300));
+    await n.quiesce();
     expect(n.of('finch')).toEqual([]);
     expect(n.posted().some((t) => t?.includes('dispatched'))).toBe(false);
     n.app.stop();
@@ -871,7 +880,7 @@ describe('a Telegram node: the open question expires', () => {
     clock.advance(72 * 60 * MIN); await b.pulse();
     expect(b.edits(qb)).toEqual([]);
     b.answerTo(qb, 'yes');
-    await vi.waitFor(() => expect(b.of('finch')).toHaveLength(1), { timeout: 10_000 });
+    await b.until(() => expect(b.of('finch')).toHaveLength(1));
     b.app.stop();
   });
 
