@@ -322,6 +322,8 @@ export function createWarmCliSession(options = {}) {
   // on the interrupt answered send_now 'nothing_waiting' and stopped nothing; `stop_task` stops a task.
   let background = new Map();       // task_id -> { description, since, taskType?, parentTaskId?, ambient? }, still running
   let finished = [];                // completions no turn has taken yet
+  let finishedIds = [];             // their task ids, alongside `finished`
+  const adoptedAt = Date.now();
   const outcomes = new Map();       // task_id -> { status, message, at }: how each ended, the last OUTCOMES_KEPT
   let selfTurn = null;              // the CLI's own turn on `finished` / `stray`: { done, end, timer, started, summaries, steered }
   // STEERED LINES THE TURN ENDED WITHOUT INGESTING (2026-12-03). Measured (header, 2026-08-30 and 09-09): in a
@@ -403,6 +405,7 @@ export function createWarmCliSession(options = {}) {
     const timer = setTimeout(() => {
       onLog(`warm-cli: ${finished.length} background completion(s) and ${stray.length} steered line(s) and no turn followed in ${SELF_TURN_START_MS}ms`);
       finished = [];
+      finishedIds = [];
       // The CLI never ran the line it was handed: nobody answered it, so the being is asked to (once).
       const lost = stray.splice(0).map((r) => r.text);
       endSelfTurn();
@@ -439,6 +442,7 @@ export function createWarmCliSession(options = {}) {
     clearTimeout(t.timer);
     t.started = true;
     t.summaries = finished.splice(0);
+    t.taskIds = finishedIds.splice(0);
     t.steered = stray.splice(0);
     if (typeof options.onBackgroundDone !== 'function') { onLog(`warm-cli: the CLI answers ${t.summaries.length} finished background task(s) and ${t.steered.length} steered line(s) on its own — nobody is listening`); return; }
     onLog(`warm-cli: ${t.steered.length ? `${t.steered.length} steered line(s) the turn ended without ingesting${t.summaries.length ? ' and ' : ''}` : ''}${t.summaries.length ? `background task(s) finished (${t.summaries.join('; ')})` : ''} with no turn in flight — the CLI answers on its own, reported up when it ends`);
@@ -449,6 +453,9 @@ export function createWarmCliSession(options = {}) {
   // and is answered by the next one) — the completion alone, and the being is asked to report.
   function reportSelfTurn(ev, summaries = selfTurn.summaries) {
     const steered = selfTurn?.steered ?? [];
+    // Which tasks this report is for, so the spine can send it to the chat each was spawned in. Adopted mid-way, the
+    // notification may have been replayed already (finishedIds) or only ended the task (outcomes since the adoption).
+    const taskIds = selfTurn ? selfTurn.taskIds ?? [] : finishedIds.length ? finishedIds.splice(0) : [...outcomes].filter(([, o]) => o.at >= adoptedAt).map(([id]) => id);
     // Steered lines this turn never echoed are still queued in the CLI behind it (a second steer): their own turn follows,
     // so it is expected — and a turn() waits for it — instead of its `result` being taken by the next real line.
     const later = steered.filter((r) => !r.seen);
@@ -459,7 +466,7 @@ export function createWarmCliSession(options = {}) {
     const reply = ev.subtype === 'success' && ev.is_error !== true && typeof ev.result === 'string' && ev.result.trim() ? ev.result : null;
     const said = steered.length ? { steered: took.map((r) => r.text) } : {};
     onLog(`warm-cli: the CLI's own turn on ${[...summaries, ...took.map(() => 'a steered line')].join('; ')} ended (${reply == null ? `no answer: ${ev.subtype}` : `${reply.length} chars`}) — reporting up`);
-    try { options.onBackgroundDone(reply == null ? { summaries, ...said } : { summaries, ...said, reply }); } catch (e) { onLog(`warm-cli: onBackgroundDone threw: ${e?.message ?? e}`); }
+    try { options.onBackgroundDone({ summaries, ...said, ...(reply == null ? {} : { reply }), ...(taskIds.length ? { taskIds } : {}) }); } catch (e) { onLog(`warm-cli: onBackgroundDone threw: ${e?.message ?? e}`); }
   }
 
   function onStdout(chunk) {
@@ -502,8 +509,13 @@ export function createWarmCliSession(options = {}) {
         if (ev.subtype === 'background_tasks_changed') {
           const tasks = Array.isArray(ev.tasks) ? ev.tasks : [];
           if (pending) pending.bgStarted = (pending.bgStarted ?? 0) + tasks.filter((t) => !background.has(t.task_id)).length;
+          const fresh = tasks.filter((t) => !background.has(t.task_id));
           background = new Map(tasks.map((t) => [t.task_id, background.get(t.task_id) ?? taskOf(t, Date.now())]));
-        } else if (ev.subtype === 'task_notification' && background.has(ev.task_id)) finished.push(`${background.get(ev.task_id).description} — ${ev.status ?? 'done'}`);
+          // Reported as they start: the spine records the chat each was spawned in (src/spine/task-chats.mjs).
+          if (fresh.length && typeof options.onTaskStart === 'function') {
+            try { options.onTaskStart(fresh.map((t) => ({ taskId: t.task_id, parentTaskId: t.parent_task_id ?? null }))); } catch (e) { onLog(`warm-cli: onTaskStart threw: ${e?.message ?? e}`); }
+          }
+        } else if (ev.subtype === 'task_notification' && background.has(ev.task_id)) { finished.push(`${background.get(ev.task_id).description} — ${ev.status ?? 'done'}`); finishedIds.push(ev.task_id); }
         else if (ev.subtype === 'init' && !pending && (finished.length || stray.length)) startSelfTurn();
         if (ev.subtype === 'task_notification' && background.has(ev.task_id) && ENDED[ev.status]) taskEnded(ev.task_id, ENDED[ev.status], ev.reason || ev.summary);
         else if (ev.subtype === 'task_updated' && background.has(ev.task_id) && ENDED[ev.patch?.status]) taskEnded(ev.task_id, ENDED[ev.patch.status], ev.patch.error);
@@ -511,6 +523,7 @@ export function createWarmCliSession(options = {}) {
       // Absorbed by a turn — the CLI's own one included, which now runs on and reports it with its own.
       if (ev.type === 'user' && ev.isReplay === true && ev.origin?.kind === 'task-notification') {
         const s = finished.shift();
+        finishedIds.shift();
         if (s && selfTurn?.started && !pending) selfTurn.summaries.push(s);
       }
       // A subagent's own events (measured 2.1.301): parent_tool_use_id = its Agent call. Not the being's words.

@@ -81,6 +81,7 @@ export function createWarmPool({
   dispatchTimeoutMs = 600_000,
   injectWhileBusy = true,            // master switch for steer() — weave a mid-turn message into the live turn
   onBackgroundDone = null,           // (key, { summaries, reply? }) — a session's background task finished with no turn in flight
+  onTaskStart = null,                // (key, [{ taskId, parentTaskId }]) — background tasks a session has just started
   keepWarm = () => false,            // (key) → true: never idle- or LRU-evicted (warm.keep)
   onLog = () => {},
   makeSession,                       // REQUIRED: the warm-session factory (injected)
@@ -318,7 +319,7 @@ export function createWarmPool({
       _admit(key);
       // `opened` is what the CONFIGURATION GUARD above compares against: the options this
       // process was spawned with, kept on the entry because not every session exposes its own.
-      const seam = onBackgroundDone ? { onBackgroundDone: (info) => _backgroundDone(key, info) } : {};
+      const seam = { ...(onBackgroundDone ? { onBackgroundDone: (info) => _backgroundDone(key, info) } : {}), ...(onTaskStart ? { onTaskStart: (tasks) => onTaskStart(key, tasks) } : {}) };
       const opened = spawnOptions(brainOptions);
       const launch = _launch(opened);   // the hash of the launch line this process is spawned with (never the argv itself)
       // `pool`: what a daemon-held process needs to be adopted back into an entry like this one (boot).
@@ -426,7 +427,7 @@ export function createWarmPool({
   // still running keeps the entry busy until it ends.
   function adopt(key, { brainOptions = {}, klass = 'sibling', idleTtlMs, opened = {}, launch } = {}) {
     if (_s.has(key)) { onLog(`warm: adopt ${key} refused — the key is already open`); return false; }
-    const seam = onBackgroundDone ? { onBackgroundDone: (info) => _backgroundDone(key, info) } : {};
+    const seam = { ...(onBackgroundDone ? { onBackgroundDone: (info) => _backgroundDone(key, info) } : {}), ...(onTaskStart ? { onTaskStart: (tasks) => onTaskStart(key, tasks) } : {}) };
     const o = { ...opened };
     const e = { session: makeSession({ ...brainOptions, onLog, ...seam, pool: { key, klass, idleTtlMs, opened: o, launch } }), klass, lastUsed: Date.now(), idleTimer: null, busy: false, errored: false, chain: Promise.resolve(), idleTtlMs, opened: o, launch };
     _s.set(key, e);

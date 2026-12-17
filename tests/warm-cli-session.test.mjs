@@ -906,7 +906,7 @@ describe('warm-cli-session — a background task finishes', () => {
     expect(s.background).toBe(1);
     f.finishBg();
     await settle();
-    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' }]);
+    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' , taskIds: ["b1"] }]);
     expect(f.lines.some((o) => o.type === 'control_request')).toBe(false);
     expect(s.background).toBe(0);
     expect(await s.turn('next')).toEqual({ text: 'echo:next', sessionId: 'sess-1' });
@@ -924,7 +924,7 @@ describe('warm-cli-session — a background task finishes', () => {
     expect(f.lines.filter((o) => o.type === 'control_request')).toEqual([]);
     expect(s.backgroundTasks.map((t) => t.description)).toEqual(['Crawl the site']);
     expect(s.background).toBe(1);
-    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' }]);
+    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' , taskIds: ["b1"] }]);
     expect(await s.turn('next')).toEqual({ text: 'echo:next', sessionId: 'sess-1' });
     expect(s.backgroundTasks.map((t) => t.description)).toEqual(['Crawl the site']);
     s.close();
@@ -945,7 +945,7 @@ describe('warm-cli-session — a background task finishes', () => {
     release();
     expect((await q).text).toBe('echo:Q');
     expect(f.written).toEqual(['START TWO', 'Q']);
-    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' }]);
+    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' , taskIds: ["b1"] }]);
     expect(f.lines.some((o) => o.type === 'control_request')).toBe(false);
     expect(s.background).toBe(1);
     s.close();
@@ -958,7 +958,7 @@ describe('warm-cli-session — a background task finishes', () => {
     await s.turn('START BG');
     f.finishBg({ text: '' });
     await settle();
-    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'] }]);
+    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'] , taskIds: ["b1"] }]);
     s.close();
   });
 
@@ -1041,7 +1041,7 @@ describe('warm-cli-session — a background task finishes', () => {
     expect(HEREDOC_LINE).toHaveLength(80);
     f.finishBg();
     await settle();
-    expect(done).toEqual([{ summaries: [`${HEREDOC_LINE} — completed`], reply: 'self report' }]);
+    expect(done).toEqual([{ summaries: [`${HEREDOC_LINE} — completed`], reply: 'self report' , taskIds: ["b1"] }]);
     s.close();
   });
 
@@ -1075,7 +1075,7 @@ describe('warm-cli-session — a background task finishes', () => {
     f.finishBg({ initLater: true });
     const r = await s.turn('Q');
     expect(r.text).toBe('echo:Q');
-    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' }]);
+    expect(done).toEqual([{ summaries: ['Run delayed echo — completed'], reply: 'self report' , taskIds: ["b1"] }]);
     const types = f.lines.map((o) => (o.type === 'control_request' ? 'interrupt' : o.message.content[0].text));
     expect(types).toEqual(['START BG', 'Q']);
     s.close();
@@ -1323,7 +1323,7 @@ describe('warm-cli-session — a background subagent\'s text never reaches the r
     expect(s.background).toBe(1);
     f.subagentDone();
     await settle();
-    expect(done).toEqual([{ summaries: ['counter — completed'], reply: 'SELF_REPORT' }]);
+    expect(done).toEqual([{ summaries: ['counter — completed'], reply: 'SELF_REPORT' , taskIds: ["a1"] }]);
     expect(f.lines.some((o) => o.type === 'control_request')).toBe(false);
     expect(s.background).toBe(0);
     const u = [];
@@ -1416,5 +1416,32 @@ describe('close(): a promise of the process exit (the folder mover awaits it —
 
   it('no process (never spawned): resolves at once', async () => {
     await expect(createWarmCliSession({ spawn: fakeClaude().spawn }).close()).resolves.toBeUndefined();
+  });
+});
+
+describe('warm-cli-session — which task a report is for', () => {
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+  function stub() {
+    const stdout = new EventEmitter();
+    const out = (o) => stdout.emit('data', JSON.stringify(o) + '\n');
+    const proc = { stdout, stderr: new EventEmitter(), stdin: { write() {}, end() {} }, on() {}, kill() {}, pid: 1 };
+    return { proc, out };
+  }
+  it('onTaskStart names each task as it first appears, and only then', () => {
+    const f = stub();
+    const started = [];
+    createWarmCliSession({ spawn: () => f.proc, onTaskStart: (t) => started.push(t), onBackgroundDone: () => {} }).turn('x').catch(() => {});
+    f.out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a1', description: 'A' }] });
+    f.out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a1', description: 'A' }, { task_id: 'b1', description: 'B', parent_task_id: 'a1' }] });
+    expect(started).toEqual([[{ taskId: 'a1', parentTaskId: null }], [{ taskId: 'b1', parentTaskId: 'a1' }]]);
+  });
+  it('a report adopted across a restart names the task that ended meanwhile', async () => {
+    const f = stub();
+    const done = [];
+    createWarmCliSession({ adopt: { proc: f.proc, background: [{ task_id: 'a1', description: 'Timeline', since: 1 }] }, onBackgroundDone: (i) => done.push(i) });
+    f.out({ type: 'system', subtype: 'task_notification', task_id: 'a1', status: 'completed', summary: 'Timeline' });
+    f.out({ type: 'result', subtype: 'success', result: 'done', origin: { kind: 'task-notification' } });
+    await settle();
+    expect(done).toEqual([{ summaries: ['a background task (reported across a restart)'], reply: 'done', taskIds: ['a1'] }]);
   });
 });

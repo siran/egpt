@@ -8,6 +8,7 @@
 // the claude session factory, conv-state IO), so boot() itself is testable
 // end-to-end against fakes — the real services + real warm pool, fakes only at
 // the transport + process boundary (tests/spine-boot.test.mjs).
+import { createTaskChats } from './task-chats.mjs';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { readFile, writeFile, mkdir, unlink, readdir, rename, stat } from 'node:fs/promises';
 import { join, basename, extname, isAbsolute } from 'node:path';
@@ -3507,6 +3508,7 @@ ${more}`, 'utf8');
     const beingLinkOf = opts.beingLink && { mint: (secret) => { const l = opts.beingLink.mint(secret); meta.link = l?.secret ?? null; return l; } };
     return makeSession({ ...opts, ...(beingLinkOf ? { beingLink: beingLinkOf } : {}), spawn: cliHost.spawner(opts.pool.key, meta) });
   };
+  const taskChats = createTaskChats({ path: join(EGPT_HOME, 'state', 'task-chats.json'), convOfKey: (k) => brain.convOfKey(k), onLog: (m) => log.line?.(`[warm] ${m}`) });
   const pool = createWarmPool({
     makeSession: hosted,
     // Eviction is memory-based (operator 2026-11-08), built into the pool. Optional: warm.max (a
@@ -3518,11 +3520,13 @@ ${more}`, 'utf8');
     idleTtlByClass: warmTtlByClass(cfg, (m) => log.line?.(`[warm] ${m}`)),
     // A background task a being started finished with no turn in flight: wake it where that key last ran.
     onBackgroundDone: async (key, info) => {
-      const conv = brain.convOfKey(key);
+      const conv = taskChats.convFor(key, info?.taskIds);   // the chat the task was spawned in
       if (!conv) { log.line?.(`[warm] ${key}: background task finished, but no conversation ran on that key — nobody to wake`); return; }
+      taskChats.done(key, info?.taskIds);
       if (spineLate) await placeChat(conv.chatId, `[wake] ${conv.being}`);   // nothing may have arrived in it since boot
       return spineLate?.wakeOnBackground({ ...conv, ...info });
     },
+    onTaskStart: (key, tasks) => taskChats.started(key, tasks),
     keepWarm: (key) => brain.keepsWarm(key),
     onLog: (m) => log.line?.(`[warm] ${m}`),
   });
