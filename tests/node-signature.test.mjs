@@ -17,6 +17,7 @@ import { makeWrapPersona } from '../src/bridges/persona-wrap.mjs';
 import { encodeMesh, parseMesh } from '../src/mesh/relay.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
 import { isLiveStreamFrame, LIVE_FRAME_MARK, editAction } from '../src/dispatch-line.mjs';
+import { withMediaLines } from '../src/bridges/limb-intake.mjs';
 import { transcriptAppend } from '../src/transcript-log.mjs';
 import { htmlToMarkdown } from '../src/html-to-markdown.mjs';
 import { normEchoText } from '../src/bridges/beeper.mjs';
@@ -322,5 +323,39 @@ describe('an edit is classified by the edited message\'s own signature', () => {
     const ev = identity.build({ body: edit('x', paste), from: FROM });
     expect(ev.fromNode).toBeNull();
     expect(isHumanTurn(ev)).toBe(true);
+  });
+});
+
+describe('announced-media lines after a caption do not change who signed it', () => {
+  const identity = createIdentity({ now: () => Date.UTC(2026, 5, 29, 14, 5) });
+  const FROM = { chatId: '!r:x', chatName: 'g', network: 'whatsapp', userId: 'u1', senderName: 'P', isSender: true, authorized: true, msgKey: 'm1' };
+  const saved = [{ kind: 'image', savedPath: 'media/x.jpg', fileName: 'x.jpg', inText: false }];
+  const video = [{ kind: 'video', savedPath: 'media/v.mp4', fileName: 'v.mp4', inText: false, framePaths: ['media/f1.jpg'], transcript: 'hello there' }];
+
+  it('a signed caption plus a media line is signed, not human', () => {
+    const body = withMediaLines(`caption${encodeNodeSignature('kg', 'egpt')}`, saved);
+    const ev = identity.build({ body, from: FROM });
+    expect(ev.fromNode).toBe('kg');
+    expect(ev.fromBeing).toBe('egpt');
+    expect(isHumanTurn(ev)).toBe(false);
+  });
+
+  it('a signed caption plus a video\'s frames and transcription lines is signed', () => {
+    const body = withMediaLines(`caption${encodeNodeSignature('kg', 'egpt')}`, video);
+    expect(identity.build({ body, from: FROM }).fromNode).toBe('kg');
+  });
+
+  it('a pasted signed line plus a media line stays human', () => {
+    const sig = encodeNodeSignature('kg', 'egpt');
+    const body = withMediaLines(`a${sig} b${sig}`, saved);
+    const ev = identity.build({ body, from: FROM });
+    expect(ev.fromNode).toBeNull();
+    expect(isHumanTurn(ev)).toBe(true);
+    const one = identity.build({ body: withMediaLines(`pasted${sig} then my words`, saved), from: FROM });
+    expect(isHumanTurn(one)).toBe(true);
+  });
+
+  it('a media post with no caption and no frame stays human', () => {
+    expect(isHumanTurn(identity.build({ body: withMediaLines('', saved), from: FROM }))).toBe(true);
   });
 });

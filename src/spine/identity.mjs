@@ -7,6 +7,7 @@
 // carries the bridge's classification (chat, sender, mention status, network,
 // kind flags); identity normalizes it into the loop's surface-agnostic shape.
 import { formatDispatchLine, editNewText } from '../dispatch-line.mjs';
+import { stripMediaTail } from '../media-kind.mjs';
 // THE DECODE (operator 2026-07-26: "the transcript must decode the signature into a <node>").
 // It belongs HERE, not in dispatch-line.mjs or transcript-log.mjs: those are pure byte-builders
 // handed a body that has already been decided, whereas this is the ONE place inbound text is
@@ -103,7 +104,8 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
       // Read the PROVENANCE off the raw text BEFORE the render erases it (see the import note).
       // An EDIT body holds the old AND new text (two frames when signed): its signature is the
       // edited message's own, read off the new side.
-      const sigText = (from?.isStageDirection && editNewText(rawBody)) ?? rawBody;
+      // Announced-media lines the bridge appended after the caption are not part of what was signed.
+      const sigText = stripMediaTail((from?.isStageDirection && editNewText(rawBody)) ?? rawBody);
       const signed = typeof sigText === 'string' && hasNodeSignature(sigText);
       const body = typeof rawBody === 'string' ? renderNodeSignature(rawBody) : rawBody;
       const f = from ?? {};
