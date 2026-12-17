@@ -469,6 +469,31 @@ export const CONFIG_SCHEMA = {
     EXAMPLE:  default_network: telegram
   `,
 
+  config_chat: `
+    How a config value that names a chat (log_to_group, admin_channel, a heartbeat's
+    to:, a timeline's group:) is looked up. Read live, on each lookup. Every key is
+    optional; absent = the DEFAULT shown, which is the behaviour before the key existed.
+      network_order
+        List. DEFAULT: [telegram, whatsapp, telegram-bot]
+        The networks a BARE name is tried on, in this order, when default_network is
+        unset (a set default_network, or a <network>: qualifier, wins). Names:
+          telegram      Telegram through Beeper (Beeper chat ids)
+          whatsapp      WhatsApp
+          telegram-bot  Telegram through the bot (tg: ids)
+        A name not in this list is logged once and skipped; a list with no valid name
+        is the default. A network left out is never tried.
+      node_prefixed
+        Boolean. DEFAULT: true
+        On node N, is the chat "N <name>" (NU eGPT Admin on node nu) tried first,
+        across the whole network_order, before the plain name? false: plain name only.
+      exact
+        Boolean. DEFAULT: true
+        A config name must match a chat's name exactly. false: the /msg lookup, which
+        takes a single fuzzy hit.
+
+    EXAMPLE:  config_chat: { network_order: [whatsapp, telegram], node_prefixed: false }
+  `,
+
   default_time_zone: `
     IANA time zone used to interpret timezone-less heartbeat  when:  times
     (src/spine/heartbeat-loader.mjs, operator 2026-07-02).
@@ -661,6 +686,14 @@ export const CONFIG_SCHEMA = {
         steered line it took), instead of taking every mark off. Failed and
         empty turns keep their loud marker; a /react-only turn gets no extra
         ack. off / empty: everything comes off. Read live.
+      own_reaction_ttl_ms
+        Integer, ms. DEFAULT: 60000
+        How long a reaction this node itself placed (or took off) stays remembered
+        so its echo, which arrives looking like the operator's own reaction, is
+        dropped instead of dispatched. One entry is spent per echo. Read live.
+      own_reaction_cap
+        Integer. DEFAULT: 500
+        Most placed reactions remembered at once (the oldest is forgotten first). Read live.
       address_without_at
         Boolean. DEFAULT: true
         May a BARE handle OPENING a message address its agent — "d hola",
@@ -1625,6 +1658,10 @@ export const CONFIG_SCHEMA = {
         chats: [whatsapp/eGPT Admin, telegram]   # what is shared: <surface>/<folder> one chat, <surface> its every chat, all every chat; none: Syncthing is not started
         knowledge: true   # default true: share the beings' handoffs and memory; false keeps them on this node
         addressed: false  # default false: outbox/<node>/ and ingest items addressed to a node or a handle sync (see ADDRESSED)
+        min_disk_free_gb: 5          # default 5: both Syncthing folders stop pulling below this much free disk
+        knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes
+        knowledge_max_file_mb: 1     # default 1: a published file over this is not copied
+        knowledge_max_session_mb: 128   # default 128: the same cap for a being's session file
 
     ON with a chat in chats (or knowledge on), the spine runs Syncthing (src/tools/syncthing.mjs: a pinned release in bin/, its home state/syncthing)
     and shares conversations/ with every other node in nodes that has a device id: tcp 22000, local discovery
@@ -1636,13 +1673,13 @@ export const CONFIG_SCHEMA = {
     KNOWLEDGE (operator 2026-12-16: "todo se sincroniza, solo asegura de marcarlo con node_name"): with sync on and
     knowledge not false, a second Syncthing folder egpt-knowledge shares EGPT_HOME/knowledge with the sync.nodes, whatever
     chats lists. Whatever has a fixed name the code reads as its own cannot sync in place, so each node publishes it, one
-    way, as node-named copies into knowledge/<node_name>/ (start, then every 15 min, changed files only, no watcher):
+    way, as node-named copies into knowledge/<node_name>/ (start, then every knowledge_interval_min, default 15, changed files only, no watcher):
       <surface>/<slug>/handoffs/, memory.<being>/ (Claude Code auto-memory, found by thread id), session.<being>.jsonl
       <surface>/<slug>/{ssh,local,tools,outbox,directives}/   the room's .ssh, local/, .tools/, outbox/, directives/
       node/{config,secrets}/ and node/state/*.json
-    Both Syncthing folders carry minDiskFree 5 GB: below it a node stops pulling (a first sync cannot fill its disk).
-    A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over 1 MB is not copied
-    (a session, 128 MB). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
+    Both Syncthing folders carry minDiskFree (min_disk_free_gb, default 5 GB): below it a node stops pulling (a first sync cannot fill its disk).
+    A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over knowledge_max_file_mb (default 1) is not copied
+    (a session: knowledge_max_session_mb, default 128). All four sync limits are read at boot (restart key). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
     Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. scripts/refresh.x.md is seeded into a
     room that has handoffs (and agent/*): following it, a being reads what the other nodes wrote since its last refresh
     (cursor in the room's local/). RESTART key.

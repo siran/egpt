@@ -150,6 +150,10 @@ wake_up:
 #   nodes: { kg: null, nu: null }   # node_name -> Syncthing device id (null until known)
 #   addresses: { nu: tcp://nu.example.org:22000 }   # optional: where to dial a node (else the LAN finds it)
 #   addressed: false  # default false: outbox/<node>/ and ingest items for a node or @handle sync; every node must run this code first
+#   min_disk_free_gb: 5          # default 5: both Syncthing folders stop pulling below this much free disk
+#   knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes
+#   knowledge_max_file_mb: 1     # default 1: a published file over this is not copied
+#   knowledge_max_session_mb: 128   # default 128: the same cap for a session file
 #   knowledge: true   # default true: also share node-named copies of handoffs, memory, sessions, keys, config, secrets (knowledge/<node>/); false = keep them here
 #   chats: [whatsapp/eGPT Admin, telegram]   # shared: <surface>/<folder> one chat, <surface> its every chat, all every chat (none: Syncthing not started); local/ .tools/ outbox/ directives/ stay per node
 
@@ -417,6 +421,8 @@ networks:
 #   thinking_frames: random         # the emoji train's started phase, one every thinking_frame_ms until the mark comes off:
 #                                   # random = 🤔, then any of Telegram's reaction set but the one showing; or a list, in order.
 #   thinking_frame_ms: 2000
+#   own_reaction_ttl_ms: 60000      # how long a reaction this node placed is remembered so its echo is not read as the operator's (live)
+#   own_reaction_cap: 500           # most such placed reactions remembered at once
 #   silence_ack: "👍"               # a turn ending in '…' (polite silence) leaves this one reaction on the line(s) it answered; off/empty = marks just come off.
 #   address_without_at: true       # a BARE handle opening a message addresses its agent ("d hola" = "@d hola").
 #                                   # false = the '@' is required. Node-wide; the '@' form and the quick reply ("r ok") are unaffected.
@@ -548,6 +554,7 @@ networks:
 # auto_restart_on_config_change: false   # true = editing this file auto-triggers /restart (full drain+respawn) so the edit applies; keyed on content (no-op saves + mid-write/malformed files never restart). Default false.
 # auto_update: { egpt: auto-full, ask_on_boot: true }   # keeping eGPT itself current (Beeper's own: limbs.beeper.auto_update). egpt: every 6 h + at boot the checkout's upstream is fetched, ONE log_to_group line per new upstream sha; auto-full (default) is auto, unless necessary: plain /upgrade at the next quiet moment (once per sha), /upgrade full only when a file the daemon loads changed (and only where something respawns the daemon); auto always runs plain /upgrade (spine only); manual only notices; none does nothing. ask_on_boot (default true): at boot, one line after "✅ egpt back up!" of what is pending (eGPT and/or Beeper) and the command for each
 # default_network: whatsapp   # a bare chat name in config (log_to_group, admin_channel, a heartbeat's to:, a timeline's group:) is looked up on this network first; any of them may say <network>:<name> (telegram:"eGPT Logs", tg:…, whatsapp:…) or a chat id. Names must match exactly; on node N, "N <name>" (e.g. NU eGPT Admin) is tried first, then the plain name. Unset = Telegram via Beeper, then WhatsApp, then Telegram via the bot
+# config_chat: { network_order: [telegram, whatsapp, telegram-bot], node_prefixed: true, exact: true }   # how a config chat name is looked up (live): bare names try these networks in order when default_network is unset (telegram = via Beeper, telegram-bot = via the bot); "<node> <name>" first; exact names. Shown = defaults.
 # default_time_zone: "America/New_York"                       # timezone-less heartbeat times
 # warm:                           # eviction is memory-based, built in: reserve max(15% of memory, 500 MB), Linux PSI > 10. All optional:
 #   max: 20                       # a backstop on live sessions; unset = no cap (default)

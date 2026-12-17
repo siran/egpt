@@ -130,6 +130,19 @@ describe('knowledge: the mirror', () => {
   });
 });
 
+describe('knowledge: limits passed in (sync.knowledge_max_file_mb / _max_session_mb)', () => {
+  it('maxFile and maxSession change what is copied', async () => {
+    const w = world();
+    const mk = (o) => createKnowledge({ root: w.root, node: 'kg', loadState: async () => w.state, storeRoot: w.store, claudeRoot: w.claude, roomDir: w.roomDir, ...o });
+    const wren = join(w.root, 'kg', 'agent', 'wren');
+    await mk({ maxFile: 1, maxSession: 1 }).pass();
+    expect(existsSync(join(wren, 'session.wren.jsonl'))).toBe(false);
+    expect(ls(join(wren, 'handoffs'))).toEqual([]);
+    await mk({ maxFile: 2 * 1024 * 1024 }).pass();
+    expect(existsSync(join(wren, 'local', 'profile', 'huge.bin'))).toBe(true);
+  });
+});
+
 describe('knowledge: private keys that arrive from another node', () => {
   it("off Windows, every file in another node's ssh/ dir becomes 0600 and its dirs 0700; this node's own and other dirs are left alone", async () => {
     const w = world();

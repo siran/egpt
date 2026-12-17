@@ -289,6 +289,41 @@ describe('boot — Syncthing follows the sync switch', () => {
   });
 });
 
+describe('boot — sync limits come from config', () => {
+  const run = async (sync) => {
+    const syncthing = [], knowledge = [];
+    const app = await boot({
+      readConfig: CONFIG({ sync }), startBridge: fakeTransport().start, reconcileRooms: () => {},
+      createSyncthing: (o) => { syncthing.push(o); return { start: async () => {}, stop() {} }; },
+      createKnowledge: (o) => { knowledge.push(o); return { start: async () => {}, stop() {} }; },
+      makeSession: () => ({ sessionId: 's', async turn() { return { text: '', sessionId: 's' }; }, close() {} }),
+      probeEndpoint: async () => ({ ok: false, status: 0 }), loadState: async () => emptyState(), writeState: async () => {},
+      io: memIo(), ingest: false, tickMs: 0, log: { line: () => {} },
+    });
+    app.stop();
+    return { syncthing: syncthing[0], knowledge: knowledge[0] };
+  };
+
+  it('absent: nothing is passed, so each module keeps its own default', async () => {
+    const { syncthing, knowledge } = await run({ enabled: true, nodes: { kg: null } });
+    expect(syncthing).not.toHaveProperty('minDiskFree');
+    expect(knowledge).toMatchObject({ intervalMs: undefined, maxFile: undefined, maxSession: undefined });
+  });
+
+  it('set: min_disk_free_gb and the knowledge_* limits reach Syncthing and the knowledge mirror, in bytes and ms', async () => {
+    const { syncthing, knowledge } = await run({ enabled: true, nodes: { kg: null }, min_disk_free_gb: 20, knowledge_interval_min: 2, knowledge_max_file_mb: 3, knowledge_max_session_mb: 7 });
+    expect(syncthing.minDiskFree).toEqual({ value: 20, unit: 'GB' });
+    expect(knowledge).toMatchObject({ intervalMs: 120_000, maxFile: 3 * 1024 * 1024, maxSession: 7 * 1024 * 1024 });
+  });
+
+  it('a value that is not a positive number is ignored', async () => {
+    const { syncthing, knowledge } = await run({ enabled: true, nodes: { kg: null }, min_disk_free_gb: 0, knowledge_interval_min: 'soon', knowledge_max_file_mb: -1 });
+    expect(syncthing).not.toHaveProperty('minDiskFree');
+    expect(knowledge.intervalMs).toBeUndefined();
+    expect(knowledge.maxFile).toBeUndefined();
+  });
+});
+
 describe('boot — sync.addressed', () => {
   it('off by default; on only with sync and knowledge on', async () => {
     const run = async (sync) => {

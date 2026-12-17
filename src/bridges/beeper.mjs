@@ -629,6 +629,9 @@ export async function startBeeperBridge(opts = {}) {
     // An injection seam, not an operator knob: nothing in config sets it; a test drives it to 0 to
     // prove the refresh actually happens. Justification for the 15m default lives at the constant.
     participantsTtlMs = 15 * 60_000,
+    // The own-reaction echo memory (dispatch.own_reaction_ttl_ms / own_reaction_cap, boot passes them live); undefined = the defaults in own-placements.mjs.
+    ownReactionTtlMs = undefined,
+    ownReactionCap = undefined,
     msgIds = null,   // src/msg-id.mjs map: mints the `#mmdd-hhmmss` display id; null = platform ids shown as before
     stateDir = join(EGPT_HOME, 'state'),   // profile-aware default (boot injects it; a caller that omits it still lands in THIS node's profile, never ~/.egpt)
     // TRANSCRIPT READ SEAM (operator 2026-07-20): the bare-@e-reply-to-voice-note
@@ -1572,7 +1575,7 @@ export async function startBeeperBridge(opts = {}) {
   // replyToMessageID). chatID resolves through the same chokepoint as sendMessage,
   // so a name/slug/room-id all work; a resolve miss logs + returns false.
   // Noted BEFORE the call: the echo can land before the POST returns. An echo of these is own output.
-  const _placed = createOwnPlacements();
+  const _placed = createOwnPlacements({ ttlMs: ownReactionTtlMs, cap: ownReactionCap });
   async function sendReaction(chatIDOrName, messageID, reactionKey) {
     const chatID = await resolveChatId(chatIDOrName);
     if (!chatID || !messageID || !reactionKey) { onLog(`beeper: reaction DROPPED — chat=${JSON.stringify(chatIDOrName)} resolved=${chatID} msg=${messageID} key=${JSON.stringify(reactionKey)}`); return false; }

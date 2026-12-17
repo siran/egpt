@@ -2286,6 +2286,8 @@ export async function boot({
   const sharedBridgeOpts = {
     msgIds,
     floodBan: floodBanForBridge,
+    ownReactionTtlMs: () => getConfig()?.dispatch?.own_reaction_ttl_ms,   // live; unset = the default in own-placements.mjs
+    ownReactionCap: () => getConfig()?.dispatch?.own_reaction_cap,
     userName: cfg.whatsapp?.user_name ?? cfg.user_name ?? null,
     // Per-surface authorization (operator 2026-07-02): ids are per-surface
     // NAMESPACES — a WhatsApp jid authorizes nothing on Telegram — so the sender
@@ -2790,15 +2792,18 @@ ${more}`, 'utf8');
   const syncChats = sharedChats(cfg.sync?.chats);
   const syncShares = syncChats === null || syncChats.length > 0;
   const syncKnowledge = syncMode.on && cfg.sync?.knowledge !== false;
+  // sync limits (config.yaml sync.*, read once here at boot with the rest of sync): a positive number, else undefined = the module's default.
+  const syncNum = (key, scale) => { const n = Number(cfg.sync?.[key]); return Number.isFinite(n) && n > 0 ? n * scale : undefined; };
+  const syncMinDiskGb = syncNum('min_disk_free_gb', 1);
   const syncAddressed = syncKnowledge && cfg.sync?.addressed === true;   // sync.addressed: outbox/<node>/ and ingest/<node|@handle>/ synced; off unless true   // sync.knowledge: handoffs + memory, on with sync
   if (syncMode.on && !syncShares && !syncKnowledge) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
   const knowledgeRoot = join(EGPT_HOME, 'knowledge');
   const syncthing = syncMode.on && (syncShares || syncKnowledge) && createSyncthingFn
-    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, addressed: syncAddressed, log: (m) => log.line?.(`[sync] ${m}`) })
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, addressed: syncAddressed, ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   const knowledgeMirror = syncKnowledge && createKnowledgeFn
-    ? createKnowledgeFn({ root: knowledgeRoot, egptHome: EGPT_HOME, node: syncNamesOf(cfg).node, loadState: _loadState, log: (m) => log.line?.(`[knowledge] ${m}`) })
+    ? createKnowledgeFn({ root: knowledgeRoot, egptHome: EGPT_HOME, node: syncNamesOf(cfg).node, loadState: _loadState, intervalMs: syncNum('knowledge_interval_min', 60_000), maxFile: syncNum('knowledge_max_file_mb', 1024 * 1024), maxSession: syncNum('knowledge_max_session_mb', 1024 * 1024), log: (m) => log.line?.(`[knowledge] ${m}`) })
     : null;
   knowledgeMirror?.start().catch((e) => log.line?.(`[knowledge] not started: ${e?.message ?? e}`));
   // /<handle> secret: with limbs.app.public_url the app limb serves the page, else with limbs.http.public_url the http limb; else, the last resort, a localhost.run tunnel over ssh
@@ -3725,28 +3730,47 @@ ${more}`, 'utf8');
     const dn = String(getConfig()?.default_network ?? '').trim();
     return (dn && surfaceQualifier(await _loadState(), `${dn}:x`)?.surface) || fallback;
   };
-  // Config names are EXACT (never a fuzzy single hit). default_network set: that network. Unset: Telegram via Beeper
-  // (Beeper ids), then WhatsApp, then Telegram via the bot (`tg:` ids). Two exact hits on one step: logged, nothing.
-  // On node N the name "N <name>" is tried first on that whole order, then the plain name; ambiguity on the first is an error, no fallback.
+  // Config names (config.yaml `config_chat`, read live on each resolution). Defaults: EXACT (never a fuzzy single hit); with
+  // default_network unset, tried in network_order - Telegram via Beeper (Beeper ids), WhatsApp, Telegram via the bot (`tg:` ids).
+  // Two hits on one step: logged, nothing. On node N the name "N <name>" is tried first on that whole order, then the plain name
+  // (node_prefixed); ambiguity on the first is an error, no fallback.
   const isBotChat = isTelegramChatId;
+  const CONFIG_CHAT_NETWORKS = {
+    telegram: (n) => [`telegram:${n}`, (j) => !isBotChat(j)],
+    whatsapp: (n) => [`whatsapp:${n}`, null],
+    'telegram-bot': (n) => [`telegram:${n}`, isBotChat],
+  };
+  const DEFAULT_NETWORK_ORDER = ['telegram', 'whatsapp', 'telegram-bot'];
+  const warnedNetworks = new Set();
+  const networkOrder = () => {
+    const raw = getConfig()?.config_chat?.network_order;
+    if (raw == null) return DEFAULT_NETWORK_ORDER;
+    const names = (Array.isArray(raw) ? raw : [raw]).map((n) => String(n).trim().toLowerCase()).filter(Boolean);
+    const known = names.filter((n) => Object.hasOwn(CONFIG_CHAT_NETWORKS, n));
+    for (const n of names) if (!known.includes(n) && !warnedNetworks.has(n)) { warnedNetworks.add(n); log.line?.(`[config-chat] config_chat.network_order: unknown network ${JSON.stringify(n)} skipped (known: ${DEFAULT_NETWORK_ORDER.join(', ')})`); }
+    return known.length ? [...new Set(known)] : DEFAULT_NETWORK_ORDER;
+  };
   const resolveConfiguredChat = async (to) => {
     if (!to) return { reason: 'unset' };
     try {
       const state = await _loadState();
       const dn = await defaultNetwork(null);
+      const chatCfg = getConfig()?.config_chat ?? {};
+      const order = networkOrder();
+      const exact = chatCfg.exact !== false;
       const plainTries = (name) => (surfaceQualifier(state, name) ? [[name, null]]
         : /[@!]|:beeper/.test(name) ? []
         : dn ? [[`${dn}:${name}`, null]]
-        : [[`telegram:${name}`, (j) => !isBotChat(j)], [`whatsapp:${name}`, null], [`telegram:${name}`, isBotChat]]);
+        : order.map((net) => CONFIG_CHAT_NETWORKS[net](name)));
       // "<node> <name>" is tried first across the whole order (an id, or a name already starting with the node, is not prefixed).
       const node = String(nodeName()).trim();
       const q = surfaceQualifier(state, to);
       const rest = q ? q.rest : to;
-      const prefixable = node && node !== '?' && !/^-?\d+(\/\d+)?$/.test(rest) && !/[@!]|:beeper/.test(rest) && !rest.toLowerCase().startsWith(`${node.toLowerCase()} `);
+      const prefixable = chatCfg.node_prefixed !== false && node && node !== '?' && !/^-?\d+(\/\d+)?$/.test(rest) && !/[@!]|:beeper/.test(rest) && !rest.toLowerCase().startsWith(`${node.toLowerCase()} `);
       const nodeNamed = `${node} ${rest}`;
       const tries = [...(prefixable ? plainTries(q ? `${q.prefix}:${nodeNamed}` : nodeNamed) : []), ...plainTries(to)];
       for (const [term, accept] of tries) {
-        const hit = resolveTarget(state, term, dn ?? 'whatsapp', { skip: MSG_SKIP_SURFACES, exact: true, accept });
+        const hit = resolveTarget(state, term, dn ?? 'whatsapp', { skip: MSG_SKIP_SURFACES, exact, accept });
         if (!hit.error) return { chatId: hit.jid, to };
         if (hit.ambiguous) { log.line?.(`[config-chat] ${JSON.stringify(to)} is ambiguous: ${hit.error}`); return { reason: 'no-chat', to }; }
       }
