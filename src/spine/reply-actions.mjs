@@ -154,6 +154,12 @@ function* weldStarts(line) {
   for (let i = 1; i < s.length; i++) if (s[i] === '/' && WELD_AFTER_SENTENCE.test(s[i - 1])) yield i;
 }
 
+// Is `id` (as a being typed it: a shown id or a platform one) the message this reply quotes? `opts.resolveId` maps shown -> platform.
+function isQuoted(id, chatId, quotedId, opts = {}) {
+  if (!quotedId) return false;
+  return id === quotedId || (opts.resolveId?.(chatId, id) ?? null) === quotedId;
+}
+
 // Parse ONE action line's arguments into an executable action, or a malformed
 // verdict. `ev` supplies the chatId every action is pinned to; `opts.quotedId` is the
 // message THIS reply is itself posted as a quote of (null = it quotes nothing).
@@ -218,7 +224,7 @@ function parseOne(verb, args, ev, opts = {}) {
       // useful case, and Beeper cannot retarget an existing message (its edit endpoint carries
       // no reply target), so it can only be honored as a fresh post.
       const quotedId = opts?.quotedId != null ? String(opts.quotedId) : null;
-      if (quotedId && m[1] === quotedId) return { ok: false, demote: m[2].trim() };
+      if (isQuoted(m[1], chatId, quotedId, opts)) return { ok: false, demote: m[2].trim() };
       return { ok: true, action: { type: 'reply', chatId, targetId: m[1], text: m[2].trim() } };
     }
     case 'edit': {
@@ -427,13 +433,13 @@ function couldBecomeAction(fragment, opts = {}) {
 // whitespace after the id, and that whitespace FIXES the id — no later character can change it
 // (only extend the text). So from `#<id> <first char>` on, the verdict is final and the text
 // grows monotonically. Before that (`/reply #15971`) the target is still unknown → keep holding.
-function isDemotingReply(fragment, opts = {}) {
+function isDemotingReply(fragment, ev, opts = {}) {
   const quotedId = opts?.quotedId != null ? String(opts.quotedId) : null;
   if (!quotedId) return false;
   const m = ACTION_LINE.exec(String(fragment ?? '').trim());
   if (!m || m[1].toLowerCase() !== 'reply') return false;
   const a = ID_TEXT_RE.exec(String(m[2] ?? '').trim());
-  return !!a && a[1] === quotedId;
+  return !!a && isQuoted(a[1], ev?.chatId ?? null, quotedId, opts);
 }
 
 /**
@@ -467,10 +473,10 @@ export function partialProse(partial, ev = {}, opts = {}) {
   // frame that once showed the command would keep showing it after finish() stripped it — which
   // is exactly the text the operator read in the chat.
   let hold = -1;
-  if (couldBecomeAction(tail, opts) && !isDemotingReply(tail, opts)) hold = tail.length - tail.trimStart().length;
+  if (couldBecomeAction(tail, opts) && !isDemotingReply(tail, ev, opts)) hold = tail.length - tail.trimStart().length;
   else for (const i of weldStarts(tail)) {
     const frag = tail.slice(i);
-    if (couldBecomeAction(frag, opts) && !isDemotingReply(frag, opts)) { hold = i; break; }
+    if (couldBecomeAction(frag, opts) && !isDemotingReply(frag, ev, opts)) { hold = i; break; }
   }
   let upTo = hold < 0 ? s.length : cut + 1 + hold;
   // A /REPLY THAT SO FAR NAMES ONLY ITS TARGET ('/reply #5', then nothing but blank lines) is still
@@ -697,10 +703,12 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
     return Array.isArray(handles) ? { ...opts, handles: handles.map((h) => String(h).toLowerCase()) } : opts;
   };
 
+  const withResolve = (opts) => (resolveMsgId ? { ...opts, resolveId: resolveMsgId } : opts);
+
   return {
-    parse: (text, ev, opts) => parseReplyActions(text, ev, withHandles(opts)),
+    parse: (text, ev, opts) => parseReplyActions(text, ev, withResolve(withHandles(opts))),
     // The streaming half of the SAME split: what a partial may show (see partialProse).
-    partialProse: (partial, ev, opts) => partialProse(partial, ev, withHandles(opts)),
+    partialProse: (partial, ev, opts) => partialProse(partial, ev, withResolve(withHandles(opts))),
     /**
      * Execute the parsed actions. `stripped` lines are logged (never run). Every
      * action targets ev.chatId (the emit syntax has no cross-chat target); errors are
