@@ -193,6 +193,41 @@ describe('the spine asks when a being\'s own line names a being allowed_users tu
     expect(brain.calls).toEqual([]);
   });
 
+  // 2026-12-04 / 12-16: a streaming partial "S ⏳" matched the handle `s` and asked "wren → super".
+  describe('a streaming partial is never scanned for an address', () => {
+    const SUPER = { ...AGENTS, super: { handles: ['super', 's'], conversation_defaults: { allowed_users: ['42'] } } };
+    const frame = (text) => `${text} ⏳`;
+
+    it('a reply that streams "S" and then "Sí, …" asks nothing; the settled text names nobody', async () => {
+      const { spine, brain, asks } = buildSpine({ agents: SUPER });
+      await spine.handleInbound(echo(frame('S'), 'wren', { msgKey: '501' }));
+      await spine.handleInbound(echo(frame('Sí, es eso:'), 'wren', { msgKey: '502' }));
+      await spine.handleInbound(echo('Sí, es eso: lo demás sigue igual.', 'wren', { msgKey: '503' }));
+      await settle();
+      expect(asks).toEqual([]);
+      expect(brain.calls).toEqual([]);
+    });
+
+    it('a partial that does address a being asks nothing and wakes nobody; the settled line still asks', async () => {
+      const { spine, brain, asks } = buildSpine({ agents: SUPER });
+      await spine.handleInbound(echo(frame('@finch can you'), 'wren', { msgKey: '501' }));
+      await spine.handleInbound(echo(frame('@wren hola'), 'lark', { msgKey: '502' }));
+      await settle();
+      expect(asks).toEqual([]);
+      expect(brain.calls).toEqual([]);
+      await spine.handleInbound(echo('@finch can you check the plan?', 'wren', { msgKey: '503' }));
+      await vi.waitFor(() => expect(asks).toHaveLength(1));
+      expect(asks[0].asked.map((a) => a.being)).toEqual(['finch']);
+    });
+
+    it('a settled reply that opens with the handle as a standalone word still asks, as before', async () => {
+      const { spine, asks } = buildSpine({ agents: SUPER });
+      await spine.handleInbound(echo('S, can you check the plan?', 'wren', { msgKey: '504' }));
+      await vi.waitFor(() => expect(asks).toHaveLength(1));
+      expect(asks[0].asked.map((a) => a.being)).toEqual(['super']);
+    });
+  });
+
   it('a being whose gate would ignore the line is no question (mention-direct, named mid-sentence)', async () => {
     const { spine, brain, asks } = buildSpine({ mode: 'mention-direct' });
     await spine.handleInbound(echo('🐦 Lark: hola @finch'));
