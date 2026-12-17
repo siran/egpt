@@ -10,7 +10,7 @@
 // with a short note.
 import { lifecycleExit, lifecycleForce } from './ingest.mjs';
 import { isAutoMode, AUTO_MODES, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
-import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, roomOfChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
+import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
 import { stripFrontMatter } from '../transcript-meta.mjs';
 import { scopePinOf } from './identity-scope.mjs';
 // WHERE A SANDBOXED BEING'S CLI STORE LIVES — the ONE formula, taken from the module that
@@ -560,6 +560,7 @@ export function createCommands({
   // A DESKTOP node's browser screen (src/bridges/browser-screen.mjs createScreenHub): with limbs.app.public_url set, /browser answers with its link on the app limb's HTTPS. null: no such link.
   desktopScreen = null,
   adminChat = async () => ({ reason: 'unset' }),
+  mouthRoomOf = async () => null,   // chat id -> the mouth's own room id for it (boot: peerMouth.route), else null
   commandAliasesPath = join(EGPT_HOME, 'config', 'commands_alias.yaml'),   // alias → command line (aliased, below)
   // git probe for /status (short sha + subject). Mirrors boot's gitOut so it's
   // fakeable in tests without threading spawnSync through createCommands.
@@ -1004,12 +1005,10 @@ export function createCommands({
     if (timelinesMatch) {
       if (!timelines) { if (ev.commandBeing) await send?.(ev.chatId, 'timelines are not available on this node'); return NO_AUDIT; }
       const here = shortChatId(ev.chatId);
-      // the Self chat, or the admin_channel group: boot's resolveAdminChat may return the mouth's id of it, so compare the rooms
-      const state = loadState ? await loadState().catch(() => null) : null;
-      const roomId = (id) => shortChatId(roomOfChat(state, id));
-      const adminId = (await adminChat().catch(() => null))?.chatId;
+      // the Self chat, or the admin_channel group: resolveAdminChat answers on the mouth, so this chat counts as its ear id or its mouth room
+      const adminId = shortChatId((await adminChat().catch(() => null))?.chatId);
       const inAdmin = commandChatIds(ev.surface ?? 'whatsapp').some((id) => shortChatId(id) === here)
-        || (here !== '' && !!adminId && roomId(adminId) === roomId(ev.chatId));
+        || (here !== '' && adminId !== '' && (adminId === here || shortChatId(await mouthRoomOf(ev.chatId).catch(() => null)) === adminId));
       if (!inAdmin || !isOwner(ev, cfg() ?? {})) {
         await send?.(ev.chatId, 'timelines commands work only in the admin chat, from the owner');
         return 'timelines refused';

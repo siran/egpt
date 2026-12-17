@@ -2157,20 +2157,6 @@ export function aliasMouthInfo(state, chatId) {
   return { isAlias: false, mouthChat: null };
 }
 
-// The ROOM a chat id names: a plain room's own id, or the id its `mouth_chat` (the second account's copy of it) holds.
-// An alias or a /split fork is another conversation, never its parent: it is returned as itself, and an unknown id too.
-// Lets two ids of ONE group (the ear's and the mouth's) compare equal. By id, never title.
-export function roomOfChat(state, chatId) {
-  if (!chatId) return chatId;
-  const plain = (e) => !!e && !e.aliasOf && !e.parent_chat;
-  for (const bucket of Object.values(state?.contacts ?? {})) {
-    if (!bucket) continue;
-    if (bucket[chatId]) return chatId;
-    for (const [id, e] of Object.entries(bucket)) if (plain(e) && e.mouth_chat === chatId) return id;
-  }
-  return chatId;
-}
-
 // Persist the derived second-account room onto `chatId`'s alias entry. Writes ONLY when missing or
 // changed (the reply path is hot) — returns the SAME state object otherwise so the caller skips the
 // write; a non-alias chatId is a no-op. Keeps every other field (aliasOf/transcript/super/agents).

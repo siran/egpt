@@ -4147,6 +4147,7 @@ ${more}`, 'utf8');
     browserScreens, screenTunnel: createScreenTunnel({ egptHome: EGPT_HOME, screens: browserScreens, log: (m) => log.line?.(`[chrome] ${m}`) }),
     desktopScreen: screenHub,   // a desktop node's browser screen (browser-screen.mjs): the link /<handle> browser gives when limbs.app.public_url is set
     adminChat: resolveAdminChat,
+    mouthRoomOf: async (chatId) => { const r = await peerMouth?.route(chatId); return r?.bridge ? r.chatId : null; },
     onLog: (m) => log.line?.(`[command] ${m}`),
   });
   commands.run = commandTranscript.wrapRun(commands.run);
