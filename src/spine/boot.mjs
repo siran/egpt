@@ -3729,10 +3729,10 @@ ${more}`, 'utf8');
     if (!to) return { reason: 'unset' };
     try {
       const state = await _loadState();
-      const dn = await defaultNetwork(null);
+      const dn = await defaultNetwork();   // unset => whatsapp: a bare name asks the state first
       const term = surfaceQualifier(state, to) || !dn || /[@!]|:beeper/.test(to) ? to : `${dn}:${to}`;
       if (term !== to || surfaceQualifier(state, to)) {
-        const hit = resolveTarget(state, term, dn ?? 'whatsapp', { skip: MSG_SKIP_SURFACES });
+        const hit = resolveTarget(state, term, dn, { skip: MSG_SKIP_SURFACES });
         if (!hit.error) return { chatId: hit.jid, to };
       }
     } catch { /* the bridge's own lookup below */ }
@@ -4147,7 +4147,6 @@ ${more}`, 'utf8');
     browserScreens, screenTunnel: createScreenTunnel({ egptHome: EGPT_HOME, screens: browserScreens, log: (m) => log.line?.(`[chrome] ${m}`) }),
     desktopScreen: screenHub,   // a desktop node's browser screen (browser-screen.mjs): the link /<handle> browser gives when limbs.app.public_url is set
     adminChat: resolveAdminChat,
-    mouthRoomOf: async (chatId) => { const r = await peerMouth?.route(chatId); return r?.bridge ? r.chatId : null; },
     onLog: (m) => log.line?.(`[command] ${m}`),
   });
   commands.run = commandTranscript.wrapRun(commands.run);
