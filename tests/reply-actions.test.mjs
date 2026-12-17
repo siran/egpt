@@ -767,3 +767,25 @@ describe('/media of a .wav to a WhatsApp chat', () => {
     expect(b.calls.media.map((m) => m.path)).toEqual([join(dir, 'saludo.wav')]);
   });
 });
+
+// A being names a message by its SHOWN id (#mmdd-hhmmss); the reply quotes it by its platform id.
+describe('redundant /reply at the quoted message, named by its shown id', () => {
+  const ev = { ...EV, msgId: '141383' };
+  const resolve = (chat, id) => (chat === EV.chatId && id === '1216-212526' ? '141383' : id);
+  const mk = () => createReplyActions({ bridge: {}, resolveMsgId: resolve });
+
+  it('demotes to prose, no limb runs', () => {
+    const { prose, run } = mk().parse('/reply #1216-212526 hola', ev, { quotedId: '141383' });
+    expect(run).toHaveLength(0);
+    expect(prose).toBe('hola');
+  });
+
+  it('the stream shows the text, not the command', () => {
+    expect(mk().partialProse('/reply #1216-212526 hola', ev, { quotedId: '141383' })).toBe('hola');
+  });
+
+  it('a shown id of another message still runs', () => {
+    const { run } = mk().parse('/reply #1216-999999 hola', ev, { quotedId: '141383' });
+    expect(run).toHaveLength(1);
+  });
+});
