@@ -1642,7 +1642,7 @@ export function createCommands({
     if (holder) return `browser fresh: the "${group}" Chrome has not exited (${holder}) — nothing changed`;
     const d = new Date(now());
     const p2 = (n) => String(n).padStart(2, '0');
-    const fresh = `${group}-${p2(d.getFullYear() % 100)}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+    const fresh = `${group.replace(/-\d{6}-\d{4}$/, '')}-${p2(d.getFullYear() % 100)}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
     const chats = await renameGroup(group, fresh);
     let deleted = 'profile deleted';
     try { await removeDir(profileDir); }
