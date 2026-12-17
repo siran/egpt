@@ -20,6 +20,12 @@ import { APP_NOTE } from '../src/bridges/app.mjs';
 import { withMediaLines, savedEntry } from '../src/bridges/limb-intake.mjs';
 import { hasNodeSignature } from '../src/node-signature.mjs';
 import { crossAccountMsgKey } from '../src/bridges/beeper.mjs';
+import { createSignal } from './event-signal.mjs';
+
+// What each fake below records calls emit(); until() re-checks after every emit (no clock).
+const { emit, until } = createSignal();
+// The turn (and the reply it wrote) is over: nothing queued, no turn in flight.
+const idle = (n) => n.node.spine.idle();
 
 let boot, emptyState, getContact, ensureContact, forkContact, getBeing, Room;
 beforeAll(async () => {
@@ -50,13 +56,13 @@ function memIo() {
   const missing = (path) => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
   return {
     files, dirs,
-    appendFile: async (path, data) => files.set(path, `${files.get(path) ?? ''}${data}`),
-    writeFile: async (path, data) => files.set(path, String(data)),
+    appendFile: async (path, data) => { files.set(path, `${files.get(path) ?? ''}${data}`); emit(); },
+    writeFile: async (path, data) => { files.set(path, String(data)); emit(); },
     readFile: async (path) => { if (!files.has(path)) throw missing(path); return files.get(path); },
     mkdir: async (path) => { dirs.add(path); },
     existsSync: (path) => files.has(path) || dirs.has(path),
     readdir: async (path) => [...files.keys()].filter((f) => dirname(f) === path).map((f) => f.slice(path.length + 1)),
-    rename: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); },
+    rename: async (from, to) => { if (!files.has(from)) throw missing(from); files.set(to, files.get(from)); files.delete(from); emit(); },
   };
 }
 function brain(turns) {
@@ -72,6 +78,7 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
   const port = await freeSafeHttpPort();
   const io = ioOf(memIo());
   const turns = [], lines = [];
+  for (const list of [turns, lines]) { const push = list.push; Object.defineProperty(list, 'push', { value: (...a) => { const r = push.apply(list, a); emit(); return r; } }); }
   const cfg = {
     node_name: 'kg', user_name: 'John',
     conversation_defaults: { allowed_users: ['owner-1'] },
@@ -119,7 +126,7 @@ function sse(href, headers) {
       while ((i = buf.indexOf('\n\n')) >= 0) {
         const data = buf.slice(0, i).split('\n').find((l) => l.startsWith('data: '));
         buf = buf.slice(i + 2);
-        if (data) events.push(JSON.parse(data.slice(6)));
+        if (data) { events.push(JSON.parse(data.slice(6))); emit(); }
       }
     }
   })().catch(() => {});
@@ -141,7 +148,8 @@ describe('limbs.app on a node with no Beeper', () => {
     expect(entry.agents.egpt).toMatchObject({ default: true, mode: 'on' });
 
     await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' });
-    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
+    await idle(n);
+    expect(settled(await n.messages('app:egpt'))).toBeTruthy();
     expect(n.turns).toHaveLength(1);
     expect(dirname(n.turns[0].cwd)).toBe(join(_HOME, 'conversations', 'app'));
     const reply = settled(await n.messages('app:egpt'));
@@ -159,7 +167,8 @@ describe('limbs.app on a node with no Beeper', () => {
     await n.call('POST', 'chats', { being: 'wren' });
     await n.call('POST', 'chats/app:wren/messages', { text: 'hola' });
     const said = async () => (await n.messages('app:wren')).filter((m) => m.from === 'wren');
-    await vi.waitFor(async () => expect((await said()).some((m) => m.done)).toBe(true), { timeout: 5000 });
+    await idle(n);
+    expect((await said()).some((m) => m.done)).toBe(true);
     const [reply, ...more] = await said();
     expect(more).toEqual([]);
     expect(reply.text).toMatch(/^pensando\n[\s\S]*\nrespuesta a [^\n]*: hola$/);
@@ -172,7 +181,7 @@ describe('limbs.app on a node with no Beeper', () => {
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     await n.call('POST', 'chats', { being: 'wren' });
     await n.call('POST', 'chats/app:wren/messages', { text: 'comprar pan', note: true });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    await until(() => expect(n.turns).toHaveLength(1));
     expect(n.turns[0].m).toContain(`${APP_NOTE} comprar pan`);
     const own = (await n.messages('app:wren')).find((m) => m.from === 'operator');
     expect(own).toMatchObject({ text: 'comprar pan', note: true });
@@ -184,7 +193,8 @@ describe('limbs.app on a node with no Beeper', () => {
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     await n.call('POST', 'chats', { being: 'e' });
     await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' });
-    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), { timeout: 5000 });
+    await idle(n);
+    expect(settled(await n.messages('app:egpt'))).toBeTruthy();
     const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.kg.md')) ?? '';
     expect(transcript).toMatch(/^An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola$/m);
     expect(transcript).not.toContain('operator@');
@@ -198,13 +208,11 @@ describe('limbs.app on a node with no Beeper', () => {
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     await n.call('POST', 'chats', { being: 'e' });
     await n.call('POST', 'chats/app:egpt/messages', { text: '/e pair tablet' });
-    let code;
-    await vi.waitFor(async () => {
-      const said = (await n.messages('app:egpt')).find((m) => m.from === 'e' && /pairing code/.test(m.text));
-      code = /\b(\d{8})\b/.exec(said?.text ?? '')?.[1];
-      expect(code).toBeTruthy();
-      expect(said.text).toContain('https://kg.example/app');
-    }, { timeout: 5000 });
+    await idle(n);
+    const said = (await n.messages('app:egpt')).find((m) => m.from === 'e' && /pairing code/.test(m.text));
+    const code = /\b(\d{8})\b/.exec(said?.text ?? '')?.[1];
+    expect(code).toBeTruthy();
+    expect(said.text).toContain('https://kg.example/app');
     expect(n.turns).toHaveLength(0);
     expect((await n.pairWith(code)).status).toBe(200);
     expect(n.node.appDevices.list().map((d) => d.device)).toEqual(['pixel', 'tablet']);
@@ -254,13 +262,12 @@ describe('the node (v0.7) through a real boot', () => {
     const ac = new AbortController();
     const res = await fetch(`${n.base}events?node_work=1`, { headers: { Authorization: `Bearer ${n.token()}` }, signal: ac.signal });
     const reader = res.body.getReader();
-    await new Promise((r) => setTimeout(r, 50));
     await n.node.spine.handleInbound({ body: '(voice note, 3s — being transcribed…)', from: {
       chatId: '!fam:beeper.local', chatName: 'Familia', network: 'whatsapp', userId: 'u-bea', senderName: 'Bea', isSender: false, authorized: false,
       atEStart: false, atEAnywhere: false, replyToBot: false, isReaction: false, msgKey: '77', voiceLine: 'arrival', voicePath: join(_HOME, 'a.ogg'),
     } });
     let got = '';
-    for (const end = Date.now() + 3000; !got.includes('node_work') && Date.now() < end;) got += new TextDecoder().decode((await reader.read()).value);
+    while (!got.includes('node_work')) { const { value, done } = await reader.read(); if (done) break; got += new TextDecoder().decode(value); }
     ac.abort();
     const ev = JSON.parse(got.split('\n').find((l) => l.startsWith('data: ') && l.includes('node_work')).slice(6));
     expect(ev.node_work).toMatchObject({ kind: 'transcription', state: 'running', being: null, chat: { surface: 'whatsapp', id: '!fam:beeper.local', title: 'Familia' }, title: 'voice note #77 from Bea' });
@@ -354,11 +361,9 @@ describe('limbs.app files (v0.2) through a real boot', () => {
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     await n.call('POST', 'chats', { being: 'e' });
     await n.call('POST', 'chats/app:egpt/messages', { text: 'mándame la nota' });
-    let sent;
-    await vi.waitFor(async () => {
-      sent = (await n.messages('app:egpt')).find((m) => m.from === 'e' && m.file);
-      expect(sent).toBeTruthy();
-    }, { timeout: 5000 });
+    await idle(n);
+    const sent = (await n.messages('app:egpt')).find((m) => m.from === 'e' && m.file);
+    expect(sent).toBeTruthy();
     expect(sent).toMatchObject({ text: 'la nota', file: { name: 'nota ñ.txt', mime: 'text/plain', size: Buffer.byteLength('hola desde el archivo') } });
     const r = await n.call('GET', `files/${sent.file.id}`);
     expect(r.status).toBe(200);
@@ -381,7 +386,7 @@ describe('limbs.app files (v0.2) through a real boot', () => {
     expect(r.status).toBe(200);
     const { message } = await r.json();
     expect(message).toMatchObject({ from: 'operator', text: 'mira', file: { name: 'foto.png', mime: 'image/png', size: bytes.length } });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(1), { timeout: 5000 });
+    await until(() => expect(n.turns).toHaveLength(1));
     const saved = /mira\n\(image foto\.png\) \[saved: (media\/[^\]]+\.png)\]/.exec(n.turns[0].m)?.[1];
     expect(saved).toBeTruthy();
     expect(await fs.readFile(join(conv, saved))).toEqual(bytes);
@@ -506,7 +511,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(await r.json()).toEqual({ error: door.read_only, read_only: true });
     const up = await fetch(`${n.base}chats/${encodeURIComponent(door.id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${n.token()}`, 'X-Filename': 'a.txt', 'X-Caption': '' }, body: 'x' });
     expect(up.status).toBe(403);
-    await new Promise((res) => setTimeout(res, 100));
+    await idle(n);
     expect(n.turns).toEqual([]);
     expect([...n.spies.P.sent, ...n.spies.S.sent, ...n.spies.P.media]).toEqual([]);
     n.node.stop();
@@ -549,18 +554,19 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(n.spies.P.sent).toEqual([{ text: 'hola desde la app', chatId: GROUP }]);   // as written: no stamp, no signature, no frame
     expect(hasNodeSignature(n.spies.P.sent[0].text)).toBe(false);
     expect(n.spies.S.sent).toEqual([]);
-    await new Promise((res) => setTimeout(res, 100));
+    await idle(n);
     expect(n.turns).toEqual([]);
     expect(n.io.files.get(path)).not.toContain('hola desde la app');
     expect(Object.keys(n.state().contacts.whatsapp).filter((k) => k.startsWith('app:'))).toEqual([door.id]);
 
     // The ear: the operator's line, under the id the send was confirmed as. Both beings are on in the group.
     await n.spies.P.onIncoming('hola desde la app', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await until(() => expect(n.turns).toHaveLength(2));
     const folder = folderOf('whatsapp', GROUP, n.state());
     expect(n.turns.map((t) => [t.cwd, t.sessionId]).sort()).toEqual([[folder, 'thread-familia'], [folder, 'thread-wren']]);
     const answer = expect.stringMatching(/^respuesta a .*hola desde la app$/);
-    await vi.waitFor(async () => expect((await shown()).slice(3)).toEqual(expect.arrayContaining([['e', answer], ['wren', answer]])), { timeout: 5000 });
+    await idle(n);
+    expect((await shown()).slice(3)).toEqual(expect.arrayContaining([['e', answer], ['wren', answer]]));
     const msgs = await n.messages(encodeURIComponent(door.id));
     expect(msgs.filter((m) => m.from === 'operator')).toEqual([expect.objectContaining({ id: message.id, text: 'hola desde la app' })]);   // the record is the posted line, once
     expect(msgs.filter((m) => m.from === 'wren')[0]).toMatchObject({ emoji: '🐦', done: true });
@@ -568,7 +574,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
 
     // Another chat's records are not this door's.
     await n.spies.P.onIncoming('en otro grupo', { chatId: NOT_E, chatName: 'Sin E', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'x1' });
-    await new Promise((res) => setTimeout(res, 100));
+    await idle(n);
     expect((await shown()).some(([, t]) => /otro grupo/.test(t))).toBe(false);
     n.node.stop();
   });
@@ -582,7 +588,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola desde la app' });
     expect(n.spies.P.ids.has('P1')).toBe(false);
     await n.spies.P.onIncoming('hola desde la app', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await until(() => expect(n.turns).toHaveLength(2));
     n.node.stop();
   });
 
@@ -591,14 +597,14 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola a todos' });
     await n.spies.P.onIncoming('hola a todos', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });
+    await until(() => expect(n.turns).toHaveLength(2));
     const replies = [...n.spies.P.streams, ...n.spies.S.streams].filter((s) => s.chatId === GROUP && s.finals.length);
     expect(replies).toHaveLength(2);
     for (const [i, s] of replies.entries()) {   // each as the chat got it, signed by this node, back on the ear
       expect(hasNodeSignature(s.finals.at(-1))).toBe(true);
       await n.spies.P.onIncoming(s.finals.at(-1), { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'rodz-1', senderName: 'Rodz', authorized: false, msgKey: `r${i}` });
     }
-    await new Promise((res) => setTimeout(res, 300));
+    await idle(n);
     expect(n.turns.map((t) => t.sessionId).sort()).toEqual(['thread-familia', 'thread-wren']);
     expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([{ text: 'hola a todos', chatId: GROUP }]);
     const msgs = await n.messages(encodeURIComponent(door.id));
@@ -625,7 +631,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     for (let i = 1; i <= 3; i++) {
       await n.spies.P.onIncoming(`línea ${i}`, { chatId: GROUP, chatName: 'Familia Grande', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: `L${i}` });
     }
-    await vi.waitFor(async () => expect((await n.messages(encodeURIComponent(door.id))).filter((m) => m.from === 'operator' && /^línea/.test(m.text))).toHaveLength(3), { timeout: 5000 });
+    await idle(n);
+    expect((await n.messages(encodeURIComponent(door.id))).filter((m) => m.from === 'operator' && /^línea/.test(m.text))).toHaveLength(3);
     for (let i = 0; i < 10; i++) await n.messages(encodeURIComponent(door.id));
     expect(tried).toEqual([['Familia', 'Familia Grande']]);
     expect(n.lines.filter((l) => l.includes('re-slug rename'))).toHaveLength(1);
@@ -648,12 +655,12 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     n.spies.S.copies.push({ id: 'S1', text: 'hola' });   // the mouth's copy of the line
     const arrived = n.spies.P.onIncoming('hola', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'P1', msgHash: crossAccountMsgKey({ text: 'hola' }) });
     const shown = () => events.events.filter((e) => e.id === 'wP1').map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
-    await vi.waitFor(() => expect(shown()).toContain('🤓e'), { timeout: 10_000 });
+    await until(() => expect(shown()).toContain('🤓e'));
     expect(n.spies.P.reactions.slice(0, 1)).toEqual([`+👾 ${GROUP} #P1`]);
     expect(n.spies.S.reactions).toContain('+🤓 !familia-s:beeper.com #S1');   // the mouth's own copy
     release();
     await arrived;
-    await vi.waitFor(() => expect(shown().at(-1)).toBe(''), { timeout: 10_000 });
+    await until(() => expect(shown().at(-1)).toBe(''));
     const squash = (xs) => xs.filter((x, i) => x !== xs[i - 1]);
     expect(squash(shown().filter(Boolean)).slice(0, 3)).toEqual(['👾e', '🤔e', '🤓e']);
     expect((await n.messages(encodeURIComponent(door.id))).find((m) => m.id === 'wP1').reactions).toEqual([]);
@@ -687,21 +694,17 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     const saved = await n.spies.P.onMedia({ chatID: GROUP, chatName: 'Familia', chatType: 'group', network: 'whatsapp', msgId: 'P1', senderName: 'An', isSender: true, ts: Date.now(), kind: 'image', mime: 'image/png', fileName: 'foto.png', caption: 'mira', isVoiceNote: false, backlog: false, localPath: tmp });
     await n.spies.P.onIncoming(withMediaLines('mira', [savedEntry(saved, { kind: 'image', localPath: tmp, fileName: 'foto.png' })]),
       { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
-    let got;
-    await vi.waitFor(async () => {
-      got = (await n.messages(encodeURIComponent(id))).find((m) => m.id === message.id);
-      expect(got.file.ready).toBe(true);
-    }, { timeout: 5000 });
+    await idle(n);
+    const got = (await n.messages(encodeURIComponent(id))).find((m) => m.id === message.id);
+    expect(got.file.ready).toBe(true);
     expect(got).toMatchObject({ from: 'operator', text: 'mira', file: { name: 'foto.png', mime: 'image/png', size: bytes.length } });
     expect(Buffer.from(await (await n.call('GET', `files/${got.file.id}`)).arrayBuffer())).toEqual(bytes);
 
-    await vi.waitFor(() => expect(n.turns).toHaveLength(2), { timeout: 5000 });   // e and wren took the photo
+    await until(() => expect(n.turns).toHaveLength(2));   // e and wren took the photo
     await n.spies.P.onIncoming('e mándame la nota', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'w2' });
-    let sent;
-    await vi.waitFor(async () => {
-      sent = (await n.messages(encodeURIComponent(id))).find((m) => m.from === 'e' && m.file);
-      expect(sent).toBeTruthy();
-    }, { timeout: 5000 });
+    await idle(n);
+    const sent = (await n.messages(encodeURIComponent(id))).find((m) => m.from === 'e' && m.file);
+    expect(sent).toBeTruthy();
     expect(sent).toMatchObject({ text: 'la nota', file: { name: 'nota.txt' } });
     expect(await (await n.call('GET', `files/${sent.file.id}`)).text()).toBe('de la familia');
     n.node.stop();
@@ -757,7 +760,6 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
   // What a message showed, frame by frame: its reactions, '' for none.
   const shownOn = (events, id) => events.filter((e) => e.id === id).map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
   const squash = (xs) => xs.filter((x, i) => x !== xs[i - 1]);
-  const BACKSTOP = { timeout: 15_000 };   // every wait is on an event or a condition; this only bounds a failure
   const FRAMES = { dispatch: { thinking_frames: ['🤔', '🤓'], thinking_frame_ms: 30 } };
   const TWO_BEEPER = { beeper: { primary: { account: 'a@example.com', token: 'T1' }, secondary: { account: 'b@example.com', token: 'T2' } } };
   const fakeBeeper = async () => ({ async send() { return { ok: true }; }, isAlive: () => true, stop() {} });
@@ -771,13 +773,14 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
       await n.call('POST', 'chats', { being: 'e' });
       const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
       const { message: mine } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
-      await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), BACKSTOP);
+      await until(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'));
       expect(squash(shownOn(chat.events, mine.id)).slice(0, 4)).toEqual(['', '👾e', '🤔e', '🤓e']);
       await b.entered;
       expect(n.turns).toHaveLength(1);
       b.release();
-      await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), BACKSTOP);
-      await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), BACKSTOP);
+      await idle(n);
+      expect(settled(await n.messages('app:egpt'))).toBeTruthy();
+      await until(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''));
       const own = (await n.messages('app:egpt')).find((m) => m.id === mine.id);
       expect(own.reactions).toEqual([]);
       expect(own.edited).toBe(false);
@@ -795,11 +798,12 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
     await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' });
     await b.entered;   // not the 🤔: it goes on before the turn reaches the model, and a line before that queues
     const { message: more } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'y también esto' })).json();
-    await vi.waitFor(() => expect(shownOn(chat.events, more.id).at(-1)).toBe('👍e'), BACKSTOP);
+    await until(() => expect(shownOn(chat.events, more.id).at(-1)).toBe('👍e'));
     expect(squash(shownOn(chat.events, more.id))).toEqual(['', '✍️e', '👍e']);
     expect(b.injected).toEqual([expect.stringContaining('y también esto')]);
     b.release();
-    await vi.waitFor(async () => expect(settled(await n.messages('app:egpt'))).toBeTruthy(), BACKSTOP);
+    await idle(n);
+      expect(settled(await n.messages('app:egpt'))).toBeTruthy();
     expect(n.turns).toHaveLength(1);
     expect((await n.messages('app:egpt')).find((m) => m.id === more.id).reactions).toEqual([{ emoji: '👍', by: 'e' }]);
     chat.close();
@@ -814,12 +818,12 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
     const chat = sse(`${n.base}chats/app%3Aegpt/events?since=0`, { Authorization: `Bearer ${n.token()}` });
     const all = sse(`${n.base}events`, { Authorization: `Bearer ${n.token()}` });
     const { message: mine } = await (await n.call('POST', 'chats/app:egpt/messages', { text: 'hola' })).json();
-    await vi.waitFor(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'), BACKSTOP);
+    await until(() => expect(shownOn(chat.events, mine.id)).toContain('🤓e'));
     b.release();
-    await vi.waitFor(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''), BACKSTOP);
+    await until(() => expect(shownOn(chat.events, mine.id).at(-1)).toBe(''));
     // A later being line closes the window: the feed is one ordered queue, so a notification for the train would come first.
     await n.node.appPort.send('app:egpt', 'fin', { persona: 'egpt' });
-    await vi.waitFor(() => expect(all.events.at(-1)?.message.text).toBe('fin'), BACKSTOP);
+    await until(() => expect(all.events.at(-1)?.message.text).toBe('fin'));
     expect(all.events.map((e) => [e.chat.id, e.message.from])).toEqual([['app:egpt', 'e'], ['app:egpt', 'e']]);
     expect(all.events[0].message.text).toMatch(/^respuesta a .*: hola$/);
     chat.close();
@@ -831,7 +835,6 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
 describe('guests and DMs (v1.0) through a real boot', () => {
   // E takes Maria by name; Wren takes '*', which is anyone but a guest.
   const GUESTED = { egpt: { ...AGENTS.egpt, conversation_defaults: { allowed_users: ['guest:maria'] } }, wren: { ...AGENTS.wren, conversation_defaults: { allowed_users: ['*'] } } };
-  const BACKSTOP = { timeout: 15_000 };
   async function withGuest() {
     const n = await bootApp({ app: { operator_name: 'An' }, cfg: { agents: GUESTED } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
@@ -854,14 +857,16 @@ describe('guests and DMs (v1.0) through a real boot', () => {
     expect(entry.agents).toEqual({ egpt: { default: true, mode: 'on', access_level: 'reader', sandboxed: true } });
     expect(entry.public_commands).toEqual([]);
     await n.asMaria('POST', 'chats/app:g.maria.egpt/messages', { text: '@wren hola' });
-    await vi.waitFor(async () => expect(await said(n, 'app:g.maria.egpt', 'e')).toHaveLength(1), BACKSTOP);
+    await idle(n);
+    expect(await said(n, 'app:g.maria.egpt', 'e')).toHaveLength(1);
     expect(await said(n, 'app:g.maria.egpt', 'wren')).toEqual([]);
     expect(n.turns).toHaveLength(1);
     expect(n.turns[0].cwd).toBe(join(_HOME, 'conversations', 'app', 'e.maria'));
     expect(n.io.files.get(join(n.turns[0].cwd, 'transcript.kg.md'))).toMatch(/^Maria@\[e\.maria\]\.app \(\d\d:\d\d\) #\S+: @wren hola$/m);
     // a guest's /<handle> command is no command: no pairing code, no device list
     await n.asMaria('POST', 'chats/app:g.maria.egpt/messages', { text: '/e pair guest Juan' });
-    await vi.waitFor(async () => expect(await said(n, 'app:g.maria.egpt', 'e')).toHaveLength(2), BACKSTOP);
+    await idle(n);
+    expect(await said(n, 'app:g.maria.egpt', 'e')).toHaveLength(2);
     expect((await n.messages('app:g.maria.egpt')).some((m) => /pairing code/.test(m.text))).toBe(false);
     expect(n.node.appDevices.list().map((d) => d.device)).toEqual(['pixel', 'guest:maria']);
     expect((await (await n.asOp('GET', 'chats')).json())).toEqual([]);
@@ -876,31 +881,32 @@ describe('guests and DMs (v1.0) through a real boot', () => {
     expect(getContact(n.state(), 'app', 'app:dm.maria')?.entry.agents).toEqual({ egpt: held, wren: held });
     const toMaria = sse(`${n.base}events`, { Authorization: `Bearer ${n.maria}` });
     const toOp = sse(`${n.base}events`, { Authorization: `Bearer ${n.op}` });
-    await new Promise((r) => setTimeout(r, 100));
+    await until(() => expect(n.lines.filter((l) => /^\[app\] events: .* opened/.test(l))).toHaveLength(2));   // both streams are open; the feed is one ordered queue behind them
     await n.asOp('POST', 'chats/app%3Adm.maria/messages', { text: 'hola Maria' });
-    await vi.waitFor(() => expect(toMaria.events.map((e) => e.message.text)).toEqual(['hola Maria']), BACKSTOP);
+    await until(() => expect(toMaria.events.map((e) => e.message.text)).toEqual(['hola Maria']));
     await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'hola An' });
-    await vi.waitFor(() => expect(toOp.events.map((e) => e.message.text)).toEqual(['hola An']), BACKSTOP);
+    await until(() => expect(toOp.events.map((e) => e.message.text)).toEqual(['hola An']));
     expect(toMaria.events[0]).toMatchObject({ chat: { id: 'app:dm.maria', title: 'An', kind: 'dm', person: { id: 'an@kg', name: 'An' } }, message: { from: 'operator', name: 'An' } });
     expect(toOp.events[0]).toMatchObject({ chat: { id: 'app:dm.maria', title: 'Maria', kind: 'dm', person: { id: 'guest:maria', name: 'Maria' } }, message: { from: 'guest:maria', name: 'Maria' } });
     const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'dm.maria', 'transcript.kg.md')) ?? '';
-    await vi.waitFor(() => {
+    await until(() => {
       expect(transcript()).toMatch(/^An@\[dm\.maria\]\.app \(\d\d:\d\d\) #\S+: hola Maria$/m);
       expect(transcript()).toMatch(/^Maria@\[dm\.maria\]\.app \(\d\d:\d\d\) #\S+: hola An$/m);
-    }, BACKSTOP);
+    });
     expect(n.turns).toEqual([]);
     await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: '@wren ¿estás?' });
     await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'y tú, @e?' });
     await n.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: '@e ¿estás?' });
-    await vi.waitFor(async () => expect(await said(n, 'app:dm.maria', 'e')).toHaveLength(1), BACKSTOP);
+    await idle(n);
+    expect(await said(n, 'app:dm.maria', 'e')).toHaveLength(1);
     expect(n.turns).toHaveLength(1);
     expect(n.turns[0].cwd).toBe(join(_HOME, 'conversations', 'app', 'dm.maria'));
     expect(n.turns[0].m).toMatch(/¿estás\?$/);
     expect(await said(n, 'app:dm.maria', 'wren')).toEqual([]);
-    await vi.waitFor(() => {
+    await until(() => {
       expect(toOp.events.filter((e) => e.message.from === 'e')).toHaveLength(1);
       expect(toMaria.events.filter((e) => e.message.from === 'e')).toHaveLength(1);
-    }, BACKSTOP);
+    });
     toMaria.close();
     toOp.close();
     n.node.stop();
@@ -908,7 +914,6 @@ describe('guests and DMs (v1.0) through a real boot', () => {
 });
 
 describe('the phone (v1.1) through a real boot', () => {
-  const BACKSTOP = { timeout: 15_000 };
   const N = { key: '0|com.whatsapp|1|ana|1', app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola, ¿vienes?', ts: Date.now() - 60_000, category: 'msg' };
 
   it('the mirror: conversations/app/phone, no being on, its lines 📱 <app_label>@[phone].app with no id; no turn; the text in the transcript alone', async () => {
@@ -916,14 +921,14 @@ describe('the phone (v1.1) through a real boot', () => {
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     expect((await n.call('POST', 'phone/notifications', [N, { ...N, key: 'k2', app: 'com.google.android.gm', app_label: 'Gmail', title: 'Factura', text: null }])).status).toBe(204);
     const transcript = () => n.io.files.get(join(_HOME, 'conversations', 'app', 'phone', 'transcript.kg.md')) ?? '';
-    await vi.waitFor(() => {
+    await until(() => {
       expect(transcript()).toMatch(/^📱 WhatsApp@\[phone\]\.app \(\d\d:\d\d\): Ana — hola, ¿vienes\?$/m);
       expect(transcript()).toMatch(/^📱 Gmail@\[phone\]\.app \(\d\d:\d\d\): Factura$/m);
-    }, BACKSTOP);
+    });
     const entry = getContact(n.state(), 'app', 'app:phone');
     expect(entry.slug).toBe('phone');
     expect(Object.keys(entry.entry.agents ?? {})).toEqual([]);
-    await new Promise((r) => setTimeout(r, 100));
+    await idle(n);
     expect(n.turns).toEqual([]);
     expect(n.lines.join('\n')).not.toMatch(/vienes|Factura/);
     expect(await (await n.call('GET', 'chats')).json()).toEqual([]);
