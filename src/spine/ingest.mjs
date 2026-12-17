@@ -34,7 +34,7 @@ import { join, dirname } from 'node:path';
 import { hhmm } from '../dispatch-line.mjs';
 import { BEING_STAMP } from '../bridges/persona-wrap.mjs';
 
-export function createIngest({ dir, handle, intervalMs = 1000, io = {}, onLog = () => {} } = {}) {
+export function createIngest({ dir, handle, when = null, intervalMs = 1000, io = {}, onLog = () => {} } = {}) {
   if (!dir) throw new Error('createIngest: dir is required');
   if (typeof handle !== 'function') throw new Error('createIngest: handle is required');
   const readdir = io.readdir ?? fsReaddir;
@@ -48,6 +48,7 @@ export function createIngest({ dir, handle, intervalMs = 1000, io = {}, onLog = 
     if (sweeping) return;
     sweeping = true;
     try {
+      if (when && !(await when())) return;   // addressed dirs: only the node the item is for
       let names = [];
       try { names = await readdir(dir); } catch { return; }   // dir not created yet — nothing to do
       for (const name of [...names].sort()) {

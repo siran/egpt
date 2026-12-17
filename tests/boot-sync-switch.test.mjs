@@ -288,3 +288,22 @@ describe('boot — Syncthing follows the sync switch', () => {
     }
   });
 });
+
+describe('boot — sync.addressed', () => {
+  it('off by default; on only with sync and knowledge on', async () => {
+    const run = async (sync) => {
+      const made = [];
+      const app = await boot({
+        readConfig: CONFIG({ sync }), startBridge: fakeTransport().start, createSyncthing: (o) => { made.push(o); return { start: async () => {}, stop() {} }; }, reconcileRooms: () => {},
+        makeSession: () => ({ sessionId: 's', async turn() { return { text: '', sessionId: 's' }; }, close() {} }),
+        probeEndpoint: async () => ({ ok: false, status: 0 }), loadState: async () => emptyState(), writeState: async () => {},
+        io: memIo(), ingest: false, tickMs: 0, log: { line: () => {} },
+      });
+      app.stop();
+      return made[0].addressed;
+    };
+    expect(await run({ enabled: true, nodes: { kg: null } })).toBe(false);
+    expect(await run({ enabled: true, addressed: true, nodes: { kg: null } })).toBe(true);
+    expect(await run({ enabled: true, addressed: true, knowledge: false, nodes: { kg: null }, chats: 'all' })).toBe(false);
+  });
+});
