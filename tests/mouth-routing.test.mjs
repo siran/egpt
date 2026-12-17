@@ -1284,9 +1284,20 @@ describe('the /react limb is placed by the MOUTH, on its own copy — never from
 
   // A being reacts only through its mouth (operator 2026-10-18). From the ear — the operator's own
   // account — the reaction came back "by An" and was taken as his input.
-  it('the mouth is NOT in this chat: nobody places the 👍, the limb does not land, and the log says why', async () => {
+  // Operator 2026-12-17: with no mouth room the /react is placed from the ear (dispatch.react_without_mouth, default 'ear').
+  it('the mouth is NOT in this chat: the 👍 is placed from the ear, the limb lands, and the log says where', async () => {
     const { ear, mouthBridge, logs, react } = earAndMouth({ mouthIsMember: false });
     const { ran } = await react();
+    expect(ear.reactions).toEqual([{ chatId: CHAT_ID, msgId: STEERED_ON_PRIMARY.id, emoji: '👍' }]);
+    expect(mouthBridge.reactions).toEqual([]);
+    expect(ran).toHaveLength(1);
+    expect(logs.join('\n')).toMatch(/the mouth has no room in this chat — 👍 placed from the ear account/);
+  });
+
+  it('react_without_mouth: none keeps the old behaviour — nobody places the 👍 and the log says why', async () => {
+    const { ear, mouthBridge, peerMouth, logs, run } = earAndMouth({ mouthIsMember: false });
+    peerMouth.reactWithoutMouth = () => 'none';
+    const { ran } = await run(`/react #${STEERED_ON_PRIMARY.id} 👍`);
     expect(ear.reactions).toEqual([]);
     expect(mouthBridge.reactions).toEqual([]);
     expect(ran).toEqual([]);

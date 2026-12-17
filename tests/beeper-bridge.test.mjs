@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { startBeeperBridge, newerMsgId, transcriptionForNoteId, crossAccountMsgKey, LISTENING_REACTION } from '../src/bridges/beeper.mjs';
+import { makeOutbound } from '../src/spine/sender.mjs';
 import { createFloodBan } from '../src/flood-ban.mjs';
 import { createMsgIdMap } from '../src/msg-id.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
@@ -2652,6 +2653,16 @@ describe('beeper bridge — the echo of a reaction this bridge placed is own out
     const { bridge, fed, logs, msg } = await setup();
     await bridge.sendReaction(GROUP, msg.id, '🤔');
     fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '🤔')] });
+    await waitFor(() => logs.some((l) => /placed by this node — dropped/.test(l)));
+    expect(reactionsFed(fed)).toEqual([]);
+  });
+
+  it('a being\'s /react with no mouth room, placed from the ear through the sender, is dropped as own', async () => {
+    const { bridge, fed, logs, msg } = await setup();
+    const peerMouth = { route: async () => null, mouthIsElsewhere: () => true, reactWithoutMouth: () => 'ear' };
+    const out = makeOutbound({ bridge: { react: (c, m, e) => bridge.sendReaction(c, m, e) }, peerMouth })('e', GROUP);
+    expect(await out.react(msg.id, '🐶', () => ({}), 'react')).toBe(true);
+    fake.emit({ type: 'message.upserted', entries: [withReaction(msg, AN, '🐶')] });
     await waitFor(() => logs.some((l) => /placed by this node — dropped/.test(l)));
     expect(reactionsFed(fed)).toEqual([]);
   });
