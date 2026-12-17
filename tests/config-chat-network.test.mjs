@@ -66,10 +66,10 @@ const stateWithChats = () => {
 };
 let app = null;
 afterEach(() => { try { app?.stop(); } catch {} app = null; });
-async function bootWith(cfg) {
+async function bootWith(cfg, waNames = { 'eGPT Logs': WA_LOGS }) {
   await fs.mkdir(`${_HOME}/secrets`, { recursive: true });
   await fs.writeFile(`${_HOME}/secrets/telegram-main.token`, '123456:FAKE-telegram-token\n');
-  const wa = fakeTransport({ 'eGPT Logs': WA_LOGS }), tg = fakeTransport();
+  const wa = fakeTransport(waNames), tg = fakeTransport();
   const lines = [];
   let st = stateWithChats();
   app = await boot({
@@ -103,6 +103,20 @@ describe('config chat references take <network>:<name>', () => {
     await tg.app.logToGroup('audit line');
     expect(tg.sentTo(TG_LOGS)).toHaveLength(1);
     expect(tg.sentTo(WA_LOGS)).toHaveLength(0);
+  });
+
+  it('a bare name resolves by the conversations state, never by the bridge\'s title lookup (which finds the mouth copy)', async () => {
+    const MOUTH_COPY = '!mouth-copy';
+    const t = await bootWith(config({ admin_channel: 'eGPT Logs' }), { 'eGPT Logs': MOUTH_COPY });
+    expect(await t.app.noticeToAdmin('notice')).toBeTruthy();
+    expect(t.sentTo(WA_LOGS)).toHaveLength(1);
+    expect(t.sentTo(MOUTH_COPY)).toHaveLength(0);
+  });
+
+  it('a name the state does not know still falls back to the bridge lookup', async () => {
+    const t = await bootWith(config({ admin_channel: 'Unlisted' }), { Unlisted: '!bridge-only' });
+    await t.app.noticeToAdmin('notice');
+    expect(t.sentTo('!bridge-only')).toHaveLength(1);
   });
 
   it('a timelines group: "telegram:eGPT Timelines" resolves to that chat', async () => {

@@ -304,14 +304,12 @@ describe('/timelines commands — admin chat, owner only', () => {
     const runs = [];
     const tl = createTimelines({ getConfig: () => cfg, dir, node: name, timeZone: null, now: () => T, isOperator: (ev) => isOwner(ev, cfg), beingOf: async () => 'e', runBeat: async (q) => { runs.push(q); return 'fired'; }, locate: async () => ({ chatId: 'C', dir: join(dir, 'conv'), ns: 'whatsapp/egpt-timelines' }) });
     const sent = [];
-    const cmds = createCommands({ adminChat: async () => (over.adminChatId ? { chatId: over.adminChatId } : { reason: 'unset' }), getConfig: () => cfg, configPath, send: async (chatId, text) => sent.push(text), exit: () => {}, loadState: async () => ({ contacts: {} }), mouthRoomOf: async (id) => over.mouth?.[id] ?? null, writeState: async () => {}, logTranscript: async () => true, defaultKey: name === 'kg' ? 'e' : 'don', timelines: tl });
+    const cmds = createCommands({ adminChat: async () => (over.adminChatId ? { chatId: over.adminChatId } : { reason: 'unset' }), getConfig: () => cfg, configPath, send: async (chatId, text) => sent.push(text), exit: () => {}, loadState: async () => ({ contacts: {} }), writeState: async () => {}, logTranscript: async () => true, defaultKey: name === 'kg' ? 'e' : 'don', timelines: tl });
     return { cmds, sent, tl, runs, dir, cfg, configPath };
   }
   const hear = async (n, ev) => { const cmd = n.cmds.commandOf(ev) ?? ev; if (await n.cmds.isCommand(cmd)) await n.cmds.run(cmd); };
   const say = (ev, body) => ({ ...ev, body });
   const on = { timelines_enabled: true };
-  // ear id -> the mouth's own room id, as peerMouth.route derives it at runtime (the ledger holds none)
-  const MOUTH = { '!grp': '!grp-mouth', '!side': '!side-mouth', '!fork': '!fork-mouth' };
 
   it('bare /timelines: EVERY node answers with its own — on or off, who and chats, lines today, group, beat', async () => {
     const kg = node('kg', on);
@@ -381,15 +379,15 @@ describe('/timelines commands — admin chat, owner only', () => {
     expect(await kg.cmds.isCommand(kg.cmds.commandOf({ ...say(OPERATOR, '/timelines'), fromNode: 'do' }) ?? {})).toBe(false);
   });
 
-  it('the admin group resolved to its mouth copy still takes the owner; its side alias, fork and app alias do not', async () => {
+  it('the admin group takes the owner by its room id; its side alias, fork and app alias do not', async () => {
     const REFUSED = 'timelines commands work only in the admin chat, from the owner';
-    const kg = node('kg', { ...on, adminChatId: '!grp-mouth', mouth: MOUTH });
+    const kg = node('kg', { ...on, adminChatId: '!grp' });
     await hear(kg, say({ ...OPERATOR, chatId: '!grp' }, '/timelines off'));
     expect(kg.sent[0]).toMatch(/^timelines · kg: off/);
     expect(kg.cfg.timelines_enabled).toBe(false);
     kg.sent.length = 0;
-    for (const chatId of ['!side', '!side-mouth', '!fork', '!fork-mouth', 'app:x']) await hear(kg, say({ ...OPERATOR, chatId }, '/timelines on'));
-    expect(kg.sent).toEqual(Array(5).fill(REFUSED));
+    for (const chatId of ['!side', '!fork', 'app:x']) await hear(kg, say({ ...OPERATOR, chatId }, '/timelines on'));
+    expect(kg.sent).toEqual(Array(3).fill(REFUSED));
     expect(kg.cfg.timelines_enabled).toBe(false);
   });
 
