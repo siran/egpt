@@ -3727,16 +3727,24 @@ ${more}`, 'utf8');
   };
   // Config names are EXACT (never a fuzzy single hit). default_network set: that network. Unset: Telegram via Beeper
   // (Beeper ids), then WhatsApp, then Telegram via the bot (`tg:` ids). Two exact hits on one step: logged, nothing.
+  // On node N the name "N <name>" is tried first on that whole order, then the plain name; ambiguity on the first is an error, no fallback.
   const isBotChat = isTelegramChatId;
   const resolveConfiguredChat = async (to) => {
     if (!to) return { reason: 'unset' };
     try {
       const state = await _loadState();
       const dn = await defaultNetwork(null);
-      const tries = surfaceQualifier(state, to) ? [[to, null]]
-        : /[@!]|:beeper/.test(to) ? []
-        : dn ? [[`${dn}:${to}`, null]]
-        : [[`telegram:${to}`, (j) => !isBotChat(j)], [`whatsapp:${to}`, null], [`telegram:${to}`, isBotChat]];
+      const plainTries = (name) => (surfaceQualifier(state, name) ? [[name, null]]
+        : /[@!]|:beeper/.test(name) ? []
+        : dn ? [[`${dn}:${name}`, null]]
+        : [[`telegram:${name}`, (j) => !isBotChat(j)], [`whatsapp:${name}`, null], [`telegram:${name}`, isBotChat]]);
+      // "<node> <name>" is tried first across the whole order (an id, or a name already starting with the node, is not prefixed).
+      const node = String(nodeName()).trim();
+      const q = surfaceQualifier(state, to);
+      const rest = q ? q.rest : to;
+      const prefixable = node && node !== '?' && !/^-?\d+(\/\d+)?$/.test(rest) && !/[@!]|:beeper/.test(rest) && !rest.toLowerCase().startsWith(`${node.toLowerCase()} `);
+      const nodeNamed = `${node} ${rest}`;
+      const tries = [...(prefixable ? plainTries(q ? `${q.prefix}:${nodeNamed}` : nodeNamed) : []), ...plainTries(to)];
       for (const [term, accept] of tries) {
         const hit = resolveTarget(state, term, dn ?? 'whatsapp', { skip: MSG_SKIP_SURFACES, exact: true, accept });
         if (!hit.error) return { chatId: hit.jid, to };
