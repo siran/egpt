@@ -460,11 +460,9 @@ export const CONFIG_SCHEMA = {
     "whatsapp"): log_to_group, admin_channel, a heartbeat's  to:  and a timeline's
     group:  — every config value that names a chat. A value may also say its network:
     <network>:<name> or <network>:<chat id>, e.g. telegram:"eGPT Timelines", tg:"eGPT
-    Logs", whatsapp:Ops (the same qualifier /msg takes). A config name must match a
-    chat's name exactly (no fuzzy match, unlike /msg). Unset: Telegram via Beeper, then
-    WhatsApp, then Telegram via the bot; two exact chats on one step resolve to nothing.
-    On node N, "N <name>" (NU eGPT Admin for admin_channel: eGPT Admin on node nu) is tried
-    first across that whole order, then the plain name; two "N <name>" chats resolve to nothing.
+    Logs", whatsapp:Ops (the same qualifier /msg takes). A config name is matched
+    exactly as written (no fuzzy match, unlike /msg), in network_order. Unset: Telegram via
+    Beeper, then WhatsApp, then Telegram via the bot; two exact chats on one step resolve to nothing.
 
     EXAMPLE:  default_network: telegram
   `,
@@ -482,16 +480,12 @@ export const CONFIG_SCHEMA = {
           telegram-bot  Telegram through the bot (tg: ids)
         A name not in this list is logged once and skipped; a list with no valid name
         is the default. A network left out is never tried.
-      node_prefixed
-        Boolean. DEFAULT: true
-        On node N, is the chat "N <name>" (NU eGPT Admin on node nu) tried first,
-        across the whole network_order, before the plain name? false: plain name only.
       exact
         Boolean. DEFAULT: true
         A config name must match a chat's name exactly. false: the /msg lookup, which
         takes a single fuzzy hit.
 
-    EXAMPLE:  config_chat: { network_order: [whatsapp, telegram], node_prefixed: false }
+    EXAMPLE:  config_chat: { network_order: [whatsapp, telegram] }
   `,
 
   default_time_zone: `
