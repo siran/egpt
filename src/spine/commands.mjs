@@ -1004,7 +1004,9 @@ export function createCommands({
     if (timelinesMatch) {
       if (!timelines) { if (ev.commandBeing) await send?.(ev.chatId, 'timelines are not available on this node'); return NO_AUDIT; }
       const here = shortChatId(ev.chatId);
-      if (!commandChatIds(ev.surface ?? 'whatsapp').some((id) => shortChatId(id) === here) || !isOwner(ev, cfg() ?? {})) {
+      const inAdmin = commandChatIds(ev.surface ?? 'whatsapp').some((id) => shortChatId(id) === here)
+        || (here !== '' && shortChatId((await adminChat().catch(() => null))?.chatId) === here);   // the Self chat, or the admin_channel group (boot's resolveAdminChat)
+      if (!inAdmin || !isOwner(ev, cfg() ?? {})) {
         await send?.(ev.chatId, 'timelines commands work only in the admin chat, from the owner');
         return 'timelines refused';
       }

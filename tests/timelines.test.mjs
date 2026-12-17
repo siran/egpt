@@ -304,7 +304,7 @@ describe('/timelines commands — admin chat, owner only', () => {
     const runs = [];
     const tl = createTimelines({ getConfig: () => cfg, dir, node: name, timeZone: null, now: () => T, isOperator: (ev) => isOwner(ev, cfg), beingOf: async () => 'e', runBeat: async (q) => { runs.push(q); return 'fired'; }, locate: async () => ({ chatId: 'C', dir: join(dir, 'conv'), ns: 'whatsapp/egpt-timelines' }) });
     const sent = [];
-    const cmds = createCommands({ getConfig: () => cfg, configPath, send: async (chatId, text) => sent.push(text), exit: () => {}, loadState: async () => ({ contacts: {} }), writeState: async () => {}, logTranscript: async () => true, defaultKey: name === 'kg' ? 'e' : 'don', timelines: tl });
+    const cmds = createCommands({ adminChat: async () => (over.adminChatId ? { chatId: over.adminChatId } : { reason: 'unset' }), getConfig: () => cfg, configPath, send: async (chatId, text) => sent.push(text), exit: () => {}, loadState: async () => ({ contacts: {} }), writeState: async () => {}, logTranscript: async () => true, defaultKey: name === 'kg' ? 'e' : 'don', timelines: tl });
     return { cmds, sent, tl, runs, dir, cfg, configPath };
   }
   const hear = async (n, ev) => { const cmd = n.cmds.commandOf(ev) ?? ev; if (await n.cmds.isCommand(cmd)) await n.cmds.run(cmd); };
@@ -377,6 +377,21 @@ describe('/timelines commands — admin chat, owner only', () => {
     expect(kg.cfg.timelines_enabled).toBe(true);
     expect(readFileSync(kg.configPath, 'utf8')).not.toMatch(/timelines_enabled/);
     expect(await kg.cmds.isCommand(kg.cmds.commandOf({ ...say(OPERATOR, '/timelines'), fromNode: 'do' }) ?? {})).toBe(false);
+  });
+
+  it('the admin_channel group (not in admin_chat_ids) takes the owner; a non-owner there, another group, and the Self chat behave', async () => {
+    const GROUP = { ...OPERATOR, chatId: '!grp', chatName: 'eGPT Admin' };
+    const kg = node('kg', { ...on, adminChatId: '!grp' });
+    await hear(kg, say(GROUP, '/timelines off'));
+    expect(kg.sent[0]).toMatch(/^timelines · kg: off/);
+    expect(kg.cfg.timelines_enabled).toBe(false);
+    kg.sent.length = 0;
+    await hear(kg, say({ ...STRANGER, chatId: '!grp' }, '/timelines on'));
+    await hear(kg, say(ELSEWHERE, '/timelines on'));
+    expect(kg.sent).toEqual(['timelines commands work only in the admin chat, from the owner']);   // the owner in another group; a non-owner is not a command at all
+    expect(kg.cfg.timelines_enabled).toBe(false);
+    await hear(kg, say(OPERATOR, '/timelines'));
+    expect(kg.sent[1]).toMatch(/^timelines · kg:/);
   });
 
   it('update (bare, by name, by handle) fires the beat now and says so when it is off', async () => {
