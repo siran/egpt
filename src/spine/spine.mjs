@@ -500,10 +500,13 @@ export function createSpine({
   // enqueue resolves when THIS message's turn (if any) completes, so a caller — and
   // the pipe tests — can await a message end-to-end even though the pump itself
   // returns as soon as the fast phase has dispatched the turn.
+  const intake = new Set();                     // seam (idle): the messages enqueued and not yet settled
+  const askWork = new Set();                    // seam (idle): the refused-mention questions being asked
   function enqueue(msg) {
     let settle; const done = new Promise((r) => { settle = r; });
     let ev = null;
     try { ev = identity.build(msg); } catch { /* handleFast builds it again and reports why */ }
+    intake.add(done); done.then(() => intake.delete(done));
     const entry = { msg, at: clock.now(), settle, ev };
     const key = `${ev?.surface}\0${ev?.chatId}`;
     waiting.add(entry);
@@ -1064,11 +1067,12 @@ export function createSpine({
     // one whose gate ignores the line is no question, a stopped channel is not asked. After the record,
     // fire-and-forget as remindClosed is; the exits below that dispatch or record wrap their action in it.
     const asking = (act) => !(refused.length && ingestAsk?.ask) ? act : async () => {
-      Promise.resolve().then(async () => {
+      const work = Promise.resolve().then(async () => {
         if (guard?.blocked(channel)) return;
         const asked = (await gatesOf(refused, ev, receives)).gated.filter(reaches(ev));
         if (asked.length) await ingestAsk.ask(ev, asked.map((g) => ({ being: g.to, target: g.target })));
       }).catch((e) => note(`ask: ${guardChannel(ev)} — ${e?.message ?? e}`));
+      askWork.add(work); work.then(() => askWork.delete(work));
       return act();
     };
 
@@ -2048,5 +2052,9 @@ export function createSpine({
     note('spine: stopped');
   }
 
-  return { start, stop, tick, handleInbound, stats, drainForRestart, noteStoppedBackground, resumedAt, backlogOf, wakeOnBackground, commandTurn, dispatchApproved };
+  // Resolves once nothing is queued, no turn is in flight or queued, and no refused-mention question is being asked.
+  async function idle() {
+    while (intake.size || askWork.size || turns.busy().length) await Promise.all([...intake, ...askWork, turns.whenIdle()]);
+  }
+  return { start, stop, tick, handleInbound, stats, idle, drainForRestart, noteStoppedBackground, resumedAt, backlogOf, wakeOnBackground, commandTurn, dispatchApproved };
 }
