@@ -57,21 +57,22 @@ function fakeTransport(names = {}) {
   return { start, built };
 }
 // The same title on both networks, so which one a name reaches is the thing under test.
-const stateWithChats = () => {
+const BASE_CHATS = [['whatsapp', WA_LOGS, 'eGPT Logs'], ['telegram', TG_LOGS, 'eGPT Logs'], ['telegram', TG_TL, 'eGPT Timelines']];
+const stateWithChats = (chats = BASE_CHATS) => {
   let st = emptyState();
-  for (const [surface, jid, name] of [['whatsapp', WA_LOGS, 'eGPT Logs'], ['telegram', TG_LOGS, 'eGPT Logs'], ['telegram', TG_TL, 'eGPT Timelines']]) {
+  for (const [surface, jid, name] of chats) {
     st = ensureContact(st, surface, jid, { pushedName: name, slugHint: name.toLowerCase().replace(/\W+/g, '-') }).state;
   }
   return st;
 };
 let app = null;
 afterEach(() => { try { app?.stop(); } catch {} app = null; });
-async function bootWith(cfg, waNames = { 'eGPT Logs': WA_LOGS }) {
+async function bootWith(cfg, waNames = { 'eGPT Logs': WA_LOGS }, chats = BASE_CHATS) {
   await fs.mkdir(`${_HOME}/secrets`, { recursive: true });
   await fs.writeFile(`${_HOME}/secrets/telegram-main.token`, '123456:FAKE-telegram-token\n');
   const wa = fakeTransport(waNames), tg = fakeTransport();
   const lines = [];
-  let st = stateWithChats();
+  let st = stateWithChats(chats);
   app = await boot({
     readConfig: () => cfg, startBridge: wa.start, startTelegram: tg.start, makeSession: fakeSession,
     probeEndpoint: async () => ({ ok: false, status: 0 }),
@@ -123,5 +124,62 @@ describe('config chat references take <network>:<name>', () => {
     const t = await bootWith(config({ default_time_zone: 'UTC', timelines: { an: { who: ['operator'], chats: 'all', group: 'telegram:eGPT Timelines' } } }));
     await t.app.timelines.folder('an');
     expect((await t.app.timelines.stateOf('an')).chatId).toBe(TG_TL);
+  });
+});
+
+describe('a config name is exact, and tried Beeper Telegram, WhatsApp, bot Telegram', () => {
+  const TG_BEEPER = 'AbCdEfGhIj0123456789', TG_BOT = 'tg:-700', WA_ADMIN = '!wa-admin';
+  const say = async (cfg, chats, waNames = {}) => {
+    const t = await bootWith(cfg, waNames, chats);
+    await t.app.logToGroup('audit line');
+    return t;
+  };
+
+  it('a fuzzy Telegram hit loses to an exact WhatsApp chat', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin' }), [['telegram', TG_BEEPER, 'EDW eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']]);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(1);
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(0);
+  });
+
+  it('an exact Telegram chat wins over WhatsApp', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin' }), [['telegram', TG_BEEPER, 'eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']]);
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(1);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(0);
+  });
+
+  it('Telegram through Beeper comes before the bot, and the bot comes after WhatsApp', async () => {
+    const both = await say(config({ log_to_group: 'eGPT Admin' }), [['telegram', TG_BOT, 'eGPT Admin'], ['telegram', TG_BEEPER, 'eGPT Admin']]);
+    expect(both.sentTo(TG_BEEPER)).toHaveLength(1);
+    expect(both.sentTo(TG_BOT)).toHaveLength(0);
+    app.stop(); app = null;
+    const wa = await say(config({ log_to_group: 'eGPT Admin' }), [['telegram', TG_BOT, 'eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']]);
+    expect(wa.sentTo(WA_ADMIN)).toHaveLength(1);
+    expect(wa.sentTo(TG_BOT)).toHaveLength(0);
+    app.stop(); app = null;
+    const bot = await say(config({ log_to_group: 'eGPT Admin' }), [['telegram', TG_BOT, 'eGPT Admin']]);
+    expect(bot.sentTo(TG_BOT)).toHaveLength(1);
+  });
+
+  it('a name that is only a fuzzy match resolves to nothing from the state, and the bridge fallback runs', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin' }), [['telegram', TG_BEEPER, 'EDW eGPT Admin']], { 'eGPT Admin': '!bridge-only' });
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(0);
+    expect(t.sentTo('!bridge-only')).toHaveLength(1);
+  });
+
+  it('two exact chats on one network is an error: logged, nothing sent, no fallback', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin' }), [['telegram', TG_BEEPER, 'eGPT Admin'], ['telegram', 'ZyXwVuTsRq9876543210', 'eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']], { 'eGPT Admin': '!bridge-only' });
+    expect([TG_BEEPER, WA_ADMIN, '!bridge-only'].flatMap((id) => t.sentTo(id))).toHaveLength(0);
+    expect(t.lines.some((l) => /ambiguous/.test(l))).toBe(true);
+  });
+
+  it('default_network: whatsapp still forces WhatsApp', async () => {
+    const t = await say(config({ log_to_group: 'eGPT Admin', default_network: 'whatsapp' }), [['telegram', TG_BEEPER, 'eGPT Admin'], ['whatsapp', WA_ADMIN, 'eGPT Admin']]);
+    expect(t.sentTo(WA_ADMIN)).toHaveLength(1);
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(0);
+  });
+
+  it('a qualified name is exact too', async () => {
+    const t = await say(config({ log_to_group: 'telegram:eGPT Admin' }), [['telegram', TG_BEEPER, 'EDW eGPT Admin']], { 'telegram:eGPT Admin': '!bridge-only' });
+    expect(t.sentTo(TG_BEEPER)).toHaveLength(0);
   });
 });
