@@ -66,7 +66,7 @@ import { uploadNote, radioNoteFilename, pickSpeaker } from '../radio-relay.mjs';
 import { stripNodeSignature, stripRenderedNodeSignature, decodeChatCanary } from '../node-signature.mjs';
 import { bodyForMessageId } from '../transcript-log.mjs';
 import { htmlToMarkdown } from '../html-to-markdown.mjs';
-import { readRoomConfig, readBrowserGroups, setBrowserGroup, readBrowserColors } from '../rooms-file.mjs';
+import { readRoomConfig, readBrowserGroups, setBrowserGroup, renameBrowserGroup, readBrowserColors } from '../rooms-file.mjs';
 import { hhmm, dayBoundary } from '../dispatch-line.mjs';
 import { statCache } from '../stat-cache.mjs';
 
@@ -550,6 +550,8 @@ export function createCommands({
   browserGroups = readBrowserGroups,     // config/browsers.yaml's groups, read fresh (rooms-file.readBrowserGroups)
   assignBrowserGroup = setBrowserGroup,  // (chat name, group): `/browser <profile>` records the chat in that table (rooms-file.setBrowserGroup)
   profileFolders = defaultProfileFolders,   // the folder names under the profiles root
+  renameGroup = renameBrowserGroup,      // (from, to): `/browser fresh` moves a whole group in browsers.yaml (rooms-file.renameBrowserGroup)
+  removeDir = (p) => fsRm(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }),   // seam: `/browser fresh` deletes the old profile
   browserColors = readBrowserColors,     // its optional colors: map, read at each launch
   // A SCREEN PER BROWSER GROUP (plans/2611022204-BROWSER-SCREENS.md): browserScreens starts the group's virtual
   // screen (src/tools/browser-screens.mjs), screenTunnel its link (src/tools/screen-tunnel.mjs). Boot injects both;
@@ -1340,8 +1342,9 @@ export function createCommands({
   // /browser [all|stop|close] [group] — the group's screen, shared by link (browserShow, below).
   async function browserCmd(ev, args) {
     const [verb = '', ...rest] = args.split(/\s+/).filter(Boolean);
-    const usage = (more = '') => `usage: ${hintOf('browser refresh [group] [url]', ev)} — close my browser for this chat (or [group]) and open a normal Chrome window on its profile, for you to sign in or pass a check · ${hintOf('browser [all] [<profile> [new]] [keep]', ev)} — this chat's browser and its link; <profile> (default: the chat's, else \`shared\`) puts this chat on that profile for good — \`new\` makes one that does not exist, \`shared\` undoes it. The link: view-only here and control to the admin channel; all: control here; keep: the link stays open however idle the browser is · ${hintOf('browser stop|close [group|all]', ev)} — stop: close the link; close: close the browser, or every open browser (all) · ${hintOf('browsers', ev)} (or ${hintOf('browser list', ev)}) — the open browsers${more}`;
+    const usage = (more = '') => `usage: ${hintOf('browser refresh [group] [url]', ev)} — close my browser for this chat (or [group]) and open a normal Chrome window on its profile, for you to sign in or pass a check · ${hintOf('browser [all] [<profile> [new]] [keep]', ev)} — this chat's browser and its link; <profile> (default: the chat's, else \`shared\`) puts this chat on that profile for good — \`new\` makes one that does not exist, \`shared\` undoes it. The link: view-only here and control to the admin channel; all: control here; keep: the link stays open however idle the browser is · ${hintOf('browser fresh [group]', ev)} — close the browser, DELETE its profile and move its chats to a new <group>-<YYMMDD-HHMM> group · ${hintOf('browser stop|close [group|all]', ev)} — stop: close the link; close: close the browser, or every open browser (all) · ${hintOf('browsers', ev)} (or ${hintOf('browser list', ev)}) — the open browsers${more}`;
     const v = verb.toLowerCase();
+    if (v === 'fresh') return rest.length > 1 ? usage() : browserFresh(ev, rest[0]);
     if (v === 'list') return rest.length ? usage() : browsersCmd();   // alias of /browsers (operator 2026-11-20)
     if (v !== 'refresh') {
       const op = ['all', 'stop', 'close'].includes(v) ? v : '';
@@ -1619,6 +1622,33 @@ export function createCommands({
     if (!profileDir) return `no browser for ${named ? `group "${named}"` : 'this chat'} — ${why}`;
     const { closed, unclosed } = await closeGroupBrowser(group, profileDir);
     return closed.length ? `closed the ${group} browser: ${closed.join(', ')}${unclosed}. It starts again on next need.` : `the ${group} browser was not open${unclosed}.`;
+  }
+  // /browser fresh [group]: a disposable profile. Close the group's browser and wait for its Chrome to let go, move its chats
+  // to <group>-<YYMMDD-HHMM> in browsers.yaml, then delete the old profile folder. A delete that fails leaves the folder,
+  // says so, and keeps the move: no chat stays on the old profile. brain (the operator's logins) and shared are refused.
+  async function browserFresh(ev, named) {
+    if (!isOperator(ev)) return '/browser fresh is for the operator only';
+    const known = await knownBrowserGroups();
+    const asked = named ? known.find((g) => g.toLowerCase() === named.toLowerCase()) : null;
+    if (named && !asked) return `no group "${named}" — groups: ${known.join(', ')}`;
+    const { group, profileDir, why } = await browserTarget(ev, asked);
+    if (group === BRAIN_GROUP) return `browser fresh: the "${BRAIN_GROUP}" group is fixed and holds your logins — it is never deleted`;
+    if (group === SHARED_GROUP) return `browser fresh: "${SHARED_GROUP}" is the default for unlisted chats — name a group`;
+    if (!profileDir) return `browser fresh: no browser for ${asked ? `group "${asked}"` : 'this chat'} — ${why}`;
+    if (!chromeHost) return `browser fresh: ${NO_CHROME_HOST}`;
+    await closeGroupBrowser(group, profileDir);
+    let holder = profileHolder(profileDir);   // closeGroupBrowser only waits on a container node
+    for (let i = 0; holder && i < 40; i++) { await new Promise((r) => setTimeout(r, 250)); holder = profileHolder(profileDir); }
+    if (holder) return `browser fresh: the "${group}" Chrome has not exited (${holder}) — nothing changed`;
+    const d = new Date(now());
+    const p2 = (n) => String(n).padStart(2, '0');
+    const fresh = `${group}-${p2(d.getFullYear() % 100)}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+    const chats = await renameGroup(group, fresh);
+    let deleted = 'profile deleted';
+    try { await removeDir(profileDir); }
+    catch (e) { deleted = `profile NOT deleted (${e?.code ?? e?.message ?? e}) — ${profileDir} is still there`; onChromeLog(`/browser fresh "${group}": ${e?.message ?? e}`); }
+    onChromeLog(`/browser fresh "${group}" → "${fresh}": ${deleted}`);
+    return `${group} → ${fresh}${chats ? ` (${chats.join(', ') || 'no chats'})` : ' (no chats listed; browsers.yaml unchanged)'}: ${deleted}`;
   }
   // The close itself, one group → { closed: ['its Chrome', …], unclosed } (shared by close and close all).
   // `hosted`: the daemon listed a Chrome for it, so the daemon is told to kill it even if the spine's table lacks it.
