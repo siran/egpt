@@ -121,6 +121,17 @@ describe('beeper-port adapter', () => {
     expect(calls).toEqual([['add', '!room', '7004', '🎧'], ['remove', '!room', '7004', '🎧']]);
   });
 
+  it('react / unreact with own: false (an app door\'s) tell the real bridge so; without it the arguments are unchanged', async () => {
+    const calls = [];
+    const port = await createBeeperBridgePort({}, { start: async () => ({
+      sendReaction: async (...a) => { calls.push(['add', ...a]); return true; },
+      removeReaction: async (...a) => { calls.push(['remove', ...a]); return true; },
+    }) });
+    await port.react('!room', '7004', '👍', { own: false });
+    await port.unreact('!room', '7004', '👍', { own: false });
+    expect(calls).toEqual([['add', '!room', '7004', '👍', { own: false }], ['remove', '!room', '7004', '👍', { own: false }]]);
+  });
+
   it('A status: postStatus posts + returns id; editStatus edits; it is never deleted', async () => {
     const { start, spy } = fakeStart();
     const port = await createBeeperBridgePort({}, { start });

@@ -5,6 +5,8 @@
 //   - its first serve already runs OPTIONS and the GUI login (firstConfigOf, then `syncthing generate`): no window of defaults;
 //   - configured over REST on every start: OPTIONS, the peers, the folder FOLDER_ID at the conversations root, and, with
 //     `knowledge`, the folder KNOWLEDGE_FOLDER_ID at the knowledge root (src/spine/knowledge.mjs: handoffs and memory, per node);
+//   - with `notes`, the folder NOTES_FOLDER_ID at EGPT_HOME/notes (src/bridges/app-notes.mjs), two-way: the operator's notes, whose
+//     store takes a replica in by its rev and turns a Syncthing conflict file into a conflict copy;
 //   - the root's .stignore written from sync.chats (stignoreOf): <surface>/<folder>, <surface> (its every chat) or all;
 //   - restarted with backoff while the spine runs, stopped with it; its pid in state/syncthing/syncthing.pid.
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -14,6 +16,7 @@ import { join, basename, dirname } from 'node:path';
 import { procArgv } from './screen-tunnel.mjs';
 import { fileFromArchive, RESTART_MIN_MS, RESTART_MAX_MS } from './front-door.mjs';
 import { KNOWLEDGE_FOLDER_ID, knowledgeStignore } from '../spine/knowledge.mjs';
+import { NOTES_FOLDER_ID, notesStignore } from '../bridges/app-notes.mjs';
 
 // Bump the version and every hash together, from https://github.com/syncthing/syncthing/releases (sha256sum.txt.asc).
 export const SYNCTHING_VERSION = '2.2.0';
@@ -93,11 +96,11 @@ export function peersOf({ node, nodes = {}, addresses = {} }) {
 
 /**
  * @param {object} o  egptHome; root (the conversations folder); node (node_name); nodes, addresses, chats (config sync);
- *   knowledge (the knowledge root to share too, or null); log(line)
+ *   knowledge (the knowledge root to share too, or null); notes (the notes root, or null); log(line)
  * Seams (tests): spawn, fetch, platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout, guiAddress, options.
  */
 export function createSyncthing({
-  egptHome, root, node, nodes = {}, addresses = {}, chats = [], knowledge = null, addressed = false, minDiskFree = MIN_DISK_FREE, log = () => {},
+  egptHome, root, node, nodes = {}, addresses = {}, chats = [], knowledge = null, notes = null, addressed = false, minDiskFree = MIN_DISK_FREE, log = () => {},
   spawn = nodeSpawn, fetch = globalThis.fetch, platform = process.platform, arch = process.arch,
   argvOf = procArgv, kill = (pid) => process.kill(pid), onExit = (fn) => process.once('exit', fn),
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, guiAddress = GUI_ADDRESS, options = OPTIONS,
@@ -182,6 +185,7 @@ export function createSyncthing({
     });
     await folder(FOLDER_ID, 'eGPT conversations', root);
     if (knowledge) await folder(KNOWLEDGE_FOLDER_ID, 'eGPT knowledge', knowledge, { ignorePerms: true });   // the spine sets key modes itself
+    if (notes) await folder(NOTES_FOLDER_ID, 'eGPT notes', notes, { ignorePerms: true });
     if ((await rest('GET', '/rest/config/restart-required')).requiresRestart) {
       log('restarting it for its new config');
       return rest('POST', '/rest/system/restart');
@@ -238,7 +242,7 @@ export function createSyncthing({
     c.on('exit', (code, signal) => end(`exited (${signal ?? code})`));
     c.on('error', (e) => end(`could not run ${exe}: ${e?.message ?? e}`));
     if (c.pid) writeFileSync(pidFile, String(c.pid));
-    log(`running ${exe}: ${root}${knowledge ? ` and ${knowledge}` : ''} shared with ${peers.map((p) => p.name).join(', ') || 'no device yet'} (pid ${c.pid})`);
+    log(`running ${exe}: ${root}${[knowledge, notes].filter(Boolean).map((p) => ` and ${p}`).join('')} shared with ${peers.map((p) => p.name).join(', ') || 'no device yet'} (pid ${c.pid})`);
     stable = later(() => { if (child === c) backoff = RESTART_MIN_MS; }, STABLE_MS);
     try { await configure(c); } catch (e) { log(`not configured: ${e?.message ?? e}`); }
   }
@@ -264,6 +268,11 @@ export function createSyncthing({
       if (knowledge) {
         mkdirSync(knowledge, { recursive: true });
         const ignore = join(knowledge, '.stignore'), text = knowledgeStignore();
+        if ((existsSync(ignore) ? readFileSync(ignore, 'utf8') : null) !== text) rewriteFile(ignore, text);
+      }
+      if (notes) {
+        mkdirSync(notes, { recursive: true });
+        const ignore = join(notes, '.stignore'), text = notesStignore();
         if ((existsSync(ignore) ? readFileSync(ignore, 'utf8') : null) !== text) rewriteFile(ignore, text);
       }
       key = apiKey();

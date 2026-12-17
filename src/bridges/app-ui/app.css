@@ -234,3 +234,5 @@ button { font: inherit; color: inherit; }
 .qwho { margin-right: 6px; color: var(--accent); font-weight: 600; }
 .more { padding: 0 4px; border: 0; background: none; color: var(--muted); font-size: 0.9rem; line-height: 1; cursor: pointer; }
 .replystrip[hidden] { display: none; }
+.recorder { display: inline-flex; align-items: center; }
+.reclabel { font-variant-numeric: tabular-nums; font-size: 0.85rem; color: var(--muted, inherit); }
