@@ -27,7 +27,7 @@
 //
 // ORCHESTRATION is the being's, not the spine's (operator 2026-12-16: "the spine wakes what the heartbeat tells it"). `/timelines on`
 // seeds, in the group's conversation folder, a normal agent beat — heartbeats/timeline.<node>.yaml, every 3h, the timeline's agent
-// (else the group's default being) — and the textecutable timeline/orchestrate.x.md it follows: read the day files since the being's
+// (else the group's default being) — and the textecutable scripts/timeline.<node>.x.md it follows: read the day files since the being's
 // own cursor (timeline/cursor.<node>.json), rewrite timeline/map.<node>.md, reply with a short digest (or …), which the heartbeat
 // path posts in the group. Each node seeds its own file, so each node orchestrates separately. Seeds are never overwritten; `off`
 // removes the beat only while it is still byte-for-byte what was seeded. `update` fires that beat now (the loader's runNow).
@@ -41,7 +41,7 @@ import { parseFrontMatter } from '../transcript-meta.mjs';
 import { hasNodeSignature } from '../node-signature.mjs';
 
 const SKELETONS = fileURLToPath(new URL('../../config/skeletons/', import.meta.url));
-export const BEAT_SKELETON = 'timeline-beat.yaml', ORCHESTRATE_SKELETON = 'timeline-orchestrate.x.md', ORCHESTRATE_FILE = 'orchestrate.x.md';
+export const BEAT_SKELETON = 'timeline-beat.yaml', ORCHESTRATE_SKELETON = 'timeline-orchestrate.x.md', LEGACY_ORCHESTRATE = 'orchestrate.x.md';
 export const DEFAULT_GROUP = 'eGPT Timelines';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const LINE_RE = /^[0-9]{2}:[0-9]{2} · /;
@@ -394,12 +394,12 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
       if (!at?.dir) return `${t.name}: no group "${t.group}" yet — run /timelines update once it exists to seed its beat`;
       const agent = beingOf ? await beingOf({ agent: t.agent, chatId: at.chatId }) : null;
       if (!agent) return `${t.name}: no being on this node to orchestrate${t.agent ? ` ("${t.agent}" is none here)` : ''} — no beat`;
-      const x = join(await folder(t.name), ORCHESTRATE_FILE), beat = beatPath(at);
-      const made = [];
+      const scriptName = `timeline.${node}.x.md`, x = join(at.dir, 'scripts', scriptName), beat = beatPath(at);
+      const made = [], old = join(at.dir, TIMELINE_DIR, LEGACY_ORCHESTRATE);
       if (!(await exists(x))) {
         await mkdir(join(x, '..'), { recursive: true });
-        await writeFile(x, fill(String(await readFile(join(skeletons, ORCHESTRATE_SKELETON), 'utf8')), t), 'utf8');
-        made.push(ORCHESTRATE_FILE);
+        if (await exists(old)) { await rename(old, x); made.push(`moved ${LEGACY_ORCHESTRATE} to scripts/${scriptName}`); }
+        else { await writeFile(x, fill(String(await readFile(join(skeletons, ORCHESTRATE_SKELETON), 'utf8')), t), 'utf8'); made.push(`scripts/${scriptName}`); }
       }
       if (!(await exists(beat))) {
         const body = fill(String(await readFile(join(skeletons, BEAT_SKELETON), 'utf8')), { ...t, agent });
