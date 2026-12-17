@@ -493,11 +493,8 @@ export function addressed(text, agents, { addressWithoutAt = true, isVoice = fal
 // Also how commands.mjs reads a being's line for /<handle> super.
 export function addressingView(ev) {
   let t = stripInvisible(ev?.body).trimStart();
-  // A leading frame on an UNSIGNED line is a person's paste (node-signature.mjs: a real signature
-  // ends the text), but its words still start after it.
   const frame = ev?.fromNode ? `<${ev.fromNode}>` : '';
   if (frame && t.startsWith(frame)) t = t.slice(frame.length);
-  else if (ev?.fromNode == null) t = t.replace(/^<[a-z0-9][a-z0-9_-]*>/, '');
   return t.replace(BEING_STAMP, '');
 }
 
