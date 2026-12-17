@@ -53,7 +53,7 @@ export function mirrorItemsOf(body, now) {
 }
 
 // allowed(being): may that being ask (limbs.app.phone.beings). requestMs: a request's life.
-export function createAppPhone({ auditPath = null, allowed = () => false, now = () => Date.now(), log = () => {}, requestMs = PHONE_REQUEST_MS } = {}) {
+export function createAppPhone({ auditPath = null, allowed = () => false, now = () => Date.now(), log = () => {}, requestMs = PHONE_REQUEST_MS, timers = { set: setTimeout, clear: clearTimeout } } = {}) {   // timers: seam for the request's life
   const recent = [];          // the mirror, oldest first
   const seen = new Set();     // `<key> <ts>` of what was mirrored, oldest first
   const conns = [];           // { device, push }: the open ?phone=1 streams, newest last
@@ -108,9 +108,9 @@ export function createAppPhone({ auditPath = null, allowed = () => false, now = 
     const id = randomBytes(16).toString('base64url');
     const request = { id, cap, args };
     const r = await new Promise((resolve) => {
-      const timer = setTimeout(() => done({ ok: false, reason: 'timeout', detail: `the phone gave no answer within ${Math.round(requestMs / 1000)}s` }), requestMs);
+      const timer = timers.set(() => done({ ok: false, reason: 'timeout', detail: `the phone gave no answer within ${Math.round(requestMs / 1000)}s` }), requestMs);
       timer.unref?.();
-      const done = (x) => { clearTimeout(timer); pending.delete(id); resolve(x); };
+      const done = (x) => { timers.clear(timer); pending.delete(id); resolve(x); };
       pending.set(id, { request, device: to.device, done });
       to.push(request);
     });

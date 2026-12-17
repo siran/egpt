@@ -257,6 +257,7 @@ export async function startAppBridge({
   postsBackDelayMs = 0,
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
   batchIdleMs = BATCH_IDLE_MS,   // a batch's wait for its next file
+  batchTimers = { set: setTimeout, clear: clearTimeout },   // seam: the batch's idle timer
   wakeWords,
   addressWithoutAt = true,
   onIncoming,
@@ -689,7 +690,7 @@ export async function startAppBridge({
     const flush = () => {
       if (batches.get(k) !== b || b.busy) return;
       batches.delete(k);
-      clearTimeout(b.timer);
+      batchTimers.clear(b.timer);
       const got = [...b.got].sort(([x], [y]) => x - y).map(([, g]) => g);
       const saved = got.filter((g) => g.saved);
       if (got.length < b.count) log(`${chat.chatId}: batch ${id}: ${got.length} of ${b.count} file(s) came — the being is told of those`);
@@ -697,16 +698,16 @@ export async function startAppBridge({
       const caption = got.map((g) => g.caption).filter((c) => c.trim()).join('\n\n');
       deliver(withMediaLines(caption, saved.map((g) => g.saved)), lineOf(chat, saved[0].who, caption, saved[0].m));
     };
-    b.start = () => { b.busy++; clearTimeout(b.timer); };
+    b.start = () => { b.busy++; batchTimers.clear(b.timer); };
     b.settle = (index, g) => {
       b.busy--;
       if (g) b.got.set(index, g);
       if (b.got.size >= b.count) return flush();
       if (b.busy) return;
-      b.timer = setTimeout(() => inOrder(chat, flush), batchIdleMs);
+      b.timer = batchTimers.set(() => inOrder(chat, flush), batchIdleMs);
       b.timer.unref?.();
     };
-    b.stop = () => clearTimeout(b.timer);
+    b.stop = () => batchTimers.clear(b.timer);
     return b;
   }
 
@@ -1181,9 +1182,13 @@ export async function startAppBridge({
     socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
   });
   await startupReady;
-  const ping = setInterval(() => {
+  // The keepalive comment on every open stream; the global feed's goes through its queue, behind any event already queued.
+  const keepalive = () => {
     panels.ping(chats.values());
-    for (const s of feeds) panels.put(s.res, ': ping\n\n');
+    inFeed(() => { for (const s of feeds) panels.put(s.res, ': ping\n\n'); });
+  };
+  const ping = setInterval(() => {
+    keepalive();
     const n = now();
     posted.prune(n);
     for (const [id, s] of spent) if (n - Math.max(0, ...s.posts, ...s.turns) >= Math.max(limits.ms, HOUR_MS)) spent.delete(id);
@@ -1193,6 +1198,7 @@ export async function startAppBridge({
   return {
     startupReady,
     visibleOnly: true,   // read by the port (beeper-port.mjs): the app gets no invisible frame
+    ping: keepalive,     // seam: a test's in-order barrier on its open streams
     bare: true,          // …nor a stamp or signature layers: the app shows the being itself
     ...panels.outbound(chatOf, 'no such app chat', { fileOf }),
     getChatName: (chatId) => { const c = chatOf(chatId); return !c ? null : c.door ? (c.title ?? null) : nameOf(c, null); },
