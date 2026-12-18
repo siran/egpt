@@ -531,7 +531,7 @@ export function createSpine({
     catch (e) { note(`inbound: ${e?.message ?? e}`); }
     // settle the caller's promise when this message's turn (if any) finishes;
     // a message that runs no turn (logged-only / command / off) settles now.
-    Promise.resolve(r?.turn).then(entry.settle, entry.settle);
+    Promise.resolve(r?.turn).then((v) => entry.settle(r?.joined ? { joined: r.joined } : v), entry.settle);
     lane.shift();
     running.delete(key);
     if (lane.length) ready.push(key); else lanes.delete(key);
@@ -1188,9 +1188,9 @@ export function createSpine({
     // Fold the fan-out(s) into whatever this message resolves on: a reply turn (Promise.all),
     // a no-turn branch (the fan-out alone), or — no roomRelay, one target — the original value unchanged.
     const sideTurn = (relayTurn && extrasTurn) ? Promise.all([relayTurn, extrasTurn]).then(() => {}) : (relayTurn ?? extrasTurn);
-    const turn = first ? (await dispatchTarget(ev, first))?.turn : undefined;
-    if (!sideTurn) return turn === undefined ? undefined : { turn };
-    return { turn: turn ? Promise.all([turn, sideTurn]).then(() => {}) : sideTurn };
+    const done = first ? await dispatchTarget(ev, first) : undefined, turn = done?.turn;
+    if (!sideTurn) return turn === undefined && !done?.joined ? undefined : { turn, joined: done?.joined };
+    return { turn: turn ? Promise.all([turn, sideTurn]).then(() => {}) : sideTurn, joined: done?.joined };
   }
 
   // A BEING'S LINE AN allowed_users MEMBER APPROVED FOR ONE BEING (boot answerIngest): it was recorded when it
@@ -1357,7 +1357,7 @@ export function createSpine({
       // written rather than the event: warm-cli-session.inject records `rec.text` as the exact
       // string it puts on stdin and matches the `--replay-user-messages` echo against THAT, so it
       // acks the stripped line without knowing anything changed.
-      if (await steerLiveTurn({ to, ev: trigger == null ? ev : { ...ev, line: trigger }, turnKey, human: humanTurn(ev) && !whole(d), ack: !d.quiet })) return;
+      if (await steerLiveTurn({ to, ev: trigger == null ? ev : { ...ev, line: trigger }, turnKey, human: humanTurn(ev) && !whole(d), ack: !d.quiet })) return { joined: turns.whenLiveEnds(turnKey) };   // the line is settled at once; `joined` (its settled value) ends with the live turn it joined
       // Reply branch (the reply train). Open THIS message's OWN placeholder NOW, on
       // arrival — the per-message ack + streaming target, quoting the triggering message
       // (operator: "mentions should always be replied to the message" — now EVERY reply,

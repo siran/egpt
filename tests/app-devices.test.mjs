@@ -265,3 +265,43 @@ describe('guests (v1.0)', () => {
     expect([again.roleOf('tablet'), again.personOf('tablet'), again.guests()]).toEqual(['guest', null, []]);
   });
 });
+
+describe('role connector (the mcp limb, mcp.mjs)', () => {
+  it('as: connector takes an operator\'s code, names the device connector:<name>, and records the role', async () => {
+    const { d, path } = await store();
+    const r = d.pair({ code: d.issue('pixel').code, device: 'claude', as: 'connector' });
+    expect(r).toMatchObject({ device: 'connector:pixel', role: 'connector' });
+    expect(d.roleOf('connector:pixel')).toBe('connector');
+    expect(d.pair({ code: d.issue('').code, device: 'claude', as: 'connector' }).device).toBe('connector:claude');
+    await d.flush();
+    expect(JSON.parse(await readFile(path, 'utf8')).devices.find((x) => x.device === 'connector:claude').role).toBe('connector');
+  });
+
+  it('a guest\'s code is not taken as a connector\'s: refused as a wrong code, kept pending for its own pairing', async () => {
+    const { d, lines } = await store();
+    const { code } = d.issue(null, { guest: 'Ana' });
+    expect(d.pair({ code, device: 'claude', as: 'connector' })).toBeNull();
+    expect(d.list()).toEqual([]);
+    expect(d.pair({ code, device: 'x' })).toMatchObject({ role: 'guest' });
+    const op = d.issue('').code;
+    d.issue(null, { guest: 'Bo' });
+    for (let i = 0; i < WRONG_MAX; i++) d.pair({ code: '12345678', device: 'claude', as: 'connector' });
+    expect(d.pair({ code: op, device: 'claude', as: 'connector' })).toBeNull();
+    expect(lines.join('\n')).toContain('every pending code is void');
+  });
+
+  it('rotate: a new token replaces the old one, for that device only, and survives a reload; an unknown token rotates nothing', async () => {
+    const { d, reopen } = await store();
+    const phone = d.pair({ code: d.issue('pixel').code });
+    const c = d.pair({ code: d.issue('').code, device: 'claude', as: 'connector' });
+    const next = d.rotate(c.token);
+    expect(next.device).toBe('connector:claude');
+    expect(d.auth(c.token)).toBeNull();
+    expect(d.auth(next.token)).toBe('connector:claude');
+    expect(d.auth(phone.token)).toBe('pixel');
+    expect(d.rotate('nope')).toBeNull();
+    expect(d.rotate('')).toBeNull();
+    await d.flush();
+    expect((await reopen()).auth(next.token)).toBe('connector:claude');
+  });
+});

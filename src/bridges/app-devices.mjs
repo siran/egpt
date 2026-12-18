@@ -4,7 +4,8 @@
 // A web UI session (POST /app/ui/session): a cookie for a paired device, valid SESSION_MS; its sha256, device and expiry
 // kept in the same file, so a restart keeps it. A revoke or a re-pair of that name ends it.
 // A device's role: "operator" (a record without one), or "guest" (API v1.0): /pair guest <name>'s code pairs a device
-// named guest:<id> (its person's id, guestKey) with role and person (the name as typed) on its record.
+// named guest:<id> (its person's id, guestKey) with role and person (the name as typed) on its record. "connector": the MCP
+// door's (mcp.mjs), paired as: 'connector' by an operator's code alone; its token only ever refreshes, a session is its access.
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -71,11 +72,12 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
   }
 
   // { token, device, role, person? } for a pending, unexpired code (then spent); null otherwise. A device of the same name is replaced.
-  function pair({ code, device } = {}) {
+  // as: 'connector' takes an operator's code only (a guest's counts as a wrong one) and names the device connector:<name>.
+  function pair({ code, device, as = null } = {}) {
     const n = now();
     pending = pending.filter((p) => p.until > n);
     const hash = sha(typeof code === 'string' ? code.trim() : '');
-    const hit = pending.find((p) => same(p.hash, hash));
+    const hit = pending.find((p) => same(p.hash, hash) && !(as && p.role));
     if (!hit) {
       if (++wrong >= WRONG_MAX) {
         if (pending.length) log(`${WRONG_MAX} wrong pairing codes — every pending code is void; /pair again`);
@@ -85,16 +87,26 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
       return null;
     }
     pending = pending.filter((p) => p !== hit);
-    const name = hit.device || deviceName(device) || 'device';
+    const name = as ? `${as}:${hit.device || deviceName(device) || as}` : hit.device || deviceName(device) || 'device';
     const token = randomBytes(32).toString('base64url');
     const old = named(name);
-    const guest = hit.role ? { role: hit.role, person: hit.person } : {};
+    const guest = as ? { role: as } : hit.role ? { role: hit.role, person: hit.person } : {};
     devices = [...devices.filter((d) => d !== old), { device: name, sha256: sha(token).toString('hex'), created: iso(n), last_seen: iso(n), ...guest }];
     if (old) gone(old.device);
     seenAt.set(name, n);
     save();
-    log(`device "${name}" paired${hit.role ? ` (${hit.role})` : ''}${old ? ' (it replaces the one of that name)' : ''}`);
-    return { token, device: name, role: hit.role ?? 'operator', ...(hit.person ? { person: hit.person } : {}) };
+    log(`device "${name}" paired${as || hit.role ? ` (${as ?? hit.role})` : ''}${old ? ' (it replaces the one of that name)' : ''}`);
+    return { token, device: name, role: as ?? hit.role ?? 'operator', ...(hit.person ? { person: hit.person } : {}) };
+  }
+
+  // The device's token replaced by a new one (a refresh): { token, device }; null for a token no device holds.
+  function rotate(token) {
+    const d = typeof token === 'string' && token ? devices.find((x) => same(Buffer.from(x.sha256, 'hex'), sha(token))) : null;
+    if (!d) return null;
+    const fresh = randomBytes(32).toString('base64url');
+    d.sha256 = sha(fresh).toString('hex');
+    save();
+    return { token: fresh, device: d.device };
   }
 
   const seen = (d) => {
@@ -153,5 +165,5 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return names;
   }
 
-  return { load, issue, pair, auth, openSession, session, list, roleOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
+  return { load, issue, pair, rotate, auth, openSession, session, list, roleOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
 }

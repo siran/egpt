@@ -93,7 +93,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // (beeper.mjs) deliberately does NOT await this in its dispatch chain: that would
     // re-serialize every conversation's turn and defeat placeholder-on-arrival. The
     // spine's enqueue pushes synchronously, so arrival order is preserved regardless.
-    onIncoming: async (body, from) => { if (onMsg) await onMsg({ body, from }); },
+    onIncoming: async (body, from) => (onMsg ? onMsg({ body, from }) : undefined),   // its value: what the line's turn settled with ({ joined: <promise of the live turn's end> } for a steered line)
     // Raw edit hook → port onEdit. Returns the host's truthy-if-consumed verdict
     // straight back to the bridge (used later by mesh to mirror streamed edits).
     onMessageEdit: async (chatId, msgId, newText, oldText) =>

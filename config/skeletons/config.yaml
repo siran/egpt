@@ -89,6 +89,10 @@ limbs:
   #   #                               # scope: the conversations below root reads, by chat id; none: nothing. Each entry:
   #   #                               #   tg:<group> (the group + its topics) | <prefix>- (e.g. http:contoso-: every session) | <chat id> (that chat only)
   #   chatboxes: [ mysite ]         # each one a top-level block below (mysite:); the older clients: { mysite: {...} } map still works
+  # mcp:                           # the Claude app's voice mode (needs limbs.app: its port serves /mcp at <limbs.app.public_url>/mcp), one entry per connector
+  #   claude:                       # a conversation of its own, chat id mcp:claude
+  #     being: wren                 # any agent of this node: the tool is named by its handle
+  #     # copy_to: "tg:-100..."     # optional: a copy of each line and reply, posted there
 
 # mysite:                           # a chatbox named in limbs.http.chatboxes: its keys and its UI strings, flat
 #   # client_name: mysite           # its id: /chat/mysite/widget.js, chat ids http:mysite-<sid>; default the block's name (url: the old name, still read)

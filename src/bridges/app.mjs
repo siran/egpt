@@ -70,6 +70,8 @@
 //                                                    title: <node>.<chat>.<being> (kg.an.e), display only
 //   GET  /app/folder/file?conversation=<id>&path=<rel> → its bytes, as /app/files/<id> (?view=1 too); /app/folder is an
 //                                                    operator device's alone, else 403
+//   /mcp, /mcp/*, /.well-known/oauth-*                the mcp limb's (mcp.mjs, limbs.mcp), served before the device auth; a connector
+//                                                    device's token (role connector) is refused, 403, on every /app/* call
 // Guests (v1.0, a device paired by /pair guest <name>): status is {node, version, you, beings: those that take it, operator};
 // its chats are its own (app:g.<guest key>.<being key>, a being that takes it) and its DM; 403 on /app/node/*, /app/notes,
 // /app/conversations and doors; another chat: 404. Its lines enter authorized: false, sender guest:<key>, its name as typed,
@@ -249,6 +251,7 @@ export async function startAppBridge({
   rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
   uiDir = UI_DIR,             // the web UI's files
   secretsPage = null,         // the secrets page (http-secrets.mjs createSecretsPage, base '/'): (req, res, url, [token, …]) → handled?; /secret/… is served before, and without, the device auth: its own auth is the session token + the chat's code. Falsy return: not served here (404)
+  mcpPage = null,             // the mcp limb's door (mcp.mjs): { serves(pathname) → is it its path?, serve(req, res, url) }; served before the device auth, its own is the connector's token. null: those paths are 404
   screenPage = null,          // a desktop node's browser screen (browser-screen.mjs createScreenHub): /screen/<token>/… is served before the device auth too (its own: the token + the owner cookie); .serve(req, res, url, [token, …]), .upgrade(req, socket, head, [token, …]) for its WebSocket, .enabled(): limbs.app.public_url is set
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   transcribe = null,          // the node's transcriber, resolveTranscriptionService(chatId) its verdict for a chat, transcribeCfg its config: a voice note's transcription, as every limb's (limb-intake startVoiceNote)
@@ -1117,6 +1120,7 @@ export async function startAppBridge({
       if (secretsPage.enabled?.() !== false) return secretsPage(req, res, url, url.pathname.slice('/secret/'.length).split('/'));
       return json(res, 404, { error: 'not found' });
     }
+    if (mcpPage?.serves(url.pathname)) return mcpPage.serve(req, res, url);
     if (screenPage && url.pathname.startsWith('/screen/')) {   // likewise BEFORE the device auth: the token in the link, then the owner cookie of the first browser to open it
       if (screenPage.enabled?.() !== false) return screenPage.serve(req, res, url, url.pathname.slice('/screen/'.length).split('/'));
       return json(res, 404, { error: 'not found' });
@@ -1129,6 +1133,7 @@ export async function startAppBridge({
     const cookie = bearer == null ? COOKIE_RE.exec(String(req.headers.cookie ?? ''))?.[1] : null;
     const device = bearer != null ? devices.auth(bearer) : devices.session(cookie);
     if (!device) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+    if (devices.roleOf(device) === 'connector') return json(res, 403, { error: 'a connector token works on /mcp only' });
     if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
