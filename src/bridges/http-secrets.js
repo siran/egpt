@@ -11,7 +11,7 @@ const when = (iso) => (iso ? new Date(iso).toLocaleString() : '?');
 async function api(path, body) {
   const r = await fetch(API + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(r.status === 404 && !path.startsWith('secret') ? 'the session expired: ask for a new link' : (j.error ?? `error ${r.status}`));
+  if (!r.ok) throw Object.assign(new Error(r.status === 404 && !path.startsWith('secret') ? 'the session expired: ask for a new link' : (j.error ?? `error ${r.status}`)), { status: r.status });
   return j;
 }
 function row(list, label, note, onclick) {
@@ -33,12 +33,17 @@ function showHistory(items) {
   for (const h of items) row(ul, when(h.replaced_at), `${h.kind} · #${h.fingerprint} · written by ${h.changed_by ?? '?'} ${when(h.changed_at)} · replaced by ${h.replaced_by}`,
     () => (h.value ? show(h.value, true) : say('an old plain value is not kept: only who, when and a fingerprint')));
 }
-async function open(name) {
+async function open(name, startup = false) {
   try {
     const { secret: s, history } = await api(`secret?name=${encodeURIComponent(name)}`);
     loaded = s.name; nameIn.value = s.name; secret.value = '';
     show(s.value); showHistory(history);
-  } catch (e) { say(e.message, true); }
+  } catch (e) {
+    if (!(startup && e.status === 404)) return say(e.message, true);
+    // The link's ?name=<n> names a secret that does not exist yet: pre-fill the form as a new one.
+    loaded = null; pending = null; nameIn.value = name; secret.value = valueIn.value = ''; go.textContent = 'Save';
+    $('history').replaceChildren(); say(`new secret ${name}: type its value and Save`);
+  }
 }
 async function refresh() {
   const { who, expires, secrets, scope } = await api('list');
@@ -73,4 +78,4 @@ $('form').onsubmit = async (e) => {
     await refresh();
   } catch (err) { say(err.message, true); }
 };
-refresh().then(() => { const n = new URLSearchParams(location.search).get('name'); if (n) return open(n); }).catch((e) => say(e.message, true));
+refresh().then(() => { const n = new URLSearchParams(location.search).get('name'); if (n) return open(n, true); }).catch((e) => say(e.message, true));
