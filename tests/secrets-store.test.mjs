@@ -185,6 +185,17 @@ describe('secrets store: a group scope (<conversation folder>/secrets)', () => {
     expect(getSecret(home, 'a')).toBeNull();
   });
 
+  it.skipIf(process.platform === 'win32')('keeps the group bits on POSIX (dir 770, files 660: the folder ACL decides) while the node scope stays 700/600', () => {
+    const scope = grp();
+    save('a', 'one', 'ana', { scope }); save('a', 'two', 'ana', { scope });
+    expect(mode(scope.dir)).toBe(0o770);
+    expect(mode(join(scope.dir, '.history', 'a'))).toBe(0o770);
+    for (const p of allFiles(scope.dir)) expect(mode(p)).toBe(0o660);
+    save('n', 'v');
+    expect(mode(pageDir(home))).toBe(0o700);
+    expect(mode(managed('n'))).toBe(0o600);
+  });
+
   it('rename and purge stay in the scope; a name clashing with a node token file is fine in a group, a bad name is refused everywhere', () => {
     const scope = grp(), other = { dir: join(home, 'conversations', 'whatsapp', 'other', 'secrets') };
     writeSecret(home, 'shell.token', 'node');
