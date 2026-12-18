@@ -905,6 +905,11 @@ describe('a heartbeat `post:` in a chat both accounts are in is said ONCE by the
 
     // the next arrival refreshes config (spine.mjs handleFast → the loader's reload), then a tick fires it
     await deliver(byConnection.primary, BOTH_AS_PRIMARY, 'qué tal', { atE: false });
+    // the refresh runs beside the ack: the beat is registered once its readonly view shows it
+    const view = join(_PRIVATE_HOME, 'heartbeats.readonly.yaml');
+    const landed = async () => (io.files.get(view) ?? await fs.readFile(view, 'utf8').catch(() => '')).includes('primo-del-dia');
+    for (let i = 0; i < 2000 && !(await landed()); i++) await new Promise((r) => setImmediate(r));
+    expect(await landed()).toBe(true);
     const before = { sent: byConnection.primary.sent.length, streams: byConnection.primary.streams.length };
     app.spine.tick();
     await waitFor(() => byConnection.secondary.sent.length >= 2);        // the firing announcement, then the post: output

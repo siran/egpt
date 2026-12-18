@@ -692,7 +692,8 @@ export function createHeartbeatLoader({
   let _registry = null;   // bound in wrapRegistry() — the real registry reload replaces entries on
   let _stats = null;      // bound in activate() — the pump-stats source for command env
   let _bootTickMs = 0;    // bound in activate() — the fixed boot tick, for the finer-cadence warning
-  let _reloading = null;  // the reload in flight — a concurrent caller joins it
+  let _reloading = null;  // the reload in flight — a concurrent caller waits for it
+  let _followUp = null;   // the one check after it, shared by every caller that arrived meanwhile
   let _activated = false; // flipped by activate() — before it, reload() is a no-op (nothing loaded yet)
   let _ledger = null;     // beat name → what it last fired for: a daily: local date ("YYYY-MM-DD"), a when: instant (ISO); read from disk once, then authoritative in-process
   let _stateWrite = Promise.resolve();   // serializes the ledger's and the pause file's writes (two beats can fire on one tick)
@@ -1048,10 +1049,12 @@ export function createHeartbeatLoader({
   // ── reload: rebuild the whole set on demand (called from boot.mjs's refreshConfig,
   //    itself invoked from spine.mjs's handleFast on every inbound message) ────
   //    Change-driven: nothing the walk reads has moved (resolver.changed) → no walk, no writes.
-  //    A caller arriving while one runs waits for it (lanes call this concurrently).
+  //    A caller arriving while one runs shares ONE follow-up check after it (its walk may have read before this arrival's edit):
+  //    it walks again only when something moved, so a burst costs two walks at most.
   function reload() {
     if (!_activated) return Promise.resolve();  // before activate() there are no beats loaded yet — nothing to reload
-    _reloading ??= _reload().finally(() => { _reloading = null; });
+    if (_reloading) return _followUp ??= _reloading.then(() => { _followUp = null; return reload(); });
+    _reloading = _reload().finally(() => { _reloading = null; });
     return _reloading;
   }
   async function _reload() {

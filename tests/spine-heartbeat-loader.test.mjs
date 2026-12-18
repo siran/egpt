@@ -59,9 +59,9 @@ const noopIo = () => ({ writeFile: async () => {}, mkdir: async () => {} });
 // heartbeats.readonly.yaml; pass `resolverIo` to observe all three together.
 // `platform` defaults to linux so every spawn assertion below reads the `shell: true` runner on
 // ANY host — the win32 POSIX-bash runner has its own describe block, with the resolver faked.
-function makeLoader({ getConfig = () => ({}), listEntityDirs, readEntityConfig, egptHome = '/home', resolverIo, platform = 'linux', ...rest } = {}) {
+function makeLoader({ getConfig = () => ({}), listEntityDirs, readEntityConfig, egptHome = '/home', resolverIo, platform = 'linux', stamp, ...rest } = {}) {
   const resolver = createConfigResolver({
-    getConfig, listEntityDirs, readEntityConfig, egptHome,
+    getConfig, listEntityDirs, readEntityConfig, egptHome, stamp,
     io: resolverIo ?? noopIo(),
   });
   return createHeartbeatLoader({ resolver, egptHome, platform, ...rest });
@@ -1953,11 +1953,14 @@ describe('createHeartbeatLoader.reload', () => {
     const registry = makeRegistry();
     let calls = 0;
     const io = { writeFile: async (p, c) => writes.push({ p, c }), mkdir: async () => {} };
+    let moved = 0;
+    const cfg = { heartbeats: { alive: { frequency: '1s' } } };   // one object, as boot's getConfig hands out
     const loader = makeLoader({
-      getConfig: () => ({ heartbeats: { alive: { frequency: '1s' } } }),
+      getConfig: () => cfg,
       aliveMs: 0, aliveCommand: 'echo beat', egptHome: '/home',
       listEntityDirs: async () => { calls++; await new Promise((r) => setTimeout(r, 5)); return []; },
       io, resolverIo: io,
+      stamp: async () => String(moved),   // one change before the burst, none during it: the follow-up check is a no-op
       now: () => 0,
     });
     loader.wrapRegistry(registry);
@@ -1965,12 +1968,68 @@ describe('createHeartbeatLoader.reload', () => {
     await loader.activate({ stats: () => ({}), tickMs: 30_000 });
     writes.length = 0;
     calls = 0;
+    moved = 1;
 
     const first = loader.reload();    // in flight (listEntityDirs takes 5ms)
     const second = loader.reload();   // reentrancy guard → short-circuits immediately
     await Promise.all([first, second]);
     expect(calls).toBe(1);            // only ONE reload actually walked the entity dirs
     expect(writes).toHaveLength(3);   // exactly one reload wrote all three aggregates
+  });
+
+  // A caller arriving during a running walk is not left with its stale result: the callers share ONE follow-up
+  // check after it, which walks again only when resolver.changed() says something moved.
+  describe('callers during a running walk', () => {
+    async function held() {
+      const registry = makeRegistry();
+      let version = 0, walks = 0, release;
+      const gate = new Promise((r) => { release = r; });
+      let entBlock = {}, armed = false;
+      const cfg = {};
+      const loader = makeLoader({
+        getConfig: () => cfg, aliveMs: 0, now: () => 0, io: noopIo(),
+        stamp: async () => String(version),
+        listEntityDirs: async () => [{ dir: '/ent', ns: 'room/x' }],
+        readEntityConfig: async () => { walks++; const v = entBlock; if (armed) await gate; return { heartbeats: v }; },
+      });
+      loader.wrapRegistry(registry);
+      await loader.collect();
+      await loader.activate({ stats: () => ({}) });
+      walks = 0; armed = true;
+      return { loader, registry, release, walks: () => walks, edit: (b) => { entBlock = b; version++; } };
+    }
+    const names = (registry) => registry.registered.map((e) => e.name);
+
+    it('an edit made after the running walk read the folder is picked up by the next arrival — and by it alone', async () => {
+      const h = await held();
+      h.edit({});                                   // the walk below starts with nothing
+      const first = h.loader.reload();
+      await new Promise((r) => setImmediate(r));
+      h.edit({ late: { frequency: '1h', command: 'x' } });
+      const second = h.loader.reload();             // the arrival that carries the edit: no third message needed
+      h.release();
+      await Promise.all([first, second]);
+      expect(names(h.registry).some((n) => n.endsWith('late'))).toBe(true);
+    });
+
+    it('a burst of N costs at most two walks, and one when nothing moved', async () => {
+      const h = await held();
+      h.edit({});
+      const burst = Array.from({ length: 6 }, () => h.loader.reload());
+      h.release();
+      await Promise.all(burst);
+      expect(h.walks()).toBe(1);
+
+      const h2 = await held();
+      h2.edit({});
+      const first = h2.loader.reload();
+      await new Promise((r) => setImmediate(r));
+      h2.edit({ b: { frequency: '1h', command: 'x' } });
+      const rest = Array.from({ length: 5 }, () => h2.loader.reload());
+      h2.release();
+      await Promise.all([first, ...rest]);
+      expect(h2.walks()).toBe(2);
+    });
   });
 
   it('warns when a reloaded finest cadence is finer than the fixed boot tick', async () => {

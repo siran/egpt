@@ -190,6 +190,8 @@ export function createConfigResolver({
 
   let _set = null;   // the in-memory resolved set — what consumers read
   let _seen = null;  // { cfg, stamp } the last walk read
+  let _tick = 0;     // orders walks and rereads
+  const _fresh = new Map();   // dir -> { at, entity }: a reread, until a walk that began after it has read the folder
 
   // The node rung, resolved on its own: the whole doc (heartbeats included — the node's
   // block is one of the UNION's contributors) plus the base every entity layers over
@@ -247,6 +249,7 @@ export function createConfigResolver({
 
   /** Scan every rung and load the resolved set into memory. Never throws. */
   async function collect() {
+    const began = ++_tick;
     const seen = { cfg: getConfig(), stamp: stamp ? await stamp() : null };   // taken BEFORE the reads: a change during the walk shows next time
     const node = _node();
 
@@ -260,8 +263,17 @@ export function createConfigResolver({
     catch (e) { onLog(`listEntityDirs: ${e?.message ?? e}`); }
 
     const entities = new Map();
-    const walked = new Set(dirs.map((d) => d.ns));
-    for (const { dir, ns } of dirs) {
+    const ctx = { node, registryState, index, walked: new Set(dirs.map((d) => d.ns)) };
+    for (const d of dirs) entities.set(d.dir, await _entity(d, ctx));
+    for (const [dir, e] of _fresh) { if (e.at > began) entities.set(dir, e.entity); else _fresh.delete(dir); }   // a reread that landed during this walk is newer than what the walk read
+
+    _set = { node, entities };
+    _seen = seen;
+    return _set;
+  }
+
+  // ONE entity's rungs, resolved: the registry entry < its rooms.yaml row, + its beats.
+  async function _entity({ dir, ns }, { node, registryState, index, walked }) {
       let folder = {};
       try { folder = (await readEntityConfig(dir, ns)) ?? {}; }
       catch (e) { onLog(`${ns}: ${e?.message ?? e}`); folder = {}; }
@@ -316,16 +328,26 @@ export function createConfigResolver({
         beingWritten.add(name);
       }
 
-      entities.set(dir, {
+      return {
         ns, dir,
         kind: ns.startsWith('room/') ? 'room' : 'conversation',
         config, source, touched, heartbeats, heartbeatSource, beingWritten,
-      });
-    }
+      };
+  }
 
-    _set = { node, entities };
-    _seen = seen;
-    return _set;
+  /** One folder's entity read again now, beside any walk (a turn needs its own conversation, not all of them). */
+  async function reread(dir) {
+    if (!_set) return;
+    let ns = _set.entities.get(dir)?.ns;
+    try { ns ??= (await listEntityDirs()).find((d) => d.dir === dir)?.ns; } catch (e) { onLog(`listEntityDirs: ${e?.message ?? e}`); }
+    if (!ns) return;
+    const at = ++_tick;
+    let registryState = {};
+    try { registryState = (await loadRegistry()) ?? {}; } catch (e) { onLog(`registry: ${e?.message ?? e}`); }
+    const walked = new Set([..._set.entities.values()].map((e) => e.ns));
+    const entity = await _entity({ dir, ns }, { node: _node(), registryState, index: _indexRegistry(registryState), walked });
+    _fresh.set(dir, { at, entity });
+    _set.entities.set(dir, entity);
   }
 
   /** Would a walk now read anything the last one did not? A new node config, or a changed stamp. */
@@ -400,5 +422,5 @@ export function createConfigResolver({
       YAML.stringify({ entities }, { lineWidth: 0 }));
   }
 
-  return { collect, changed, configFor, sourceFor, entityFor, snapshot, writeReadonly, paths };
+  return { collect, reread, changed, configFor, sourceFor, entityFor, snapshot, writeReadonly, paths };
 }

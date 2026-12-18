@@ -405,3 +405,43 @@ describe('tolerance', () => {
     expect(r.configFor(CONV_DIR).warm.idle_ttl).toBe('2h');
   });
 });
+
+describe('reread(dir) — one conversation\'s own config, without the walk of every folder', () => {
+  const KEY = 'transcription_service';
+  const hold = () => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; };
+
+  it('a walk held open does not hold the conversation: reread lands its newest config at once', async () => {
+    const folders = { [CONV_DIR]: { [KEY]: { posts_back: true } } };
+    const gate = hold();
+    let held = false;
+    const r = createConfigResolver({
+      getConfig: () => ({}), loadRegistry: async () => registryWith({}), egptHome: HOME, io: { writeFile: async () => {}, mkdir: async () => {} },
+      listEntityDirs: async () => { if (held) await gate.p; return [{ dir: CONV_DIR, ns: 'whatsapp/hfm-2606201530' }]; },
+      readEntityConfig: async (dir) => folders[dir] ?? {},
+    });
+    await r.collect();
+    held = true;
+    const walk = r.collect();                                   // the full walk, stuck at the folder list
+    folders[CONV_DIR] = { [KEY]: { posts_back: false } };
+    await r.reread(CONV_DIR);
+    expect(r.configFor(CONV_DIR)[KEY].posts_back).toBe(false);  // fresh while the walk is still open
+    gate.go();
+    await walk;
+    expect(r.configFor(CONV_DIR)[KEY].posts_back).toBe(false);  // and the walk that began earlier does not put the old one back
+  });
+
+  it('a folder the last walk never saw is found by its own namespace', async () => {
+    const dirs = [];
+    const folders = {};
+    const r = makeResolver({ dirs, folders });
+    await r.collect();
+    dirs.push({ dir: CONV_DIR, ns: 'whatsapp/hfm-2606201530' });
+    folders[CONV_DIR] = { [KEY]: { posts_back: false } };
+    await r.reread(CONV_DIR);
+    expect(r.configFor(CONV_DIR)[KEY].posts_back).toBe(false);
+  });
+
+  it('before any walk there is nothing to refresh: a no-op', async () => {
+    await expect(makeResolver().reread(CONV_DIR)).resolves.toBeUndefined();
+  });
+});

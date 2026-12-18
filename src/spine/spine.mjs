@@ -714,11 +714,10 @@ export function createSpine({
   //     does NOT await it (a bare `return turnBy(...)` from this async fn would ADOPT the
   //     promise and re-serialize every turn globally) — or undefined when no turn runs. ---
   async function handleFast(msg, built = null) {
-    // CONFIG REFRESH ON MESSAGE ARRIVAL: before anything else, so every config-dependent
-    // read for this message (gating, brainpool, transcription) sees the freshest scan — a changed
-    // config.yaml included (a restart it needs is left to the tick).
+    // CONFIG REFRESH ON MESSAGE ARRIVAL: started before anything else, NOT awaited: neither the ack nor the turn waits on the
+    // folder walk (kg 2026-12-18: 13 s). A turn awaits only its own conversation's config (brainpool readyConfig).
     timed('config', null, () => maybeApplyConfigChange({ mayRestart: false }));
-    await timed('refresh', null, () => refreshConfig?.());
+    Promise.resolve(timed('refresh', null, () => refreshConfig?.())).catch((e) => note(`config refresh failed — ${e?.message ?? e}`));
     const ev = built ?? identity.build(msg);   // built at arrival, to find the message's lane
     // A TEAM TOPIC IS A VIEW, NOT A CONVERSATION (operator 2026-11-22): a chat that is a member of a chatbox's
     // room goes into that room ONLY, before anything can register, fork, record or route it as a conversation of

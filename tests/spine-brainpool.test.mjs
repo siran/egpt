@@ -42,7 +42,7 @@ function fakePool(scriptedResults, { steerTakes = true } = {}) {
 
 const ev = { surface: 'whatsapp', chatId: '!room:beeper.com', chatName: 'SPOILER', line: 'An@[SPOILER].wa (14:05) #m1: hola', body: 'hola' };
 
-function harness(scriptedResults, { config = {}, isOverflow, isDeadSession, loadFeed, loadManifest, loadAutoLayer, labelOf, seedSession, seedMode, seedAgents, brains, afterTurn, io, seedLayers, resolveConfig, loadPermission, skipAccessLevelDefault, poolOverride, onLog, onAlert, noticeTo, steerTakes, platform, beingLink, recordTurn } = {}) {
+function harness(scriptedResults, { config = {}, isOverflow, isDeadSession, loadFeed, loadManifest, loadAutoLayer, labelOf, seedSession, seedMode, seedAgents, brains, afterTurn, io, seedLayers, resolveConfig, loadPermission, skipAccessLevelDefault, poolOverride, readyConfig, onLog, onAlert, noticeTo, steerTakes, platform, beingLink, recordTurn } = {}) {
   let state = emptyState();
   if (seedSession || seedMode || seedAgents) {   // pre-register the contact (WITH a stored thread, an E mode, and/or per-being pins)
     const ens = ensureContact(state, ev.surface, ev.chatId, { pushedName: ev.chatName, slugHint: ev.chatName });
@@ -103,6 +103,7 @@ function harness(scriptedResults, { config = {}, isOverflow, isDeadSession, load
     // the config RESOLVER's per-entity lookup — default: nothing resolved anywhere, so no
     // warm override (the class TTL applies)
     resolveConfig: resolveConfig ?? (() => ({})),
+    ...(readyConfig ? { readyConfig } : {}),
     loadFeed: loadFeed ?? (async () => ''),        // default: no folder feed
     ...(labelOf ? { labelOf } : {}),               // being -> display name, fed to the card as {{agent_name}} (default: '' — the line drops)
     loadManifest: loadManifest ?? (async () => ''),// default: no manifest → raw line (focus on warm logic)
@@ -774,6 +775,24 @@ describe('brainpool.turn', () => {
     expect(pool.calls).toHaveLength(2);
     expect(pool.calls[0].idleTtlMs).toBe(300000);   // normal turn carries the override
     expect(pool.calls[1].idleTtlMs).toBe(300000);   // AND the overflow-retry path
+  });
+
+  it('a turn waits for ITS conversation\'s config (readyConfig) and then reads the newest, not the last walk\'s', async () => {
+    let doc = {}, release;
+    const asked = [];
+    const { brain, pool } = harness([{ text: 'ok', sessionId: 's' }], {
+      resolveConfig: () => doc,
+      readyConfig: (dir) => { asked.push(dir); return new Promise((r) => { release = r; }); },
+    });
+    const turn = brain.turn('e', ev);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));   // the turn reached its own config wait
+    expect(pool.calls).toHaveLength(0);              // not started: its own config is not in yet
+    doc = { warm: { idle_ttl: '5m' } };              // what the per-conversation read lands
+    release();
+    await turn;
+    expect(pool.calls[0].idleTtlMs).toBe(300000);
+    expect(asked).toHaveLength(1);
+    expect(brain.convOfKey(pool.calls[0].key)).toMatchObject({ surface: 'whatsapp' });
   });
 
   it('no warm block at any rung → idleTtlMs null (class TTL applies)', async () => {
