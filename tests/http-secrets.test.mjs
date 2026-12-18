@@ -71,6 +71,9 @@ describe('the secrets page route', () => {
     const nonce = /nonce-([^']+)/.exec(csp)[1];
     expect(html).toContain(`nonce="${nonce}"`);
     expect(csp).toMatch(/script-src 'self'/);
+    const js = await (await l.get('/page.js')).text();   // no DOM tests: pin the start-up pre-fill path for a not-yet-existing ?name=
+    expect(js).toContain('e.status === 404');
+    expect(js).toContain('open(n, true)');
     expect(await (await l.get('/crypto.js')).text()).toBe(await readFile(new URL('../src/bridges/http-secrets-crypto.mjs', import.meta.url), 'utf8'));
   });
 
