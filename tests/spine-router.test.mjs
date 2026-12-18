@@ -1173,3 +1173,23 @@ describe('router.resolve — beings taken by their on/auto mode (operator 2026-1
     expect((await routerIn({ egpt: 'off' }).resolve(line('buenas'))).receives).toBe(true);
   });
 });
+
+describe('router.resolve — an edit addresses by its NEW text (operator 2026-12-17)', () => {
+  const agents = { om: { handles: ['om'], configuration: 'sonnet-high' }, em: { handles: ['em'], configuration: 'sonnet-high' } };
+  const router = createRouter({ getAgents: () => agents });
+  const edit = (o, n, extra = {}) => ({ ...ev(`edited #m1\n    - ${o}\n    + ${n}`), kind: 'edit', ...extra });
+
+  it('edit om→em wakes em (bare handle at start of the new text), not om', async () => {
+    const r = await router.resolve(edit('om yo uso tp link cloud', 'em yo uso tp link cloud'));
+    expect(r.being).toBe('em');
+    expect(r.mention).toMatchObject({ atEStart: true });
+  });
+  it('the old side alone never addresses', async () => {
+    const r = await router.resolve(edit('om yo uso tp link cloud', 'yo uso tp link cloud'));
+    expect(r.being).toBeNull();
+  });
+  it('a deletion stays unaddressed; a reaction still passes no text', async () => {
+    expect((await router.resolve({ ...ev('deleted #m1 "em hola"'), kind: 'edit' })).being).toBeNull();
+    expect((await router.resolve({ ...ev('em hola'), kind: 'reaction' })).being).toBeNull();
+  });
+});
