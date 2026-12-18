@@ -31,6 +31,7 @@ import { mentionHits } from '../auto-mode.mjs';
 // WRITES it (incoming-media.voiceTranscriptBody), never re-spelled here. addressed() takes it off
 // before the spoken-wake scan so "the start" means the start of the TRANSCRIPT, not of the marker.
 import { VOICE_MARK } from '../incoming-media.mjs';
+import { editNewText } from '../dispatch-line.mjs';
 import { BEING_STAMP } from '../bridges/persona-wrap.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { isHumanTurn } from '../stop-guard.mjs';
@@ -492,7 +493,7 @@ export function addressed(text, agents, { addressWithoutAt = true, isVoice = fal
 // persona stamp skipped, for every sender. The recorded and prompted text keep all of it.
 // Also how commands.mjs reads a being's line for /<handle> super.
 export function addressingView(ev) {
-  let t = stripInvisible(ev?.body).trimStart();
+  let t = stripInvisible(ev?.kind === 'edit' ? (editNewText(ev.body) ?? ev.body) : ev?.body).trimStart();
   // A leading frame on an UNSIGNED line is a person's paste (node-signature.mjs: a real signature
   // ends the text), but its words still start after it.
   const frame = ev?.fromNode ? `<${ev.fromNode}>` : '';
