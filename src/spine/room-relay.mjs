@@ -137,7 +137,7 @@ export function createRoomRelay({
     };
   }
 
-  const isView = (to) => to.surface === 'http';   // a chatbox's conversation: its team topic is a view of it
+  const isView = (to) => to.surface === 'http' || to.surface === 'mcp';   // a chatbox's or a public connector's conversation: its team topic / group is a view of it
 
   // The synthetic that carries an invited group's message INTO the conversation it joined, addressed
   // at that conversation's OWN address `to` ({ surface, chatId, chatName }, boot.mjs
@@ -245,6 +245,7 @@ export function createRoomRelay({
     // multi-brain room halts at loop_guard.inbound.turns. `reenter` = the spine's handleInbound: a member's
     // finalized reply re-enters the pipe (counted once, reaching the others + E). Never throws.
     async fanOut(ev, { blocked = () => false, reenter } = {}) {
+      if (ev.lineMode === 'mute') return;   // recorded for the record alone (a connector's transcript line): relayed nowhere
       let members;
       try { members = await resolveMembers(ev.surface, ev.chatId); }
       catch (e) { onLog(`resolveMembers ${ev.surface}/${ev.chatId}: ${e?.message ?? e}`); return; }

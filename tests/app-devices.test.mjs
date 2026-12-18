@@ -305,3 +305,43 @@ describe('role connector (the mcp limb, mcp.mjs)', () => {
     expect((await reopen()).auth(next.token)).toBe('connector:claude');
   });
 });
+
+describe('role visitor (an open connector\'s sign-in, mcp.mjs)', () => {
+  it('enroll: a device visitor:<id> with its person and connector, no code; only the hash on disk; it survives a reload', async () => {
+    const { d, path, reopen } = await store();
+    const v = d.enroll({ person: '  Ana \n López ', connector: 'public' });
+    expect(v.device).toMatch(/^visitor:[0-9a-f]{12}$/);
+    expect(d.roleOf(v.device)).toBe('visitor');
+    expect(d.connectorOf(v.device)).toBe('public');
+    expect(d.list()[0]).toMatchObject({ role: 'visitor', person: 'Ana López', connector: 'public' });
+    expect(d.auth(v.token)).toBe(v.device);
+    await d.flush();
+    expect(await readFile(path, 'utf8')).not.toContain(v.token);
+    expect((await reopen()).connectorOf(v.device)).toBe('public');
+    expect(d.guests()).toEqual([]);   // no guest, no operator: a visitor has no standing of its own
+  });
+
+  it('over `max` the one never used goes first, then the least recently seen', async () => {
+    const { d, tick } = await store();
+    const a = d.enroll({ person: 'A', connector: 'c', max: 3 });
+    const b = d.enroll({ person: 'B', connector: 'c', max: 3 });
+    const c = d.enroll({ person: 'C', connector: 'c', max: 3 });
+    tick(120_000);
+    expect(d.auth(a.token)).toBe(a.device);   // A and C are used, B never
+    expect(d.auth(c.token)).toBe(c.device);
+    const e = d.enroll({ person: 'E', connector: 'c', max: 3 });
+    expect(d.list().map((x) => x.person).sort()).toEqual(['A', 'C', 'E']);
+    expect(d.auth(b.token)).toBeNull();
+    tick(120_000);
+    d.auth(c.token); d.auth(e.token);
+    d.enroll({ person: 'F', connector: 'c', max: 3 });
+    expect(d.list().map((x) => x.person).sort()).toEqual(['C', 'E', 'F']);   // A, the least recently seen, went
+  });
+
+  it('a device keeps its newest three sessions: a refresh does not pile them up', async () => {
+    const { d } = await store();
+    const v = d.enroll({ person: 'A', connector: 'c' });
+    const cookies = [1, 2, 3, 4, 5].map(() => d.openSession(v.device));
+    expect(cookies.map((c) => d.session(c))).toEqual([null, null, v.device, v.device, v.device]);
+  });
+});

@@ -93,6 +93,10 @@ limbs:
   #   claude:                       # a conversation of its own, chat id mcp:claude
   #     being: wren                 # any agent of this node: the tool is named by its handle
   #     # copy_to: "tg:-100..."     # optional: a copy of each line and reply, posted there
+  #   public:                       # an OPEN connector, at <public_url>/mcp/public: anyone signs in with a name; its group is a view of the conversation
+  #     being: mimi
+  #     open: true
+  #     group: "tg:-100..."
 
 # mysite:                           # a chatbox named in limbs.http.chatboxes: its keys and its UI strings, flat
 #   # client_name: mysite           # its id: /chat/mysite/widget.js, chat ids http:mysite-<sid>; default the block's name (url: the old name, still read)

@@ -1397,6 +1397,20 @@ export const CONFIG_SCHEMA = {
         of this limb is sent without the approval question (msg_approval); anywhere else it is asked.
         Sign-in: /<handle> pair, then its 8-digit code on the connector's authorize page (OAuth 2.1, PKCE S256, refresh
         tokens). The device it makes (role connector) works on /mcp only; /<handle> devices revoke <device> ends it.
+        An OPEN connector is for anyone who has the address, at <public_url>/mcp/<connector> (its own tool list, protected-resource
+        metadata and sign-in; a token of one is refused on the other, and on /app/):
+              public:
+                being: mimi                # an ordinary agents: entry, access_level sandbox
+                open: true
+                group: "tg:-100…"          # REQUIRED: the public group; a name of letters, digits, _ and -
+        The authorize page asks a NAME, and says in plain Spanish that what is said is public. The name is stored with the
+        connection (a device visitor:<id>, at most 200, the never-used and then the least recently seen going first) and is the
+        sender's name; the operator's name and this node's beings' names, handles and voice names are refused, whatever the case,
+        accents, width or spacing. Each connection is its own sender (two Anas are two). Its lines are never authorized, and no
+        command or /msg of a visitor runs. The group is a VIEW of the conversation (as a chatbox's team topic is): visitors' words
+        are posted there as "<name>: <words>", the group's typed lines are the conversation's, the being's reply is posted there and
+        returned to the caller; one transcript, one thread; Claude's transcript is recorded for the being, never posted. No message
+        limit: /<handle> ban <name> [<time>] (operator only; until /unban by default) mutes a visitor or any sender.
   `,
 
   beeper: `

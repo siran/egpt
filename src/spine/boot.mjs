@@ -26,7 +26,7 @@ import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
-import { startMcpBridge, isMcpChatId, connectorsOf } from '../bridges/mcp.mjs';
+import { startMcpBridge, isMcpChatId, isOpenConnector, connectorsOf } from '../bridges/mcp.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { createAppPhone } from '../bridges/app-phone.mjs';
 import { shellTokenFrom } from '../shell/auth.mjs';
@@ -2701,12 +2701,21 @@ ${more}`, 'utf8');
   // THE MCP LIMB (limbs.mcp: one entry per connector, { being, copy_to }): the Claude app's voice mode (src/bridges/mcp.mjs). It has no
   // listener: the app limb's port serves its paths (mcpPage, below), so it needs limbs.app (port, public_url). Chat id mcp:<connector>.
   const mlog = (m) => log.line?.(`[mcp] ${m}`);
-  let mcpDoor = null;
+  let mcpDoor = null, mcpSeatAll = () => {};
   const mcpPort = await (async () => {
     if (!Object.keys(connectorsOf(cfg, mlog)).length) return null;
     if (!appDevices) { mlog('limbs.mcp needs limbs.app (a port, and public_url: the address the Claude app calls) — not wired'); return null; }
     if (!appPublicUrl(appBlock)) mlog('limbs.app.public_url is not set — /mcp answers 404 until it is');
     for (const [name, c] of Object.entries(connectorsOf(cfg))) if (!appBeingOf(c.being)) mlog(`limbs.mcp.${name}: being '${c.being}' is not a local agent here — its tool is not offered`);
+    const mcpChat = async ({ chatId, chatName }) => {
+      const slug = await contacts.resolve('mcp', chatId, { chatName, seed: strangerSeedOf({ surface: 'mcp', chatId }) });
+      if (!slug) throw new Error(`${chatId}: no conversation folder`);
+      // An open connector's group is a VIEW of its conversation, as a chatbox's team topic is (room-relay viewOf): its typed lines go into
+      // it, the visitors' words and the being's replies come out there. No entry, folder or transcript of the group's own.
+      const group = connectorsOf(getConfig())[chatName]?.group;
+      const room = group && Room.forChat('mcp', slug);
+      if (room && !(await room.members()).some((m) => String(m.id) === group)) await room.setMember({ kind: group.startsWith('tg:') ? 'tg-group' : 'wa-group', id: group, state: 'active', replies: true, title: chatName });
+    };
     const port = await createBeeperBridgePort({
       ...sharedBridgeOpts,
       devices: appDevices, now,
@@ -2714,13 +2723,15 @@ ${more}`, 'utf8');
       beingOf: (word) => { const b = appBeingOf(word); return b && { ...b, voice: voiceWakeTokens(agents()[b.key]) }; },
       publicUrl: () => appPublicUrl(getConfig().limbs?.app),
       operatorName: appBlock.operator_name,
-      onChat: async ({ chatId, chatName }) => {
-        if (!await contacts.resolve('mcp', chatId, { chatName, seed: strangerSeedOf({ surface: 'mcp', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
-      },
+      onChat: mcpChat,
+      // What a visitor of an open connector may not call itself: the operator, and this node's beings (names, handles, voice names).
+      reserved: () => [getConfig().limbs?.app?.operator_name, getConfig().user_name, 'operator', ...Object.entries(agents()).flatMap(([k, a]) => [k, labelOf(k), ...wakeTokens(k, a), ...voiceWakeTokens(a)])].filter(Boolean),
       // A copy of a line and its reply, through the being's own output path (it wakes nobody: a being's own post).
       copy: async ({ being, chatId, text }) => { if (!(await sayOnce({ being, chatId, text, what: 'mcp copy' }))) throw new Error('not posted'); },
       onLog: mlog,
     }, { start: async (o) => (mcpDoor = await startMcpBridge(o)) });
+    // An open connector's group joins its conversation once the spine runs, so what is typed there before anyone calls is already that conversation's.
+    mcpSeatAll = () => { for (const [name, c] of Object.entries(connectorsOf(getConfig()))) if (c.open === true) mcpChat({ chatId: `mcp:${name}`, chatName: name }).catch((e) => mlog(`${name}: its group is not seated yet — ${e?.message ?? e}`)); };
     return sendGuard.wrap({ ...port, owns: isMcpChatId });
   })();
   const appPort = appDevices && await (async () => {
@@ -3612,8 +3623,8 @@ ${more}`, 'utf8');
       return at.guest ? { agents: { [b.key]: { ...STRANGER_SEED, ...GUEST_SEED } }, public_commands: [] } : { agents: { [b.key]: { ...STRANGER_SEED } } };
     }
     if (ev?.surface === 'mcp') {   // a connector's chat: its being, on
-      const b = appBeingOf(connectorsOf(getConfig())[String(ev.chatId).slice('mcp:'.length)]?.being);
-      return b ? { agents: { [b.key]: { ...STRANGER_SEED } }, public_commands: [] } : null;
+      const c = connectorsOf(getConfig())[String(ev.chatId).slice('mcp:'.length)], b = appBeingOf(c?.being);
+      return b ? { agents: { [b.key]: { ...STRANGER_SEED, ...(c.open === true ? { allowed_users: ['*'] } : {}) } }, public_commands: [] } : null;   // an open one: anyone may wake it here, and no one may run a command
     }
     const client = ev?.surface === 'http' ? chatboxesOf(getConfig())[httpClientOf(ev.chatId)] : null;
     const chatbox = client?.being;
@@ -4108,6 +4119,7 @@ ${more}`, 'utf8');
     secretLink,                                       // /<handle> secret [name | confirm <code>]: the secrets page's link (public_url or a tunnel) and its chat confirmation
     appDevices,                                       // /<handle> pair [device], /<handle> devices [revoke <device>]: the app limb's paired devices
     floodBan,                                         // /unban + /bans — the SAME in-memory instance the bridges observe into
+    banFind: (chats, who) => banLimb.find(chats, who),   // /ban <name>: the recent senders it may mean
     background,                                       // the operator's bare /agents lists it
     send: commandTranscript.send,
     msgAsk: (r) => msgRequest(r),                     // /<handle> msg in a BEING's line: the operator's yes first (msg_approval), below
@@ -4691,6 +4703,7 @@ ${more}`, 'utf8');
   await heartbeatLoader.activate({ stats: spine.stats, tickMs: effectiveTickMs });
 
   spine.start();
+  mcpSeatAll();
   setTimeout(() => timelines.startBackfills(), 60_000).unref?.();   // a pending timeline backfill resumes a minute after boot, gently
   lagProbe.start();
   spine.tick();   // fire the first beat immediately so alive.txt exists at once
@@ -4980,6 +4993,7 @@ ${more}`, 'utf8');
   }
   // { error } = refused (the caller says it); otherwise asked, or (msg_approval: false) already sent.
   async function msgRequest({ ev, being, term, text, replyTo = null }) {
+    if (isOpenConnector(getConfig(), ev.chatId)) return { error: '/msg is not available in a public conversation' };   // anyone with the address speaks there: nobody asks, nothing is sent
     const plan = await msgPlan({ ev, being, term });
     if (plan.error) return plan;
     const msg = { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, label: plan.label, text };
