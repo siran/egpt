@@ -471,7 +471,7 @@ describe('moveChatId — a conversation follows its chat to a new id', () => {
     const s = base();
     const next = moveChatId(s, 'telegram', BASIC, SUPER);
     const b = next.contacts.telegram;
-    expect(b[SUPER]).toEqual(s.contacts.telegram[BASIC]);
+    expect(b[SUPER]).toEqual({ ...s.contacts.telegram[BASIC], moved_from: [BASIC] });
     expect(b[BASIC]).toBeUndefined();
     expect(b['tg:-888']).toEqual({ aliasOf: SUPER, transcript: 'side' });
     expect(b['tg:-999'].parent_chat).toBe(SUPER);
@@ -558,7 +558,7 @@ describe('a Telegram node: the conversation follows the chat to its new id', () 
     const dirsBefore = await dirs();
     n.api.updates(...migrated());
     await until(() => expect(n.state().contacts.telegram[SUPER]).toBeTruthy());
-    expect(n.state().contacts.telegram[SUPER]).toEqual(before);
+    expect(n.state().contacts.telegram[SUPER]).toEqual({ ...before, moved_from: [BASIC] });
     expect(n.state().contacts.telegram[BASIC]).toBeUndefined();
     n.api.updates({ message_id: 2, date: now(), chat: superChat, from: AN, text: 'seguimos aquí' });
     await answered(n.api, 'seguimos aquí');
