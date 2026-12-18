@@ -16,7 +16,7 @@ import { rename as fsRename } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { createContacts, RENAME_RETRY_MS, ADOPT_HOLD_MS } from '../src/spine/contacts.mjs';
-import { emptyState, ensureContact, recordThread, slugDir, claudeProjects, getContact, conversationPathOf, FOLDER_MOVES_DIR } from '../src/conversations-state.mjs';
+import { emptyState, ensureContact, recordThread, slugDir, claudeProjects, getContact, conversationPathOf, FOLDER_MOVES_DIR, moveChatId, findChatFolder, parse, serialize, chatIdsOf } from '../src/conversations-state.mjs';
 import { renderFrontMatter } from '../src/transcript-meta.mjs';
 import { createHeartbeatLoader } from '../src/spine/heartbeat-loader.mjs';
 import { createConfigResolver } from '../src/spine/config-resolver.mjs';
@@ -586,5 +586,57 @@ describe('reversal: src/tools/folder-moves-undo.mjs', () => {
     expect(moved.length).toBeGreaterThan(0);
     expect(moved.every((r) => /^registry !renamed:beeper\.com (slug|pushedName|conversation_path) is /.test(r))).toBe(true);
     expect(tree(CONVS)).toEqual(unchanged);
+  });
+});
+
+// A chat that carries on under a new id (a Telegram group turned supergroup): its transcripts still name the old id.
+describe('a moved chat keeps its former id', () => {
+  const TG = 'telegram';
+  const OLD = 'tg:-5000000101', NEW = 'tg:-1005000000101';
+  const tgDir = (slug) => slugDir(TG, slug);
+  const movedState = (ids = [OLD]) => {
+    let s = ensureContact(emptyState(), TG, ids[0], { pushedName: 'Admin' }).state;
+    for (const [a, b] of ids.slice(1).map((x, i) => [ids[i], x])) s = moveChatId(s, TG, a, b);
+    return s;
+  };
+  const folderOf = (chatId) => transcriptOf(chatId).replace(/slug: .*/, `slug: Admin`);
+  const seedFolder = (slug, ...chats) => { for (const [file, id] of chats) put(join(tgDir(slug), file), folderOf(id)); };
+  const mixedLogs = () => logs.filter((l) => /two chats in one folder/.test(l));
+
+  it('moving it, then renaming it: no mixed-folder report, now or after a restart', async () => {
+    state = ensureContact(emptyState(), TG, OLD, { pushedName: 'Admin' }).state;
+    const said = [];
+    const c = contacts({ onMixedFolder: (m) => said.push(m) });
+    expect(await c.resolve(TG, OLD, { chatName: 'Admin' })).toBe('Admin');
+    seedFolder('Admin', ['transcript.md', OLD], ['transcript.nu.md', OLD]);
+    state = moveChatId(state, TG, OLD, NEW);
+    expect(await c.resolve(TG, NEW, { chatName: 'Admin 2' })).toBe('Admin 2');
+    expect(await contacts({ onMixedFolder: (m) => said.push(m) }).resolve(TG, NEW, { chatName: 'Admin 3' })).toBe('Admin 3');
+    expect(said).toEqual([]);
+    expect(mixedLogs()).toEqual([]);
+  });
+
+  it('a folder that really holds another chat is still reported, for a moved chat too', async () => {
+    state = movedState([OLD, NEW]);
+    seedFolder('Admin', ['transcript.md', OLD], ['transcript.nu.md', 'tg:-42']);
+    const said = [];
+    await contacts({ onMixedFolder: (m) => said.push(m) }).resolve(TG, NEW, { chatName: 'Admin 2' });
+    expect(said).toEqual([expect.objectContaining({ chatId: NEW, other: 'tg:-42' })]);
+  });
+
+  it('findChatFolder finds the moved chat\'s folder by a transcript naming the old id', async () => {
+    state = movedState([OLD, NEW]);
+    seedFolder('Admin', ['transcript.nu.md', OLD]);
+    expect(await findChatFolder({ dir: join(_HOME, 'conversations', TG), ids: chatIdsOf(state, TG, NEW) })).toBe('Admin');
+  });
+
+  it('every former id survives a round trip, a second move, and covers its aliases', () => {
+    const NEWER = 'tg:-1005000000999', SIDE = 'tg:-77';
+    let s = movedState([OLD, NEW]);
+    s = { ...s, contacts: { ...s.contacts, [TG]: { ...s.contacts[TG], [SIDE]: { aliasOf: NEW } } } };
+    s = moveChatId(s, TG, NEW, NEWER);
+    const back = parse(serialize(s));
+    expect(back.contacts[TG][NEWER].moved_from).toEqual([OLD, NEW]);
+    expect([...chatIdsOf(back, TG, NEWER)].sort()).toEqual([OLD, NEW, NEWER, SIDE].sort());
   });
 });

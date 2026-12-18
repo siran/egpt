@@ -489,8 +489,8 @@ export function folderChatIds(dir) {
   const others = names.filter((n) => n !== ownName && LIVE_TRANSCRIPT.test(n) && !isSyncArtifact(n)).map(idOf).filter(Boolean);
   return { own: names.includes(ownName) ? idOf(ownName) : null, others: [...new Set(others)] };
 }
-// The ids a transcript of this chat may name: its own, its aliases', its forks'.
-export const chatIdsOf = (state, surface, jid) => new Set([jid, ...Object.entries(state.contacts?.[surface] ?? {}).filter(([, e]) => e?.aliasOf === jid || e?.parent_chat === jid).map(([id]) => id)]);
+// The ids a transcript of this chat may name: its own, its former ones (moved_from), its aliases', its forks'.
+export const chatIdsOf = (state, surface, jid) => new Set([jid, ...(state.contacts?.[surface]?.[jid]?.moved_from ?? []), ...Object.entries(state.contacts?.[surface] ?? {}).filter(([, e]) => e?.aliasOf === jid || e?.parent_chat === jid).map(([id]) => id)]);
 // A chat id a live transcript in `dir` names that is not in `ids` (another chat's, e.g. arrived by sync), else null.
 export function otherChatIn(dir, ids) {
   const { own, others } = folderChatIds(dir);
@@ -1343,6 +1343,7 @@ export const CONTACT_BOOKKEEPING_KEYS = new Set([
   'conversation_path', 'home_dir',
   'closed',   // closed_chats' marker (src/spine/closed-chats.mjs)
   'leftovers_from',   // an old folder still to merge into this one (contacts.resolve)
+  'moved_from',   // the ids this chat had before it moved (moveChatId)
 ]);
 
 const _obj = (v) => (v && typeof v === 'object' && !Array.isArray(v)) ? v : null;
@@ -2096,13 +2097,13 @@ export function dropContact(state, surface, jid) {
 
 // A chat that carries on under a new id (a Telegram group turned supergroup, 2026-10-25): its entry
 // moves to `to` whole, in place (folder, threads, beings' settings), and every side room naming it
-// (aliasOf, parent_chat) follows. The same state when `from` has no entry or `to` already has one.
+// (aliasOf, parent_chat) follows, and the entry keeps the old id (moved_from). The same state when `from` has no entry or `to` already has one.
 export function moveChatId(state, surface, from, to) {
   const bucket = state?.contacts?.[surface];
   if (!bucket?.[from] || !to || bucket[to]) return state;
   const next = {};
   for (const [id, e] of Object.entries(bucket)) {
-    if (id === from) next[to] = e;
+    if (id === from) next[to] = { ...e, moved_from: [...(e.moved_from ?? []), from] };
     else next[id] = e?.aliasOf === from ? { ...e, aliasOf: to } : e?.parent_chat === from ? { ...e, parent_chat: to } : e;
   }
   return { ...state, contacts: { ...state.contacts, [surface]: next } };
