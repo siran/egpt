@@ -95,7 +95,10 @@ export function renderConfigBlock({
   const own = (compaction && typeof compaction === 'object' && !Array.isArray(compaction)) ? compaction : null;
   out.push(own
     ? line(2, 'compaction', own, FROM[sources.compaction])
-    : line(2, 'compaction', { ratio: compactionRatio(config, windowForModel(model)) }, FROM.node));
+    : line(2, 'compaction', {
+      ratio: compactionRatio(config, windowForModel(model)),
+      ...(config?.compaction?.idle_after != null && { idle_after: config.compaction.idle_after }),
+    }, FROM.node));
   if (outboxTarget?.key) {
     out.push(line(2, 'outbox_to', outboxTarget.key, outboxTarget.to ? FROM[sources.outboxTo] : 'not an approved target - nothing is delivered'));
   }
