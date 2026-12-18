@@ -700,6 +700,7 @@ export function createBrainPool({
   io = {},
   isOverflow = isContextOverflowError,
   isDeadSession = isDeadSessionError,
+  readyConfig = async () => {},     // (convDir) -> a promise: that conversation's config read again now, beside the full walk (config-resolver reread)
   resolveConfig = () => ({}),       // (convDir) -> that conversation's RESOLVED config doc (src/spine/config-resolver.mjs configFor). ONE namespace, three rungs; boot injects the live resolver, tests a canned doc.
   resolveScope = null,              // (being, surface, chatId) -> {surface, chatId}|null — THE IDENTITY SCOPE (src/spine/identity-scope.mjs, operator 2026-08-31). null — the default, and every caller that wires none — means every conversation is its own scope: the four keys below derive from exactly the inputs they derive from today, with no extra read.
   loadFeed = readIdentityFeed,      // (personality, config, {publicOnly}) -> the persona's full feed (publicOnly: a reader's)
@@ -1490,6 +1491,7 @@ export function createBrainPool({
       // the overflow retry below. (compaction.afterTurn's own pool.run reuses this
       // same warm entry but OMITS idleTtlMs, so it keeps the ttl stamped here — no
       // need to thread the override through it.)
+      await readyConfig(convDir);
       const idleTtlMs = readWarmTtl(convDir);
       const klass = scope.surface === 'http' ? 'chatbox' : 'conversation';   // the chatbox limb: its own warm class, evicted first
       const run = (msg, opts) => pool.run(key, msg, onPartial, { brainOptions: opts, klass, idleTtlMs });

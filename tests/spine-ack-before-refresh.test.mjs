@@ -1,6 +1,6 @@
 // The arrival ack must not wait for the config refresh (live kg 2026-12-18: the ack came 13 s late
-// while the refresh walked ~950 folders). The refresh is still started per message, and a turn
-// still starts only after it settled.
+// while the refresh walked ~950 folders). The refresh is still started per message; a turn no longer
+// waits for it (brainpool awaits its own conversation's config: tests/spine-brainpool.test.mjs).
 import { describe, it, expect } from 'vitest';
 import { createSpine } from '../src/spine/spine.mjs';
 import { createTurns } from '../src/spine/turns.mjs';
@@ -17,11 +17,11 @@ const MSG = { surface: 'whatsapp', node: 'wa', chatId: '!room:beeper.com', chatN
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r)); };
 const deferred = () => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; };
 
-function build({ steer = false, onTurn = () => {} } = {}) {
+function build({ steer = false } = {}) {
   const order = [];
   const gate = deferred();
   const bridge = { onMessage(fn) { this.cb = fn; }, emit(m) { return this.cb(m); }, send() {}, stop() {} };
-  const brain = { async turn(being) { order.push('turn'); onTurn(); return { text: 'ok', being, sessionId: 's' }; } };
+  const brain = { async turn(being) { order.push('turn'); return { text: 'ok', being, sessionId: 's' }; } };
   const turns = createTurns({ brain, bridge: { async react() { return true; } }, peerMouth: { route: async () => null, mouthIsElsewhere: () => false }, log: { line() {} } });
   const mark = { started() {}, off() { return Promise.resolve(); }, settled: () => Promise.resolve() };
   turns.train = () => { order.push('ack'); return mark; };
@@ -40,14 +40,13 @@ function build({ steer = false, onTurn = () => {} } = {}) {
 }
 
 describe('the arrival ack does not wait for the config refresh', () => {
-  it('the emoji train is placed while the refresh is still pending; the turn waits for the refresh', async () => {
+  it('the emoji train is placed and the turn runs while the refresh is still pending', async () => {
     const { bridge, order, gate } = build();
     const done = bridge.emit(MSG);
     await settle();
-    expect(order).toEqual(['refresh', 'ack']);   // refresh started, never resolved; ack already out, no turn yet
+    expect(order).toEqual(['refresh', 'ack', 'turn']);   // refresh started, never resolved; ack out, turn running
     gate.go();
-    await done; await settle();
-    expect(order).toEqual(['refresh', 'ack', 'turn']);
+    await done;
   });
 
   it('a steered message is acked while the refresh is still pending', async () => {
@@ -57,16 +56,5 @@ describe('the arrival ack does not wait for the config refresh', () => {
     expect(order).toEqual(['refresh', 'ack']);
     gate.go();
     await done;
-  });
-
-  it('lock: the turn of a message reads what ITS refresh loaded (an edit applies to the very next message)', async () => {
-    let loaded = 'old', seen = null;
-    const { bridge, gate } = build({ onTurn: () => { seen = loaded; } });
-    const done = bridge.emit(MSG);
-    await settle();
-    expect(seen).toBe(null);          // no turn before the refresh settled
-    loaded = 'new'; gate.go();        // the refresh lands the edit
-    await done; await settle();
-    expect(seen).toBe('new');
   });
 });
