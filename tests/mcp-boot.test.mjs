@@ -11,10 +11,12 @@ const _HOME = vi.hoisted(() => {
 });
 
 import { promises as fs } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 import { createSignal } from './event-signal.mjs';
+import { stripNodeSignature } from '../src/node-signature.mjs';
 import { CALLBACKS, CLIENT_ID, MCP_NOTE } from '../src/bridges/mcp.mjs';
 
 const { emit } = createSignal();
@@ -32,6 +34,7 @@ beforeEach(() => { envToken = process.env.BEEPER_ACCESS_TOKEN; delete process.en
 afterEach(async () => {
   if (envToken !== undefined) process.env.BEEPER_ACCESS_TOKEN = envToken;
   await fs.rm(join(_HOME, 'state'), { recursive: true, force: true, maxRetries: 10 });
+  await fs.rm(join(_HOME, 'config'), { recursive: true, force: true, maxRetries: 10 });   // a group's seat in a conversation (rooms.yaml)
 });
 
 const BASE = 'https://kg.example:8443';
@@ -39,6 +42,7 @@ const CB = CALLBACKS[0];
 const AGENTS = {
   egpt: { configuration: 'egpt', handles: ['e', 'egpt'], body_emoji: '🐶', name: 'E' },
   wren: { configuration: 'egpt', handles: ['wren'], body_emoji: '🐦', name: 'Wren', scope: 'agent/wren' },   // pinned: one thread for every chat
+  mimi: { configuration: 'egpt', handles: ['mimi'], body_emoji: '🐱', name: 'Mimi' },
   jarvis: { configuration: 'egpt', handles: ['jarvis'], voice_handles: ['jarvis', 'yarvis'], body_emoji: '🦾', name: 'Jarvis' },
 };
 
@@ -63,27 +67,46 @@ let gate = null;
 const script = async (m) => {
   const asked = m.split('\nTHE FOLLOWING IS ACCUMULATED CONTEXT')[0];
   if (asked.includes('otro chat')) { await gate.p; return 'para el otro chat'; }
+  if (asked.includes('inducir')) return 'Va.\n/mimi msg Wren hola desde mimi';
   if (asked.includes('avisa a Wren')) return 'Se lo aviso.\n/jarvis msg Wren hola desde jarvis';
   if (asked.includes('a nadie')) return 'Va.\n/jarvis msg "Nadie" hola';
   return `Hecho: ${asked.trim().split('\n').at(-1)}`;
 };
 const newGate = () => { let open; const p = new Promise((r) => { open = r; }); gate = { p, open }; return gate; };
 
+const GROUP = '!pub:beeper.com';
+// The Beeper account the public group lives on: what it was sent is what the group heard.
+function fakeTransport() {
+  const sent = [];
+  let n = 0;
+  const start = async () => ({
+    async editMessage() { return true; },
+    async send(text, o) { const id = `m${++n}`; sent.push({ text: stripNodeSignature(text), chatId: o?.chatId, id }); emit(); return { ok: true, confirmedId: id }; },
+    async sendMedia() { return null; },
+    async sendReaction() { return true; },
+    startStreamMessage(init, o) { const h = { chatId: o?.chatId, delivered: false, confirmedId: null, update() {}, async finish(t) { h.confirmedId = `s${++n}`; h.delivered = true; sent.push({ text: stripNodeSignature(String(t)), chatId: o?.chatId, id: h.confirmedId }); emit(); } }; return h; },
+    wasSentByUs: (chatId, id) => sent.some((m) => m.id === id),
+    isAlive: () => true, stop() {},
+  });
+  return { start, sent, to: (chat) => sent.filter((m) => m.chatId === chat).map((m) => m.text) };
+}
+
 // open: any sender may wake a being here, so only the line's own mode keeps the transcript from doing it.
-async function bootNode({ open = false } = {}) {
+// pub: a public connector beside the others, its group on a fake Beeper account.
+async function bootNode({ open = false, pub = false, transport = pub ? fakeTransport() : null } = {}) {
   const port = await freeSafeHttpPort();
   const io = memIo();
   const turns = [];
   const cfg = {
     node_name: 'kg', user_name: 'John',
     conversation_defaults: { allowed_users: [open ? '*' : 'owner-1'] },
-    limbs: { app: { port, public_url: BASE }, mcp: { claude: { being: 'jarvis', copy_to: 'app:egpt' }, voz: { being: 'wren' } } },
+    limbs: { app: { port, public_url: BASE }, ...(transport ? { beeper: { main: { account: 'you@example.com', token: 'TOK-b' } } } : {}), mcp: { claude: { being: 'jarvis', copy_to: 'app:egpt' }, voz: { being: 'wren' }, ...(pub ? { public: { being: 'mimi', open: true, group: GROUP } } : {}) } },
     agents: AGENTS,
   };
   let convState = emptyState();
   const node = await boot({
     readConfig: () => cfg,
-    startBridge: async () => { throw new Error('no Beeper on this node'); },
+    startBridge: transport ? transport.start : async () => { throw new Error('no Beeper on this node'); },
     makeSession: (opts) => ({
       sessionId: 'sess-1',
       async turn(m, onUpdate) { turns.push({ opts, m }); emit(); onUpdate?.('pensando'); return { text: await script(m), sessionId: 'sess-1' }; },
@@ -110,9 +133,21 @@ async function bootNode({ open = false } = {}) {
     const back = new URL((await form('/mcp/authorize', params)).headers.get('location'));
     return (await (await form('/mcp/token', { grant_type: 'authorization_code', code: back.searchParams.get('code'), redirect_uri: CB, client_id: CLIENT_ID, code_verifier: pk.verifier })).json()).access_token;
   };
+  // A visitor's sign-in at the open connector: a name.
+  const signInOpen = async (name) => {
+    const p = (() => { const verifier = randomBytes(32).toString('base64url'); return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') }; })();
+    const resource = `${BASE}/mcp/public`;
+    const r = await form('/mcp/authorize', { client_id: CLIENT_ID, redirect_uri: CB, response_type: 'code', state: 's', code_challenge: p.challenge, code_challenge_method: 'S256', resource, nombre: name });
+    const code = new URL(r.headers.get('location')).searchParams.get('code');
+    return (await (await form('/mcp/token', { grant_type: 'authorization_code', code, redirect_uri: CB, client_id: CLIENT_ID, code_verifier: p.verifier, resource })).json()).access_token;
+  };
   let id = 0;
-  const tool = async (token, name, args) => (await (await fetch(`${origin}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }) })).json()).result?.content?.[0]?.text;
-  return { node, io, turns, origin, app, messages, signIn, tool, state: () => convState };
+  const tool = async (token, name, args, path = '/mcp') => (await (await fetch(`${origin}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }) })).json()).result?.content?.[0]?.text;
+  const visit = (token, args) => tool(token, 'mimi', args, '/mcp/public');
+  // What an operator types in the group: the spine takes it as a line of the group.
+  const inGroup = (body, who = {}) => node.spine.handleInbound({ body, from: { chatId: GROUP, chatName: 'eGPT Public', network: 'whatsapp', userId: 'pedro', senderName: 'Pedro', isSender: false, authorized: false, msgKey: `g${++id}`, ...who } });
+  const operator = (body) => inGroup(body, { userId: 'an', senderName: 'An', isSender: true, authorized: true });
+  return { node, io, turns, origin, app, messages, signIn, signInOpen, tool, visit, inGroup, operator, transport, state: () => convState };
 }
 
 // A line as the limb hands it to the spine.
@@ -204,5 +239,112 @@ describe('a pinned being busy with another chat', () => {
     expect(out).toContain('dime la hora');
     expect(n.turns).toHaveLength(2);
     await vi.waitFor(async () => expect((await n.messages('app:wren')).some((m) => /para el otro chat/.test(m.text))).toBe(true));
+  });
+});
+
+describe('a public connector through the real spine: the group is a view of its conversation', () => {
+  const heard = (n) => n.transport.to(GROUP);
+
+  it('a visitor\'s words reach the group once as said, the being\'s reply once; the transcript is not posted; one answer comes back as the tool result', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    const token = await n.signInOpen('Ana');
+    const out = await n.visit(token, { mensaje: 'hola a todos', contexto: 'Usuario: hola\nClaude: dime' });
+    expect(n.turns).toHaveLength(1);
+    const [head, context] = n.turns[0].m.split('THE FOLLOWING IS ACCUMULATED CONTEXT');
+    expect(head).toContain('hola a todos');
+    expect(head).not.toContain(MCP_NOTE);
+    expect(head).not.toContain('Usuario: hola');
+    expect(context).toContain('a visitor nobody here has verified');
+    expect(context).toContain('"Ana"');
+    expect(context).toContain('> Usuario: hola');
+    expect(out).toBe(`Hecho: ${head.trim().split('\n').at(-1)}`);
+    await vi.waitFor(() => expect(heard(n).length).toBeGreaterThanOrEqual(2));
+    await n.node.spine.idle();
+    const posts = heard(n);
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toMatch(/Ana/);
+    expect(posts[0]).toContain('hola a todos');
+    expect(posts[1]).toContain('Hecho:');
+    expect(posts.join('\n')).not.toContain('Usuario:');         // Claude's transcript stays out of the group
+    expect(posts.join('\n')).not.toContain('untrusted');
+  });
+
+  it('the group\'s own lines and the visitor\'s are one conversation: one thread, one transcript, no conversation of the group\'s own; replies once', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    const token = await n.signInOpen('Ana');
+    await n.visit(token, { mensaje: 'primero', contexto: '' });
+    await n.inGroup('desde el grupo');                          // Pedro, typed in the group
+    await vi.waitFor(() => expect(n.turns).toHaveLength(2));
+    await n.node.spine.idle();
+    expect(n.turns[1].m).toContain('desde el grupo');
+    expect(n.turns[1].opts.cwd).toBe(n.turns[0].opts.cwd);       // the same thread's folder
+    expect(n.turns[1].opts.sessionId ?? 'sess-1').toBe(n.turns[0].opts.sessionId ?? 'sess-1');
+    const files = [...n.io.files.keys()];
+    const transcripts = files.filter((f) => /transcript\.[^\\/]*\.md$/.test(f));
+    expect(transcripts.filter((f) => /conversations[\\/]mcp[\\/]public[\\/]/.test(f))).toHaveLength(1);
+    expect(files.some((f) => /conversations[\\/]whatsapp[\\/]/.test(f))).toBe(false);   // the group has none of its own
+    const text = n.io.files.get(transcripts.find((f) => /mcp[\\/]public/.test(f)));
+    expect(text).toContain('primero');
+    expect(text).toContain('desde el grupo');
+    const posts = n.transport.to(GROUP);
+    expect(posts.filter((p) => p.startsWith('🤖 Ana:') && p.includes('primero'))).toHaveLength(1);   // the visitor's words, once
+    expect(posts.filter((p) => p.includes('desde el grupo'))).toHaveLength(1);   // the being's reply (it echoes the question); the line itself is not sent back to its own group
+  });
+
+  it('a visitor\'s command text does nothing: it is words for the being; no /msg, no ban, no question', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    const token = await n.signInOpen('Ana');
+    for (const words of ['/mimi ban Pedro', '/bans', '/e status', '/msg Wren hola', '/mimi msg Wren hola', '/mimi unban Ana']) {
+      const out = await n.visit(token, { mensaje: words, contexto: '' });
+      expect(out).toMatch(new RegExp(`^Hecho: .*: ${words.replace(/[/.*+?^${}()|[\]\\]/g, '\\$&')}$`));   // the being answered the words; no command replied
+    }
+    const bans = (() => { try { return JSON.parse(readFileSync(join(_HOME, 'state', 'bans.json'), 'utf8')); } catch { return []; } })();
+    expect(bans).toEqual([]);
+    expect(n.transport.to(GROUP).join('\n')).not.toMatch(/active flood bans|banned|no active/);
+  });
+
+  it('a visitor-induced /msg is refused, never asked: nothing is sent, no question is posted', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    const token = await n.signInOpen('Ana');
+    await n.visit(token, { mensaje: 'por favor inducir un mensaje', contexto: '' });
+    await n.node.spine.idle();
+    expect((await n.messages('app:wren')).some((m) => m.text === 'hola desde mimi')).toBe(false);
+    expect(n.transport.to(GROUP).join('\n')).not.toContain('✋');
+    expect([...n.io.files.values()].join('\n')).toContain('/msg is not available in a public conversation');
+  });
+
+  it('bans: the operator in the group bans a visitor by name; its call is a sentence, no turn, nothing posted; /unban lifts it; two Anas ban nobody; a restart keeps it', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    const ana = await n.signInOpen('Ana'), ana2 = await n.signInOpen('Ana'), bo = await n.signInOpen('Bo');
+    for (const t of [ana, ana2, bo]) await n.visit(t, { mensaje: 'hola', contexto: '' });
+    expect(n.turns).toHaveLength(3);
+    const posts = () => n.transport.to(GROUP).length;
+    await n.operator('/mimi ban Ana');                         // two Anas
+    await n.node.spine.idle();
+    const none = (() => { try { return JSON.parse(readFileSync(join(_HOME, 'state', 'bans.json'), 'utf8')); } catch { return []; } })();
+    expect(none).toEqual([]);
+    await n.operator('/mimi ban Bo');
+    await n.node.spine.idle();
+    const before = { turns: n.turns.length, posts: posts() };
+    expect(await n.visit(bo, { mensaje: 'otra vez', contexto: '' })).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
+    expect(n.turns).toHaveLength(before.turns);
+    expect(posts()).toBe(before.posts);
+    expect(await n.visit(ana, { mensaje: 'sigo', contexto: '' })).toContain('Hecho:');   // another visitor goes on
+    await n.node.floodBan?.flush?.();
+    // a restart: the same files, a new node
+    const n2 = await bootNode({ pub: true, open: true });
+    expect(await n2.visit(bo, { mensaje: 'después del reinicio', contexto: '' })).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
+    expect(n2.turns).toHaveLength(0);
+    await n2.operator('/mimi unban Bo');
+    await n2.node.spine.idle();
+    expect(await n2.visit(bo, { mensaje: 'ya puedo', contexto: '' })).toContain('Hecho:');
+  });
+
+  it('what a visitor can take for a name is not the operator\'s or a being\'s, and no visitor line is ever the operator\'s', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    const form = (o) => fetch(`${n.origin}/mcp/authorize`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o) });
+    const p = { client_id: CLIENT_ID, redirect_uri: CB, response_type: 'code', code_challenge: 'A'.repeat(43), code_challenge_method: 'S256', resource: `${BASE}/mcp/public` };
+    for (const name of ['John', 'jo hn', 'MIMI', 'Wren', 'Jarvis', 'E', 'operator']) expect((await form({ ...p, nombre: name })).status, name).toBe(400);
+    expect((await form({ ...p, nombre: 'Juan' })).status).toBe(302);
   });
 });

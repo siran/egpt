@@ -15,6 +15,16 @@ export function createBanLimb({ floodBan, wasSentByUs = () => false, ownAccounts
       seen.set(k, { surface: ev.surface, senderId: ev.senderId, senderName: ev.senderName, chatName: ev.chatName, authorized: !!ev.authorized, isSender: !!ev.isSender, fromNode: ev.fromNode ?? null });
       if (seen.size > max) seen.delete(seen.keys().next().value);
     },
+    // The senders of the recent lines of `chats` whose name (as shown, any case) or id is `who`, one per (surface, chat, id).
+    find(chats, who) {
+      const want = String(who ?? '').trim().toLowerCase(), out = new Map();
+      for (const [k, r] of seen) {
+        const chatId = k.slice(0, k.indexOf(SEP));
+        if (!chats.includes(chatId) || !r.senderId || (String(r.senderId).toLowerCase() !== want && String(r.senderName ?? '').toLowerCase() !== want)) continue;
+        out.set(`${r.surface}${SEP}${chatId}${SEP}${r.senderId}`, { ...r, chatId });
+      }
+      return [...out.values()];
+    },
     async ban(a, ev, being) {
       const rec = seen.get(`${ev.chatId}${SEP}${a.targetId}`);
       const refuse = (why) => { say(`ban refused (${being}, #${a.shownId ?? a.targetId}): ${why}`); return { outcome: 'refused', detail: why }; };

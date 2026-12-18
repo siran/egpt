@@ -8,6 +8,7 @@
 // commands need a richer ctx (sessions, bridge, channels) and land as that ctx is
 // built (Phase 4c); until then they are RECOGNIZED (not leaked to E) and answered
 // with a short note.
+import { FOREVER } from '../flood-ban.mjs';
 import { lifecycleExit, lifecycleForce } from './ingest.mjs';
 import { isAutoMode, AUTO_MODES, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
 import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
@@ -34,6 +35,7 @@ import { join, basename, dirname, sep, relative } from 'node:path';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { shortChatId } from '../bridges/chat-id.mjs';
+import { isOpenConnector } from '../bridges/mcp.mjs';
 // "did you mean …?" for the two /members misses that used to be dead ends (operator
 // 2026-08-31) — the scorer lives in src/text-similarity.mjs beside the echo one, so
 // this module never grows a fuzzy-match of its own.
@@ -448,6 +450,7 @@ export function resolveSecondaryParticipantId(config, selfIds = []) {
 export function createCommands({
   getConfig = () => ({}),
   floodBan = null,                       // the media-flood auto-ban (src/flood-ban.mjs) — /unban clears, /bans lists; the SAME instance the bridges observe into. Null (standalone) → both commands say it isn't wired.
+  banFind = null,                        // /ban <name>: (chat ids, name or id) → the recent senders of those chats that match (ban-limb.mjs find); null → /ban says it isn't wired
   background = null,                     // the node's background-work registry (src/spine/background.mjs) — the operator's bare /agents lists it
   beeperUpdate = null,                   // /update beeper (src/tools/beeper-update.mjs createBeeperUpdate); null → not wired here
   secretLink = null,                     // /secret: the secrets page's link and confirm (http-secrets.mjs createSecretLink); null → not wired here
@@ -817,7 +820,7 @@ export function createCommands({
     if (ev?.commandAllNodes) return isOperator(ev) && ev.fromNode == null;
     if (ev?.commandBeing == null && !onConsole) return false;
     // /msg is anyone's, a person's or a being's line alike, except from a chatbox (http, chat-edu).
-    if (/^\/msg\b/i.test(body)) return surfaceOf(ev) !== 'http';
+    if (/^\/msg\b/i.test(body)) return surfaceOf(ev) !== 'http' && !isOpenConnector(cfg(), ev.chatId);   // …nor from a public connector's conversation
     // A being's line runs /super, but never this node's own S's line (author exclusion).
     if (ev?.fromNode != null && SUPER_CMD.test(body)) return !(String(ev.fromBeing ?? '').toLowerCase() === SUPER_BEING && !fromOtherNode(cfg(), ev));
     if (isOperator(ev)) return true;
@@ -1105,6 +1108,8 @@ export function createCommands({
     if (bansMatch) { await send?.(ev.chatId, bansReport()); return; }
     const unbanMatch = /^\/unban\b[ \t]*(.*)$/i.exec(line);
     if (unbanMatch) { await send?.(ev.chatId, unbanHere(ev, unbanMatch[1]?.trim() || null)); return; }
+    const banMatch = /^\/ban\b[ \t]*(.*)$/i.exec(line);
+    if (banMatch) { await send?.(ev.chatId, banHere(ev, banMatch[1].trim())); return; }
 
     // /update beeper — install the Beeper update this node downloaded (a controlled Beeper restart;
     // the spine stays up), or the one-line Beeper state when there is nothing to do. Not /upgrade.
@@ -4187,7 +4192,7 @@ export function createCommands({
     const text = (m?.[5] ?? '').trim();
     if (!term || !text) return refuse(`say where and what: ${hintOf('msg', ev)} <chat> <text> (a "quoted name" if it has spaces)`);
     if (!loadState) return refuse('no state');
-    if (surfaceOf(ev) === 'http') return refuse('not from a chatbox');
+    if (surfaceOf(ev) === 'http' || isOpenConnector(cfg(), ev.chatId)) return refuse('not from a chatbox');
     const state = await loadState();
     const hit = resolveTarget(state, term, surfaceOf(ev), { skip: MSG_SKIP_SURFACES });
     if (hit.error) return refuse(hit.error);
@@ -4630,12 +4635,30 @@ export function createCommands({
     const bans = floodBan.list();
     if (!bans.length) return 'no active flood bans';
     const now = Date.now();
-    const lines = bans.map((b) => `${b.senderName} in ${b.chatName}${b.reason ? ` (${b.reason})` : ''} — ${Math.max(1, Math.ceil((b.until - now) / 60_000))}m left`);
+    const lines = bans.map((b) => `${b.senderName} in ${b.chatName}${b.reason ? ` (${b.reason})` : ''} — ${b.until >= FOREVER ? 'until lifted' : `${Math.max(1, Math.ceil((b.until - now) / 60_000))}m left`}`);
     return [`${bans.length} active flood ban${bans.length === 1 ? '' : 's'}:`, ...lines].join('\n');
+  }
+  // /ban <name|id> [<time>] — operator only (the command gate): mutes a sender of THIS chat (where it was typed; a team group's
+  // or public group's typed line reaches it as the conversation's, and its own chat is banned too) until /unban, or <time>
+  // (30m, 2h, 7d; a bare number is minutes). By the name as shown or the sender id, among the recent lines (a restart forgets them);
+  // two senders under one name: listed, nobody banned. The operator, an allowed user and a being are refused.
+  function banHere(ev, arg) {
+    if (!floodBan || !banFind) return 'flood-ban not wired on this node';
+    const m = /^(.*?)(?:[ \t]+(\d+)([smhd]?))?$/s.exec(arg);
+    const who = (m?.[1] ?? '').trim().replace(/^"(.*)"$/s, '$1');
+    if (!who) return `usage: ${hintOf('ban', ev)} <name or sender id> [<time>: 30m, 2h, 7d]`;
+    const minutes = m[2] ? Number(m[2]) * ({ s: 1 / 60, m: 1, h: 60, d: 1440 }[m[3] || 'm']) : null;
+    const hits = banFind([ev.chatId, ev.origin?.chatId].filter(Boolean), who);
+    const ids = [...new Set(hits.map((h) => h.senderId))];
+    if (!ids.length) return `nobody called "${who}" has spoken here recently`;
+    if (ids.length > 1) return `several senders are called "${who}", nobody banned — ban one by its id: ${ids.join(', ')}`;
+    if (hits.some((h) => h.authorized || h.isSender || h.fromNode != null)) return `${who} is the operator, an allowed user or a being: not banned`;
+    for (const h of hits) floodBan.ban(h.surface, h.chatId, h.senderId, { reason: '/ban', senderName: h.senderName, chatName: h.chatName, by: 'operator', ...(minutes ? { minutes } : { forever: true }) });
+    return `banned ${who} (${ids[0]}) ${minutes ? `for ${m[2]}${m[3] || 'm'}` : 'until lifted'}: ${hintOf('unban', ev)} ${who}`;
   }
   function unbanHere(ev, name) {
     if (!floodBan) return 'flood-ban not wired on this node';
-    const n = floodBan.unban(surfaceOf(ev), ev.chatId, name);
+    const n = floodBan.unban(surfaceOf(ev), ev.chatId, name) + (ev.origin ? floodBan.unban(ev.origin.surface, ev.origin.chatId, name) : 0);   // a line tunnelled in from a group clears that group's too
     if (n) return `cleared ${n} flood ban${n === 1 ? '' : 's'}${name ? ` matching "${name}"` : ''} here`;
     return name ? `no flood ban matching "${name}" here` : 'no active flood ban here';
   }

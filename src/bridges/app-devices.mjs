@@ -4,7 +4,9 @@
 // A web UI session (POST /app/ui/session): a cookie for a paired device, valid SESSION_MS; its sha256, device and expiry
 // kept in the same file, so a restart keeps it. A revoke or a re-pair of that name ends it.
 // A device's role: "operator" (a record without one), or "guest" (API v1.0): /pair guest <name>'s code pairs a device
-// named guest:<id> (its person's id, guestKey) with role and person (the name as typed) on its record. "connector": the MCP
+// named guest:<id> (its person's id, guestKey) with role and person (the name as typed) on its record. "visitor": a stranger's
+// sign-in at a public connector (mcp.mjs, limbs.mcp.<name>.open), enrolled with no code: named visitor:<id>, with its person (the
+// name it gave) and its connector; at most `max` of them, the least used going first. "connector": the MCP
 // door's (mcp.mjs), paired as: 'connector' by an operator's code alone; its token only ever refreshes, a session is its access.
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
@@ -16,6 +18,7 @@ export const WRONG_MAX = 5;
 export const SESSION_MS = 12 * 3600_000;
 const SEEN_MS = 60_000;   // last_seen is written at most this often
 const NAME_MAX = 40;
+const SESSIONS_PER_DEVICE = 3;   // a device's newest sessions; a refresh does not pile them up
 
 const sha = (s) => createHash('sha256').update(String(s)).digest();
 const same = (a, b) => a.length === b.length && timingSafeEqual(a, b);
@@ -99,6 +102,21 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return { token, device: name, role: as ?? hit.role ?? 'operator', ...(hit.person ? { person: hit.person } : {}) };
   }
 
+  // A visitor's connection: { token, device } named visitor:<id>, bound to `connector`, `person` its name as typed. Over `max`
+  // (visitors of any connector) the one never used, else the least recently seen, is dropped first.
+  function enroll({ person, connector, max = 200 } = {}) {
+    const n = now(), mine = devices.filter((d) => d.role === 'visitor');
+    const rank = (d) => (d.last_seen === d.created ? 0 : 1);
+    const order = [...mine].sort((a, b) => rank(a) - rank(b) || (a.last_seen < b.last_seen ? -1 : a.last_seen > b.last_seen ? 1 : 0));
+    for (const d of order.slice(0, Math.max(0, mine.length - max + 1))) revoke(d.device);
+    const name = `visitor:${randomBytes(6).toString('hex')}`, token = randomBytes(32).toString('base64url');
+    devices = [...devices, { device: name, sha256: sha(token).toString('hex'), created: iso(n), last_seen: iso(n), role: 'visitor', person: deviceName(person), connector }];
+    seenAt.set(name, n);
+    save();
+    log(`device "${name}" enrolled (visitor of ${connector})`);
+    return { token, device: name };
+  }
+
   // The device's token replaced by a new one (a refresh): { token, device }; null for a token no device holds.
   function rotate(token) {
     const d = typeof token === 'string' && token ? devices.find((x) => same(Buffer.from(x.sha256, 'hex'), sha(token))) : null;
@@ -126,7 +144,7 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
   // A new session cookie's value for a paired device.
   function openSession(device) {
     const n = now(), cookie = randomBytes(32).toString('base64url');
-    sessions = [...sessions.filter((s) => s.until > n), { hash: sha(cookie), device, until: n + SESSION_MS }];
+    sessions = [...sessions.filter((s) => s.until > n && s.device !== device), ...sessions.filter((s) => s.until > n && s.device === device).slice(-(SESSIONS_PER_DEVICE - 1)), { hash: sha(cookie), device, until: n + SESSION_MS }];
     save();
     return cookie;
   }
@@ -140,7 +158,8 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return d ? seen(d) : null;
   }
 
-  const list = () => devices.map(({ device, created, last_seen, role, person }) => ({ device, role: role ?? 'operator', ...(person ? { person } : {}), created, last_seen }));
+  const list = () => devices.map(({ device, created, last_seen, role, person, connector }) => ({ device, role: role ?? 'operator', ...(person ? { person } : {}), ...(connector ? { connector } : {}), created, last_seen }));
+  const connectorOf = (name) => (name ? named(name)?.connector ?? null : null);
   const roleOf = (name) => { const d = name ? named(name) : null; return d ? d.role ?? 'operator' : null; };
   // A guest device's person { id, name }; null for any other (a role written by hand, without a person, is no one).
   const personOf = (name) => { const d = name ? named(name) : null; return d?.role === 'guest' && d.person && isGuestId(d.device) ? { id: d.device.toLowerCase(), name: d.person } : null; };
@@ -165,5 +184,5 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {} 
     return names;
   }
 
-  return { load, issue, pair, rotate, auth, openSession, session, list, roleOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
+  return { load, issue, pair, enroll, rotate, auth, openSession, session, list, roleOf, connectorOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
 }

@@ -71,7 +71,7 @@
 //   GET  /app/folder/file?conversation=<id>&path=<rel> → its bytes, as /app/files/<id> (?view=1 too); /app/folder is an
 //                                                    operator device's alone, else 403
 //   /mcp, /mcp/*, /.well-known/oauth-*                the mcp limb's (mcp.mjs, limbs.mcp), served before the device auth; a connector
-//                                                    device's token (role connector) is refused, 403, on every /app/* call
+//                                                    device's token (role connector or visitor) is refused, 403, on every /app/* call
 // Guests (v1.0, a device paired by /pair guest <name>): status is {node, version, you, beings: those that take it, operator};
 // its chats are its own (app:g.<guest key>.<being key>, a being that takes it) and its DM; 403 on /app/node/*, /app/notes,
 // /app/conversations and doors; another chat: 404. Its lines enter authorized: false, sender guest:<key>, its name as typed,
@@ -1133,7 +1133,7 @@ export async function startAppBridge({
     const cookie = bearer == null ? COOKIE_RE.exec(String(req.headers.cookie ?? ''))?.[1] : null;
     const device = bearer != null ? devices.auth(bearer) : devices.session(cookie);
     if (!device) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
-    if (devices.roleOf(device) === 'connector') return json(res, 403, { error: 'a connector token works on /mcp only' });
+    if (!['operator', 'guest'].includes(devices.roleOf(device))) return json(res, 403, { error: 'a connector token works on /mcp only' });
     if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);

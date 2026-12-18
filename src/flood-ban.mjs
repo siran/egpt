@@ -20,6 +20,7 @@ const lc = (x) => String(x ?? '').toLowerCase();
 // NEW_CHAT_BURST chats the node has never seen, first seen within NEW_CHAT_WINDOW_MS on one connection,
 // hold every chat first seen in that window as backlog — and every later one — until a window passes
 // with no new chat. Lifts lazily, like a ban.
+export const FOREVER = Number.MAX_SAFE_INTEGER;   // a ban's `until` when it lasts until /unban
 export const NEW_CHAT_BURST = 10;
 export const NEW_CHAT_WINDOW_MS = 5 * 60_000;
 
@@ -121,16 +122,17 @@ export function createFloodBan({
 
     // A ban decided by a caller rather than the media counter (commands.mjs: the /agents flood).
     // Same mute, cooldown, never_ban, /bans and /unban. Returns whether the sender is banned now.
-    // `by`: 'flood' (the counter, /agents) | 'being' (the /ban limb). `minutes`: this ban's length instead of the cooldown (the /ban limb).
-    ban(surface, chatId, senderId, { reason = 'flood', senderName = '', chatName = '', minutes = null, by = 'flood' } = {}) {
+    // `by`: 'flood' (the counter, /agents) | 'being' (the /ban limb) | 'operator' (/ban). `minutes`: this ban's length instead of the cooldown (the /ban limb);
+    // `forever`: until /unban (stored as a far-off time, so a restart keeps it).
+    ban(surface, chatId, senderId, { reason = 'flood', senderName = '', chatName = '', minutes = null, by = 'flood', forever = false } = {}) {
       if (isNever(senderId, senderName)) return false;
       const key = KEY(surface, chatId, senderId);
       if (live(key)) return true;
       hits.delete(key);
       const ms = Number.isFinite(minutes) && minutes > 0 ? minutes * 60_000 : cooldownMs;
-      bans.set(key, { until: now() + ms, senderName: String(senderName || senderId), chatName: String(chatName || chatId), reason, by });
+      bans.set(key, { until: forever ? FOREVER : now() + ms, senderName: String(senderName || senderId), chatName: String(chatName || chatId), reason, by });
       save();
-      onLog(`flood-ban: ${senderName || senderId} in ${chatName || chatId} — ${reason}, muted ${Math.round(ms / 60_000)}m`);
+      onLog(`flood-ban: ${senderName || senderId} in ${chatName || chatId} — ${reason}, muted ${forever ? 'until lifted' : `${Math.round(ms / 60_000)}m`}`);
       return true;
     },
 
