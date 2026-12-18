@@ -123,6 +123,7 @@ export function createCompaction({
   const _cool = (o) => parseDuration(o?.cooling) ?? parseDuration(o?.cooling_ms);
   const coolingMs = () => _cool(cfg()) ?? DEFAULT_COOLING_MS;
   const pendingAlert = new Map();     // warm key -> the alert timer armed beside its cooling timer
+  const pendingIdle = new Map();      // warm key -> the idle_after timer armed beside its cooling timer
 
   // PER-CONVERSATION OVERRIDES (operator 2026-09-03), carried in on afterTurn from brainpool's
   // resolveConv and using config.yaml's OWN `compaction:` key names — `enabled`, `ratio`,
@@ -183,6 +184,8 @@ export function createCompaction({
   const criticalFor = (o, window) => parseSize(o?.critical_ratio, window) ?? parseSize(cfg().critical_ratio, window);
   // enabled: false at EITHER tier disables. The per-conversation tier can also turn compaction
   // back ON for one being while the node has it off, which is why this is `??` and not an AND.
+  // IDLE_AFTER (a duration), per-being/room then node; unset = idle compaction off.
+  const idleAfterFor = (o) => parseDuration(o?.idle_after) ?? parseDuration(cfg().idle_after);
   const enabledFor = (o) => (o?.enabled ?? cfg().enabled) !== false;
 
   // THE PRE-COMPACTION ALERT (alert_before): armed beside the cooling timer, posts the node-signed
@@ -202,18 +205,23 @@ export function createCompaction({
       await target.noticeWarn({ text });
     } catch (e) { onLog(`compact ${key}: alert failed: ${e?.message ?? e}`); }
   }
+  const clearIdle = (key) => { const h = pendingIdle.get(key); if (h !== undefined) { scheduler.clear(h); pendingIdle.delete(key); } };
   const clearAlert = (key) => { const a = pendingAlert.get(key); if (a !== undefined) { scheduler.clear(a); pendingAlert.delete(key); } };
 
   // `force` (/agents compact): compact whatever the size, with a fresh handoff first. Returns
   // what happened for that caller; the scheduler ignores it.
-  async function fire(key, target, { force = false } = {}) {
-    pending.delete(key);
+  // `idleTrigger` (idle_after): compact the same way whatever the size or ratio; a thread with no
+  // turn since its last compaction reads 0 tokens, so it is not compacted twice.
+  async function fire(key, target, { force = false, idleTrigger = false } = {}) {
+    if (idleTrigger) pendingIdle.delete(key); else pending.delete(key);
     if (running.has(key)) return { compacted: false, reason: 'a compaction is already running' };
     running.add(key);
     try {
       const compactRatio = target.ratio ?? ratio();
       const { due: over, tokens, threshold } = dueFor(target, { ratio: compactRatio });
-      const due = force || over;
+      const idleDue = idleTrigger && tokens > 0;
+      if (idleTrigger && !idleDue) return { compacted: false, tokens };
+      const due = force || over || idleDue;
       // No readable session (no file): nothing to measure, exactly the old `!due` return.
       if (!Number.isFinite(tokens)) return { compacted: false, reason: 'no session file to measure' };
       // THE BEING'S HANDLE for {agent}: the first segment of the warm key
@@ -278,7 +286,7 @@ export function createCompaction({
         else if (!warn.ready) return { compacted: false, tokens };
       }
       // ② COMPACT. The handoff already ran at WARN, so it is NOT re-run here.
-      onLog(`compacting ${key} (${tokens} tok ${force ? '— on demand' : due ? `>= ${threshold}` : '— handoff written'})`);
+      onLog(`compacting ${key} (${tokens} tok ${force ? '— on demand' : idleDue && !over ? '— idle' : due ? `>= ${threshold}` : '— handoff written'})`);
       // native /compact through the SAME warm session (in place, same id). brainOptions
       // match the turn's so a live entry is reused (never a second session on the jsonl).
       await pool.run(key, '/compact', () => {}, { brainOptions: target.brainOptions, klass: target.klass });
@@ -342,6 +350,7 @@ export function createCompaction({
       const prev = pending.get(key);
       if (prev !== undefined) scheduler.clear(prev);
       clearAlert(key);
+      clearIdle(key);
       // ALREADY CRITICAL? Then do not wait for a quiet that may never come. The probe reads a
       // BOUNDED TAIL of the session jsonl rather than the whole file (compact-being's
       // criticallyOver): this runs after every single turn, and the ordinary check's
@@ -369,6 +378,12 @@ export function createCompaction({
         a?.unref?.();
         pendingAlert.set(key, a);
       }
+      const idleAfter = idleAfterFor(over);
+      if (idleAfter != null) {
+        const i = scheduler.set(() => fire(key, target, { idleTrigger: true }), idleAfter);
+        i?.unref?.();
+        pendingIdle.set(key, i);
+      }
     },
     // /agents compact: fire() NOW, forced, over the target this key's last turn froze. `sessionId`
     // is the being's current thread — a target frozen under another thread is refused, never run.
@@ -381,9 +396,10 @@ export function createCompaction({
       const h = pending.get(key);
       if (h !== undefined) { scheduler.clear(h); pending.delete(key); }
       clearAlert(key);
+      clearIdle(key);
       const inFlight = pool.busy?.(key) === true;
       return { ok: true, inFlight, done: fire(key, target, { force: true }) };
     },
-    stop() { for (const h of pending.values()) scheduler.clear(h); pending.clear(); for (const h of pendingAlert.values()) scheduler.clear(h); pendingAlert.clear(); warned.clear(); targets.clear(); },
+    stop() { for (const h of pending.values()) scheduler.clear(h); pending.clear(); for (const h of pendingAlert.values()) scheduler.clear(h); pendingAlert.clear(); for (const h of pendingIdle.values()) scheduler.clear(h); pendingIdle.clear(); warned.clear(); targets.clear(); },
   };
 }

@@ -4793,6 +4793,11 @@ export const CONFIG_SCHEMA = {
         re-arms with the cooling timer, so one alert per armed timer. Not posted on
         the critical_ratio no-wait path, and never when alert_before >= cooling.
         e.g. compaction: { ratio: 400k, critical_ratio: 800k, cooling: 3h, alert_before: 10m }
+      idle_after
+        DEFAULT: unset - off (migration 0061 sets 50m, with ratio and critical_ratio 0.80, on every node). A duration. A thread with no
+        turn for this long gets the normal graceful compaction (handoff, /compact, re-feed),
+        whatever its size or the ratio, so the next turn starts light (the prompt cache lives 1h).
+        A new turn resets it; a thread with no turn since its last compaction is not compacted again.
       critical_ratio
         DEFAULT: unset — disabled, and the cooling wait is the only trigger.
         When set (a size), a session ALREADY past this (higher) share of the window is

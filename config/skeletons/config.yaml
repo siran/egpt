@@ -562,7 +562,11 @@ networks:
 #   idle_ttl: 15m                 # idle timer, every conversation; unset = off (default), -1 = never, 0 = at turn end
 #   idle_ttl_by_class: { chatbox: 15m }   # idle timer per class: chatbox, conversation, sibling, resident, system; unset = off (default)
 #   # keep: true                  # per conversation (its conversations.yaml entry or folder config.yaml): never evicted
-# compaction: { enabled: true, ratio: 0.20, cooling: 2m }
+# compaction:
+#   ratio: 0.80            # a busy thread grows freely until 80% of the window (800k on a 1M one)
+#   critical_ratio: 0.80   # past this the compaction runs at once; equal to ratio = one 800k line
+#   idle_after: 50m        # a thread idle this long gets handoff, /compact, re-feed, whatever its size (prompt cache lives 1h); unset = off
+#   cooling: 2m            # quiet wait before the ratio check
 # Sizes (ratio, critical_ratio, warn_gap) are a share of the window (0.2, "20%") or tokens ("100k", "1.5m", 100000;
 # must be below the window). Durations (cooling, alert_before): "3h", "90m", "30s", "1h30m" or ms; cooling_ms is still read.
 # Every key works at all three tiers: this block, agents.<being>.conversation_defaults.compaction, and a conversation's own compaction:.
