@@ -364,7 +364,9 @@ export function createSpine({
   // into BOTH services, so a relayed turn and a local turn in the same conversation queue on the
   // same key (they already derive the same one — f70edce). These aliases keep every call site
   // below spelled exactly as it was; the move is otherwise behaviourally empty.
-  const turnBy = turns.serial;                 // per-conversation turn FIFO (the §7 "one turn at a time per key")
+  // The config refresh (handleFast) runs beside the arrival ack; a turn starts only once it has settled.
+  let refreshed = Promise.resolve();
+  const turnBy = (key, fn) => turns.serial(key, async () => { await refreshed; return fn(); });   // per-conversation turn FIFO (the §7 "one turn at a time per key")
   const bumpTrain = turns.bump;                // convKey -> in-flight+queued turn count (drives the queued placeholder)
   const dropTrain = turns.drop;
   const steerLiveTurn = turns.steerLiveTurn;   // the allow_new_input weave (see turns.mjs for the ruling + the measurement)
@@ -714,11 +716,12 @@ export function createSpine({
   //     does NOT await it (a bare `return turnBy(...)` from this async fn would ADOPT the
   //     promise and re-serialize every turn globally) — or undefined when no turn runs. ---
   async function handleFast(msg, built = null) {
-    // CONFIG REFRESH ON MESSAGE ARRIVAL: before anything else, so every config-dependent
-    // read for this message (gating, brainpool, transcription) sees the freshest scan — a changed
-    // config.yaml included (a restart it needs is left to the tick).
+    // CONFIG REFRESH ON MESSAGE ARRIVAL: started before anything else, NOT awaited here, so the arrival ack never
+    // waits on the folder walk (kg 2026-12-18: 13 s). Every turn awaits it (turnBy) before it reads the resolved
+    // config (brainpool, being-link); a steer into a live turn reads none.
     timed('config', null, () => maybeApplyConfigChange({ mayRestart: false }));
-    await timed('refresh', null, () => refreshConfig?.());
+    refreshed = Promise.resolve(timed('refresh', null, () => refreshConfig?.()));
+    refreshed.catch(() => {});   // a failure surfaces in the turn that awaits it
     const ev = built ?? identity.build(msg);   // built at arrival, to find the message's lane
     // A TEAM TOPIC IS A VIEW, NOT A CONVERSATION (operator 2026-11-22): a chat that is a member of a chatbox's
     // room goes into that room ONLY, before anything can register, fork, record or route it as a conversation of

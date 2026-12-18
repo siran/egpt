@@ -904,7 +904,15 @@ describe('a heartbeat `post:` in a chat both accounts are in is said ONCE by the
     ].join('\n'));
 
     // the next arrival refreshes config (spine.mjs handleFast → the loader's reload), then a tick fires it
-    await deliver(byConnection.primary, BOTH_AS_PRIMARY, 'qué tal', { atE: false });
+    // The refresh runs beside the ack, and a message arriving during a walk already running joins it: an
+    // arrival hands over the edit once the beat's readonly view shows it, so keep arriving until it does.
+    const view = join(_PRIVATE_HOME, 'heartbeats.readonly.yaml');
+    const landed = async () => (io.files.get(view) ?? await fs.readFile(view, 'utf8').catch(() => '')).includes('primo-del-dia');
+    for (let i = 0; i < 20 && !(await landed()); i++) {
+      await deliver(byConnection.primary, BOTH_AS_PRIMARY, `qué tal${'!'.repeat(i)}`, { atE: false });
+      for (let j = 0; j < 200 && !(await landed()); j++) await new Promise((r) => setImmediate(r));
+    }
+    expect(await landed()).toBe(true);
     const before = { sent: byConnection.primary.sent.length, streams: byConnection.primary.streams.length };
     app.spine.tick();
     await waitFor(() => byConnection.secondary.sent.length >= 2);        // the firing announcement, then the post: output
