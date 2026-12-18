@@ -1682,8 +1682,8 @@ export function resolveTarget(state, term, surface, { skip = [], exact = false, 
   if (crossHits.length > 1) return { error: `"${term}" matches ${crossHits.length}: ${crossHits.slice(0, 6).map((h) => `${h.name} (${h.surface})`).join(', ')} — be more specific` };
   return crossHits[0];
 }
-// Surfaces /msg and a heartbeat's `to:` never post into: chatbox visitors; a being's own conversation.
-export const MSG_SKIP_SURFACES = ['http', 'agent'];
+// Surfaces /msg and a heartbeat's `to:` never post into: chatbox visitors; a being's own conversation; a voice connector's (mcp).
+export const MSG_SKIP_SURFACES = ['http', 'agent', 'mcp'];
 // Does `being` already answer in this conversation entry (a resident)? The gate /msg and a being's heartbeat `to:` share.
 export function answersIn(entry, being) {
   return !!being && residentsOf(entry).some((b) => b.toLowerCase() === String(being).toLowerCase());

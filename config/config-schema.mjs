@@ -1379,6 +1379,24 @@ export const CONFIG_SCHEMA = {
                     to listen on it (Linux below 1024: CAP_NET_BIND_SERVICE or
                     net.ipv4.ip_unprivileged_port_start). email: the ACME account's, optional.
                     A change applies at restart (limbs).
+      mcp
+        { <connector>: { being, copy_to } }: the Claude app's voice mode (src/bridges/mcp.mjs), one entry per
+        connector, as limbs.http has its chatboxes. Absent: no /mcp route (404). It has no listener of its own: the
+        app limb's port serves /mcp, /mcp/* and /.well-known/oauth-*, so it needs limbs.app (port) and its public_url,
+        the address added to Claude as a custom connector: <public_url>/mcp (a port in it is kept: https://host:8443).
+          limbs:
+            mcp:
+              claude:
+                being: wren                # any agent of this node: the tool is named by its handle, its voice_handles in the description
+                copy_to: "tg:-100…"        # optional: after each line and reply, a copy of both posted there through the being's output path
+        Each connector is one conversation, chat id mcp:<connector>, folder conversations/mcp/<connector>: the operator's
+        words enter it as any limb's inbound, Claude's transcript just before them as a line that wakes nobody, and the
+        being's reply is returned as the tool result. The being is an ordinary agents: entry; its thread is what the spine
+        decides (a being pinned by scope: answers in its own pinned thread; the conversation's threadId in conversations.yaml
+        is honoured like any other). Only a signed-in connector call can put a line there. A being's /msg answering a line
+        of this limb is sent without the approval question (msg_approval); anywhere else it is asked.
+        Sign-in: /<handle> pair, then its 8-digit code on the connector's authorize page (OAuth 2.1, PKCE S256, refresh
+        tokens). The device it makes (role connector) works on /mcp only; /<handle> devices revoke <device> ends it.
   `,
 
   beeper: `

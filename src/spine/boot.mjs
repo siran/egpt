@@ -26,6 +26,7 @@ import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
+import { startMcpBridge, isMcpChatId, connectorsOf } from '../bridges/mcp.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { createAppPhone } from '../bridges/app-phone.mjs';
 import { shellTokenFrom } from '../shell/auth.mjs';
@@ -143,7 +144,7 @@ import { isBrainFailureResult } from '../brain-errors.mjs';
 import { createBrowserScreens } from '../tools/browser-screens.mjs';
 import { createScreenTunnel } from '../tools/screen-tunnel.mjs';
 import { createSshTunnel } from '../tools/ssh-tunnel.mjs';
-import { createFrontDoor, frontDoorOf, upstreamOf } from '../tools/front-door.mjs';
+import { createFrontDoor, frontDoorOf, upstreamOf, appPublicUrl } from '../tools/front-door.mjs';
 import { createSyncthing, sharedChats } from '../tools/syncthing.mjs';
 import { createKnowledge } from './knowledge.mjs';
 import { createAddressed } from './addressed.mjs';
@@ -2665,12 +2666,12 @@ ${more}`, 'utf8');
   // scope:, which its handle wakes anywhere) and not off, newest transcript first. Not the
   // app's own chats, the console's rooms, a pinned being's own conversation, or a /split (another thread in its parent's folder).
   const appConversations = (state, being) => recentContacts(state, { limit: Infinity, recencyOf: (surface, slug) => statSync(Room.forChat(surface, slug).transcriptPath, { throwIfNoEntry: false })?.mtimeMs ?? 0 })
-    .filter((r) => !['app', 'room', 'agent'].includes(r.surface) && !isForkEntry(r.entry) && (answersIn(r.entry, being) || !!scopePinOf(being, getConfig()))
+    .filter((r) => !['app', 'room', 'agent', 'mcp'].includes(r.surface) && !isForkEntry(r.entry) && (answersIn(r.entry, being) || !!scopePinOf(being, getConfig()))
       && resolveMode(getBeing(state, r.surface, r.jid, being), being, getConfig()).mode !== 'off')
     .map((r) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface }));
   let appHead = null;
   const appStatus = () => {
-    const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean) };
+    const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };
     const health = { spine: 'ok', ...Object.fromEntries(Object.entries(limbs).filter(([, ps]) => ps.length).map(([k, ps]) => [k, ps.every((p) => p.isAlive?.() !== false) ? 'ok' : 'down'])) };
     return {
       node: node_name, version: EGPT_VERSION, head: (appHead ??= shortSha()), uptime_s: Math.round(process.uptime()),
@@ -2697,6 +2698,31 @@ ${more}`, 'utf8');
     auditPath: join(EGPT_HOME, 'state', 'phone-audit.jsonl'), now, log: (m) => alog(`phone: ${m}`),
     allowed: (being) => { const list = getConfig().limbs?.app?.phone?.beings; return Array.isArray(list) && list.some((w) => appPhoneKey(w) === appPhoneKey(being)); },
   }) : null;
+  // THE MCP LIMB (limbs.mcp: one entry per connector, { being, copy_to }): the Claude app's voice mode (src/bridges/mcp.mjs). It has no
+  // listener: the app limb's port serves its paths (mcpPage, below), so it needs limbs.app (port, public_url). Chat id mcp:<connector>.
+  const mlog = (m) => log.line?.(`[mcp] ${m}`);
+  let mcpDoor = null;
+  const mcpPort = await (async () => {
+    if (!Object.keys(connectorsOf(cfg, mlog)).length) return null;
+    if (!appDevices) { mlog('limbs.mcp needs limbs.app (a port, and public_url: the address the Claude app calls) — not wired'); return null; }
+    if (!appPublicUrl(appBlock)) mlog('limbs.app.public_url is not set — /mcp answers 404 until it is');
+    for (const [name, c] of Object.entries(connectorsOf(cfg))) if (!appBeingOf(c.being)) mlog(`limbs.mcp.${name}: being '${c.being}' is not a local agent here — its tool is not offered`);
+    const port = await createBeeperBridgePort({
+      ...sharedBridgeOpts,
+      devices: appDevices, now,
+      connectors: () => connectorsOf(getConfig()),
+      beingOf: (word) => { const b = appBeingOf(word); return b && { ...b, voice: voiceWakeTokens(agents()[b.key]) }; },
+      publicUrl: () => appPublicUrl(getConfig().limbs?.app),
+      operatorName: appBlock.operator_name,
+      onChat: async ({ chatId, chatName }) => {
+        if (!await contacts.resolve('mcp', chatId, { chatName, seed: strangerSeedOf({ surface: 'mcp', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
+      },
+      // A copy of a line and its reply, through the being's own output path (it wakes nobody: a being's own post).
+      copy: async ({ being, chatId, text }) => { if (!(await sayOnce({ being, chatId, text, what: 'mcp copy' }))) throw new Error('not posted'); },
+      onLog: mlog,
+    }, { start: async (o) => (mcpDoor = await startMcpBridge(o)) });
+    return sendGuard.wrap({ ...port, owns: isMcpChatId });
+  })();
   const appPort = appDevices && await (async () => {
     const port = await createBeeperBridgePort({
       ...sharedBridgeOpts,
@@ -2795,6 +2821,7 @@ ${more}`, 'utf8');
       phone: appPhone,
       operatorName: appBlock.operator_name,
       secretsPage: secretOnApp,
+      mcpPage: mcpDoor,
       screenPage: screenHub,
       rate: appBlock.rate,
       onLog: alog,
@@ -2835,7 +2862,7 @@ ${more}`, 'utf8');
     sessions: secretSessions, door: secretDoor, httpLimb: () => !!httpPort, appLimb: () => !!appPort,
     tunnel: createSshTunnel({ egptHome: EGPT_HOME, stateDir: 'secret-link', screens: secretScreens({ door: secretDoor, sessions: secretSessions }), graceMs: 10_000, idleMs: 60_000, log: secretLog }),
   });
-  const limbPorts = [telegramPort, httpPort, appPort].filter(Boolean);
+  const limbPorts = [telegramPort, httpPort, appPort, mcpPort].filter(Boolean);
   // Bridge instances, keyed by ENDPOINT — the (base_url, token) pair, not the token alone
   // (operator 2026-09-02). The token was a sufficient key only while every connection reached
   // the SAME Beeper Desktop; two Desktops on one node are two different addresses, and keying
@@ -3583,6 +3610,10 @@ ${more}`, 'utf8');
       const b = at && !at.door ? appBeingOf(at.being) : null;
       if (!b) return null;
       return at.guest ? { agents: { [b.key]: { ...STRANGER_SEED, ...GUEST_SEED } }, public_commands: [] } : { agents: { [b.key]: { ...STRANGER_SEED } } };
+    }
+    if (ev?.surface === 'mcp') {   // a connector's chat: its being, on
+      const b = appBeingOf(connectorsOf(getConfig())[String(ev.chatId).slice('mcp:'.length)]?.being);
+      return b ? { agents: { [b.key]: { ...STRANGER_SEED } }, public_commands: [] } : null;
     }
     const client = ev?.surface === 'http' ? chatboxesOf(getConfig())[httpClientOf(ev.chatId)] : null;
     const chatbox = client?.being;
@@ -4952,7 +4983,7 @@ ${more}`, 'utf8');
     const plan = await msgPlan({ ev, being, term });
     if (plan.error) return plan;
     const msg = { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, label: plan.label, text };
-    if (getConfig()?.msg_approval === false) { await msgSend(ev.chatId, msg); return { sent: true, name: msg.name, label: msg.label }; }
+    if (getConfig()?.msg_approval === false || isMcpChatId(ev.chatId)) { await msgSend(ev.chatId, msg); return { sent: true, name: msg.name, label: msg.label }; }   // a line of the mcp limb (the operator's voice, through a signed-in connector) is not asked about
     if (text.length > MSG_ASK_SHOWN) return { error: `too long to ask approval for (${text.length} characters, at most ${MSG_ASK_SHOWN}): an owner must see all of it to approve it. Shorten it and send it again` };
     if (ingestAsks.list().filter((a) => a.msg?.being === being && a.chatId === ev.chatId).length >= MSG_ASK_PENDING) return { error: `${MSG_ASK_PENDING} /msg questions from ${being} are already waiting for an answer in this chat; wait for them` };
     const question = msgQuestion(being, msg.label, text);

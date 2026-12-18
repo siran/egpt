@@ -104,6 +104,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
   const turnBy = makeSerialByKey();           // per-conversation turn FIFO (the §7 "one turn at a time per key")
   const trains = new Map();                    // convKey -> in-flight+queued turn count (drives the queued placeholder)
   function bumpTrain(key) { const ahead = trains.get(key) ?? 0; trains.set(key, ahead + 1); return ahead; }
+  const liveEnds = new Map();                  // convKey -> the resolvers of whenLiveEnds waiters
   const idleWaiters = [];                      // seam: whenIdle() callers, released when the last train drops
   function dropTrain(key) { const n = (trains.get(key) ?? 1) - 1; if (n <= 0) trains.delete(key); else trains.set(key, n); if (!trains.size) for (const release of idleWaiters.splice(0)) release(); }
   // WHOSE message is the turn currently STREAMING on this key answering (operator 2026-08-30,
@@ -536,7 +537,9 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     // the live-turn identity register. Set as the turn body's FIRST act, cleared in the same
     // `finally` that drops the train.
     setLive: (key, live) => { liveTurnBy.set(key, live); },
-    clearLive: (key) => { liveTurnBy.delete(key); },
+    clearLive: (key) => { liveTurnBy.delete(key); for (const resolve of liveEnds.get(key) ?? []) resolve(); liveEnds.delete(key); },
+    // Resolves when the turn live on this key ends (at once when none is): what a line steered into it waits for.
+    whenLiveEnds: (key) => (liveTurnBy.has(key) ? new Promise((resolve) => liveEnds.set(key, [...(liveEnds.get(key) ?? []), resolve])) : Promise.resolve()),
     // The ack a silent turn leaves (dispatch.silence_ack): null = off. Its steered lines get it once their own 👍 is down.
     silenceAck: () => { const e = silenceAck(); return typeof e === 'string' && e.trim() && e.trim().toLowerCase() !== 'off' ? e.trim() : null; },
     answerSilence: async (key, to, emoji) => {
