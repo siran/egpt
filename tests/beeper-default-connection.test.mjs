@@ -135,6 +135,7 @@ async function bootWith(config) {
     writeState: async (s) => { convState = s; },
     io: memIo(), ingest: false, tickMs: 0,
     now: () => Date.UTC(2026, 8, 10, 15, 0),   // pinned: two boots compared across a minute edge differ in HH:MM
+    warmMemory: () => ({ available: Infinity, psi: null }),   // pinned: this PC's free memory is in the log
     log: { line: (s) => lines.push(s) },
   });
   const byConnection = Object.fromEntries(built.map((s) => [s.connection, s]));
