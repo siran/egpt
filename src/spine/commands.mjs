@@ -1122,8 +1122,8 @@ export function createCommands({
     const migrateMatch = /^\/migrate\b[ \t]*(.*)$/i.exec(line);
     if (migrateMatch) return await migrateCmd(ev, migrateMatch[1].trim());
 
-    // /secret [name | confirm <code>] — the operator's secrets page: a link to a 15-minute session bound to this chat and
-    // to who asked (http-secrets.mjs); the page's one-time code, typed back here, activates it. Public by default (PUBLIC_COMMANDS_DEFAULT): the command gate (isCommand) decides; a public_commands without `secret` makes it operator-only.
+    // /secret [name] — the operator's secrets page: a link to a 15-minute session bound to this chat and
+    // to who asked (http-secrets.mjs); the first browser to press Open owns it. Public by default (PUBLIC_COMMANDS_DEFAULT): the command gate (isCommand) decides; a public_commands without `secret` makes it operator-only.
     const secretMatch = /^\/secret\b[ \t]*(.*)$/i.exec(line);
     if (secretMatch) return await secretCmd(ev, secretMatch[1].trim());
 
@@ -4518,7 +4518,6 @@ export function createCommands({
   }
 
   // /secret [name] — the link to the secrets page (a session of 15 minutes: several saves), nothing secret in the reply.
-  // /secret confirm <code> — no longer needed (the page opens when its browser presses Open); answered so the old habit does not error.
   // /secret node [name] — operator only: the same page on the NODE's secrets (secrets/managed/) instead of the group's. Without `node`
   // the page is the secrets of THIS chat's GROUP, kept in its conversation folder (<folder>/secrets/; a topic, a /split or a /join room
   // is its group's folder): everyone who can run /secret here sees and edits them, nobody sees another group's. The scope is decided
@@ -4527,7 +4526,6 @@ export function createCommands({
     if (surfaceOf(ev) === 'http' && !isOperator(ev)) { await send?.(ev.chatId, '/secret is not available here'); return 'refused'; }   // never from a website chatbox, whatever public_commands says
     if (!secretLink) { await send?.(ev.chatId, 'the secrets page is not wired on this node'); return 'not configured'; }
     const operator = ev.senderId ?? '';
-    if (/^confirm\b/i.test(rest)) { await send?.(ev.chatId, 'secrets: there is nothing to confirm any more; open the link and press Open'); return 'not needed'; }
     const operatorHere = isOperator(ev);
     const nodeScope = /^node(?:[ \t]+(.*))?$/i.exec(rest);
     if (nodeScope) {

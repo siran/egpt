@@ -1,7 +1,7 @@
-// secret-command.test.mjs — /<handle> secret [name] and /<handle> secret confirm (a no-op) (the secrets page).
+// secret-command.test.mjs — /<handle> secret [name] (the secrets page).
 // Operator-only (the same gate every command uses); the reply is the link, only in the chat it was typed in, nothing
 // secret in it. Link: limbs.app.public_url, else limbs.http.public_url, else a tunnel (fake here). The session
-// opens when its browser presses Open; `secret confirm` is only answered (no longer needed).
+// opens when its browser presses Open.
 import { describe, it, expect, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -140,39 +140,12 @@ describe('/<handle> secret', () => {
     expect(h.sessions.count()).toBe(2);
   });
 
-  it('a stranger\'s `secret confirm` changes nobody\'s session', async () => {
-    const h = harness();
-    const c = createCommands({ getConfig: () => ({ ...cfg(), public_commands: ['secret'] }), send: async (chatId, text) => h.sent.push({ chatId, text }), exit: () => {}, logTranscript: async () => true, secretLink: createSecretLink({ sessions: h.sessions, door: { start: async () => 1 }, tunnel: { open: async () => ({ url: 'https://t.trycloudflare.com' }), close() {} } }) });
-    h.sent.length = 0;
-    await h.run(op('/edu secret'));
-    const tok = h.tokenOf();
-    await c.run(c.commandOf(msg('/edu secret confirm 12345678')));
-    expect(h.sessions.check(tok).confirmed).toBe(false);   // a confirm never activates anything
-  });
-
   it('a bad name is a usage line, no session; the command is in the help menu', async () => {
     const h = harness();
     await h.run(op('/edu secret ../x'));
     expect(h.sent.at(-1).text).toMatch(/^usage: \/edu secret \[name\]/);
     expect(h.sessions.count()).toBe(0);
     expect(COMMANDS.some((c) => c.cmd === '/secret' && c.usage === '/<handle> secret [name]')).toBe(true);
-  });
-});
-
-describe('/<handle> secret confirm <code>: no longer needed, answered harmlessly', () => {
-  it('says so, changes nothing, opens nothing, from anyone', async () => {
-    const h = harness();
-    await h.run(op('/edu secret'));
-    const token = h.tokenOf();
-    h.claimed(token);
-    const before = h.sessions.count();
-    for (const e of [op('/edu secret confirm 12345678'), op('/edu secret confirm'), op('/edu secret confirm 1', { chatId: '!other' })]) {
-      await h.run(e);
-      expect(h.sent.at(-1).text).toMatch(/nothing to confirm any more/);
-    }
-    expect(h.sessions.count()).toBe(before);
-    expect(h.sessions.check(token).confirmed).toBe(false);   // only the browser's claim opens a session
-    expect(h.opened).toEqual(['secrets']);   // and it started no tunnel of its own
   });
 });
 
