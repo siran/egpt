@@ -1901,6 +1901,8 @@ export function fixedSlugFor(surface, jid) {
   // to. It also gives chatIdForEntity (boot.mjs) the reverse lookup for free: that function
   // already resolves any fixed-slug surface generically through this one.
   if (surface === 'room' || surface === 'agent') return sanitizeName(jid) || null;
+  // An mcp connector (chat id mcp:<connector>) keeps its name as slug whatever the chat is titled.
+  if (surface === 'mcp' && String(jid).startsWith('mcp:')) return sanitizeSlug(String(jid).slice(4)) || null;
   return (surface === 'shell' && jid === 'main') ? LOBBY_SLUG : null;
 }
 

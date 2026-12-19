@@ -415,3 +415,19 @@ describe('a chatbox conversation is named by its chatName like any limb\'s chat'
     expect(m.state.contacts.telegram[T2]).toEqual({ aliasOf: T1 });   // seen seconds ago: the same chat under a second id
   });
 });
+
+describe('an mcp connector\'s conversation keeps the connector\'s name as its slug whatever the chat is titled', () => {
+  it('slug is the connector\'s, on a first sight and on every new title; the title is only pushedName; an entry made when the key was the name is untouched', () => {
+    expect(fixedSlugFor('mcp', 'mcp:public')).toBe('public');
+    expect(fixedSlugFor('mcp', 'public')).toBeNull();
+    let r = ensureContact(emptyState(), 'mcp', 'mcp:public', { pushedName: 'Fake Club' });
+    expect(r.slug).toBe('public');
+    r = ensureContact(r.state, 'mcp', 'mcp:public', { pushedName: 'Renamed Club' });
+    expect(r).toMatchObject({ slug: 'public', renamedFrom: null, renamedTo: null });
+    expect(r.entry.pushedName).toBe('Renamed Club');
+    const old = ensureContact(emptyState(), 'mcp', 'mcp:public', { pushedName: 'public' });   // as an install before the rule made it
+    const now = ensureContact(old.state, 'mcp', 'mcp:public', { pushedName: 'Fake Club' });
+    expect(now.slug).toBe(old.slug);
+    expect(now.renamedTo).toBeNull();
+  });
+});
