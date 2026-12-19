@@ -1413,7 +1413,8 @@ export const CONFIG_SCHEMA = {
         most 200, the never-used and then the least recently seen going first). The operator's name and the names, handles and voice
         names of this node's beings are refused, and so are its synced peers' handles (sync.addressed), and the entry's own
           reserved: [ … ]   # optional: more names a visitor may not take (a node that is not synced)
-        whatever the case, accents, width or spacing. Its lines are never authorized, and no command or /msg of a visitor runs. The
+        whatever the case, accents, width or spacing. Its lines are never authorized, and no command or /msg of a visitor runs; the being is told when the
+        name is the operator's (limbs.app.operator_name), and that any other is unverified. The
         group is a VIEW of the conversation (as a chatbox's team topic is): visitors' words are posted there as "<name>: <words>", the
         group's typed lines are the conversation's, the being's reply is posted there and returned to the caller; one transcript, one
         thread; Claude's transcript is recorded for the being, never posted. A command typed in the group is answered there. No message
