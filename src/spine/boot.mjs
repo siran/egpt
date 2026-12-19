@@ -62,7 +62,7 @@ import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT
 import { reconcileRoomFiles, markPlainBeats } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
-  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, defaultBeingOf, residentsOf, answersIn, resolveTarget, surfaceQualifier, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
+  CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, defaultBeingOf, residentsOf, answersIn, resolveTarget, resolveChoose, choiceLines, choiceRefusal, surfaceQualifier, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
   aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry, aliasContact, getBeing, recentContacts, sanitizeSlug, statsSettled,
   folderChatIds, FOLDER_MOVES_DIR,
 } from '../conversations-state.mjs';
@@ -95,7 +95,7 @@ import { fanoutInbound } from './bridge-fanout.mjs';
 // relay_channel, so not a conversation at all) and whether a frame was committed by ANOTHER
 // node's spine. Both derive from the SAME agents block / node identity every other gate reads.
 import { fromOtherNode, isRelayChannelChat, ownNodeNamesOf, knownNodeNames } from './node-names.mjs';
-import { createIngest, lifecycleExit, lifecycleForce, isShellConnectMarker, toLine, createIngestAsks, INGEST_ASK, INGEST_EXPIRED, mentionAsk, mentionExpired, mentionQuote, askTtlMs, minutesLeft, withCountdown, withDeadline, answerOf } from './ingest.mjs';
+import { createIngest, lifecycleExit, lifecycleForce, isShellConnectMarker, toLine, createIngestAsks, INGEST_ASK, INGEST_EXPIRED, mentionAsk, mentionExpired, mentionQuote, askTtlMs, minutesLeft, withCountdown, withDeadline, answerOf, numberOf } from './ingest.mjs';
 import { savedEntry, withMediaLines } from '../bridges/limb-intake.mjs';
 import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
 import { reactionEmoji } from '../dispatch-line.mjs';
@@ -2405,6 +2405,7 @@ export async function boot({
       // No invisible frame on Telegram: a quoted being is read off the stamp the sender wrote.
       personaStamps: () => Object.keys(agents()).map((being) => ({ being, bodyEmoji: bodyEmojiOf(being), label: labelOf(being) })),
       peers: () => getConfig().limbs?.telegram?.[connection]?.peers ?? [],
+      presence: () => (getConfig().limbs?.telegram?.[connection]?.require_owner_present === true ? ownersOf(getConfig(), 'telegram') : null),   // read live, per line
       outboundFor: (chatId) => outbound(null, chatId),
       onChatMoved: (from, to) => moveChat('telegram', from, to),
       onLog: tlog,
@@ -4925,7 +4926,9 @@ ${more}`, 'utf8');
   const MSG_ASK_PENDING = 3;
   // The glyph leads so the being's name never opens the line as an address.
   const msgQuestion = (being, name, text) => `✋ ${labelOf(being)} → ${name}:\n${text}\n\nsend it? reply yes / no`;
-  const msgExpired = (being, name, text) => `⌛ ${labelOf(being)} → ${name}:\n${text}\n\nexpired, not sent`;
+  const msgExpired = (being, name, text) => `⌛ ${labelOf(being)} → ${name}:${text ? `\n${text}\n` : ''}\nexpired, not sent`;
+  // The same, when several chats fit: the text (a being's only), then the numbered chats.
+  const msgWhich = (being, msg, text, lines) => `✋ ${labelOf(being)} → ${msg.label}:${text ? `\n${text}\n` : ''}\n¿which chat? reply with the number, or no\n${lines.join('\n')}`;
   // A system line in the chat the being wrote it in; `ev` given = recorded in its transcript too.
   async function msgSay(chatId, text, ev = null) {
     try {
@@ -4946,19 +4949,23 @@ ${more}`, 'utf8');
     if ([scope.chatId, ...chats].some((c) => isOpenConnector(cfg, c))) return { open: true, anywhere: false };
     return { open: false, anywhere: chats.length > 0 && chats.every((c) => isSignedInConnector(cfg, c)) };
   }
-  async function msgPlan({ ev, being, term, scope = { surface: ev.surface ?? surfaceOf(ev.network), chatId: ev.chatId }, origins = [ev.chatId] }) {
+  async function msgPlan({ ev, being, term, scope = { surface: ev.surface ?? surfaceOf(ev.network), chatId: ev.chatId }, origins = [ev.chatId], operator = false }) {
     const reach = originReach({ being, scope, origins });
     if (reach.open) return { error: '/msg is not available in a public conversation' };   // anyone with the address speaks there: nobody asks, nothing is sent
     if (getConfig()?.msg === false) return { error: 'off on this node (msg: false)' };
     const surface = ev.surface ?? surfaceOf(ev.network);
     if (surface === 'http') return { error: 'not from a chatbox' };
+    if (!being) return { error: 'it does not answer there' };
     const state = await _loadState();
-    const hit = resolveTarget(state, term, surface, { skip: MSG_SKIP_SURFACES });
+    const anywhere = operator || reach.anywhere;
+    // Exact name, slug or id. Offered and matched: only chats the being may reach, so a name it could not address is never shown.
+    const hit = resolveChoose(state, term, { skip: MSG_SKIP_SURFACES, not: ev.chatId, accept: anywhere ? null : (_jid, entry) => answersIn(entry, being) });
+    if (hit.choices) return { ...hit, error: choiceRefusal(state, hit), anywhere };
     if (hit.error) return { error: hit.error };
     if (hit.jid === ev.chatId) return { error: 'that is this chat' };
-    if (!being || !(reach.anywhere || answersIn(getContact(state, hit.surface, hit.jid)?.entry, being))) return { error: `${being ?? 'it'} does not answer in ${hit.name}` };
+    if (!(anywhere || answersIn(getContact(state, hit.surface, hit.jid)?.entry, being))) return { error: `${being} does not answer in ${hit.name}` };
     if (!getContact(state, surface, ev.chatId)) return { error: 'this chat has no conversation on this node to send from' };
-    return { hit, label: targetLabel(hit, surface), from: { surface, chatId: ev.chatId }, anywhere: reach.anywhere };
+    return { hit, label: targetLabel(hit, surface), from: { surface, chatId: ev.chatId }, anywhere };
   }
   // The delivery, once approved: to the chat the plan found (by id, never the name again), the being still answering
   // there; the text through a beat's own output path (heartbeatOut), its /media files confined to the SOURCE chat's
@@ -5006,20 +5013,26 @@ ${more}`, 'utf8');
     catch (e) { await msgSay(chatId, `⚠️ /msg not delivered to ${msg.name}: ${e?.message ?? e}`); log.line?.(`[msg] ${msg.being} → ${msg.name}: not delivered — ${e?.message ?? e}`); }
   }
   // { error } = refused (the caller says it); otherwise asked, or (msg_approval: false) already sent.
-  async function msgRequest({ ev, being, term, text, replyTo = null }) {
-    const plan = await msgPlan({ ev, being, term, scope: await brain.scopeOf(being, ev) });
-    if (plan.error) return plan;
-    const msg = { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, label: plan.label, text, anywhere: plan.anywhere };
-    if (getConfig()?.msg_approval === false || isMcpChatId(ev.chatId)) { await msgSend(ev.chatId, msg); return { sent: true, name: msg.name, label: msg.label }; }   // a line of the mcp limb (the operator's voice, through a signed-in connector) is not asked about
-    if (text.length > MSG_ASK_SHOWN) return { error: `too long to ask approval for (${text.length} characters, at most ${MSG_ASK_SHOWN}): an owner must see all of it to approve it. Shorten it and send it again` };
+  // Several chats fit the target (plan.choices): the question lists them and the number answers it, the same store and the
+  // same ways as yes / no. A line of the mcp limb has nobody to tap an answer: it is refused with the list and each target.
+  // `operator`: the operator's own typed /msg: its question needs no approval of the text, and shows none.
+  async function msgRequest({ ev, being, term, text, replyTo = null, operator = false }) {
+    const plan = await msgPlan({ ev, being, term, scope: await brain.scopeOf(being, ev), operator });
+    if (plan.error && !plan.choices) return plan;
+    if (plan.choices && isMcpChatId(ev.chatId)) return { error: plan.error };
+    const msg = plan.choices
+      ? { being, from: { surface: ev.surface ?? surfaceOf(ev.network), chatId: ev.chatId }, to: null, name: `"${term}"`, label: `"${term}"`, text, anywhere: plan.anywhere, choices: plan.choices.map(({ jid, name, surface, slug }) => ({ jid, name, surface, slug })), more: plan.more }
+      : { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, label: plan.label, text, anywhere: plan.anywhere };
+    if (!msg.choices && (operator || getConfig()?.msg_approval === false || isMcpChatId(ev.chatId))) { await msgSend(ev.chatId, msg); return { sent: true, name: msg.name, label: msg.label }; }   // a line of the mcp limb (the operator's voice, through a signed-in connector) is not asked about
+    if (!operator && text.length > MSG_ASK_SHOWN) return { error: `too long to ask approval for (${text.length} characters, at most ${MSG_ASK_SHOWN}): an owner must see all of it to approve it. Shorten it and send it again` };
     if (ingestAsks.list().filter((a) => a.msg?.being === being && a.chatId === ev.chatId).length >= MSG_ASK_PENDING) return { error: `${MSG_ASK_PENDING} /msg questions from ${being} are already waiting for an answer in this chat; wait for them` };
-    const question = msgQuestion(being, msg.label, text);
+    const question = msg.choices ? msgWhich(being, msg, operator ? null : text, choiceLines(await _loadState(), msg.choices, { more: msg.more })) : msgQuestion(being, msg.label, text);
     const expiresAt = ingestAsks.deadline();
     const shown = askShown(question, expiresAt, ev.chatId);
     const id = await ingestPost(ev.chatId, (on, room, own) => on.send?.(room, shown.text, { systemLine: true, ...(own && replyTo != null ? { replyTo: String(replyTo) } : {}) }));
     if (id == null) return { error: 'could not post the question, so nothing was sent' };
-    await ingestAsks.add({ chatId: ev.chatId, ids: [String(id)], msg, ...askClock(expiresAt, shown.minutes, id, question, msgExpired(being, msg.label, text)) });
-    log.line?.(`[msg] ${being} → ${msg.name}: asked (#${id}) — waiting for an owner's yes / no${expiresAt != null ? `, ${minutesLeft(expiresAt - now())} min` : ''}`);
+    await ingestAsks.add({ chatId: ev.chatId, ids: [String(id)], msg, ...askClock(expiresAt, shown.minutes, id, question, msgExpired(being, msg.label, operator ? '' : text)) });
+    log.line?.(`[msg] ${being} → ${msg.name}: asked (#${id}) — waiting for an owner's ${msg.choices ? 'number' : 'yes / no'}${expiresAt != null ? `, ${minutesLeft(expiresAt - now())} min` : ''}`);
     return { asked: true, name: msg.name, label: msg.label };
   }
   // The reply action's limb (reply-actions runOne 'msg'): a refusal is said in the chat, recorded; true = asked or sent.
@@ -5038,8 +5051,11 @@ ${more}`, 'utf8');
     const ask = ingestAsks.find(ev.chatId, ev.kind === 'reaction' ? ev.msgId : ev.kind === 'text' ? ev.replyToId : null);
     const agent = ask?.being && Object.entries(cfg.agents ?? {}).find(([k]) => k.toLowerCase() === ask.being)?.[1];
     const may = ask && (ask.being ? mayWake(ask.being, agent, ev, { state: await _loadState(), config: cfg, chatId: ask.chatId }) : isOwner(ev, cfg));
-    const yes = may ? answerOf(ev.kind === 'reaction' ? reactionEmoji(ev.body) : ev.body) : null;
-    return yes == null ? null : { ask, yes };
+    const said = ev.kind === 'reaction' ? reactionEmoji(ev.body) : ev.body;
+    // A question that lists chats is answered by a number (or no); yes picks nothing.
+    const pick = may && ask.msg?.choices ? numberOf(said, ask.msg.choices.length) : null;
+    const yes = !may ? null : ask.msg?.choices ? (pick != null ? true : answerOf(said) === false ? false : null) : answerOf(said);
+    return yes == null ? null : { ask, yes, pick };
   }
   // ── AN OPEN QUESTION RUNS OUT (operator 2026-11-07) ─────────────────────────────────────────────
   // Every question carries a deadline (ingest.ttl_ms). Its post says the minutes left and is edited as they
@@ -5108,7 +5124,10 @@ ${more}`, 'utf8');
     if (a.ask.msg) {
       log.line?.(`[msg] ${a.ask.msg.being} → ${a.ask.msg.name}: ${a.yes ? 'approved' : 'dropped'} by ${ev.senderName ?? ev.senderId ?? '?'}`);
       if (!a.yes) return void await msgSay(chatId, '🚫 dropped');
-      return void await msgSend(chatId, a.ask.msg);
+      const { choices, more: _m, ...msg } = a.ask.msg;
+      if (!choices) return void await msgSend(chatId, msg);
+      const c = choices[a.pick - 1];
+      return void await msgSend(chatId, { ...msg, to: { surface: c.surface, jid: c.jid, name: c.name }, name: c.name, label: c.name });
     }
     const what = a.ask.being ? `@${a.ask.being}` : '/to';
     log.line?.(`[ingest] ${what} ${chatId}: ${a.yes ? 'dispatched' : 'dropped'} by ${ev.senderName ?? ev.senderId ?? '?'}`);

@@ -723,7 +723,7 @@ export function createSpine({
     // room goes into that room ONLY, before anything can register, fork, record or route it as a conversation of
     // its own. Membership wins over any old entry it has. Only a person's line goes in: our own echo, a node's
     // signed line and a reaction are dropped here, they have no conversation to belong to.
-    const views = roomRelay?.viewOf ? await timed('view', ev, () => roomRelay.viewOf(ev)) : [];
+    const views = roomRelay?.viewOf && !ev.absent ? await timed('view', ev, () => roomRelay.viewOf(ev)) : [];
     if (views.length) {
       if (ev.recorded || ev.fromNode != null || ev.isReaction || kindOf(ev) === 'echo') { note(`view: ${guardChannel(ev)} — ${ev.isReaction ? 'a reaction' : 'a node\'s own line'} in a team topic; not tunnelled, prompts nobody`); return; }
       return { turn: roomRelay.view(ev, views, { reenter: handleInbound }) };
@@ -731,7 +731,7 @@ export function createSpine({
     // A side group's opener names it, its origin and its kind (ev.canary): a node that does not hold
     // that group yet links it before this message is routed (commands.linkSideGroup). No canary → no-op.
     // A Telegram topic made outside /split forks its General chat's conversation (commands.forkTopic).
-    await timed('link', ev, async () => { await commands?.linkSideGroup?.(ev); await commands?.forkTopic?.(ev); });
+    if (!ev.absent) await timed('link', ev, async () => { await commands?.linkSideGroup?.(ev); await commands?.forkTopic?.(ev); });
     // GUARD (C7.7): the channel is the CONVERSATION (surface + chatId). Resolved once here
     // for the safe-word + the loop counter inside classify; null when no guard is wired.
     //
@@ -830,7 +830,7 @@ export function createSpine({
     // stats side-effect — never awaited, never allowed to affect this message's dispatch.
     // humanTurn(ev) is the identical provenance test the loop-counter/kill-switch use (never
     // re-derived here): NOT this node's own send, NOT a peer node's signed line.
-    if (radioRelay && ev.isVoice && humanTurn(ev)) {
+    if (radioRelay && ev.isVoice && !ev.absent && humanTurn(ev)) {
       radioRelay(ev).catch((e) => note(`radio relay ${ev.surface}/${ev.chatId}: ${e?.message ?? e}`));
     }
     return timed('act', ev, act);
@@ -897,6 +897,13 @@ export function createSpine({
   // to the transcript. Returns the action to run once the message is on the record, or null
   // when the message is not received at all ('off').
   async function classify(ev, channel) {
+    // NO OWNER IS PRESENT (ev.absent, set by the limb): the line is recorded where its chat records it, and nothing follows — no
+    // command (/split included), no being, no question, no reaction, no relay. The first branch, so no later one can answer it.
+    if (ev.absent) {
+      const route = await routeOf(ev);
+      if (!(await gatesOf(route.targets, { ...ev, backlog: true }, route.receives)).received) return null;
+      return () => { note(`absent: ${guardChannel(ev)} — no owner is here; recorded, nothing else`); };
+    }
     // A VOICE NOTE'S ARRIVAL (operator 2026-10-16) is a RECORD: its transcription follows as its
     // own line and is the message every branch below sees. Counted nowhere, prompts nobody, and
     // recorded only where that line will be — an 'off' gate records neither. The gate is read as
