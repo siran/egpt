@@ -46,6 +46,7 @@ import { readBrowserGroups, browserUploadsOn } from '../rooms-file.mjs';
 import { slugDir } from '../conversations-state.mjs';
 import { createCdpMux } from '../tools/cdp.mjs';
 import { EGPT_HOME } from '../egpt-home.mjs';
+import { homeFile } from '../secrets.mjs';
 
 // WHERE THE CLIENT IS, AS A POOL ACCOUNT CAN RUN IT: the copy in the eGPT CHECKOUT (~\src\egpt),
 // not the running tree this spine was started from (~\bin\egpt), and the difference is measured,
@@ -152,7 +153,7 @@ export function readRemoteBeings(cfg, { home = EGPT_HOME, read = (f) => readFile
     const file = String(e.token_file ?? '').trim();
     if (!being || !surface || !slug || !file) continue;
     let secret = '';
-    try { secret = String(read(isAbsolute(file) ? file : join(home, file))).trim(); } catch { continue; }
+    try { secret = String(read(isAbsolute(file) ? file : homeFile(home, file))).trim(); } catch { continue; }
     if (secret.length < REMOTE_SECRET_MIN) continue;
     out.push({ name, being, surface, slug, secret });
   }

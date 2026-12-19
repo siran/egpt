@@ -1757,7 +1757,7 @@ export const CONFIG_SCHEMA = {
     way, as node-named copies into knowledge/<node_name>/ (start, then every knowledge_interval_min, default 15, changed files only, no watcher):
       <surface>/<slug>/handoffs/, memory.<being>/ (Claude Code auto-memory, found by thread id); no session logs
       <surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's .ssh, .credentials/, local/, .tools/, outbox/, directives/
-      node/{config,secrets}/, node/state/*.json and node/syncthing/ (this node's cert.pem, key.pem and config.xml, GUI key and password blanked;
+      node/config/ (its hand-filled config/secrets/ with it), node/state/*.json and node/syncthing/ (this node's cert.pem, key.pem and config.xml, GUI key and password blanked;
       a peer holding a node's key.pem can impersonate that node in the mesh - the operator chose this)
     Every Syncthing folder carries minDiskFree (min_disk_free_gb, default 5 GB): below it a node stops pulling (a first sync cannot fill its disk).
     A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over knowledge_max_file_mb (default 1) is not copied.
@@ -1772,6 +1772,17 @@ export const CONFIG_SCHEMA = {
     the devices see it (a watcher on the folder). A file Syncthing sets aside on a conflict (<id>.sync-conflict-...md) is kept as the
     conflict copy <id>-conflict-<device>-<date><time>, the same on every node, or dropped when it only repeats the note.
     notes/.stignore keeps *.tmp and *.sync-conflict-* on their node. RESTART key.
+
+    SECRETS (operator 2026-12-19: "los secretos van en secrets/<node_name>"): EGPT_HOME/secrets/ is a fourth Syncthing folder,
+    egpt-secrets, shared with exactly the sync.nodes devices and ONLY while knowledge is on (no key of its own: sync on and
+    knowledge not false; off, the folder is removed from Syncthing's config at the next start). A node's own secrets are
+    secrets/<node_name>/<name> (the node_name cleaned as above; the secrets page's: secrets/<node_name>/managed/), written and
+    read by that node alone; every node holds the others' folders and none reads them. secrets/.stignore shares only the sync.nodes
+    folders (the old flat files and folders never travel) and keeps conflict copies and temp files on their node. On Linux every
+    file in it is 0600 and every folder 0700 after each knowledge pass (also those Syncthing writes). Until migration 0062
+    has moved a node's files, a missing file is read from the old place (secrets/<name>, secrets/managed/<name>) with one log line.
+    A remote_beings token_file written secrets/... is read from secrets/<node_name>/... when it is there. Renaming node_name
+    leaves the old folder as another node's: move it to secrets/<new name>/. config/secrets/ is a different folder (yours, by hand).
 
     ADDRESSED (operator 2026-12-16, off by default; needs knowledge on): with addressed: true,
       - a room's outbox/<node_name>/ syncs (in place) and is drained ONLY by the node of that name, through the same
@@ -3581,7 +3592,7 @@ export const CONFIG_SCHEMA = {
           being: egpt              # the local being it stands in for
           surface: telegram        # and the chat whose browser group it gets
           slug: An
-          token_file: secrets/remote-beings/ekg.token   # relative to EGPT_HOME; 32+ chars
+          token_file: secrets/remote-beings/ekg.token   # relative to EGPT_HOME (a secrets/ path is read from secrets/<node_name>/); 32+ chars
 
     The remote node forwards this node's console port (shell.port) over ssh and
     runs its scripts with EGPT_SPINE_PORT=<the forward>, EGPT_BEING_TOKEN=<the

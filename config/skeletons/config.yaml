@@ -162,7 +162,7 @@ wake_up:
 #   min_disk_free_gb: 5          # default 5: both Syncthing folders stop pulling below this much free disk
 #   knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes
 #   knowledge_max_file_mb: 1     # default 1: a published file over this is not copied
-#   knowledge: true   # default true: also share node-named copies of handoffs, memory, sessions, keys, config, secrets (knowledge/<node>/); false = keep them here
+#   knowledge: true   # default true: also share node-named copies of handoffs, memory, keys, config (knowledge/<node>/), and the secrets/ folder (secrets/<node_name>/ of each node); false = keep them here
 #   chats: [whatsapp/eGPT Admin, telegram]   # shared: <surface>/<folder> one chat, <surface> its every chat, all every chat (none: Syncthing not started); local/ .tools/ outbox/ directives/ stay per node
 
 # egpt_nodes - the eGPT nodes YOU run, and HOW TO REACH each one. OPTIONAL: a

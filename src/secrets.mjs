@@ -1,8 +1,13 @@
-// secrets.mjs — tokens live in a folder, never in config.yaml (operator 2026-10-23):
-// $EGPT_HOME/secrets/<name>, one value per file, trimmed. Read by the Telegram limb
-// (telegram-<connection>.token) and the voice HMAC (synthesizer.token).
+// secrets.mjs — tokens live in a folder, never in config.yaml (operator 2026-10-23), one value per file, trimmed:
+// $EGPT_HOME/secrets/<node_name>/<name> (operator 2026-12-19: a folder per node; the whole secrets/ is one Syncthing folder,
+// src/tools/syncthing.mjs, so each node holds every node's, and reads and writes only its own). The page's are in
+// secrets/<node_name>/managed/. secretPath is the one place that decides; a file not there yet is read from where it was
+// before the folder per node (secrets/<name>, secrets/managed/<name>) until migration 0062 has moved it.
+// Read by the Telegram limb (telegram-<connection>.token) and the voice HMAC (synthesizer.token).
 import { readFileSync, statSync, writeFileSync, renameSync, mkdirSync, chmodSync, rmSync, readdirSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import * as YAML from 'yaml';
+import { cleanNodeName, isSyncArtifact } from './room-core.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { userInfo } from 'node:os';
@@ -20,7 +25,42 @@ export const SECRET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 export const MAX_SECRET_BYTES = 64 * 1024;
 const META_FILE = '.meta.json', HISTORY_DIR = '.history';
 
-export const secretPath = (home, name) => join(home, 'secrets', name);
+export const SECRETS_FOLDER_ID = 'egpt-secrets';
+// A node's folder is its cleaned node_name, unless that is a name the layout already uses (managed/) or Windows cannot make a folder of.
+const RESERVED_NODE = /^(managed|con|prn|aux|nul|com\d|lpt\d)$/;
+export const nodeFolderOf = (cleaned) => (RESERVED_NODE.test(cleaned) ? null : cleaned);
+// What the sync.nodes names share: the folder of each node, nothing else at the top (the old flat files and folders stay out),
+// never a conflict copy or a temp file. Written by syncthing.mjs; the peers are sync.nodes and nobody else.
+export const secretsStignore = (nodes) => ['// egpt writes this file; edits are overwritten', '*.sync-conflict-*', '*.tmp-*', '.egpt-tmp-*',
+  ...nodes.map(nodeFolderOf).filter(Boolean).flatMap((n) => [`!/${n}`, `!/${n}/**`]), '*', ''].join('\n');
+
+// This node's folder name: node_name in $EGPT_HOME/config/config.yaml, cleaned; null when there is none yet (then the old flat
+// folder is used). Read again only when the file changes; a file that does not parse keeps the last name.
+const nodeSeen = new Map();
+export function secretsNode(home) {
+  const file = join(home, 'config', 'config.yaml'), prev = nodeSeen.get(home);
+  let st;
+  try { st = statSync(file); } catch { return null; }
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  if (prev?.stamp === stamp) return prev.node;
+  let node;
+  try {
+    const raw = String(YAML.parse(readFileSync(file, 'utf8'))?.node_name ?? '').trim();
+    node = raw ? nodeFolderOf(cleanNodeName(raw)) : null;
+  } catch { return prev?.node ?? null; }
+  nodeSeen.set(home, { stamp, node });
+  return node;
+}
+export const secretsDir = (home) => { const n = secretsNode(home); return n ? join(home, 'secrets', n) : join(home, 'secrets'); };
+export const secretPath = (home, name) => join(secretsDir(home), name);
+const oldPlaces = (home, name) => [join(home, 'secrets', name), join(home, 'secrets', 'managed', name)];
+// A path written by hand in config.yaml, relative to the home (remote_beings.<x>.token_file: secrets/remote-beings/x.token):
+// one under secrets/ is this node's file where it is now, else where it says.
+export function homeFile(home, rel) {
+  const m = /^secrets[\\/](.+)$/.exec(rel);
+  if (m) { const now = secretPath(home, m[1]); if (existsSync(now)) return now; }
+  return join(home, rel);
+}
 // What the page manages lives in its own folder, never beside the node's token files (shell.token, telegram-*.token …).
 export const PAGE_DIR = 'managed';
 // SCOPES: the page manages one scope at a time. null = the NODE scope (secrets/managed/ itself, operator only); { dir } = ONE
@@ -29,23 +69,28 @@ export const PAGE_DIR = 'managed';
 // conversation's own (a Telegram topic, a /split and a /join room share their group's), so a folder rename carries its secrets.
 export const CHAT_SECRETS_DIR = 'secrets';
 export const chatSecretsDir = (conversationDir) => join(conversationDir, CHAT_SECRETS_DIR);
-export const pageDir = (home, scope = null) => (scope ? scope.dir : join(home, 'secrets', PAGE_DIR));
+export const pageDir = (home, scope = null) => (scope ? scope.dir : join(secretsDir(home), PAGE_DIR));
 export const pagePath = (home, name, scope = null) => join(pageDir(home, scope), name);
 
-// { token, path, warn } or { token: null, path, problem }. The node's own file first, else the one the page saved.
-export function readSecret(home, name, { platform = process.platform } = {}) {
-  let path = secretPath(home, name);
-  let token;
-  try { token = readFileSync(path, 'utf8').trim(); }
-  catch (e) {
-    if (e?.code !== 'ENOENT') return { token: null, path, problem: e?.message ?? String(e) };
-    const own = path;
-    path = pagePath(home, name);
-    try { token = readFileSync(path, 'utf8').trim(); }
-    catch (e2) { return { token: null, path: own, problem: e2?.code === 'ENOENT' ? 'missing' : (e2?.message ?? String(e2)) }; }
+// Said once per name: a secret read from where it was before the folder per node.
+const saidOld = new Set();
+const notHere = (e) => e?.code === 'ENOENT' || e?.code === 'EISDIR' || e?.code === 'ENOTDIR';
+
+// { token, path, warn } or { token: null, path, problem }. The node's own folder first (its file, else the one the page saved),
+// then the same two in the old flat folder. A name that is a conflict copy or a temp file is no secret.
+export function readSecret(home, name, { platform = process.platform, log = console.warn } = {}) {
+  const own = secretPath(home, name);
+  if (isSyncArtifact(basename(name)) || /\.tmp-/.test(name)) return { token: null, path: own, problem: 'not a secret name' };
+  const places = [own, join(secretsDir(home), PAGE_DIR, name), ...oldPlaces(home, name)];
+  let path = own, token;
+  for (const p of places) {
+    try { token = readFileSync(p, 'utf8').trim(); path = p; break; }
+    catch (e) { if (!notHere(e)) return { token: null, path: p, problem: e?.message ?? String(e) }; }
   }
+  if (token === undefined) return { token: null, path: own, problem: 'missing' };
   if (!token) return { token: null, path, problem: 'empty' };
   if (token.startsWith(ENCRYPTED_PREFIX)) return { token: null, path, problem: 'encrypted' };   // locked in a browser: the node cannot use it
+  if (secretsNode(home) && oldPlaces(home, name).includes(path) && !saidOld.has(path)) { saidOld.add(path); log(`[secrets] ${name}: read from ${path}, not in ${secretsDir(home)} yet (node setup/migrate.mjs moves it)`); }
   let warn = null;
   if (platform !== 'win32') {
     const mode = statSync(path).mode & 0o777;
@@ -59,7 +104,7 @@ export function writeSecret(home, name, value, { platform = process.platform } =
   const path = secretPath(home, name);
   const posix = platform !== 'win32';
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  if (posix) chmodSync(dirname(path), 0o700);
+  if (posix) for (const d of new Set([join(home, 'secrets'), secretsDir(home), dirname(path)])) chmodSync(d, 0o700);
   const tmp = `${path}.tmp-${process.pid}`;
   try {
     writeFileSync(tmp, `${value}\n`, { mode: 0o600 });
@@ -74,15 +119,15 @@ export function writeSecret(home, name, value, { platform = process.platform } =
 
 // ── the operator's secrets page (http-secrets.mjs): list, history, meta, rename ──
 // Every function below takes an optional scope (see SCOPES) as its last argument (saveSecret/renameSecret: options.scope).
-// Everything the node-scope page manages is under secrets/managed/ (PAGE_DIR), apart from the node's token files: the page can
-// neither list, read nor overwrite shell.token, telegram-*.token, … (a name that is a file in secrets/ is refused).
+// Everything the node-scope page manages is under secrets/<node>/managed/ (PAGE_DIR), apart from the node's token files: the page can
+// neither list, read nor overwrite shell.token, telegram-*.token, … (a name that is a file in secrets/<node>/ is refused).
 // Meta: managed/.meta.json { <name>: { created_by, created_at, changed_by, changed_at } }.
 // History: managed/.history/<name>/<UTC stamp>, one per save, METADATA ONLY: JSON { kind: plain | encrypted, fingerprint
 // (first 8 hex of the SHA-256 of the replaced value), changed_by, changed_at (who wrote it, when), replaced_by,
 // replaced_at }. An old plain value is never kept; an old locked value is kept as its ciphertext (`value`, enc:v1:),
 // which only its password opens. purgeHistory forgets it. A name outside SECRET_NAME_RE, a dotfile and a *.tmp-*
 // file are never listed or written here. On Windows each folder and file is locked to the user and SYSTEM (lockPath).
-const nameOk = (name) => typeof name === 'string' && SECRET_NAME_RE.test(name) && !/\.tmp-/.test(name);
+const nameOk = (name) => typeof name === 'string' && SECRET_NAME_RE.test(name) && !/\.tmp-/.test(name) && !isSyncArtifact(name);
 function needName(name) { if (!nameOk(name)) throw new Error('bad name: letters, digits, . _ - (at most 100, starting with a letter or digit)'); }
 // The node's own token files only clash in the node scope: a group's folder is nowhere near them.
 function needFree(home, name, scope = null) { if (!scope && existsSync(secretPath(home, name))) throw new Error(`'${name}' is one of the node's own files (secrets/${name}); this page does not manage it`); }

@@ -75,15 +75,15 @@ describe('knowledge: the mirror', () => {
     expect(r.changed).toBeGreaterThan(8);
   });
 
-  it('publishes config/, secrets/ and state/*.json under <node>/node/; state/ subfolders stay out (its identity has its own dir), and knowledge/ itself', async () => {
+  it('publishes config/ and state/*.json under <node>/node/ (secrets/ is its own Syncthing folder, never copied here); state/ subfolders stay out (its identity has its own dir), and knowledge/ itself', async () => {
     const w = world();
     await w.k.pass();
     const at = join(w.root, 'kg', 'node');
-    expect(ls(at)).toEqual(['config', 'secrets', 'state', 'syncthing']);
+    expect(ls(at)).toEqual(['config', 'state', 'syncthing']);
     expect(ls(join(at, 'state'))).toEqual(['alive.json']);
     expect(readFileSync(join(at, 'config', 'config.yaml'), 'utf8')).toBe('tokens: here');
     expect(ls(join(at, 'config'))).toEqual(['config.yaml', 'secrets']);
-    expect(ls(join(at, 'secrets'))).toEqual(['b.token']);
+    expect(existsSync(join(at, 'secrets'))).toBe(false);
     expect(ls(join(at, 'state'))).toEqual(['alive.json']);
   });
 
@@ -240,5 +240,57 @@ describe('knowledge: no session logs, and the Syncthing identity', () => {
     const modes = [];
     await fixKeyModes(w.root, 'kg', { platform: 'linux', chmod: async (p, m) => { modes.push([p.split(/[\\/]/).pop(), m]); } });
     expect(modes).toContainEqual(['key.pem', 0o600]);
+  });
+});
+
+describe('knowledge: the old copy of secrets/', () => {
+  const OLD = (w) => join(w.root, 'kg', 'node', 'secrets');
+  const own = (w) => join(w.eh, 'secrets', 'kg');
+  const withNode = (w) => put(join(w.eh, 'config', 'config.yaml'), 'node_name: kg\n');
+
+  it('a pass never copies secrets/ again', async () => {
+    const w = world();
+    withNode(w);
+    await w.k.pass();
+    expect(existsSync(join(w.root, 'kg', 'node', 'secrets'))).toBe(false);
+  });
+
+  it('a file goes only once the same bytes are in secrets/<node>/; one that is not there, or differs, stays', async () => {
+    const w = world();
+    withNode(w);
+    put(join(OLD(w), 'same.token'), 'A'); put(join(OLD(w), 'sub', 'deep.token'), 'B');
+    put(join(OLD(w), 'changed.token'), 'old'); put(join(OLD(w), 'unmoved.token'), 'C');
+    put(join(own(w), 'same.token'), 'A'); put(join(own(w), 'sub', 'deep.token'), 'B'); put(join(own(w), 'changed.token'), 'new');
+    await w.k.pass();
+    expect(ls(OLD(w))).toEqual(['changed.token', 'unmoved.token']);
+    expect(readFileSync(join(OLD(w), 'changed.token'), 'utf8')).toBe('old');
+    expect(readFileSync(join(own(w), 'same.token'), 'utf8')).toBe('A');   // the secrets themselves are never touched
+  });
+
+  it('before the node has its folder (no node_name, so no secrets/<node>/) nothing of the old copy goes', async () => {
+    const w = world();
+    put(join(OLD(w), 'a.token'), 'A'); put(join(w.eh, 'secrets', 'a.token'), 'A');
+    await w.k.pass();
+    expect(ls(OLD(w))).toEqual(['a.token']);
+  });
+
+  it('only this node\'s own copy is cleaned: another node\'s published tree is left to it', async () => {
+    const w = world();
+    withNode(w);
+    put(join(w.root, 'nu', 'node', 'secrets', 'a.token'), 'A'); put(join(own(w), 'a.token'), 'A');
+    await w.k.pass();
+    expect(ls(join(w.root, 'nu', 'node', 'secrets'))).toEqual(['a.token']);
+  });
+
+  it('modes on POSIX, by injection: the secrets root 0700, every folder 0700 and every file 0600, this node\'s and the others\'', async () => {
+    const w = world();
+    const calls = [];
+    put(join(w.eh, 'secrets', 'kg', 'x.token')); put(join(w.eh, 'secrets', 'nu', 'ssh', 'k')); put(join(w.eh, 'secrets', 'flat.token'));
+    const sroot = join(w.eh, 'secrets');
+    const rel = (p) => p.slice(sroot.length).replace(/\\/g, '/') || '/';
+    await fixKeyModes(sroot, null, { platform: 'linux', all: true, chmod: async (p, m) => { calls.push([rel(p), m.toString(8)]); } });
+    expect(calls.sort()).toEqual([['/', '700'], ['/kg', '700'], ['/kg/x.token', '600'], ['/nu', '700'], ['/nu/ssh', '700'], ['/nu/ssh/k', '600']]);
+    calls.length = 0;
+    expect(await fixKeyModes(sroot, null, { platform: 'win32', all: true, chmod: async () => { throw new Error('no'); } })).toBe(0);
   });
 });

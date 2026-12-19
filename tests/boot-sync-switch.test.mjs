@@ -279,6 +279,20 @@ describe('boot — Syncthing follows the sync switch', () => {
     off.app.stop();
   });
 
+  it('secrets/ is handed to Syncthing exactly when sync.knowledge is (today\'s switch for sharing secrets); sync off, or knowledge false, never', async () => {
+    const on = await bootWith(CONFIG({ sync: { enabled: true, nodes: { kg: null } } }));
+    expect(on.made[0].o.secrets).toBe(join(_PRIVATE_HOME, 'secrets'));
+    on.app.stop();
+    const off = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, nodes: { kg: null }, chats: 'all' } }));
+    expect(off.made[0].o.secrets).toBeNull();
+    off.app.stop();
+    for (const extra of [{}, { sync: { enabled: false, nodes: { kg: null }, chats: 'all' } }]) {
+      const none = await bootWith(CONFIG(extra));
+      expect(none.made).toEqual([]);
+      none.app.stop();
+    }
+  });
+
   it('sync.notes: on by default with sync on (the notes root is handed to Syncthing, even with no chat and no knowledge), off with false', async () => {
     const on = await bootWith(CONFIG({ sync: { enabled: true, knowledge: false, nodes: { kg: null } } }));
     expect(on.made).toHaveLength(1);

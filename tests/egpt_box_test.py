@@ -76,7 +76,7 @@ class Classify(unittest.TestCase):
         for p in (CONV, '/home/egpt/.egpt/rooms/lab', '/home/egpt/.egpt/agents/lark'):
             self.ok(p, 'target')
         for p in ('/home/egpt/.egpt/conversations/telegram', CONV + '/desktop', '/home/egpt/.egpt',
-                  '/home/egpt/.egpt/config', '/home/egpt/.egpt/secrets', '/home/egpt', '/', '/etc',
+                  '/home/egpt/.egpt/config', '/home/egpt/.egpt/secrets', '/home/egpt/.egpt/secrets/nu', '/home/egpt', '/', '/etc',
                   '/home/egpt/.egpt/conversationsX/a/b', '/home/egpt/.egpt-jsonl/t'):
             self.no(p, 'target')
 
@@ -84,7 +84,7 @@ class Classify(unittest.TestCase):
         for kind in ('rw', 'ro'):
             for p in (CONV, CONV + '/desktop', '/home/egpt/.egpt/rooms/lab/x', '/home/egpt/.egpt-jsonl/thread-1'):
                 self.ok(p, kind)
-            for p in ('/home/egpt', '/home/egpt/.egpt', '/home/egpt/.egpt/secrets', '/home/egpt/.egpt/secrets/x',
+            for p in ('/home/egpt', '/home/egpt/.egpt', '/home/egpt/.egpt/secrets', '/home/egpt/.egpt/secrets/x', '/home/egpt/.egpt/secrets/nu', '/home/egpt/.egpt/secrets/nu/x.token',
                       '/home/egpt/.egpt/config/config.yaml', '/home/egpt/.egpt/state', '/home/egpt/.claude',
                       '/home/egpt/.config/BeeperTexts', '/home/egpt/.ssh', '/home/egpt/.egpt-jsonl',
                       '/home/egpt/.egpt/conversations', '/home/egpt/.egpt/conversations/telegram', '/etc', '/'):

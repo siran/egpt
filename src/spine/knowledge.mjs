@@ -3,16 +3,18 @@
 //   <node>/<surface>/<slug>/handoffs/          the room's handoffs (*.md)
 //   <node>/<surface>/<slug>/memory.<being>/    the being's Claude Code auto-memory (*.md)
 //   <node>/<surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's node-only dirs (.ssh, .credentials, .tools: dot dropped)
-//   <node>/node/{config,secrets,state}/        EGPT_HOME config/, secrets/ and state/*.json
+//   <node>/node/{config,state}/                EGPT_HOME config/ and state/*.json (secrets/ is its own Syncthing folder, secrets.mjs)
 //   <node>/node/syncthing/                     this node's Syncthing identity and config (cert.pem, key.pem, config.xml without its GUI key/password)
 // A node writes only its own <node>/ and reads the others'. Never loaded by the node as its own. A pass on start and on a slow
 // interval, copying only files whose size or mtime changed; no watcher.
-import { readdir, stat, copyFile, rename, rm, mkdir, utimes, writeFile, readFile, lstat } from 'node:fs/promises';
+import { readdir, stat, copyFile, rename, rm, rmdir, mkdir, utimes, writeFile, readFile, lstat } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chmod as fsChmod } from 'node:fs/promises';
 import { threadFolders, slugDir, claudeProjects } from '../conversations-state.mjs';
 import { jsonlStoreDirOf } from '../sandbox-cli-session.mjs';
+import { createHash } from 'node:crypto';
+import { secretsDir, secretsNode } from '../secrets.mjs';
 
 export const KNOWLEDGE_FOLDER_ID = 'egpt-knowledge';
 export const REFRESH_SCRIPT = 'refresh.x.md';
@@ -117,9 +119,11 @@ async function mirrorDir(from, to, { maxFile = MAX_FILE, keep = () => true, deep
 
 // Synced private keys: a key that arrives from Windows is not 0600, and ssh refuses it. Off Windows, every file in a
 // <node>/<surface>/<slug>/ssh/ or credentials/, or <node>/node/syncthing/, dir of another node becomes 0600 and the dirs 0700 (the folder ignores permissions, so this sticks).
-export async function fixKeyModes(root, node, { chmod = fsChmod, platform = process.platform } = {}) {
+// `all` (the secrets folder, secrets.mjs): the root too, and every file of every folder, this node's included.
+export async function fixKeyModes(root, node, { chmod = fsChmod, platform = process.platform, all = false } = {}) {
   if (platform === 'win32') return 0;
   let n = 0;
+  if (all) await chmod(root, 0o700).catch(() => {});
   const walk = async (dir, inSsh) => {
     for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       const p = join(dir, e.name);
@@ -127,7 +131,11 @@ export async function fixKeyModes(root, node, { chmod = fsChmod, platform = proc
       else if (inSsh && e.isFile()) { await chmod(p, 0o600).catch(() => {}); n++; }
     }
   };
-  for (const other of await dirsOf(root)) if (other !== node) await walk(join(root, other), false);
+  for (const other of await dirsOf(root)) {
+    if (other === node) continue;
+    if (all) await chmod(join(root, other), 0o700).catch(() => {});
+    await walk(join(root, other), all);
+  }
   return n;
 }
 
@@ -175,6 +183,21 @@ async function dropSessions(own) {
   return n;
 }
 
+// The copy of secrets/ an earlier pass published: a file goes only once the same bytes are in this node's folder (`now`, the
+// shared secrets folder); one that is not there (or changed since) stays. Never before the node has its folder.
+const sha = async (p) => createHash('sha256').update(await readFile(p)).digest('hex');
+async function dropOldSecrets(old, now, rel = '') {
+  if (!now) return 0;
+  let n = 0;
+  for (const e of await readdir(join(old, rel), { withFileTypes: true }).catch(() => [])) {
+    const at = join(rel, e.name);
+    if (e.isDirectory()) { n += await dropOldSecrets(old, now, at); await rmdir(join(old, at)).catch(() => {}); continue; }
+    const same = await Promise.all([sha(join(old, at)), sha(join(now, at))]).then(([a, b]) => a === b, () => false);
+    if (same) { await rm(join(old, at), { force: true }); n++; }
+  }
+  return n;
+}
+
 // A room's node-only dirs, by their fixed names: published here, node-named, never loaded back as the node's own.
 export const ROOM_DIRS = { '.ssh': 'ssh', local: 'local', '.tools': 'tools', outbox: 'outbox', directives: 'directives', '.credentials': 'credentials' };
 
@@ -206,12 +229,13 @@ export function createKnowledge({
     if (egptHome) {
       const at = join(root, node, 'node');
       changed += await mirrorDir(join(egptHome, 'config'), join(at, 'config'), { deep: true, maxFile });
-      changed += await mirrorDir(join(egptHome, 'secrets'), join(at, 'secrets'), { deep: true, maxFile });
       changed += await mirrorDir(join(egptHome, 'state'), join(at, 'state'), { keep: (n) => extname(n) === '.json', maxFile });
       changed += await publishSyncthing(join(egptHome, 'state', 'syncthing'), join(at, 'syncthing'), maxFile);
     }
     changed += await dropSessions(join(root, node));
+    if (egptHome) changed += await dropOldSecrets(join(root, node, 'node', 'secrets'), secretsNode(egptHome) ? secretsDir(egptHome) : null);
     await fixKeyModes(root, node, { platform });
+    if (egptHome) await fixKeyModes(join(egptHome, 'secrets'), null, { platform, all: true });
     if (changed || seeded) log(`${changed} file(s) published into ${join(root, node)}${seeded ? `, ${REFRESH_SCRIPT} seeded in ${seeded} room(s)` : ''}`);
     return { changed, rooms, seeded };
   }
