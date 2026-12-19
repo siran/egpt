@@ -146,7 +146,7 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         absent: !!f.absent,
         // The mode THIS line is gated by, when it is not its conversation's (the chatbox's support line: accum) — gating.decide.
         lineMode: f.lineMode ?? null,
-        authorized: !!f.authorized, isSender: !!f.isSender, isVoice: !!f.isTranscriptFromVoice,
+        authorized: !!f.authorized, isSender: !!f.isSender, ownOutput: f.ownOutput === true, isVoice: !!f.isTranscriptFromVoice,
         // A voice note is TWO lines (operator 2026-10-16): 'arrival' (recorded, prompts nobody) and
         // 'outcome' (its transcription or failure, answering the arrival). null = any other message.
         voiceLine: f.voiceLine ?? null,

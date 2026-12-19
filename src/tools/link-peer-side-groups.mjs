@@ -50,7 +50,7 @@ export async function linkPeerSideGroups(peerState, { peer = 'peer', getConfig, 
     logs = [];
     const held = await holds(g);
     const canary = decodeChatCanary(encodeChatCanary({ group: g.chatId, origin: g.origin, kind: g.kind, transcript: g.transcript }));
-    await cmds.linkSideGroup({ surface: g.surface, chatId: g.chatId, chatName: g.title, fromNode: peer, canary });
+    await cmds.linkSideGroup({ surface: g.surface, chatId: g.chatId, chatName: g.title, fromNode: peer, isSender: true, canary });
     out.push({ ...g, outcome: held ? 'held' : (await holds(g)) ? 'linked' : 'not linked', log: logs });
   }
   return out;

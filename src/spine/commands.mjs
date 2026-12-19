@@ -740,6 +740,9 @@ export function createCommands({
     const inSelfDm = commandChatIds(ev?.surface ?? 'whatsapp').some((id) => shortChatId(id) === here);
     return inSelfDm || !!ev?.authorized || !!ev?.isSender;
   }
+  // Was this line posted by an account of THIS node: the bridge's own-output proof (ownOutput), or the operator's flags.
+  // A node signature is text anyone can write, so it lends command standing only on such a line.
+  const ownAccount = (ev) => ev?.ownOutput === true || isOperator(ev);
 
   // ── A COMMAND NAMES ITS BEING (operator 2026-10-19: "make the handle of an agent act itself a
   // command … now we can know who executes the command") ──
@@ -825,10 +828,10 @@ export function createCommands({
     // a person's follows the rule below like every other command: the operator's, or where public_commands lists `msg`.
     if (/^\/msg\b/i.test(body)) {
       if (surfaceOf(ev) === 'http' || isOpenConnector(cfg(), ev.chatId)) return false;
-      if (ev?.fromNode != null) return true;
+      if (ev?.fromNode != null) return ownAccount(ev);
     }
     // A being's line runs /super, but never this node's own S's line (author exclusion).
-    if (ev?.fromNode != null && SUPER_CMD.test(body)) return !(String(ev.fromBeing ?? '').toLowerCase() === SUPER_BEING && !fromOtherNode(cfg(), ev));
+    if (ev?.fromNode != null && SUPER_CMD.test(body)) return ownAccount(ev) && !(String(ev.fromBeing ?? '').toLowerCase() === SUPER_BEING && !fromOtherNode(cfg(), ev));
     if (isOperator(ev)) return true;
     if (ev?.fromNode != null) return false;
     const word = body.slice(1).split(/[\s=]/)[0].toLowerCase();
@@ -4345,7 +4348,7 @@ export function createCommands({
   const SIDE_KINDS = new Set(['join', 'split', 'automatic', 'side']);
   async function linkSideGroup(ev) {
     const c = ev?.canary;
-    if (!c?.origin || ev.fromNode == null || !loadState || !writeState) return;
+    if (!c?.origin || ev.fromNode == null || !ownAccount(ev) || !loadState || !writeState) return;
     const surface = surfaceOf(ev);
     const chatId = shortChatId(ev.chatId);
     if (shortChatId(c.group) !== chatId) return;

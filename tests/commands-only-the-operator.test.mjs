@@ -75,13 +75,10 @@ describe('public_commands: [split] leaves every other command to the operator', 
     const signed = (word) => person(`🐶 leo: /leo ${word} x`.replace('x', 'tg:201 hi') + encodeNodeSignature('n', 'leo'), { authorized: true, isSender: true });
     for (const word of WORDS) expect(!!(await n.gate(signed(word))), word).toBe(word === 'msg' || word === 'super');
   });
-  it('known, unchanged: a stranger whose text carries the invisible node signature is read as a being\'s line, so /msg only ASKS the owner (never posts)', async () => {
+  it('a stranger whose text carries the invisible node signature gets no command standing from it (tests/signed-line-standing)', async () => {
     const n = node();
-    const forged = person(`/leo msg tg:201 hi${encodeNodeSignature('n', 'leo')}`);
-    const c = await n.gate(forged);
-    expect(c).toBeTruthy();
-    await n.cmds.run(c);
-    expect(n.asked).toHaveLength(1);
+    expect(await n.gate(person(`/leo msg tg:201 hi${encodeNodeSignature('n', 'leo')}`))).toBe(false);
+    expect(n.asked).toEqual([]);
     expect(n.posts).toEqual([]);
   });
 });

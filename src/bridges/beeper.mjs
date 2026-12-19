@@ -2342,7 +2342,7 @@ export async function startBeeperBridge(opts = {}) {
       // gate classifies it (kindOf 'echo'). A SIGNED line already carries its frame — identity reads
       // the node/being off that and ignores this — so this only matters for UNSIGNED own-output
       // (an id'd send with no frame): author stays null there → it wakes nobody.
-      ...(ownOutput ? { fromNode: nodeName } : {}),
+      ...(ownOutput ? { fromNode: nodeName, ownOutput: true } : {}),
       chatName: info.title,
       chatType: info.type === 'group' ? 'group' : 'private',
       network: acct || 'whatsapp',          // origin network (Beeper accountID); default 'whatsapp'
