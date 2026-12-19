@@ -313,6 +313,7 @@ export function startTelegramBridge({
     if (!peer || msgKey == null || relayDone.has(`${chatId}#${msgKey}`)) return null;
     const rel = relayEvidence(peer, text, quoted ? { fromId: String(quoted.from?.id ?? ''), text: String(quoted.text ?? quoted.caption ?? '') } : null);
     if (!rel) return null;
+    if (rel.kind === 'peer' && !mentionStatus(String(text).trimStart().replace(BEING_STAMP, ''), wakeWords, { addressWithoutAt }).atEAnywhere) return rel;   // names nobody yet: a later edit may
     relayDone.add(`${chatId}#${msgKey}`);
     if (relayDone.size > SENT_MAX) relayDone.delete(relayDone.values().next().value);
     return rel;

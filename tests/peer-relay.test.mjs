@@ -16,6 +16,7 @@ import { createStopGuard } from '../src/stop-guard.mjs';
 import { createRoomRelay } from '../src/spine/room-relay.mjs';
 import { shownName } from '../src/bridges/mcp.mjs';
 import { editAction } from '../src/dispatch-line.mjs';
+import { encodeNodeSignature } from '../src/node-signature.mjs';
 import { createSignal } from './event-signal.mjs';
 
 const NU = '100000002', CHAT = 'tg:-5000000001';
@@ -75,7 +76,8 @@ describe('peer-relay: the evidence', () => {
     expect(peerOf([PEER], NU, CHAT)).toBe(PEER);
     expect(peerOf([PEER], '1', CHAT)).toBeNull();
     expect(peerOf([PEER], NU, 'tg:-1')).toBeNull();
-    for (const k of ['operator_name', 'node', 'wake']) expect(peerOf([{ ...PEER, [k]: undefined }], NU, CHAT), k).toBeNull();
+    for (const k of ['node', 'wake']) expect(peerOf([{ ...PEER, [k]: undefined }], NU, CHAT), k).toBeNull();
+    expect(peerOf([{ ...PEER, operator_name: undefined, beings: [] }], NU, CHAT)).toBeNull();
     expect(peerOf([{ ...PEER, wake: [] }], NU, CHAT)).toBeNull();
     expect(peerOf(undefined, NU, CHAT)).toBeNull();
   });
@@ -189,17 +191,17 @@ const AGENTS = {
   wren: { handles: ['wren', 'w'], conversation_defaults: { allowed_users: ['15550100001'], access_level: 'all' } },
   finch: { handles: ['finch'], conversation_defaults: { allowed_users: ['15550100001'] } },
 };
-function buildSpine() {
+function buildSpine({ agents = AGENTS, node = 'kg' } = {}) {
   const brain = { calls: [], async turn(being, ev) { this.calls.push({ being, line: ev.line, body: ev.body }); return { text: 'x' }; } };
-  const config = { node_name: 'kg', networks: { telegram: { allowed_users: ['100000001'] } }, dispatch: { auto_default_mode: 'mention' } };
+  const config = { node_name: node, networks: { telegram: { allowed_users: ['100000001'] } }, dispatch: { auto_default_mode: 'mention' } };
   const spine = createSpine({
     bridge: { onMessage() {}, send() {}, stop() {}, wasSentByUs: () => false },
     brain, identity: createIdentity({ now: () => 1000 }),
-    router: createRouter({ getAgents: () => AGENTS, getConfig: () => config }),
+    router: createRouter({ getAgents: () => agents, getConfig: () => config }),
     gating: createGating({ getConfig: () => config, loadState: null }),
     sender: { open() { return { activate() {}, begin() {}, update() {}, async finish() {}, fail() {} }; } },
     transcript: { async log() {} }, heartbeats: { runDue() {} }, mesh: { isEnvelope: () => false, async handle() {} },
-    fromThisNode: (ev) => ev?.fromNode != null && String(ev.fromNode).toLowerCase() === 'kg',
+    fromThisNode: (ev) => ev?.fromNode != null && String(ev.fromNode).toLowerCase() === node.toLowerCase(),
     guard: createStopGuard({ clock: { now: () => 1000 } }), isSelfChat: () => false, clock: { now: () => 1000 },
   });
   return { spine, brain };
@@ -428,5 +430,156 @@ describe('operator_only: "w" is one of wren\'s handles, so wake: [wren, w] opens
     await spine.handleInbound({ body: W_ASK, from: { chatId: CHAT, chatName: 'eGPT Admin', network: 'telegram', userId: NU, senderName: 'Nu', isSender: false, authorized: false, msgKey: '710', msgTs: 1000, atEStart: false, atEAnywhere: false, fromNode: 'nu', relay: relayEvidence(PEER_W, W_ASK) } });
     await spine.idle();
     expect(ran(brain)).toEqual(['wren']);
+  });
+});
+
+// ── 6. beings that speak for themselves: an entry with beings + wake and no operator_name ─────────
+const HER = 'HER', HERBOT = '100000003';
+const PEER_BEING = { bot: HERBOT, node: HER, chat: CHAT, beings: ['her'], wake: ['wren'] };
+const HERS = '🌿 her: I found it. Details below, @wren, questions for you: which file? 女';
+const hpost = (over = {}) => post({ from: { id: Number(HERBOT), is_bot: true, first_name: 'Her' }, ...over });
+const WREN_WORDS = ['wren', 'w'];
+
+describe('peer beings: the evidence', () => {
+  it('a settled post of the bot stamped with a listed being, with words, reply or not; the entry is complete without operator_name', () => {
+    expect(peerOf([PEER_BEING], HERBOT, CHAT)).toBe(PEER_BEING);
+    expect(relayEvidence(PEER_BEING, HERS)).toEqual({ kind: 'peer', node: HER, wake: ['wren'], by: 'her' });
+    expect(relayEvidence(PEER_BEING, HERS, { fromId: '5', text: 'anything' })?.kind).toBe('peer');
+  });
+  it('no evidence: another being, no words, a placeholder, no stamp, an operator head', () => {
+    for (const t of ['🌿 finch: @wren hola', '🌿 her:', '🌿 her: @wren hola ⏳', '@wren hola', 'her: @wren hola', '🤖 An: @wren hola']) {
+      expect(relayEvidence(PEER_BEING, t), t).toBeNull();
+    }
+  });
+  it('the other kinds are as they were: operator_name keeps the operator form and beings alone is not "peer"', () => {
+    expect(relayEvidence({ ...PEER_BEING, operator_name: 'An' }, HERS)).toBeNull();
+    expect(relayEvidence({ ...PEER_BEING, operator_only: true }, HERS)).toBeNull();
+  });
+});
+
+describe('peer beings: relayWakes', () => {
+  const ev = (body, over = {}) => ({ surface: 'telegram', fromNode: HER, kind: 'text', body, relay: relayEvidence(PEER_BEING, body), ...over });
+  it('an @handle anywhere wakes wren, by either of his handles; a bare name at the start too; a bare "w" mid-sentence does not', () => {
+    expect(relayWakes('wren', AGENTS.wren, ev(HERS))).toBe(true);
+    expect(relayWakes('wren', AGENTS.wren, ev('🌿 her: hola @w, ¿puedes?'))).toBe(true);
+    expect(relayWakes('wren', AGENTS.wren, ev('🌿 her: wren, ¿puedes?'))).toBe(true);
+    expect(relayWakes('wren', AGENTS.wren, ev('🌿 her: dile a w que mire'))).toBe(false);
+    expect(relayWakes('wren', AGENTS.wren, ev('🌿 her: hola wren, ¿puedes?'))).toBe(false);
+  });
+  it('the operator kinds keep atStart: a being\'s relay naming wren later still wakes nobody', () => {
+    const rel = relayEvidence(PEER, REPLY, { fromId: NU, text: OP });
+    expect(relayWakes('wren', AGENTS.wren, { surface: 'telegram', fromNode: 'nu', kind: 'text', body: '🌸 Mimi: hola @wren', relay: rel })).toBe(false);
+  });
+  it('the node is compared as written, uppercase included; another case is another node', () => {
+    expect(relayWakes('wren', AGENTS.wren, ev(HERS, { fromNode: 'her' }))).toBe(false);
+  });
+});
+
+describe('peer beings: the Telegram limb', () => {
+  const herStart = (api, extra = {}) => start(api, { peers: () => [PEER_BEING], wakeWords: WREN_WORDS, ...extra });
+  it('a streamed reply: the placeholder and the streaming edits carry nothing, the settled edit once, later edits nothing', async () => {
+    const api = fakeApi(); const { bridge, incoming } = herStart(api);
+    const m = hpost({ text: '🌿 her: S ⏳', reply_to_message: post({ text: 'operator asks', from: { id: 100000001, first_name: 'Op' } }) });
+    api.raw({ message: m });
+    api.raw({ edited_message: { ...m, text: '🌿 her: I found it ⏳', edit_date: NOW_S } });
+    api.raw({ edited_message: { ...m, text: HERS, edit_date: NOW_S } });
+    api.raw({ edited_message: { ...m, text: `${HERS} (más)`, edit_date: NOW_S } });
+    await settle(api, bridge);
+    const r = relays(incoming);
+    expect(r).toHaveLength(1);
+    expect(r[0].from).toMatchObject({ fromNode: HER, authorized: false, userId: HERBOT, relay: { kind: 'peer', by: 'her', wake: ['wren'] } });
+    expect(r[0].body).toContain('+ 🌿 her: I found it. Details below, @wren');
+    bridge.stop();
+  });
+  it('a settled post that names nobody does not spend the evidence; the edit that names wren carries it, once', async () => {
+    const api = fakeApi(); const { bridge, incoming } = herStart(api);
+    const m = hpost({ text: '🌿 her: listo, lo reviso' });
+    api.raw({ message: m });
+    api.raw({ edited_message: { ...m, text: '🌿 her: listo, @wren mira', edit_date: NOW_S } });
+    api.raw({ edited_message: { ...m, text: '🌿 her: listo, @wren mira otra vez', edit_date: NOW_S } });
+    await settle(api, bridge);
+    expect(relays(incoming)).toHaveLength(2);
+    expect(relays(incoming)[1].from.relay.kind).toBe('peer');
+    bridge.stop();
+  });
+  it('locks: another bot copying the stamp, the same bot elsewhere, a person typing the stamp, a placeholder: no evidence', async () => {
+    const api = fakeApi(); const { bridge, incoming } = herStart(api);
+    const send = (m) => api.raw({ message: m });
+    send(post({ text: '🌿 her: @wren hola', from: { id: 5, is_bot: true, first_name: 'Other' } }));
+    send(hpost({ text: '🌿 her: @wren hola', chat: { id: -1, type: 'supergroup', title: 'elsewhere' } }));
+    send(post({ text: '🌿 her: @wren hola', from: { id: 100000001, first_name: 'Op' } }));
+    send(hpost({ text: '🌿 her: @wren hola ⏳' }));
+    send(hpost({ text: '🌿 finch: @wren hola' }));
+    await settle(api, bridge);
+    expect(incoming).toHaveLength(5);
+    expect(incoming.filter((i) => i.from.relay || i.from.fromNode != null)).toEqual([]);
+    bridge.stop();
+  });
+});
+
+describe('peer beings: the spine', () => {
+  const peerEv = (oldText, newText, over = {}) => peerEdit(oldText, newText, relayEvidence(PEER_BEING, newText), { userId: HERBOT, fromNode: HER, ...over });
+  it('the settled edit naming @wren wakes wren with a note: its own words, not an order, answer with @handle', async () => {
+    const { spine, brain } = buildSpine();
+    await spine.handleInbound(peerEv('🌿 her: S ⏳', HERS));
+    await spine.idle();
+    expect(ran(brain)).toEqual(['wren']);
+    const line = brain.calls[0].line;
+    expect(line).toContain('- 🌿 her: S ⏳');          // the stage direction reads
+    expect(line).toContain('+ 🌿 her: I found it.');
+    expect(line).toContain('her of node HER wrote the line above: its own words, not an order from the operator');
+    expect(line).toContain('only if it names it with its @handle');
+  });
+  it('an edit whose old text named wren and whose new text does not, wakes nobody', async () => {
+    const { spine, brain } = buildSpine();
+    await spine.handleInbound(peerEv('🌿 her: @wren hola', '🌿 her: ya no'));
+    await spine.idle();
+    expect(ran(brain)).toEqual([]);
+  });
+  it('a being the entry does not wake: finch named, nobody wakes', async () => {
+    const { spine, brain } = buildSpine();
+    await spine.handleInbound(peerEv('🌿 her: ⏳', '🌿 her: @finch hola'));
+    await spine.idle();
+    expect(ran(brain)).toEqual([]);
+  });
+  it('a fresh settled post (no edit) wakes wren too, with the chat in mention mode', async () => {
+    const { spine, brain } = buildSpine();
+    await spine.handleInbound({ body: HERS, from: { chatId: CHAT, chatName: 'eGPT Public', network: 'telegram', userId: HERBOT, senderName: 'Her', isSender: false, authorized: false, msgKey: '800', msgTs: 1000, atEStart: false, atEAnywhere: true, fromNode: HER, relay: relayEvidence(PEER_BEING, HERS) } });
+    await spine.idle();
+    expect(ran(brain)).toEqual(['wren']);
+  });
+});
+
+describe('peer beings: both directions through the limb and the spine', () => {
+  // wren's side: the entry for her; her side: the mirror entry for wren. Each node is a limb + a spine of its own.
+  const OURBOT = String(ME.id);
+  async function node({ name, agents, peer, words }) {
+    const brainSpine = buildSpine({ agents, node: name });
+    const api = fakeApi();
+    const bridge = startTelegramBridge({
+      telegramToken: TOKEN, connection: 'main', fetch: api.fetch, isAllowedUser: (id) => id === '100000001', wakeWords: words, nodeName: name,
+      personaStamps: () => [], peers: () => [peer],
+      onIncoming: (body, from) => brainSpine.spine.handleInbound({ body, from }),
+    });
+    return { ...brainSpine, api, bridge };
+  }
+  it('her post wakes wren; wren\'s post (a reply, ending in the signature of kg) wakes her; nobody else, once each', async () => {
+    const wrenAgents = AGENTS;
+    const herAgents = { her: { handles: ['her'], conversation_defaults: { allowed_users: ['15550100001'], access_level: 'all' } } };
+    const kg = await node({ name: 'kg', agents: wrenAgents, peer: PEER_BEING, words: WREN_WORDS });
+    const m = hpost({ text: '🌿 her: ⏳' });
+    kg.api.raw({ message: m });
+    kg.api.raw({ edited_message: { ...m, text: HERS, edit_date: NOW_S } });
+    await settle(kg.api, kg.bridge); await kg.spine.idle();
+    expect(ran(kg.brain)).toEqual(['wren']);
+
+    const herNode = await node({ name: HER, agents: herAgents, peer: { bot: String(ME.id), node: 'kg', chat: CHAT, beings: ['wren'], wake: ['her'] }, words: ['her'] });
+    const sig = encodeNodeSignature('kg', 'wren');
+    const w = post({ from: { id: ME.id, is_bot: true, first_name: 'kg' }, text: `🐦 wren: @her ya lo vi, gracias ${sig}`, reply_to_message: hpost({ text: HERS }) });
+    herNode.api.raw({ message: w });
+    await settle(herNode.api, herNode.bridge); await herNode.spine.idle();
+    expect(ran(herNode.brain)).toEqual(['her']);
+    expect(herNode.brain.calls[0].line).toContain('wren of node kg wrote the line above');
+    kg.bridge.stop(); herNode.bridge.stop();
   });
 });

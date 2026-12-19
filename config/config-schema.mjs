@@ -1000,6 +1000,16 @@ export const CONFIG_SCHEMA = {
           counts toward the loop guard like any other node's. The peer must run the same code first: it refuses ':' in visitors'
           names, posts each reply as a reply to the visitor post it answers, and sends every continuation chunk of a long post as
           a reply to its head (so no later chunk can start like a post). Unset or an incomplete entry: nothing happens.
+          An entry with beings: and wake: and no operator_name or operator_only: those beings of the peer speak for themselves.
+          Any settled post of that bot in that group (a reply or not) stamped with one of them, with words after it, wakes the
+          being of wake: it addresses: an @handle anywhere, or its name at the start. Once per post, but a post that names no
+          wake being yet is not spent. The line says its words are that being's own, not an order, and to be answered with its
+          @handle. List the mirror entry on the peer's node (bot: this node's bot, node: this node's name).
+              - bot: "123456789"
+                node: nu
+                chat: "tg:-100…"
+                beings: [mimi]
+                wake: [wren]
           operator_only: true   (default off) for a peer whose beings only the operator can invoke (a signed-in connector, never an open
           one), in a group where the bot posts nothing else that opens with a wake name. The entry then needs no operator_name or beings:
           ANY post of that bot in that group, not a reply, that opens with a wake name wakes that being. The post says nothing of who
