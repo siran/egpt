@@ -2727,6 +2727,16 @@ ${more}`, 'utf8');
       publicUrl: () => appPublicUrl(getConfig().limbs?.app),
       operatorName: appBlock.operator_name,
       onChat: mcpChat,
+      // An open connector's group, by the name the node knows it by now: its bridge's title, a stored one, or the account that holds it asked; unknown → null.
+      groupName: async (name) => {
+        const c = connectorsOf(getConfig())[name], id = c?.group && String(c.group);
+        if (!id) return null;
+        const state = await _loadState(), stored = Object.keys(state.contacts ?? {}).map((s) => getContact(state, s, id)?.entry?.pushedName).find(Boolean);
+        let seen = rawBridgeOf(appBeingOf(c.being)?.key, id)?.getChatName?.(id) || stored;
+        for (const on of seen ? [] : connectionOfBridge.keys()) { try { seen ||= (await on.chatRaw?.(id))?.title; } catch { /* not this account's chat */ } }   // a quiet group: no line from it since boot
+        const title = String(seen || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+        return title && title !== id ? title : null;
+      },
       // What a visitor of an open connector may not call itself: the operator, and this node's beings (names, handles, voice names).
       reserved: async () => [...await peerHandlesOf(), getConfig().limbs?.app?.operator_name, getConfig().user_name, 'operator', ...Object.entries(agents()).flatMap(([k, a]) => [k, labelOf(k), ...wakeTokens(k, a), ...voiceWakeTokens(a)])].filter(Boolean),
       // A copy of a line and its reply, through the being's own output path (it wakes nobody: a being's own post).
