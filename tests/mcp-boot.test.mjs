@@ -255,7 +255,7 @@ describe('a public connector through the real spine: the group is a view of its 
     expect(head).toContain('hola a todos');
     expect(head).not.toContain(MCP_NOTE);
     expect(head).not.toContain('Usuario: hola');
-    expect(context).toContain('a visitor nobody here has verified');
+    expect(context).toContain(', a visitor.');
     expect(context).toContain('"Ana"');
     expect(context).toContain('> Usuario: hola');
     expect(out).toBe(`Hecho: ${head.trim().split('\n').at(-1)}`);
@@ -267,7 +267,7 @@ describe('a public connector through the real spine: the group is a view of its 
     expect(posts[0]).toContain('hola a todos');
     expect(posts[1]).toContain('Hecho:');
     expect(posts.join('\n')).not.toContain('Usuario:');         // Claude's transcript stays out of the group
-    expect(posts.join('\n')).not.toContain('untrusted');
+    expect(posts.join('\n')).not.toContain('for context, Claude');
   });
 
   it('the group\'s own lines and the visitor\'s are one conversation: one thread, one transcript, no conversation of the group\'s own; replies once', async () => {

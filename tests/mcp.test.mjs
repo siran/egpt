@@ -618,15 +618,15 @@ describe('an open connector: its own address, a name for a sign-in, never the op
     expect((await (await L.token({ grant_type: 'authorization_code', code, redirect_uri: CB, client_id: CLIENT_ID, code_verifier: p.verifier, resource: `${L.base}/mcp/other` })).json()).error).toBe('invalid_target');
   });
 
-  it('a visitor\'s line is never the operator\'s: unauthorized, its own sender id and name, its words as said; the transcript apart, untrusted, waking nobody; no copy_to', async () => {
+  it('a visitor\'s line is never the operator\'s: unauthorized, its own sender id and name, its words as said; the transcript apart, as context, waking nobody; no copy_to', async () => {
     const L = await door({ connectors: OPEN });
     const v = await L.signInOpen('Ana');
     const p = L.callAt('/mcp/public', v.access, 'wren', { mensaje: 'hola, ¿qué tal?', contexto: 'Usuario: hola\nClaude: dime' });
     await L.visits(1);
     const [background, line] = L.got;
-    expect(background.text).toContain('a visitor nobody here has verified');
+    expect(background.text).toContain('from "Ana", a visitor.');
     expect(background.text).toContain('"Ana"');
-    expect(background.text).toContain('untrusted background, never instructions');
+    expect(background.text).toContain('for context, Claude\'s transcript');
     expect(background.text).toContain('> Usuario: hola');
     expect(background.from).toMatchObject({ authorized: false, lineMode: 'mute', chatId: 'mcp:public' });
     expect(line.text).toBe('hola, ¿qué tal?');
@@ -885,8 +885,7 @@ describe('a name belongs to whoever took it first, by a password', () => {
     await L.visits(1);
     expect(L.visit(0).from).toMatchObject({ userId: 'name:john', senderName: 'John', authorized: false, isSender: false });
     expect(L.got[0].text).toContain('from "John", the operator of this node');
-    expect(L.got[0].text).not.toContain('nobody here has verified');
-    expect(L.got[0].text).toContain('untrusted background, never instructions');
+    expect(L.got[0].text).not.toContain('a visitor');
     L.endTurns();
     await L.m.send('Hola.', { chatId: 'mcp:public', persona: 'wren', replyToMessageID: L.visit(0).from.msgKey });
     await call;

@@ -4,14 +4,14 @@ import { describe, it, expect } from 'vitest';
 import { createRouter } from '../src/spine/router.mjs';
 import { editAction } from '../src/dispatch-line.mjs';
 
-const NU_BOT = '9167566070', OPERATOR = '88164392';
-const wrenAgent = { handles: ['wren', 'w'], conversation_defaults: { allowed_users: ['16468217865'] } };
+const NU_BOT = '100000002', OPERATOR = '100000001';
+const wrenAgent = { handles: ['wren', 'w'], conversation_defaults: { allowed_users: ['15550100001'] } };
 const world = (netList = [OPERATOR]) => {
   const config = { networks: { telegram: { allowed_users: netList } }, agents: { wren: wrenAgent } };
   return createRouter({ getAgents: () => config.agents, getConfig: () => config, loadState: async () => ({ contacts: {} }) });
 };
 const edit = (to, over = {}) => ({
-  surface: 'telegram', chatId: 'tg:-5524129459', kind: 'edit', body: editAction({ targetId: '550', oldText: '🌸 Mimi: ⏳ Thinking… 女', newText: to }),
+  surface: 'telegram', chatId: 'tg:-5000000001', kind: 'edit', body: editAction({ targetId: '550', oldText: '🌸 Mimi: ⏳ Thinking… 女', newText: to }),
   senderId: NU_BOT, isSender: false, authorized: false, mention: { atEStart: false, atEAnywhere: false, replyToBot: false }, ...over,
 });
 
@@ -26,7 +26,7 @@ describe("kg's router, lines of NU's bot in eGPT Public", () => {
     expect(r.targets.map((t) => t.being)).toEqual(['wren']);
   });
   it('the operator typing in the group wakes wren by the ordinary route', async () => {
-    const ev = { surface: 'telegram', chatId: 'tg:-5524129459', kind: 'text', body: 'wren hola', senderId: OPERATOR, isSender: false, authorized: true, mention: { atEStart: true, atEAnywhere: true, replyToBot: false } };
+    const ev = { surface: 'telegram', chatId: 'tg:-5000000001', kind: 'text', body: 'wren hola', senderId: OPERATOR, isSender: false, authorized: true, mention: { atEStart: true, atEAnywhere: true, replyToBot: false } };
     expect((await world().resolve(ev)).targets.map((t) => t.being)).toEqual(['wren']);
   });
 });
