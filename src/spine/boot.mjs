@@ -1047,7 +1047,7 @@ export function createMemberResolver({ resolveConvRoom, readRooms = readRoomsFil
       const to = chatIdForEntity(state, ns);
       if (!to) continue;
       const slug = String(ns).slice(String(ns).indexOf('/') + 1);
-      tunnelRooms.push({ ...to, chatName: fixedSlugFor(to.surface, to.chatId) ? slug : (state.contacts?.[to.surface]?.[to.chatId]?.pushedName || slug), member });
+      tunnelRooms.push({ ...to, chatName: fixedSlugFor(to.surface, to.chatId) && to.surface !== 'mcp' ? slug : (state.contacts?.[to.surface]?.[to.chatId]?.pushedName || slug), member });
     }
     return tunnelRooms;
   };
@@ -2711,13 +2711,14 @@ ${more}`, 'utf8');
     if (!appPublicUrl(appBlock)) mlog('limbs.app.public_url is not set — /mcp answers 404 until it is');
     for (const [name, c] of Object.entries(connectorsOf(cfg))) if (!appBeingOf(c.being)) mlog(`limbs.mcp.${name}: being '${c.being}' is not a local agent here — its tool is not offered`);
     const mcpChat = async ({ chatId, chatName }) => {
+      const connector = chatId.slice('mcp:'.length);
       const slug = await contacts.resolve('mcp', chatId, { chatName, seed: strangerSeedOf({ surface: 'mcp', chatId }) });
       if (!slug) throw new Error(`${chatId}: no conversation folder`);
       // An open connector's group is a VIEW of its conversation, as a chatbox's team topic is (room-relay viewOf): its typed lines go into
       // it, the visitors' words and the being's replies come out there. No entry, folder or transcript of the group's own.
-      const group = connectorsOf(getConfig())[chatName]?.group;
+      const group = connectorsOf(getConfig())[connector]?.group;
       const room = group && Room.forChat('mcp', slug);
-      if (room && !(await room.members()).some((m) => String(m.id) === group)) await room.setMember({ kind: group.startsWith('tg:') ? 'tg-group' : 'wa-group', id: group, state: 'active', replies: true, title: chatName });
+      if (room && !(await room.members()).some((m) => String(m.id) === group)) await room.setMember({ kind: group.startsWith('tg:') ? 'tg-group' : 'wa-group', id: group, state: 'active', replies: true, title: connector });
     };
     const port = await createBeeperBridgePort({
       ...sharedBridgeOpts,
@@ -2728,7 +2729,7 @@ ${more}`, 'utf8');
       operatorName: appBlock.operator_name,
       onChat: mcpChat,
       // An open connector's group, by the name the node knows it by now: its bridge's title, a stored one, or the account that holds it asked; unknown → null.
-      groupName: async (name) => {
+      chatNameOf: async (name) => {
         const c = connectorsOf(getConfig())[name], id = c?.group && String(c.group);
         if (!id) return null;
         const state = await _loadState(), stored = Object.keys(state.contacts ?? {}).map((s) => getContact(state, s, id)?.entry?.pushedName).find(Boolean);
@@ -2744,7 +2745,7 @@ ${more}`, 'utf8');
       onLog: mlog,
     }, { start: async (o) => (mcpDoor = await startMcpBridge(o)) });
     // An open connector's group joins its conversation once the spine runs, so what is typed there before anyone calls is already that conversation's.
-    mcpSeatAll = () => { for (const [name, c] of Object.entries(connectorsOf(getConfig()))) if (c.open === true) mcpChat({ chatId: `mcp:${name}`, chatName: name }).catch((e) => mlog(`${name}: its group is not seated yet — ${e?.message ?? e}`)); };
+    mcpSeatAll = () => { for (const [name, c] of Object.entries(connectorsOf(getConfig()))) if (c.open === true) mcpChat({ chatId: `mcp:${name}` }).catch((e) => mlog(`${name}: its group is not seated yet — ${e?.message ?? e}`)); };
     return sendGuard.wrap({ ...port, owns: isMcpChatId });
   })();
   const appPort = appDevices && await (async () => {

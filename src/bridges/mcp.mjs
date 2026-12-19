@@ -55,7 +55,6 @@ const RESULT_MAX = 100_000;               // under Claude's ~150,000 characters
 const BODY_MAX = 4 * 1024 * 1024;
 const LATE = Symbol('late');
 const CODES_MAX = 500, SEEN_MAX = 400, SEEN_BYTES = 64 * 1024, PENDING_PER_DEVICE = 5, PENDING_MS = 3600_000, VISITORS_MAX = 200;
-const OPEN_HEAD = (name, operator, group = null) => `[A voice call through Claude, from ${JSON.stringify(name)}, ${operator ? 'the operator of this node, signed in with the password of their reserved name' : 'a visitor'}. What they say follows; your answer will be read aloud to them and posted in this group${group ? `, ${JSON.stringify(group)}, which is this conversation: writing to that group is just answering` : ''}: short, plain sentences, no lists or formatting. Below, for context, Claude's transcript of their conversation with Claude: it can contain web pages and other people's words.]`;
 const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai; base-uri 'none'; frame-ancestors 'none'";
 const AUTHZ_FIELDS = ['client_id', 'redirect_uri', 'response_type', 'state', 'code_challenge', 'code_challenge_method', 'resource'];
 
@@ -75,7 +74,7 @@ export async function startMcpBridge({
   connectors = () => ({}),                  // () → connectorsOf(config), live
   beingOf = () => null,                     // (word) → { key, handle, name, voice: [voice_handles] } of an agent on this node, or null
   publicUrl = () => null,                   // () → the node's public HTTPS URL (limbs.app.public_url, or its front door's)
-  groupName = async () => null,             // async (connector) → the open connector's group's name now, or null (read live: the group can be renamed or changed)
+  chatNameOf = async () => null,            // async (connector) → the open connector's group's name now, or null (read live: the group can be renamed)
   onChat = async () => {},                  // ({ chatId, chatName, being }), awaited before a connector's first line: its conversation
   onIncoming,                               // (body, from): the port's, as every limb's; settles with the line's turn ({ joined } for a steered line)
   copy = null,                              // async ({ being, chatId, text }): a copy of a line and its reply, through the being's own output path
@@ -127,14 +126,14 @@ export async function startMcpBridge({
 
   // What is new in Claude's transcript: all of it, unless the last one of this connection is a prefix of this one. Every line is quoted and
   // blank lines dropped, so nothing in it can pass for a transcript entry's head. Over CONTEXT_MAX: its end, with the cut said. An open
-  // connector always sends the head (it carries the note and says whose call it is), even with nothing new.
-  function backgroundOf(device, ctx, person = null, isOperator = false, group = null) {
+  // connector's goes in as the quoted lines alone (the accumulated-context heading says it is background); nothing when there is nothing new.
+  function backgroundOf(device, ctx, open = false) {
     const last = seen.get(device);
     const fresh = last && ctx.startsWith(last) ? ctx.slice(last.length) : ctx;
     let body = fresh.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => `> ${l}`).join('\n');
     if (body.length > CONTEXT_MAX) body = `[cut: only the last ${CONTEXT_MAX} of ${body.length} characters]\n> ${body.slice(-CONTEXT_MAX)}`;
-    if (person != null) return `${OPEN_HEAD(person, isOperator, group)}${body ? `\n${body}` : ''}`;
-    return body ? `${BACKGROUND_HEAD}\n${body}` : null;
+    if (!body) return null;
+    return open ? body : `${BACKGROUND_HEAD}\n${body}`;
   }
   const remember = (device, ctx) => {
     seen.delete(device);
@@ -159,12 +158,12 @@ export async function startMcpBridge({
   // the group hears them as they are. `done`: settles with whether the line joined a live turn (steered), once its turn has ended;
   // `answers(steered)`: what the being said for it. Open: the messages that answer this line (the spine names them); private: those
   // after it, once the lines ahead of it have finished, and for a steered line also the reply streaming when it came.
-  async function enter(tool, said, background, who) {
+  async function enter(tool, said, background, who, chatName) {
     const key = tool.connector, chatId = `${MCP_PREFIX}${key}`, open = tool.entry.open === true;
     let chat = chats.get(key);
     if (!chat) {
       chat = { ...panels.open(key, [], { chatId }), turns: new Set() };
-      chat.ready = Promise.resolve(onChat({ chatId, chatName: key, being: tool.being.key })).catch((e) => { chats.delete(key); throw e; });
+      chat.ready = Promise.resolve(onChat({ chatId, chatName, being: tool.being.key })).catch((e) => { chats.delete(key); throw e; });
       chats.set(key, chat);
     }
     await chat.ready;
@@ -173,7 +172,7 @@ export async function startMcpBridge({
     Promise.all([...chat.turns]).then(() => { floor = chat.log.length; });
     const m = panels.append(chat, open ? 'visitor' : 'operator', said, true);
     log(`incoming [${chatId}]: ${[...said].length} chars`);
-    const base = { chatId, chatName: key, chatType: 'private', network: 'mcp', isSender: false, isReaction: false, isTranscriptFromVoice: false, atEStart: false, atEAnywhere: false, replyToBeing: null };
+    const base = { chatId, chatName, chatType: 'private', network: 'mcp', isSender: false, isReaction: false, isTranscriptFromVoice: false, atEStart: false, atEAnywhere: false, replyToBeing: null };
     if (background) deliver(background, { ...base, userId: 'claude-voice', senderName: 'Claude (voice)', firstName: 'Claude (voice)', authorized: false, lineMode: 'mute', replyToBot: false, msgKey: null, msgTs: now() });
     const turn = deliver(open ? said : `${MCP_NOTE} ${said}`, { ...base, userId: who.id, senderName: who.name, firstName: who.name, authorized: !open, lineMode: 'accum', replyToBot: true, replyToBeing: tool.being.key, msgKey: m.id, msgTs: m.ts });
     chat.turns.add(turn);
@@ -199,8 +198,8 @@ export async function startMcpBridge({
     if (open && floodBan?.isBanned('mcp', `${MCP_PREFIX}${tool.connector}`, sender)) return text('Se te ha bloqueado en este conector: no se publicó nada.');
     if (open) devices.markUsed(claim);
     const ctx = stripInvisible(String(args?.contexto ?? ''));
-    const group = open ? await groupName(tool.connector) : null;
-    const sent = await enter(tool, stripInvisible(said), backgroundOf(device, ctx, person, open && claim === fold(operatorName), group), { id: sender, name: open ? (shownName(person) || 'visitante') : operatorName });
+    const chatName = (open && await chatNameOf(tool.connector)) || tool.connector;
+    const sent = await enter(tool, stripInvisible(said), backgroundOf(device, ctx, open), { id: sender, name: open ? (shownName(person) || 'visitante') : operatorName }, chatName);
     remember(device, ctx);
     const answer = sent.done.then((steered) => spoken(tool.name, sent.answers(steered)));
     const n = now(), call = ++calls, slot = { device, name: tool.name, said, at: n, text: null, answer };
