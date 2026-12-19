@@ -19,9 +19,9 @@ async function store() {
   let t = 1_000_000;
   const lines = [];
   const path = join(dir, 'state', 'app-devices.json');
-  const d = createAppDevices({ path, now: () => t, log: (m) => lines.push(m) });
+  const d = createAppDevices({ path, now: () => t, log: (m) => lines.push(m), scrypt: { N: 16, r: 1, p: 1 } });
   open.push(d);
-  return { d, path, lines, tick: (ms) => { t += ms; }, reopen: async () => { const again = createAppDevices({ path, now: () => t }); open.push(again); await again.load(); return again; } };
+  return { d, path, lines, tick: (ms) => { t += ms; }, reopen: async () => { const again = createAppDevices({ path, now: () => t, scrypt: { N: 16, r: 1, p: 1 } }); open.push(again); await again.load(); return again; } };
 }
 
 describe('pairing', () => {
@@ -309,11 +309,12 @@ describe('role connector (the mcp limb, mcp.mjs)', () => {
 describe('role visitor (an open connector\'s sign-in, mcp.mjs)', () => {
   it('enroll: a device visitor:<id> with its person and connector, no code; only the hash on disk; it survives a reload', async () => {
     const { d, path, reopen } = await store();
-    const v = d.enroll({ person: '  Ana \n López ', connector: 'public' });
+    const v = d.enroll({ person: '  Ana \n López ', connector: 'public', claim: 'analopez' });
     expect(v.device).toMatch(/^visitor:[0-9a-f]{12}$/);
     expect(d.roleOf(v.device)).toBe('visitor');
     expect(d.connectorOf(v.device)).toBe('public');
-    expect(d.list()[0]).toMatchObject({ role: 'visitor', person: 'Ana López', connector: 'public' });
+    expect(d.list()[0]).toMatchObject({ role: 'visitor', person: 'Ana López', connector: 'public', claim: 'analopez' });
+    expect(d.claimOf(v.device)).toBe('analopez');
     expect(d.auth(v.token)).toBe(v.device);
     await d.flush();
     expect(await readFile(path, 'utf8')).not.toContain(v.token);
@@ -323,25 +324,62 @@ describe('role visitor (an open connector\'s sign-in, mcp.mjs)', () => {
 
   it('over `max` the one never used goes first, then the least recently seen', async () => {
     const { d, tick } = await store();
-    const a = d.enroll({ person: 'A', connector: 'c', max: 3 });
-    const b = d.enroll({ person: 'B', connector: 'c', max: 3 });
-    const c = d.enroll({ person: 'C', connector: 'c', max: 3 });
+    const a = d.enroll({ person: 'A', connector: 'c', claim: 'a', max: 3 });
+    const b = d.enroll({ person: 'B', connector: 'c', claim: 'b', max: 3 });
+    const c = d.enroll({ person: 'C', connector: 'c', claim: 'c', max: 3 });
     tick(120_000);
     expect(d.auth(a.token)).toBe(a.device);   // A and C are used, B never
     expect(d.auth(c.token)).toBe(c.device);
-    const e = d.enroll({ person: 'E', connector: 'c', max: 3 });
+    const e = d.enroll({ person: 'E', connector: 'c', claim: 'e', max: 3 });
     expect(d.list().map((x) => x.person).sort()).toEqual(['A', 'C', 'E']);
     expect(d.auth(b.token)).toBeNull();
     tick(120_000);
     d.auth(c.token); d.auth(e.token);
-    d.enroll({ person: 'F', connector: 'c', max: 3 });
+    d.enroll({ person: 'F', connector: 'c', claim: 'f', max: 3 });
     expect(d.list().map((x) => x.person).sort()).toEqual(['C', 'E', 'F']);   // A, the least recently seen, went
   });
 
   it('a device keeps its newest three sessions: a refresh does not pile them up', async () => {
     const { d } = await store();
-    const v = d.enroll({ person: 'A', connector: 'c' });
+    const v = d.enroll({ person: 'A', connector: 'c', claim: 'a' });
     const cookies = [1, 2, 3, 4, 5].map(() => d.openSession(v.device));
     expect(cookies.map((c) => d.session(c))).toEqual([null, null, v.device, v.device, v.device]);
+  });
+
+  it('a visitor enrolled before names had owners (no claim) is dropped at load, with its sessions; a claimed one stays', async () => {
+    const { d, path, reopen } = await store();
+    const old = d.enroll({ person: 'Viejo', connector: 'public' });   // no claim: what the first public connector made
+    const own = d.enroll({ person: 'Ana', connector: 'public', claim: 'ana' });
+    d.openSession(old.device);
+    await d.flush();
+    const again = await reopen();
+    expect(again.list().map((x) => x.device)).toEqual([own.device]);
+    await again.flush();
+    expect(JSON.parse(await readFile(path, 'utf8')).devices).toHaveLength(1);
+  });
+
+  it('claimName keeps only a salt and a scrypt hash; the password is never in the file or the log', async () => {
+    const { d, path, lines } = await store();
+    const r = await d.claimName({ name: ' A  n a', password: 'mi clave secreta' });
+    expect(r).toEqual({ ok: true, key: 'ana', name: 'A n a' });
+    await d.flush();
+    const raw = await readFile(path, 'utf8');
+    expect(raw).not.toContain('mi clave secreta');
+    expect(JSON.parse(raw).names[0]).toMatchObject({ key: 'ana', used: false });
+    expect(JSON.parse(raw).names[0].hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(lines.join('\n')).not.toContain('mi clave secreta');
+    expect(await d.claimName({ name: 'x', password: 'corta' })).toEqual({ error: 'password' });
+    expect(await d.claimName({ name: '...', password: 'una clave larga' })).toEqual({ error: 'name' });
+  });
+
+  it('forgetName: the name is free, the person\'s connections end, the count comes back; unknown: null', async () => {
+    const { d } = await store();
+    await d.claimName({ name: 'Ana', password: 'una clave larga' });
+    const a = d.enroll({ person: 'Ana', connector: 'p', claim: 'ana' }), b = d.enroll({ person: 'Ana', connector: 'p', claim: 'ana' });
+    const other = d.enroll({ person: 'Bo', connector: 'p', claim: 'bo' });
+    expect(d.forgetName('A N A')).toBe(2);
+    expect([d.auth(a.token), d.auth(b.token), d.auth(other.token)]).toEqual([null, null, other.device]);
+    expect(d.forgetName('ana')).toBeNull();
+    expect((await d.claimName({ name: 'Ana', password: 'otra clave larga' })).ok).toBe(true);
   });
 });

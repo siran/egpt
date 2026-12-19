@@ -106,6 +106,7 @@ async function bootNode({ open = false, pub = false, transport = pub ? fakeTrans
   let convState = emptyState();
   const node = await boot({
     readConfig: () => cfg,
+    scryptCost: { N: 16, r: 1, p: 1 },
     startBridge: transport ? transport.start : async () => { throw new Error('no Beeper on this node'); },
     makeSession: (opts) => ({
       sessionId: 'sess-1',
@@ -134,10 +135,10 @@ async function bootNode({ open = false, pub = false, transport = pub ? fakeTrans
     return (await (await form('/mcp/token', { grant_type: 'authorization_code', code: back.searchParams.get('code'), redirect_uri: CB, client_id: CLIENT_ID, code_verifier: pk.verifier })).json()).access_token;
   };
   // A visitor's sign-in at the open connector: a name.
-  const signInOpen = async (name) => {
+  const signInOpen = async (name, password = 'una clave de prueba') => {
     const p = (() => { const verifier = randomBytes(32).toString('base64url'); return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') }; })();
     const resource = `${BASE}/mcp/public`;
-    const r = await form('/mcp/authorize', { client_id: CLIENT_ID, redirect_uri: CB, response_type: 'code', state: 's', code_challenge: p.challenge, code_challenge_method: 'S256', resource, nombre: name });
+    const r = await form('/mcp/authorize', { client_id: CLIENT_ID, redirect_uri: CB, response_type: 'code', state: 's', code_challenge: p.challenge, code_challenge_method: 'S256', resource, nombre: name, clave: password });
     const code = new URL(r.headers.get('location')).searchParams.get('code');
     return (await (await form('/mcp/token', { grant_type: 'authorization_code', code, redirect_uri: CB, client_id: CLIENT_ID, code_verifier: p.verifier, resource })).json()).access_token;
   };
@@ -313,38 +314,60 @@ describe('a public connector through the real spine: the group is a view of its 
     expect([...n.io.files.values()].join('\n')).toContain('/msg is not available in a public conversation');
   });
 
-  it('bans: the operator in the group bans a visitor by name; its call is a sentence, no turn, nothing posted; /unban lifts it; two Anas ban nobody; a restart keeps it', async () => {
+  it('bans: the operator in the group bans a visitor by name and is answered there; a call is a sentence, no turn, nothing posted; the same person on another phone is banned too; /unban lifts it; a restart keeps it', async () => {
     const n = await bootNode({ pub: true, open: true });
-    const ana = await n.signInOpen('Ana'), ana2 = await n.signInOpen('Ana'), bo = await n.signInOpen('Bo');
-    for (const t of [ana, ana2, bo]) await n.visit(t, { mensaje: 'hola', contexto: '' });
-    expect(n.turns).toHaveLength(3);
-    const posts = () => n.transport.to(GROUP).length;
-    await n.operator('/mimi ban Ana');                         // two Anas
+    const ana = await n.signInOpen('Ana'), bo = await n.signInOpen('Bo');
+    for (const t of [ana, bo]) await n.visit(t, { mensaje: 'hola', contexto: '' });
+    await n.inGroup('soy otra Ana', { userId: 'ana-tg', senderName: 'Ana' });   // a group member of the same name
+    await vi.waitFor(() => expect(n.turns).toHaveLength(3));
     await n.node.spine.idle();
+    const posts = () => n.transport.to(GROUP).length;
+    await n.operator('/mimi ban Ana');                         // two senders called Ana
+    await n.node.spine.idle();
+    await vi.waitFor(() => expect(n.transport.to(GROUP).join('\n')).toMatch(/several senders are called "Ana", nobody banned.*name:ana/));
     const none = (() => { try { return JSON.parse(readFileSync(join(_HOME, 'state', 'bans.json'), 'utf8')); } catch { return []; } })();
     expect(none).toEqual([]);
-    await n.operator('/mimi ban Bo');
+    await n.operator('/mimi ban name:ana 2h');
     await n.node.spine.idle();
+    await vi.waitFor(() => expect(n.transport.to(GROUP).join('\n')).toMatch(/banned name:ana .*2h/));   // the reply is in the group where it was typed
     const before = { turns: n.turns.length, posts: posts() };
-    expect(await n.visit(bo, { mensaje: 'otra vez', contexto: '' })).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
+    const phone2 = await n.signInOpen('a n a');                // the same person on another phone: signs in, and is still banned
+    expect(await n.visit(phone2, { mensaje: 'otra vez', contexto: '' })).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
+    expect(await n.visit(ana, { mensaje: 'y otra', contexto: '' })).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
     expect(n.turns).toHaveLength(before.turns);
     expect(posts()).toBe(before.posts);
-    expect(await n.visit(ana, { mensaje: 'sigo', contexto: '' })).toContain('Hecho:');   // another visitor goes on
-    await n.node.floodBan?.flush?.();
+    expect(await n.visit(bo, { mensaje: 'sigo', contexto: '' })).toContain('Hecho:');   // another person goes on
     // a restart: the same files, a new node
     const n2 = await bootNode({ pub: true, open: true });
-    expect(await n2.visit(bo, { mensaje: 'después del reinicio', contexto: '' })).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
+    const again = await n2.signInOpen('Ana');
+    expect(await n2.visit(again, { mensaje: 'después del reinicio', contexto: '' })).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
     expect(n2.turns).toHaveLength(0);
-    await n2.operator('/mimi unban Bo');
+    await n2.operator('/mimi unban name:ana');
     await n2.node.spine.idle();
-    expect(await n2.visit(bo, { mensaje: 'ya puedo', contexto: '' })).toContain('Hecho:');
+    expect(await n2.visit(again, { mensaje: 'ya puedo', contexto: '' })).toContain('Hecho:');
+  });
+
+  it('a wrong password at the sign-in page creates nothing and a password is asked nowhere else: not by the tool, not in the chat', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    await n.signInOpen('Ana', 'la clave de ana');
+    await n.node.appDevices.flush();
+    const before = JSON.parse(readFileSync(join(_HOME, 'state', 'app-devices.json'), 'utf8')).devices.length;
+    const form = (o) => fetch(`${n.origin}/mcp/authorize`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o) });
+    const wrong = await form({ client_id: CLIENT_ID, redirect_uri: CB, response_type: 'code', code_challenge: 'A'.repeat(43), code_challenge_method: 'S256', resource: `${BASE}/mcp/public`, nombre: 'ana', clave: 'no es la clave' });
+    expect(wrong.status).toBe(401);
+    expect(await wrong.text()).toContain('ya tiene dueño');
+    await n.node.appDevices.flush();
+    const after = JSON.parse(readFileSync(join(_HOME, 'state', 'app-devices.json'), 'utf8')).devices.length;
+    expect(after).toBe(before);
+    const tools = await (await fetch(`${n.origin}/mcp/public`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await n.signInOpen('Ana', 'la clave de ana')}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).text();
+    expect(tools).not.toMatch(/clave|password|contraseña/i);
   });
 
   it('what a visitor can take for a name is not the operator\'s or a being\'s, and no visitor line is ever the operator\'s', async () => {
     const n = await bootNode({ pub: true, open: true });
     const form = (o) => fetch(`${n.origin}/mcp/authorize`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o) });
     const p = { client_id: CLIENT_ID, redirect_uri: CB, response_type: 'code', code_challenge: 'A'.repeat(43), code_challenge_method: 'S256', resource: `${BASE}/mcp/public` };
-    for (const name of ['John', 'jo hn', 'MIMI', 'Wren', 'Jarvis', 'E', 'operator']) expect((await form({ ...p, nombre: name })).status, name).toBe(400);
-    expect((await form({ ...p, nombre: 'Juan' })).status).toBe(302);
+    for (const name of ['John', 'jo hn', 'MIMI', 'Wren', 'Jarvis', 'E', 'operator']) expect((await form({ ...p, nombre: name, clave: 'una clave de prueba' })).status, name).toBe(400);
+    expect((await form({ ...p, nombre: 'Juan', clave: 'una clave de prueba' })).status).toBe(302);
   });
 });

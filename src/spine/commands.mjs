@@ -652,7 +652,9 @@ export function createCommands({
   // THE reply chokepoint: every reply this module emits goes out through here, so the
   // no-self-parsing convention (quoteLeadingCommand, above) cannot be missed by a new
   // message — including one added later. Call sites stay `send?.(chatId, text)`.
-  const send = (chatId, text) => rawSend?.(chatId, quoteLeadingCommand(text));
+  // A command typed in a team group / public group reaches its conversation as a tunnelled line (room-relay view): its reply goes back to that group.
+  const answeredAt = new Map();   // the conversation's chat id → the group a command in it is running for
+  const send = (chatId, text) => rawSend?.(answeredAt.get(chatId) ?? chatId, quoteLeadingCommand(text));
   const stat = io.stat ?? fsStat;
   const readFile = io.readFile ?? fsReadFile;
   const writeFile = io.writeFile ?? fsWriteFile;
@@ -868,7 +870,11 @@ export function createCommands({
   // (an ignored public /agents list) and a non-'/'-message (the rs radio quick reply) are not.
   // A command that opened a turn (/super) hands back `{ turn }`, so the chat's lane does not wait on it.
   async function run(ev) {
-    const outcome = await runDispatch(ev);
+    const group = ev?.origin?.chatId;
+    const held = group && group !== ev.chatId && !answeredAt.has(ev.chatId);
+    if (held) answeredAt.set(ev.chatId, group);
+    let outcome;
+    try { outcome = await runDispatch(ev); } finally { if (held) answeredAt.delete(ev.chatId); }
     if (outcome === NO_AUDIT) return;
     const m = /^\/(\w+)/.exec(String(ev?.body ?? '').trim());
     if (m) await auditCommand(ev, m[1], typeof outcome === 'string' ? outcome : null);
@@ -4573,8 +4579,13 @@ export function createCommands({
   async function devicesCmd(ev, rest) {
     if (!isOperator(ev)) { await send?.(ev.chatId, '/devices is operator-only'); return 'not operator'; }
     if (!appDevices) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
-    const revoke = /^revoke\b[ \t]*(.*)$/i.exec(rest);
-    if (rest && !revoke?.[1].trim()) { await send?.(ev.chatId, `usage: ${hintOf('devices', ev)} · ${hintOf('devices revoke <device>|all', ev)}`); return; }
+    const revoke = /^revoke\b[ \t]*(.*)$/i.exec(rest), forget = /^forget\b[ \t]*(.*)$/i.exec(rest);
+    if (rest && !(revoke ?? forget)?.[1].trim()) { await send?.(ev.chatId, `usage: ${hintOf('devices', ev)} · ${hintOf('devices revoke <device>|all', ev)} · ${hintOf('devices forget <name>', ev)}`); return; }
+    if (forget) {   // an open connector's claimed name: freed, and its person's connections ended; a ban on it stays (it is on the name)
+      const name = forget[1].trim(), ended = appDevices.forgetName(name);
+      await send?.(ev.chatId, ended == null ? `no claimed name "${name}"` : `name "${name}" is free again; ${ended} connection${ended === 1 ? '' : 's'} ended`);
+      return ended == null ? 'no such name' : 'forgot';
+    }
     if (revoke && revoke[1].trim().toLowerCase() === 'all') {
       const names = appDevices.revokeAll();
       const own = ev.appDevice && names.some((n) => n.toLowerCase() === String(ev.appDevice).toLowerCase());

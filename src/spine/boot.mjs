@@ -1178,6 +1178,7 @@ export function assertConfig(cfg) {
 
 export async function boot({
   readConfig = readConfigSync,
+  scryptCost = undefined,   // the app limb's name-claim password hash cost ({ N, r, p }): a test's cheap one; unset: the real one
   readConfigHash = configContentHashSync,   // () => config.yaml content hash, null while absent/malformed — the change detector's seam
   startBridge = null,                 // createBeeperBridgePort's `start` seam (null = real beeper)
   startTelegram = null,               // the Telegram limb's `start` seam (null = real Bot API transport)
@@ -2625,7 +2626,7 @@ ${more}`, 'utf8');
   const appBlock = cfg.limbs?.app && typeof cfg.limbs.app === 'object' && !Array.isArray(cfg.limbs.app) ? cfg.limbs.app : null;
   const alog = (m) => log.line?.(`[app] ${m}`);
   if (appBlock && !Number.isInteger(appBlock.port)) alog('limbs.app has no port — not wired');
-  const appDevices = appBlock && Number.isInteger(appBlock.port) ? createAppDevices({ path: join(EGPT_HOME, 'state', 'app-devices.json'), now, log: alog }) : null;
+  const appDevices = appBlock && Number.isInteger(appBlock.port) ? createAppDevices({ path: join(EGPT_HOME, 'state', 'app-devices.json'), now, log: alog, ...(scryptCost ? { scrypt: scryptCost } : {}) }) : null;
   await appDevices?.load();
   // A being on this node by key, else by handle: { key, handle, name, emoji }, or null.
   const appBeingOf = (word) => {
@@ -2701,7 +2702,7 @@ ${more}`, 'utf8');
   // THE MCP LIMB (limbs.mcp: one entry per connector, { being, copy_to }): the Claude app's voice mode (src/bridges/mcp.mjs). It has no
   // listener: the app limb's port serves its paths (mcpPage, below), so it needs limbs.app (port, public_url). Chat id mcp:<connector>.
   const mlog = (m) => log.line?.(`[mcp] ${m}`);
-  let mcpDoor = null, mcpSeatAll = () => {};
+  let mcpDoor = null, mcpSeatAll = () => {}, peerHandlesOf = async () => [];   // the last: the peers' handles, once sync.addressed reads them (below)
   const mcpPort = await (async () => {
     if (!Object.keys(connectorsOf(cfg, mlog)).length) return null;
     if (!appDevices) { mlog('limbs.mcp needs limbs.app (a port, and public_url: the address the Claude app calls) — not wired'); return null; }
@@ -2725,7 +2726,7 @@ ${more}`, 'utf8');
       operatorName: appBlock.operator_name,
       onChat: mcpChat,
       // What a visitor of an open connector may not call itself: the operator, and this node's beings (names, handles, voice names).
-      reserved: () => [getConfig().limbs?.app?.operator_name, getConfig().user_name, 'operator', ...Object.entries(agents()).flatMap(([k, a]) => [k, labelOf(k), ...wakeTokens(k, a), ...voiceWakeTokens(a)])].filter(Boolean),
+      reserved: async () => [...await peerHandlesOf(), getConfig().limbs?.app?.operator_name, getConfig().user_name, 'operator', ...Object.entries(agents()).flatMap(([k, a]) => [k, labelOf(k), ...wakeTokens(k, a), ...voiceWakeTokens(a)])].filter(Boolean),
       // A copy of a line and its reply, through the being's own output path (it wakes nobody: a being's own post).
       copy: async ({ being, chatId, text }) => { if (!(await sayOnce({ being, chatId, text, what: 'mcp copy' }))) throw new Error('not posted'); },
       onLog: mlog,
@@ -5139,6 +5140,7 @@ ${more}`, 'utf8');
     await ingestWatcher.start();
     if (syncAddressed) {   // the same reader and handler over the synced, addressed dirs
       const names = syncNamesOf(cfg), addr = createAddressed({ root: knowledgeRoot, node: names.node, peers: Object.keys(names.nodes), getConfig: () => cfg });
+      peerHandlesOf = () => addr.peerHandles();
       const watch = (dir, when) => createIngest({ dir, io, when, onLog: (m) => log.line?.(`[ingest ${dir.slice(knowledgeRoot.length + 1)}] ${m}`), handle: ingestLine });
       addressedWatchers.push(watch(addr.nodeDir, null));
       const seen = new Set();

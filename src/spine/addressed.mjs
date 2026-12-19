@@ -38,6 +38,8 @@ export function createAddressed({ root, node, peers = [], getConfig, now = Date.
     nodeDir: join(root, INGEST_DIR, node),
     handleDir: (h) => join(root, INGEST_DIR, `@${h}`),
     handles: () => [...handlesOf(getConfig())],
+    // Every peer's handles (their published config's agents' `handles:`, else their keys): all the names of theirs this reads. None synced: none.
+    async peerHandles() { const all = new Set(); for (const p of peers) for (const h of await peerHandles(p)) all.add(h); return [...all]; },
     // One node acts on a handle: this one, unless a peer with a lower name publishes a config that hosts it too.
     async owns(handle) {
       const h = String(handle).toLowerCase();

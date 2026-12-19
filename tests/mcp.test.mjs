@@ -3,7 +3,7 @@
 // connector) works on /mcp only. A call enters the operator's words in the connector's own app chat as a typed line does,
 // Claude's transcript behind them as another sender's line; the being's reply is the tool result. Clock and timers injected.
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -22,6 +22,8 @@ const CHAT = 'mcp:claude';
 const BEINGS = { jarvis: { key: 'jarvis', handle: 'jarvis', name: 'Jarvis', emoji: '', voice: ['jarvis', 'yarvis'] }, wren: { key: 'wren', handle: 'wren', name: 'Wren', emoji: '' } };
 const CONNECTORS = { claude: { being: 'jarvis', copy_to: 'tg:-100123' } };
 const form = (o) => new URLSearchParams(o);
+const CHEAP = { N: 16, r: 1, p: 1 };   // scrypt, as cheap as it goes
+const PW = 'clave-de-prueba';
 const form2 = (url, o) => fetch(url, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form(o) });
 const OPEN = { ...CONNECTORS, public: { being: 'wren', open: true, group: 'tg:-100999' } };
 const pkce = () => { const verifier = randomBytes(32).toString('base64url'); return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') }; };
@@ -33,19 +35,19 @@ function fakeTimers() {
 }
 
 // `base`: limbs.app.public_url as the config has it (a port, or none). `mcp`: false → the limb has no MCP option at all.
-async function door({ connectors = CONNECTORS, base = 'https://node.example:8443', mcp = true, copy = vi.fn(async () => {}), banned = new Set() } = {}) {
+async function door({ connectors = CONNECTORS, base = 'https://node.example:8443', mcp = true, copy = vi.fn(async () => {}), banned = new Set(), peers = [] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'egpt-app-mcp-'));
   let t = 1_700_000_000_000;
   const logs = [];
   const path = join(dir, 'app-devices.json');
-  const devices = createAppDevices({ path, now: () => t });
+  const devices = createAppDevices({ path, now: () => t, scrypt: CHEAP });
   const timers = fakeTimers();
   const got = [], chats = [];
   const port = await freeSafeHttpPort();
   // the limb, behind the app limb's port as the node has it
   const m = await startMcpBridge({
     devices, now: () => t, timers, waitMs: 200_000, copy, floodBan: { isBanned: (net, chat, id) => net === 'mcp' && banned.has(id) },
-    reserved: () => ['John', 'operator', 'jarvis', 'yarvis', 'wren'],
+    reserved: async () => ['John', 'operator', 'jarvis', 'yarvis', 'wren', ...peers],
     connectors: () => connectors, publicUrl: () => base, beingOf: (w) => BEINGS[w] ?? null, operatorName: 'John',
     onChat: async ({ chatId }) => { chats.push(chatId); },
     // a line's turn ends when the test says so
@@ -83,13 +85,13 @@ async function door({ connectors = CONNECTORS, base = 'https://node.example:8443
   // The being speaks in its chat, then the spine's turns end.
   L.say = (text, persona = 'jarvis') => m.send(text, { chatId: CHAT, persona });
   // An open connector's sign-in: a name, nothing else. { access, refresh, device }
-  L.signInOpen = async (name, connector = 'public') => {
+  L.signInOpen = async (name, connector = 'public', password = PW) => {
     const p = pkce(), resource = `${base}/mcp/${connector}`;
-    const r = await form2(`${origin}/mcp/authorize`, { ...L.params(p, { resource }), nombre: name });
+    const r = await form2(`${origin}/mcp/authorize`, { ...L.params(p, { resource }), nombre: name, clave: password });
     if (r.status !== 302) return { status: r.status, text: await r.text() };
     const code = new URL(r.headers.get('location')).searchParams.get('code');
     const tk = await (await L.token({ grant_type: 'authorization_code', code, redirect_uri: CB, client_id: CLIENT_ID, code_verifier: p.verifier, resource })).json();
-    return { access: tk.access_token, refresh: tk.refresh_token, resource, device: devices.list().filter((d) => d.role === 'visitor').at(-1)?.device };
+    return { access: tk.access_token, refresh: tk.refresh_token, resource, device: devices.list().filter((d) => d.role === 'visitor').at(-1)?.device, claim: devices.list().filter((d) => d.role === 'visitor').at(-1)?.claim };
   };
   L.rpcAt = (path, token, body) => fetch(`${origin}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
   L.callAt = (path, token, name, args, rpcId = ++id) => L.rpcAt(path, token, { jsonrpc: '2.0', id: rpcId, method: 'tools/call', params: { name, arguments: args } }).then((r) => r.json());
@@ -561,18 +563,24 @@ describe('an open connector: its own address, a name for a sign-in, never the op
     expect(page).toContain('grupo público de Telegram');
     expect(page).toContain('transcripción');
     expect(page).toContain('name="nombre"');
+    expect(page).toContain('name="clave"');
+    expect(page).toContain('type="password"');
+    expect(page).toContain('solo para este nombre');
+    expect(page).toContain('no la digas nunca por voz');
     expect(page).not.toContain('name="codigo"');
     const own = await (await fetch(`${L.origin}/mcp/authorize?${new URLSearchParams(L.params(p))}`)).text();   // no resource: the private one
     expect(own).toContain('name="codigo"');
     expect((await L.rpc(null, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(401);
   });
 
-  it('a name signs in: a visitor device bound to the connector, its name stored; two Anas are two connections; tools are its being\'s alone', async () => {
+  it('a name signs in: a visitor connection bound to the connector and to the claimed name; the same person twice is two connections of one name; tools are its being\'s alone', async () => {
     const L = await door({ connectors: OPEN });
     const a = await L.signInOpen('Ana');
-    const b = await L.signInOpen('Ana');
+    const b = await L.signInOpen('a n a');   // the same name, folded
     expect(a.device).not.toBe(b.device);
-    expect(L.devices.list().filter((d) => d.role === 'visitor')).toEqual([expect.objectContaining({ person: 'Ana', connector: 'public' }), expect.objectContaining({ person: 'Ana', connector: 'public' })]);
+    expect(a.claim).toBe('ana');
+    expect(b.claim).toBe('ana');
+    expect(L.devices.list().filter((d) => d.role === 'visitor')).toEqual([expect.objectContaining({ person: 'Ana', connector: 'public', claim: 'ana' }), expect.objectContaining({ person: 'Ana', connector: 'public', claim: 'ana' })]);   // shown as its owner first typed it
     const tools = (await (await L.rpcAt('/mcp/public', a.access, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()).result.tools;
     expect(tools.map((t) => t.name)).toEqual(['wren', REPLY_TOOL]);
     expect(tools[0].description).toContain('público');
@@ -605,7 +613,7 @@ describe('an open connector: its own address, a name for a sign-in, never the op
     expect((await L.token({ grant_type: 'refresh_token', refresh_token: v.refresh, resource: v.resource })).status).toBe(200);
     // a code made for one door is traded only for it
     const p = pkce();
-    const r = await form2(`${L.origin}/mcp/authorize`, { ...L.params(p, { resource: `${L.base}/mcp/public` }), nombre: 'Bo' });
+    const r = await form2(`${L.origin}/mcp/authorize`, { ...L.params(p, { resource: `${L.base}/mcp/public` }), nombre: 'Bo', clave: PW });
     const code = new URL(r.headers.get('location')).searchParams.get('code');
     expect((await (await L.token({ grant_type: 'authorization_code', code, redirect_uri: CB, client_id: CLIENT_ID, code_verifier: p.verifier, resource: `${L.base}/mcp/other` })).json()).error).toBe('invalid_target');
   });
@@ -622,9 +630,9 @@ describe('an open connector: its own address, a name for a sign-in, never the op
     expect(background.text).toContain('> Usuario: hola');
     expect(background.from).toMatchObject({ authorized: false, lineMode: 'mute', chatId: 'mcp:public' });
     expect(line.text).toBe('hola, ¿qué tal?');
-    expect(line.from).toMatchObject({ authorized: false, isSender: false, userId: v.device, senderName: 'Ana', lineMode: 'accum', replyToBeing: 'wren', chatId: 'mcp:public' });
+    expect(line.from).toMatchObject({ authorized: false, isSender: false, userId: 'name:ana', senderName: 'Ana', lineMode: 'accum', replyToBeing: 'wren', chatId: 'mcp:public' });
     const ev = createIdentity().build({ body: line.text, from: line.from });
-    expect(ev).toMatchObject({ authorized: false, isSender: false, surface: 'mcp', senderId: v.device });
+    expect(ev).toMatchObject({ authorized: false, isSender: false, surface: 'mcp', senderId: 'name:ana' });
     await L.m.send('Bien, gracias.', { chatId: 'mcp:public', persona: 'wren', replyToMessageID: line.from.msgKey });
     L.endTurns();
     expect(L.resultText(await p)).toBe('Bien, gracias.');
@@ -683,7 +691,7 @@ describe('an open connector: its own address, a name for a sign-in, never the op
   it('a banned visitor\'s call is a plain sentence: nothing delivered, nothing posted, no turn; others go on', async () => {
     const L = await door({ connectors: OPEN });
     const a = await L.signInOpen('Ana'), b = await L.signInOpen('Bo');
-    L.banned.add(a.device);
+    L.banned.add('name:ana');
     const out = await L.callAt('/mcp/public', a.access, 'wren', { mensaje: 'hola', contexto: 'Usuario: x' });
     expect(L.resultText(out)).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
     expect(L.got).toHaveLength(0);
@@ -711,7 +719,7 @@ describe('an open connector: its own address, a name for a sign-in, never the op
   it('sign-ins nobody finishes pile up no further than CODES_MAX in memory: the oldest code is gone, the newest still trades', async () => {
     const L = await door({ connectors: OPEN });
     const p = pkce(), resource = `${L.base}/mcp/public`;
-    const ask = async () => new URL((await form2(`${L.origin}/mcp/authorize`, { ...L.params(p, { resource }), nombre: 'Ana' })).headers.get('location')).searchParams.get('code');
+    const ask = async () => new URL((await form2(`${L.origin}/mcp/authorize`, { ...L.params(p, { resource }), nombre: 'Ana', clave: PW })).headers.get('location')).searchParams.get('code');
     const first = await ask();
     let last = first;
     for (let i = 0; i < 500; i++) last = await ask();
@@ -719,5 +727,131 @@ describe('an open connector: its own address, a name for a sign-in, never the op
     expect((await (await trade(first)).json()).error).toBe('invalid_grant');
     expect((await trade(last)).status).toBe(200);
     expect(L.devices.list().filter((d) => d.role === 'visitor')).toHaveLength(1);   // nothing was enrolled for the codes never traded
+  });
+});
+
+describe('a name belongs to whoever took it first, by a password', () => {
+  it('claiming, returning from another phone, and a wrong password: plain refusals that create nothing', async () => {
+    const L = await door({ connectors: OPEN });
+    const first = await L.signInOpen('Ana', 'public', 'la clave de ana');
+    expect(first.access).toBeTruthy();
+    const phone = await L.signInOpen('A.n.a', 'public', 'la clave de ana');   // the same person, folded, with its password
+    expect(phone.claim).toBe('ana');
+    const before = L.devices.list().length;
+    const wrong = await L.signInOpen('ana', 'public', 'otra clave cualquiera');
+    expect(wrong.status).toBe(401);
+    expect(wrong.text).toContain('ya tiene dueño');
+    expect(wrong.text).not.toContain('la clave de ana');
+    expect(L.devices.list()).toHaveLength(before);   // nothing created
+    const short = await L.signInOpen('Bo', 'public', 'corta');
+    expect(short.status).toBe(400);
+    expect(short.text).toContain('entre 8 y 200');
+  });
+
+  it('five wrong passwords stop a name for fifteen minutes whichever connection asks; the owner already signed in is untouched; the lock lifts by itself and the clock does not extend it', async () => {
+    const L = await door({ connectors: OPEN });
+    const owner = await L.signInOpen('Ana', 'public', 'la clave de ana');
+    for (let i = 0; i < 5; i++) expect((await L.signInOpen('Ana', 'public', `intento ${i} equivocado`)).status).toBe(401);
+    const locked = await L.signInOpen('Ana', 'public', 'la clave de ana');   // even the right one waits
+    expect(locked.status).toBe(429);
+    expect(locked.text).toContain('Demasiados intentos');
+    expect((await L.rpcAt('/mcp/public', owner.access, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(200);
+    expect((await L.token({ grant_type: 'refresh_token', refresh_token: owner.refresh, resource: owner.resource })).status).toBe(200);
+    L.tick(14 * 60_000);
+    expect((await L.signInOpen('Ana', 'public', 'otro intento equivocado')).status).toBe(429);   // refused tries do not extend it
+    L.tick(61_000);
+    expect((await L.signInOpen('Ana', 'public', 'la clave de ana')).access).toBeTruthy();
+    // wrong ones spread over time do not add up
+    for (let i = 0; i < 8; i++) { L.tick(16 * 60_000); expect((await L.signInOpen('Ana', 'public', `mal ${i} otra vez`)).status).toBe(401); }
+    expect((await L.signInOpen('Ana', 'public', 'la clave de ana')).access).toBeTruthy();
+  });
+
+  it('two claims of one name at the same moment: the first owns it, the second is a return or a wrong password', async () => {
+    const L = await door({ connectors: OPEN });
+    const [a, b] = await Promise.all([L.signInOpen('Ana', 'public', 'clave primera!'), L.signInOpen('Ana', 'public', 'clave segunda!')]);
+    expect([a.status ?? 200, b.status ?? 200].sort()).toEqual([200, 401]);
+    const winner = a.access ? 'clave primera!' : 'clave segunda!';
+    expect((await L.signInOpen('Ana', 'public', winner)).access).toBeTruthy();
+    const same = await Promise.all([L.signInOpen('Bo', 'public', 'la misma clave'), L.signInOpen('Bo', 'public', 'la misma clave')]);
+    expect(same.every((x) => x.access)).toBe(true);   // the same person twice
+    expect(L.devices.list().filter((d) => d.claim === 'bo')).toHaveLength(2);
+  });
+
+  it('names survive a restart (hash and salt on disk, never the password); an old visitor with no name is dropped', async () => {
+    const L = await door({ connectors: OPEN });
+    await L.signInOpen('Ana', 'public', 'la clave de ana');
+    await L.devices.flush();
+    const doc = JSON.parse(await readFile(L.path, 'utf8'));
+    expect(doc.names).toEqual([expect.objectContaining({ key: 'ana', name: 'Ana' })]);
+    expect(JSON.stringify(doc)).not.toContain('la clave de ana');
+    doc.devices.push({ ...doc.devices[0], device: 'visitor:old000000000', claim: undefined });
+    await writeFile(L.path, JSON.stringify(doc));
+    await L.devices.load();
+    expect(L.devices.list().map((d) => d.device)).not.toContain('visitor:old000000000');
+    expect((await L.signInOpen('Ana', 'public', 'otra cosa distinta')).status).toBe(401);   // still owned after the reload
+    expect((await L.signInOpen('Ana', 'public', 'la clave de ana')).access).toBeTruthy();
+  });
+
+  it('a ban holds when the person connects again from another phone: the sender is the name', async () => {
+    const L = await door({ connectors: OPEN });
+    const a = await L.signInOpen('Ana', 'public', 'la clave de ana');
+    L.banned.add('name:ana');
+    const again = await L.signInOpen('Ana', 'public', 'la clave de ana');
+    const out = await L.callAt('/mcp/public', again.access, 'wren', { mensaje: 'hola', contexto: '' });
+    expect(L.resultText(out)).toBe('Se te ha bloqueado en este conector: no se publicó nada.');
+    expect(L.got).toHaveLength(0);
+    expect(L.resultText(await L.callAt('/mcp/public', a.access, 'wren', { mensaje: 'hola', contexto: '' }))).toMatch(/bloqueado/);
+  });
+
+  it('forgetting a name ends its connections and frees it; a stranger can then take it with another password', async () => {
+    const L = await door({ connectors: OPEN });
+    const a = await L.signInOpen('Ana', 'public', 'la clave de ana');
+    const b = await L.signInOpen('Bo', 'public', 'la clave de bo!');
+    expect(L.devices.forgetName('a n a')).toBe(1);
+    expect((await L.rpcAt('/mcp/public', a.access, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(401);
+    expect((await L.rpcAt('/mcp/public', b.access, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(200);
+    expect(L.devices.forgetName('Ana')).toBeNull();
+    expect((await L.signInOpen('Ana', 'public', 'una clave nueva')).access).toBeTruthy();
+  });
+
+  it('a stranger claiming names: the file holds at most CLAIMS_MAX; a name never used makes room, a used one is never given up and a full node says so', async () => {
+    const L = await door({ connectors: OPEN });
+    const { CLAIMS_MAX } = await import('../src/bridges/app-devices.mjs');
+    const small = createAppDevices({ path: join(await mkdtemp(join(tmpdir(), 'egpt-claims-')), 'd.json'), scrypt: CHEAP, claimsMax: 3 });
+    for (const n of ['uno', 'dos', 'tres']) expect((await small.claimName({ name: n, password: 'una clave larga' })).ok).toBe(true);
+    small.markUsed('dos');
+    expect((await small.claimName({ name: 'cuatro', password: 'una clave larga' })).ok).toBe(true);   // 'uno', the oldest never used, made room
+    expect((await small.claimName({ name: 'uno', password: 'otra clave larga' })).ok).toBe(true);      // so 'uno' is free to take again
+    small.markUsed('tres'); small.markUsed('cuatro');
+    small.markUsed('uno');
+    expect((await small.claimName({ name: 'cinco', password: 'una clave larga' })).error).toBe('full');
+    expect((await small.claimName({ name: 'dos', password: 'una clave larga' })).ok).toBe(true);       // a used name is still its owner's
+    expect(CLAIMS_MAX).toBe(500);
+    await small.flush();
+    expect(L.devices.list()).toEqual([]);
+  });
+
+  it('a connection evicted for idleness never costs its owner the name: signing in again with the password is all it takes', async () => {
+    const L = await door({ connectors: OPEN });
+    const a = await L.signInOpen('Ana', 'public', 'la clave de ana');
+    L.devices.revoke(a.device);   // what eviction does to a connection
+    expect((await L.signInOpen('Ana', 'public', 'la clave de ana')).access).toBeTruthy();
+    expect((await L.signInOpen('Ana', 'public', 'no es la clave')).status).toBe(401);
+  });
+
+  it('this node\'s peers\' handles and the connector\'s own reserved list are refused as names, folded', async () => {
+    const L = await door({ connectors: { ...OPEN, public: { ...OPEN.public, reserved: ['Don Quijote'] } }, peers: ['mono', 'carol'] });
+    for (const name of ['Mono', 'm o n o', 'CAROL', 'don quijote', 'Don-Quijote']) expect((await L.signInOpen(name)).status, name).toBe(400);
+    expect((await L.signInOpen('Monica')).access).toBeTruthy();
+  });
+
+  it('the private connector and /app/* are as they were: a pair code signs in, a name does not, and a visitor\'s password is asked nowhere else', async () => {
+    const L = await door({ connectors: OPEN });
+    const c = await L.signIn();
+    expect((await L.rpc(c.access, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(200);
+    const v = await L.signInOpen('Ana', 'public', 'la clave de ana');
+    const tools = (await (await L.rpcAt('/mcp/public', v.access, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()).result.tools;
+    expect(JSON.stringify(tools)).not.toMatch(/clave|password|contraseña/i);   // the tool never asks for it
+    expect((await fetch(`${L.origin}/app/status`, { headers: { Authorization: `Bearer ${v.refresh}` } })).status).toBe(403);
   });
 });

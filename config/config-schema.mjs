@@ -1403,13 +1403,20 @@ export const CONFIG_SCHEMA = {
                 being: mimi                # an ordinary agents: entry, access_level sandbox
                 open: true
                 group: "tg:-100…"          # REQUIRED: the public group; a name of letters, digits, _ and -
-        The authorize page asks a NAME, and says in plain Spanish that what is said is public. The name is stored with the
-        connection (a device visitor:<id>, at most 200, the never-used and then the least recently seen going first) and is the
-        sender's name; the operator's name and this node's beings' names, handles and voice names are refused, whatever the case,
-        accents, width or spacing. Each connection is its own sender (two Anas are two). Its lines are never authorized, and no
-        command or /msg of a visitor runs. The group is a VIEW of the conversation (as a chatbox's team topic is): visitors' words
-        are posted there as "<name>: <words>", the group's typed lines are the conversation's, the being's reply is posted there and
-        returned to the caller; one transcript, one thread; Claude's transcript is recorded for the being, never posted. No message
+        The authorize page asks a NAME and a PASSWORD, and says in plain Spanish that what is said is public and that the password is
+        for the name only, not to be one used elsewhere nor ever said by voice. The first to take a name owns it: its password signs
+        in as the same person from any phone (names compare folded: "Ana" and "a n a" are one); a wrong one creates nothing. Five
+        wrong passwords for one name stop new sign-ins for it for 15 minutes (a connection already signed in is untouched, a refused try
+        does not extend the wait). Passwords are 8 to 200 characters, kept only as a scrypt salt and hash in state/app-devices.json,
+        at most 500 names (a name never used makes room; a used one is never given up). /<handle> devices forget <name> frees a name and
+        ends its connections (a ban stays: it is on the name). The sender is the name, not the connection (a device visitor:<id>, at
+        most 200, the never-used and then the least recently seen going first). The operator's name and the names, handles and voice
+        names of this node's beings are refused, and so are its synced peers' handles (sync.addressed), and the entry's own
+          reserved: [ … ]   # optional: more names a visitor may not take (a node that is not synced)
+        whatever the case, accents, width or spacing. Its lines are never authorized, and no command or /msg of a visitor runs. The
+        group is a VIEW of the conversation (as a chatbox's team topic is): visitors' words are posted there as "<name>: <words>", the
+        group's typed lines are the conversation's, the being's reply is posted there and returned to the caller; one transcript, one
+        thread; Claude's transcript is recorded for the being, never posted. A command typed in the group is answered there. No message
         limit: /<handle> ban <name> [<time>] (operator only; until /unban by default) mutes a visitor or any sender.
   `,
 
