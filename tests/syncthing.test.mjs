@@ -15,6 +15,7 @@ import {
 import { RESTART_MAX_MS } from '../src/tools/front-door.mjs';
 import { KNOWLEDGE_FOLDER_ID, knowledgeStignore } from '../src/spine/knowledge.mjs';
 import { NOTES_FOLDER_ID, notesStignore } from '../src/bridges/app-notes.mjs';
+import { SECRETS_FOLDER_ID, secretsStignore } from '../src/secrets.mjs';
 
 const homes = [];
 afterEach(() => { while (homes.length) rmSync(homes.pop(), { recursive: true, force: true }); });
@@ -164,6 +165,50 @@ describe('sync: the knowledge folder', () => {
     await st.start();
     const put = w.calls.filter((c) => c.method === 'PUT' && c.path.startsWith('/rest/config/folders/'));
     expect(put.map((c) => c.body.minDiskFree)).toEqual([{ value: 12, unit: 'GB' }, { value: 12, unit: 'GB' }]);
+  });
+});
+
+describe('sync: the secrets folder', () => {
+  const REST_FOLDERS = (w) => w.calls.filter((c) => c.path.startsWith('/rest/config/folders/'));
+
+  it('without it (sync off for secrets: sync.knowledge false, or sync off): no secrets folder is configured, no ignore file written, none asked of Syncthing', async () => {
+    const w = world();
+    await w.st.start();
+    expect(REST_FOLDERS(w).map((c) => c.path)).toEqual([`/rest/config/folders/${FOLDER_ID}`]);
+    expect(existsSync(join(w.home, 'secrets'))).toBe(false);
+  });
+
+  it('with it: one more send-receive folder at secrets/, shared with exactly sync.nodes (devices replaced, no introducer, no auto-accept), its .stignore the node names', async () => {
+    const w = world({ nodes: { kg: null, nu: NU, do: DO } });
+    const secrets = join(w.home, 'secrets');
+    const st = createSyncthing({ ...w.opts, knowledge: join(w.home, 'knowledge'), secrets });
+    await st.start();
+    const put = REST_FOLDERS(w).find((c) => c.path.endsWith(SECRETS_FOLDER_ID));
+    expect(put.method).toBe('PUT');
+    expect(put.body).toMatchObject({ id: SECRETS_FOLDER_ID, path: secrets, type: 'sendreceive', ignorePerms: true, fsWatcherEnabled: true });
+    expect(put.body.devices.map((d) => d.deviceID).sort()).toEqual([KG, NU, DO].sort());
+    const devices = w.calls.find((c) => c.path === '/rest/config/devices');
+    expect(devices.method).toBe('PUT');   // the whole list replaced: a device that is not in sync.nodes does not survive
+    expect(devices.body.map((d) => d.deviceID).sort()).toEqual([KG, NU, DO].sort());
+    for (const d of devices.body) expect(Object.keys(d).sort()).toEqual(d.addresses ? ['addresses', 'deviceID', 'name'] : ['deviceID', 'name']);
+    expect(JSON.stringify(w.calls)).not.toMatch(/introducer|autoAccept/i);
+    expect(readFileSync(join(secrets, '.stignore'), 'utf8')).toBe(secretsStignore(['kg', 'nu', 'do']));
+  });
+
+  it('a node that is not in sync.nodes (om, her, edw...) is neither a device nor on the folder, whatever else knows it', async () => {
+    const w = world({ nodes: { kg: null, nu: NU } });
+    await createSyncthing({ ...w.opts, secrets: join(w.home, 'secrets') }).start();
+    const put = REST_FOLDERS(w).find((c) => c.path.endsWith(SECRETS_FOLDER_ID));
+    expect(put.body.devices.map((d) => d.deviceID).sort()).toEqual([KG, NU].sort());
+    expect(readFileSync(join(w.home, 'secrets', '.stignore'), 'utf8')).not.toMatch(/\bdo\b|om|her/);
+  });
+
+  it('switched off again: a folder an earlier start left in Syncthing\'s config is removed; one never there asks for nothing', async () => {
+    const w = world();
+    mkdirSync(join(w.home, 'state', 'syncthing'), { recursive: true });
+    writeFileSync(join(w.home, 'state', 'syncthing', 'config.xml'), `<configuration version="52"><folder id="${SECRETS_FOLDER_ID}"></folder></configuration>\n`);
+    await w.st.start();
+    expect(w.calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([`/rest/config/folders/${SECRETS_FOLDER_ID}`]);
   });
 });
 

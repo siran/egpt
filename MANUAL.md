@@ -564,7 +564,7 @@ chat decides the scope on the node, from where `secret` was typed, never from th
 browser. Inside a group a secret can still be locked with a password (below):
 the browser keeps it garbled until the password is typed, and the group shares
 that password out of band. The node's own secrets (bot token, GitHub token, …,
-`secrets/managed/`) are the operator's alone: only `/<handle> secret node` opens
+`secrets/<node_name>/managed/`) are the operator's alone: only `/<handle> secret node` opens
 them, and only for the operator; a member's session never lists, reads or writes
 them. Move a node secret into a group by saving it there. The ayde browser serves it to root only. Keep `secrets\` out of your folder
 backup the way `.ssh\` is (that exclude list lives in the backup tool, not in
@@ -632,13 +632,33 @@ Each save, rename or forget posts one `secret_changed` line to the log channel
 (name, action, who, plain, encrypted or history; never the value). Names: letters,
 digits, `.`, `_`, `-` (up to 100); values up to 64 KB.
 
-Where it lives: a group's `<conversation folder>/secrets/`, the node's `secrets/managed/` (each: values, `.meta.json`, `.history/<name>/<stamp>`),
+Where it lives: a group's `<conversation folder>/secrets/`, the node's `secrets/<node_name>/managed/` (each: values, `.meta.json`, `.history/<name>/<stamp>`),
 apart from the node's own token files (`shell.token`, `telegram-*.token`, …): the
 page does not list, read or overwrite them, and refuses a name that is a file in
-`secrets/`. On Windows the folder and its files are locked to your user and SYSTEM
+`secrets/<node_name>/`. On Windows the folder and its files are locked to your user and SYSTEM
 (inheritance off), so a sandboxed being's account cannot read them. A node that
 ran an early build of this page: delete `secrets/.history` and `secrets/.meta.json`
 (they held plaintext history) and save the values again.
+
+**Secrets by node.** A node's own secrets (`telegram-<name>.token`, `claude-oauth.token`,
+`remote-beings/…`, `github/…`) are `secrets/<node_name>/<same name>`, whether or not it
+syncs; one function (`secretPath`, `src/secrets.mjs`) decides, and the setup scripts write
+there. With `sync` on and `sync.knowledge` not false, `secrets/` is one Syncthing folder
+shared with exactly the `sync.nodes` devices (no other node, no discovery, no introducer),
+so every node holds every node's folder and reads and writes only its own; off, nothing is
+shared, and a folder shared before is removed from Syncthing. On Linux the files are 0600
+and folders 0700 after each knowledge pass. `knowledge/<node>/node/secrets` (the old
+copy) stops being written and is cleared, file by file, once the same bytes are in
+`secrets/<node_name>/`. `config/secrets/` (what you fill by hand) is a different folder and
+is not touched. Migration 0062 (`node setup/migrate.mjs`) moves the old files, verified
+by SHA-256, refuses to overwrite a different file, leaves a link at the old path of a
+moved top-level file off Windows, and leaves in a container the names its scripts read
+(`ssh/`, `vnc.password`, `claude-oauth.token`, `oficina-*`). Until it has run, a missing file is
+read from the old place, with one log line. A hand-written `token_file: secrets/…` in
+config.yaml keeps its text and is read from the new place. A renamed node (`node_name`
+changed): move `secrets/<old>/` to `secrets/<new>/`; the old folder is otherwise another
+node's. A `node_name` that cleans to `managed` or a Windows device name (`con`, `nul`…)
+keeps the old flat folder.
 
 ### `/<handle> browser refresh [group] [url]` — sign in yourself
 
