@@ -89,6 +89,14 @@ describe('ingest for a node or a handle', () => {
     expect(await nu.owns('wren')).toBe(false);       // kg hosts it too and is lower
   });
 
+  it('peerHandles: every synced peer\'s handles (their keys when they declare none) in one list; an unreadable peer, or no peers, adds nothing', async () => {
+    const peers = { nu: 'agents:\n  wren:\n    handles: [w, wren]\n    name: Wren\n    voice_handles: [ren]\n  mono: {}\n', do: 'agents:\n  carol: {}\n' };
+    const read = async (p) => { const peer = p.split(/[\\/]/).slice(-4)[0]; if (peers[peer]) return peers[peer]; throw new Error('no copy'); };
+    const kg = createAddressed({ root: '/k', node: 'kg', peers: ['do', 'nu', 'gone'], getConfig: () => cfgOf({}), read });
+    expect((await kg.peerHandles()).sort()).toEqual(['carol', 'mono', 'w', 'wren']);   // handles only: the names and voice handles are not read
+    expect(await createAddressed({ root: '/k', node: 'kg', getConfig: () => cfgOf({}), read }).peerHandles()).toEqual([]);
+  });
+
   it('the existing reader sweeps the addressed dir: consumed once, removed; and not at all while `when` says no', async () => {
     const dir = join(TMP, 'ingest', 'kg');
     mkdirSync(dir, { recursive: true });
