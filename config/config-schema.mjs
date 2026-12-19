@@ -971,6 +971,23 @@ export const CONFIG_SCHEMA = {
         Its chats are tg:<chat id>; networks.telegram.allowed_users (Telegram
         numeric user ids) may command. A node with no limbs.beeper connection and
         no Beeper token runs on Telegram alone.
+        peers: [ … ]   optional (src/bridges/peer-relay.mjs): another node's bot whose posts in ONE group are the
+        operator's turn there, so a being of this node may be woken from them. One entry per peer and group:
+            peers:
+              - bot: "123456789"             # the peer bot's Telegram user id (its posts' sender id; Telegram's own word)
+                node: nu                     # its node name: the lines it vouches for are signed with it
+                chat: "tg:-100…"             # the one group; the bot gains nothing in any other
+                operator_name: An            # the name its spine puts on the operator's lines: "🤖 An: …" (its limbs.app.operator_name)
+                beings: [mimi]               # the beings of the peer whose reply may relay his turn ("🌸 Mimi: …")
+                wake: [wren]                 # the beings of THIS node a line may wake, and only the one the line OPENS with
+          Two kinds of line carry it, both from that bot in that group, settled (no ⏳), once per post (later edits repeat nothing):
+          the operator's own post ("🤖 <operator_name>: wren …", at the very start, folded whole, not a reply) and a listed being's
+          reply to such a post ("🌸 Mimi: wren …", a Telegram reply to it). The being's line wakes wren with the operator's literal
+          words from the post it answers beside it, and says the line is a relay, not his order; a parent that is missing, cut or
+          not his gives no wake. Nothing else of that bot changes, networks.telegram.allowed_users is not touched, and the line
+          counts toward the loop guard like any other node's. The peer must run the same code first: it refuses ':' in visitors'
+          names, posts each reply as a reply to the visitor post it answers, and sends every continuation chunk of a long post as
+          a reply to its head (so no later chunk can start like a post). Unset or an incomplete entry: nothing happens.
       http
         A website chatbox (src/bridges/http.mjs, 2026-10-26). Each visitor session
         is its own conversation: chat id http:<client>-<sid>, folder
@@ -1403,6 +1420,8 @@ export const CONFIG_SCHEMA = {
                 being: mimi                # an ordinary agents: entry, access_level sandbox
                 open: true
                 group: "tg:-100…"          # REQUIRED: the public group; a name of letters, digits, _ and -
+        A name may not hold ":" (or ：﹕︓∶꞉): the group shows "🤖 <name>: <words>" and a peer node reads the label up to the first colon
+        (limbs.telegram.<c>.peers). The group's reply to a visitor is posted as a Telegram reply to that visitor's post.
         The authorize page asks a NAME and a PASSWORD, and says in plain Spanish that what is said is public and that the password is
         for the name only, not to be one used elsewhere nor ever said by voice. The first to take a name owns it: its password signs
         in as the same person from any phone (names compare folded: "Ana" and "a n a" are one); a wrong one creates nothing. Five

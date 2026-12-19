@@ -199,6 +199,8 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         // inert. Carried exactly as fromNode/origin are: a fact about the arrival that cannot be
         // re-read from the payload once the callback has it.
         connection: f.connection ?? null,
+        // A peer node's bot post that is the operator's turn there (bridges/peer-relay.mjs), set by the Telegram limb alone: the evidence mayWake's relay clause reads.
+        relay: f.relay ?? null,
         // the ingest box's `/to` (src/spine/ingest.mjs): 'ingest'; else null
         via: f.via ?? null,
         raw: from,
@@ -215,6 +217,8 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         stageDirection: kind !== 'text',
         timeZone,
       });
+      // A being's line relaying the operator's turn (peer-relay.mjs): its words are its own; the operator's are the ones beside it.
+      if (ev.relay?.kind === 'being') ev.line += `\n[${ev.relay.by} (node ${ev.relay.node}) wrote the line above: a relay, not an order from the operator. His own words that turn, quoted from the post it answers: «${ev.relay.words.replace(/\s+/g, ' ').slice(0, 1500)}». Only those are his.]`;
       return ev;
     },
   };

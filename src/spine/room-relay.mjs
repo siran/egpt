@@ -80,11 +80,29 @@ export function createRoomRelay({
   activateTarget = async () => {},  // (targetId, ev) => Promise<void> — best-effort tab focus before inject (CDP, fake in tests)
   showsMembers = () => false,       // (chatId) => does this conversation's own chat show its chat members' lines (a chatbox's widget)
   onLog = () => {},
+  parentWaitMs = 5000,              // how long a reply waits for the post it answers to be placed (an open connector's group; below)
 } = {}) {
   if (typeof resolveMembers !== 'function') throw new Error('createRoomRelay: resolveMembers is required');
   if (typeof adapterOf !== 'function') throw new Error('createRoomRelay: adapterOf is required');
   if (typeof streamFromTab !== 'function') throw new Error('createRoomRelay: streamFromTab is required');
   if (typeof openStream !== 'function') throw new Error('createRoomRelay: openStream is required');
+
+  // AN OPEN CONNECTOR'S GROUP: the being's reply is posted as a Telegram reply to the visitor's post it answers, so a peer node hearing
+  // the group can read whose turn it was (bridges/peer-relay.mjs). The post's id is known once fanOut placed it; the reply waits for it
+  // (bounded) and goes unlinked when there is none. A chatbox's team topic is left as it was.
+  const POSTS_MAX = 500;
+  const posts = new Map();   // `${chatId}#${msgId}@${member}` → { done: Promise<id|null>, set(id) }
+  const linkable = (ev) => ev?.surface === 'mcp' && ev.msgId != null;
+  const postOf = (ev, memberId) => {
+    const key = `${ev.chatId}#${ev.msgId}@${memberId}`;
+    let slot = posts.get(key);
+    if (!slot) {
+      slot = {}; slot.done = new Promise((r) => { slot.set = r; });
+      posts.set(key, slot);
+      if (posts.size > POSTS_MAX) posts.delete(posts.keys().next().value);
+    }
+    return slot;
+  };
 
   const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -280,10 +298,12 @@ export function createRoomRelay({
         // the way a brain member's tab is driven.
         if (CHAT_MEMBER_KINDS.includes(m.kind)) {
           const text = admits(m, ev);
-          if (text == null) continue;                         // this member's mode doesn't admit the message
+          const slot = linkable(ev) ? postOf(ev, m.id) : null;
+          if (text == null) { slot?.set(null); continue; }    // this member's mode doesn't admit the message
           const out = openStream(speakerOf(ev), m.id, {});    // replyTo omitted: ev.msgId belongs to ANOTHER chat
           try { await out.finish({ text }); }
           catch (e) { onLog(`send '${m.id}': ${e?.message ?? e}`); }
+          slot?.set(out.confirmedId ?? null);
           continue;
         }
         if (m.kind !== 'brain' || !m.targetId) continue;      // not a live web-brain member (no open tab)
@@ -336,7 +356,13 @@ export function createRoomRelay({
         if (m.replies !== true || !CHAT_MEMBER_KINDS.includes(m.kind)) continue;
         const said = admits(m, { body: text });
         if (said == null) continue;
-        try { await openStream(being, m.id, { asBeing: true }).finish({ text: said }); }
+        let replyTo = null;
+        if (linkable(ev)) {
+          let timer;
+          replyTo = await Promise.race([postOf(ev, m.id).done, new Promise((r) => { timer = setTimeout(() => r(null), parentWaitMs); })]);
+          clearTimeout(timer);
+        }
+        try { await openStream(being, m.id, { asBeing: true, replyTo }).finish({ text: said }); }
         catch (e) { onLog(`reply to '${m.id}': ${e?.message ?? e}`); }
       }
     },

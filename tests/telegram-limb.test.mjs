@@ -569,13 +569,13 @@ describe('telegram limb — outbound', () => {
     bridge.stop();
   });
 
-  it('a long text goes out in chunks under the 4096 limit, only the first replying', async () => {
+  it('a long text goes out in chunks under the 4096 limit, the first replying to what was asked and each other one to the first', async () => {
     const api = fakeApi();
     const { bridge } = start(api);
     await bridge.send('x'.repeat(9000), { chatId: 'tg:42', replyToMessageID: 3 });
     const sends = api.of('sendMessage');
     expect(sends.map((s) => s.body.text.length)).toEqual([4000, 4000, 1000]);
-    expect(sends.map((s) => !!s.body.reply_parameters)).toEqual([true, false, false]);
+    expect(sends.map((s) => s.body.reply_parameters?.message_id)).toEqual([3, 500, 500]);
     bridge.stop();
   });
 

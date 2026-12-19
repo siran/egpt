@@ -57,6 +57,11 @@ const OPEN_HEAD = (name, operator) => `[A voice call through Claude, from ${JSON
 const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai; base-uri 'none'; frame-ancestors 'none'";
 const AUTHZ_FIELDS = ['client_id', 'redirect_uri', 'response_type', 'state', 'code_challenge', 'code_challenge_method', 'resource'];
 
+// A name is shown in the group as "🤖 <name>: <words>" and a peer node reads the label up to the first colon (peer-relay.mjs): a name
+// holding a colon could end its label early and pose as another's. Refused at sign-in, and blanked on the way out for a name taken before.
+const COLONS = /[:：﹕︓∶꞉]/u;
+export const shownName = (n) => n.replace(new RegExp(COLONS, 'gu'), ' ').replace(/\s+/g, ' ').trim();
+
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -191,7 +196,7 @@ export async function startMcpBridge({
     if (open && floodBan?.isBanned('mcp', `${MCP_PREFIX}${tool.connector}`, sender)) return text('Se te ha bloqueado en este conector: no se publicó nada.');
     if (open) devices.markUsed(claim);
     const ctx = stripInvisible(String(args?.contexto ?? ''));
-    const sent = await enter(tool, stripInvisible(said), backgroundOf(device, ctx, person, open && claim === fold(operatorName)), { id: sender, name: open ? person : operatorName });
+    const sent = await enter(tool, stripInvisible(said), backgroundOf(device, ctx, person, open && claim === fold(operatorName)), { id: sender, name: open ? (shownName(person) || 'visitante') : operatorName });
     remember(device, ctx);
     const answer = sent.done.then((steered) => spoken(tool.name, sent.answers(steered)));
     const n = now(), call = ++calls, slot = { device, name: tool.name, said, at: n, text: null };
@@ -342,6 +347,7 @@ export async function startMcpBridge({
       let ask = false;   // the code's field: only for a reserved name that nobody has claimed
       const refuse = (why) => page(res, 400, on, r.p, r.door, why, { nombre: person, codigo: ask });
       if (!fold(person)) return refuse('Escribe un nombre.');
+      if (COLONS.test(person)) return refuse('El nombre no puede llevar el signo «:».');
       const taken = [...(await reserved()), ...(r.door.tools[0].entry.reserved ?? [])].some((x) => fold(x) === fold(person));
       const code = taken ? String(form.get('codigo') ?? '').trim() : undefined;   // a reserved name: its owner's one-time code, until it is claimed
       if (taken && !devices.isClaimed(person)) {

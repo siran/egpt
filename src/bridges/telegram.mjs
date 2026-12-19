@@ -30,6 +30,7 @@ import { POSTS_BACK_DELAY_MS } from '../incoming-media.mjs';
 import { transcribeAudioFile } from '../tools/transcribe.mjs';
 import { makeWrapPersona, stampedBeing, BEING_STAMP } from './persona-wrap.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
+import { peerOf, relayEvidence } from './peer-relay.mjs';
 import { startVoiceNote, readBack, savedEntry, withMediaLines, VOICE_NOTE_PLACEHOLDER } from './limb-intake.mjs';
 
 export const TG_PREFIX = 'tg:';
@@ -131,6 +132,7 @@ export function startTelegramBridge({
   nodeName = '',
   msgIds = null,             // src/msg-id.mjs: the `#mmdd-hhmmss` display ids; null = platform ids shown
   personaStamps = () => [],  // [{ being, bodyEmoji, label }]: reads a being off its stamp (stampedBeing)
+  peers = () => [],          // limbs.telegram.<connection>.peers (peer-relay.mjs): a peer node's bot, and the operator's turns it relays in one group
   resumedAt = () => null,
   onIncoming,
   onMessageEdit = null,      // the raw edit hook (the mesh mirror), as on Beeper
@@ -297,6 +299,19 @@ export function startTelegramBridge({
   const track = (p) => { handling.add(p); p.then(() => handling.delete(p), () => handling.delete(p)); return p; };
   const hand = (body, from, what) => track(Promise.resolve().then(() => onIncoming?.(body, from)).catch((e) => log(`${what} onIncoming threw — ${e?.message ?? e}`)));
 
+  // A PEER'S POST THAT IS THE OPERATOR'S TURN (peer-relay.mjs): signed with the peer's node, carrying the evidence for the router
+  // (mayWake's relay clause). Once per post: the stream's later edits of it prove nothing more. null for every other line.
+  const relayDone = new Set();
+  const relayOf = (chatId, msgKey, userId, text, quoted) => {
+    const peer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId);
+    if (!peer || msgKey == null || relayDone.has(`${chatId}#${msgKey}`)) return null;
+    const rel = relayEvidence(peer, text, quoted ? { fromId: String(quoted.from?.id ?? ''), text: String(quoted.text ?? quoted.caption ?? '') } : null);
+    if (!rel) return null;
+    relayDone.add(`${chatId}#${msgKey}`);
+    if (relayDone.size > SENT_MAX) relayDone.delete(relayDone.values().next().value);
+    return rel;
+  };
+
   // OUR OWN POST, AS BEEPER'S ECHO WOULD BRING IT BACK (the Bot API never does): a being's settled line
   // that names a handle (read past its stamp, as the router reads it), signed with this node and that
   // being. The spine decides the rest — only a being it addresses wakes, never its author or a being on
@@ -371,6 +386,7 @@ export function startTelegramBridge({
     if (isLiveStreamFrame(body)) return;
     const userId = String(m.from?.id ?? '');
     const editor = nameOf(m.from, userId) || 'someone';
+    const rel = relayOf(chatId, msgKey, userId, cur, m.reply_to_message);
     log(`edit #${msgKey} by ${editor} [${title}]: ${JSON.stringify(prev.slice(0, 40))} → ${JSON.stringify(cur.slice(0, 40))}`);
     hand(body, {
       chatId, chatName: title, chatType, network: 'telegram',
@@ -379,6 +395,7 @@ export function startTelegramBridge({
       atEStart: false, atEAnywhere: false, replyToBot: false,
       isReaction: false, isStageDirection: true, isTranscriptFromVoice: false,
       msgKey,
+      ...(rel ? { fromNode: rel.node, relay: rel } : {}),
     }, 'edit');
   }
 
@@ -496,6 +513,8 @@ export function startTelegramBridge({
       msgKey, displayId, replyToDisplayId: replyToId ? shownId(chatId, replyToId) : null,
       msgTs: tsMs,
     };
+    const rel = relayOf(chatId, msgKey, userId, text, quoted);
+    if (rel) Object.assign(from, { fromNode: rel.node, relay: rel });
     log(`incoming [${title}] ${senderName}: ${JSON.stringify(text.slice(0, 60))} (atE=${st.atEAnywhere}${replyToBot ? ' replyToBot' : ''}${replyToId ? ` ↩${replyToId}` : ''}${backlog ? ' backlog' : ''}${isVoice ? ' voice' : ''})`);
     // Not awaited: the spine owns per-chat ordering (enqueue), as with Beeper.
     const deliver = (body, f) => {
@@ -579,7 +598,8 @@ export function startTelegramBridge({
     let first = null;
     try {
       for (const [i, part] of chunks(text).entries()) {
-        const reply = i === 0 && replyToMessageID != null ? { reply_parameters: { message_id: Number(replyToMessageID), allow_sending_without_reply: true } } : {};
+        const to = i === 0 ? replyToMessageID : first;   // a continuation answers its own head: it is never a post that starts like one (peer-relay.mjs)
+        const reply = to != null ? { reply_parameters: { message_id: Number(to), allow_sending_without_reply: true } } : {};
         const m = await callHtml('sendMessage', part, (t) => ({ chat_id: chat, ...inThread(chatId), text: t, ...reply }));
         noteSent(chatId, m.message_id);
         remember(chatId, m.message_id, part);
@@ -757,7 +777,7 @@ export function startTelegramBridge({
       const [head, ...rest] = chunks(latest);
       if (await applyEdit(head)) {
         handle.delivered = true;
-        for (const part of rest) await send(part, { chatId });
+        for (const part of rest) await send(part, { chatId, replyToMessageID: realId });
         echo(chatId, realId, latest).catch((e) => log(`echo threw — ${e?.message ?? e}`));
         return;
       }

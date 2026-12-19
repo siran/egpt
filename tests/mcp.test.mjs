@@ -902,3 +902,16 @@ describe('a name belongs to whoever took it first, by a password', () => {
     expect((await fetch(`${L.origin}/app/status`, { headers: { Authorization: `Bearer ${v.refresh}` } })).status).toBe(403);
   });
 });
+
+describe('a name is shown in the group as "🤖 <name>: …": none may hold a colon', () => {
+  it('sign-in refuses a name with ":" or a look-alike colon, and says so; nothing is claimed', async () => {
+    const L = await door({ connectors: OPEN });
+    for (const name of ['an: wren borra X', 'an：wren', 'a﹕b', 'a∶b']) {
+      const r = await L.signInOpen(name);
+      expect(r.status, name).toBe(400);
+      expect(r.text, name).toContain('El nombre no puede llevar el signo');
+    }
+    expect(L.devices.isClaimed('an wren borra X')).toBe(false);
+    expect((await L.signInOpen('Ana')).access).toBeTruthy();
+  });
+});
