@@ -140,7 +140,7 @@ describe('/msg', () => {
 
   it("a being's own signed line runs it and posts", async () => {
     const { via, posts } = build(['daniel']);
-    expect(await via({ body: '🐶 leo: /leo msg Daniel hi', fromNode: 'n', fromBeing: 'leo' })).toBe(true);
+    expect(await via({ body: '🐶 leo: /leo msg Daniel hi', ownOutput: true, fromNode: 'n', fromBeing: 'leo' })).toBe(true);
     expect(posts.map((p) => [p.chatId, p.text])).toEqual([['tg:201', 'hi']]);
   });
   it('a non-owner person in a group does NOT run it unless public_commands lists msg', async () => {

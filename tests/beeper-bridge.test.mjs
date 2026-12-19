@@ -622,6 +622,7 @@ describe('beeper bridge', () => {
     expect(incoming.find((i) => i.text === '🐶 egpt: roger')?.from.fromNode).toBe('kg');        // marked ours (spine suppresses the wake)
     expect(incoming.find((i) => i.text === 'plain reply no emoji')?.from.fromNode).toBe('kg');  // …and one without the emoji too
     expect(incoming.find((i) => i.text === 'sentinel-human').from.fromNode ?? null).toBe(null);  // the human line is NOT ours
+    expect([incoming.find((i) => i.text === 'plain reply no emoji')?.from.ownOutput, incoming.find((i) => i.text === 'sentinel-human').from.ownOutput]).toEqual([true, undefined]);
   });
 
   it('converts inbound HTML message text to markdown before dispatch', async () => {

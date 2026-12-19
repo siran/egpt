@@ -434,7 +434,7 @@ describe('linkSideGroup — a /split opener on the other node forks THIS node\'s
   it('REPRODUCE: a fork in THIS node\'s parent folder with parent_chat; each resident\'s thread copied to a new id (sessionId rewritten, cwd kept); nothing created', async () => {
     seedSourceThreads('e', 'wren');
     const { cmds, calls, getState } = harness({ config: cfg({ node_name: 'do', node_role: 'secondary' }), state: seedStateBeing('e', 'wren'), copyArrives: false });
-    await cmds.linkSideGroup({ chatId: SPLIT_CHAT, surface: 'whatsapp', chatName: 'SI+egpt split de Proyecto X', fromNode: 'kg', canary: { group: SPLIT_CHAT, origin: C_CHAT, kind: 'split', transcript: null } });
+    await cmds.linkSideGroup({ chatId: SPLIT_CHAT, surface: 'whatsapp', chatName: 'SI+egpt split de Proyecto X', fromNode: 'kg', isSender: true, canary: { group: SPLIT_CHAT, origin: C_CHAT, kind: 'split', transcript: null } });
     const st = getState();
     const split = getContact(st, 'whatsapp', SPLIT_CHAT);
     expect(split.jid).toBe(SPLIT_CHAT);
@@ -457,7 +457,7 @@ describe('linkSideGroup — a /split opener on the other node forks THIS node\'s
     seedSourceThreads('e');
     const state = patchBeing(seedState(), 'whatsapp', C_CHAT, 'e', { allowed_users: ['*'], mode: 'accum' });
     const { cmds, getState } = harness({ config: cfg({ node_name: 'do', node_role: 'secondary' }), state, copyArrives: false });
-    await cmds.linkSideGroup({ chatId: SPLIT_CHAT, surface: 'whatsapp', chatName: 'SI+egpt split de Proyecto X', fromNode: 'kg', canary: { group: SPLIT_CHAT, origin: C_CHAT, kind: 'split', transcript: null } });
+    await cmds.linkSideGroup({ chatId: SPLIT_CHAT, surface: 'whatsapp', chatName: 'SI+egpt split de Proyecto X', fromNode: 'kg', isSender: true, canary: { group: SPLIT_CHAT, origin: C_CHAT, kind: 'split', transcript: null } });
     const e = getContact(getState(), 'whatsapp', SPLIT_CHAT).entry.agents.e;
     expect(e).toMatchObject({ allowed_users: ['*'], mode: 'accum' });
     expect(e.threadId).not.toBe(SRC_E);
