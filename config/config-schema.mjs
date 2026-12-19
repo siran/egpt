@@ -1445,7 +1445,10 @@ export const CONFIG_SCHEMA = {
                 group: "tg:-100…"          # REQUIRED: the public group; a name of letters, digits, _ and -
         A name may not hold ":" (or ：﹕︓∶꞉): the group shows "🤖 <name>: <words>" and a peer node reads the label up to the first colon
         (limbs.telegram.<c>.peers). The group's reply to a visitor is posted as a Telegram reply to that visitor's post.
-        The authorize page asks a NAME and a PASSWORD, and says in plain Spanish that what is said is public and that the password is
+        An open connector also admits ChatGPT (custom MCP app) sign-ins: redirect https://chatgpt.com/connector_platform_oauth_redirect or
+        https://chatgpt.com/connector/oauth/<callback_id>, nowhere else; the signed-in connector takes claude.ai alone. The connection keeps which app
+        it came from (device field client), and its lines, tool text and sign-in page say ChatGPT instead of Claude.
+        The authorize page asks a NAME and a PASSWORD, and says in plain Spanish that everyone in the connector's group will read what is said and that the password is
         for the name only, not to be one used elsewhere nor ever said by voice. The first to take a name owns it: its password signs
         in as the same person from any phone (names compare folded: "Ana" and "a n a" are one); a wrong one creates nothing. Five
         wrong passwords for one name stop new sign-ins for it for 15 minutes (a connection already signed in is untouched, a refused try

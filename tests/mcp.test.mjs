@@ -611,8 +611,8 @@ describe('an open connector: its own address, a name for a sign-in, never the op
     expect(r.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${L.base}/.well-known/oauth-protected-resource/mcp/public"`);
     const p = pkce();
     const page = await (await fetch(`${L.origin}/mcp/authorize?${new URLSearchParams(L.params(p, { resource: `${L.base}/mcp/public` }))}`)).text();
-    expect(page).toContain('Este conector es público');
-    expect(page).toContain('grupo público de Telegram');
+    expect(page).toContain('lo leerá cualquiera que esté en el grupo de este conector');
+    expect(page).not.toMatch(/Telegram|público/);
     expect(page).toContain('transcripción');
     expect(page).toContain('name="nombre"');
     expect(page).toContain('name="clave"');
@@ -999,5 +999,119 @@ describe('a name is shown in the group as "🤖 <name>: …": none may hold a co
     }
     expect(L.devices.isClaimed('an wren borra X')).toBe(false);
     expect((await L.signInOpen('Ana')).access).toBeTruthy();
+  });
+});
+
+describe('ChatGPT at an open connector', () => {
+  const GPT = 'https://chatgpt.com/connector_platform_oauth_redirect', GPT_ID = 'https://chatgpt.com/connector/oauth/abc_123-X';
+  const csp = (r) => r.headers.get('content-security-policy');
+  // register (as the docs say: DCR, public client), authorize page, name and password, code, token with PKCE and resource
+  const flow = async (L, { redirect = GPT, connector = 'public', name = 'Ana', redeemAs = redirect } = {}) => {
+    const reg = await L.register({ redirect_uris: [redirect], client_name: 'ChatGPT', token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
+    const p = pkce(), resource = `${L.base}/mcp/${connector}`;
+    const params = L.params(p, { resource, redirect_uri: redirect });
+    const page = await fetch(`${L.origin}/mcp/authorize?${new URLSearchParams(params)}`);
+    const r = await form2(`${L.origin}/mcp/authorize`, { ...params, nombre: name, clave: PW });
+    const back = r.status === 302 ? new URL(r.headers.get('location')) : null;
+    const code = back?.searchParams.get('code');
+    const tk = code ? await (await L.token({ grant_type: 'authorization_code', code, redirect_uri: redeemAs, client_id: CLIENT_ID, code_verifier: p.verifier, resource })).json() : null;
+    return { reg, page, r, back, code, tk, p, resource };
+  };
+
+  it('the whole flow: register, authorize page, name and password, code with iss, token with PKCE and resource, refresh, initialize, tools/list, tools/call', async () => {
+    const L = await door({ connectors: OPEN });
+    const f = await flow(L);
+    expect(f.reg.status).toBe(201);
+    expect((await f.reg.json()).redirect_uris).toEqual([GPT]);
+    expect(f.page.status).toBe(200);
+    expect(csp(f.page)).toContain("form-action 'self' https://chatgpt.com;");
+    expect(csp(f.page)).not.toContain('claude.ai');
+    const html = await f.page.text();
+    expect(html).toContain('Conectar ChatGPT');
+    expect(html).toContain('ChatGPT envía también la transcripción');
+    expect(html).not.toMatch(/Claude|Telegram|público/);
+    expect(f.back.origin + f.back.pathname).toBe(GPT);
+    expect(f.back.searchParams.get('iss')).toBe(L.base);
+    expect(f.back.searchParams.get('state')).toBe('st-1');
+    expect(f.tk).toMatchObject({ token_type: 'Bearer' });
+    const fresh = await (await L.token({ grant_type: 'refresh_token', refresh_token: f.tk.refresh_token, resource: f.resource })).json();
+    expect(fresh.access_token).toBeTruthy();
+    expect(fresh.refresh_token).not.toBe(f.tk.refresh_token);
+    const init = await (await L.rpcAt('/mcp/public', fresh.access_token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'openai-mcp', version: '1' } } })).json();
+    expect(init.result).toMatchObject({ protocolVersion: '2025-06-18', capabilities: { tools: {} } });
+    const tools = (await (await L.rpcAt('/mcp/public', fresh.access_token, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()).result.tools;
+    expect(tools.map((t) => t.name)).toEqual(['wren', 'respuesta_pendiente']);
+    expect(tools[0].inputSchema.properties.contexto.description).toContain('"ChatGPT:"');
+    expect(JSON.stringify(tools)).not.toContain('Claude');
+    expect(tools[0].annotations).toBeUndefined();   // not marked read-only: it posts in a group
+    const call = L.callAt('/mcp/public', fresh.access_token, 'wren', { mensaje: 'hola', contexto: 'Usuario: hola' });
+    await L.visits(1);
+    expect(L.got.map((g) => g.from.senderName)).toEqual(['ChatGPT (voice)', 'Ana']);
+    L.endTurns();
+    await L.m.send('Bien.', { chatId: 'mcp:public', persona: 'wren', replyToMessageID: L.visit(0).from.msgKey });
+    expect(L.resultText(await call)).toBe('Bien.');
+  });
+
+  it('the callback-id redirect is admitted too; the app it came from is kept with the device across a restart of the device store', async () => {
+    const L = await door({ connectors: OPEN });
+    const f = await flow(L, { redirect: GPT_ID, name: 'Bo' });
+    expect(f.back.origin + f.back.pathname).toBe(GPT_ID);
+    expect(L.devices.list().find((d) => d.role === 'visitor')).toMatchObject({ client: 'chatgpt', connector: 'public' });
+    await L.devices.flush();
+    const restarted = createAppDevices({ path: L.path, now: L.now, scrypt: CHEAP });
+    await restarted.load();
+    expect(restarted.clientOf(L.devices.list().find((d) => d.role === 'visitor').device)).toBe('chatgpt');
+  });
+
+  it('refused: look-alike hosts, http, another path, an extra segment, a query, a fragment, a port, userinfo, a wildcard', async () => {
+    const L = await door({ connectors: OPEN });
+    const bad = [
+      'https://chatgpt.com.evil.test/connector_platform_oauth_redirect', 'https://evilchatgpt.com/connector_platform_oauth_redirect', 'https://www.chatgpt.com/connector_platform_oauth_redirect',
+      'https://chat.openai.com/connector_platform_oauth_redirect', 'http://chatgpt.com/connector_platform_oauth_redirect', 'https://chatgpt.com/connector_platform_oauth_redirect/x',
+      'https://chatgpt.com/connector_platform_oauth_redirect?a=1', 'https://chatgpt.com/connector_platform_oauth_redirect#x', 'https://chatgpt.com:8443/connector_platform_oauth_redirect',
+      'https://user@chatgpt.com/connector_platform_oauth_redirect', 'https://chatgpt.com/connector/oauth/', 'https://chatgpt.com/connector/oauth/a/b', 'https://chatgpt.com/connector/oauth/a?x=1',
+      'https://chatgpt.com/connector/oauth/*', 'https://chatgpt.com/other',
+    ];
+    for (const redirect of bad) {
+      expect((await L.register({ redirect_uris: [redirect] })).status).toBe(400);
+      const p = pkce();
+      const r = await fetch(`${L.origin}/mcp/authorize?${new URLSearchParams(L.params(p, { resource: `${L.base}/mcp/public`, redirect_uri: redirect }))}`);
+      expect(r.status, redirect).toBe(400);
+    }
+  });
+
+  it('the signed-in connector keeps claude.ai alone: a ChatGPT redirect is refused at its authorize page, and a pair code is not spent', async () => {
+    const L = await door({ connectors: OPEN });
+    const p = pkce(), code = L.devices.issue('').code;
+    const params = L.params(p, { redirect_uri: GPT });
+    expect((await fetch(`${L.origin}/mcp/authorize?${new URLSearchParams(params)}`)).status).toBe(400);
+    expect((await L.authorize(params, code)).status).toBe(400);
+    expect((await L.signIn(code)).access).toBeTruthy();   // the code still works, with Claude's
+    const page = await fetch(`${L.origin}/mcp/authorize?${new URLSearchParams(L.params(pkce()))}`);
+    expect(csp(page)).toContain("form-action 'self' https://claude.ai;");
+    expect(csp(page)).not.toContain('chatgpt');
+  });
+
+  it('a code is bound to its redirect: a Claude code redeemed with ChatGPT\'s, and the reverse, is refused', async () => {
+    const L = await door({ connectors: OPEN });
+    expect((await flow(L, { redirect: GPT, redeemAs: CB })).tk.error).toBe('invalid_grant');
+    expect((await flow(L, { redirect: CB, name: 'Cy', redeemAs: GPT })).tk.error).toBe('invalid_grant');
+  });
+
+  it('Claude\'s flow at the open connector is as it was: its own names, its own CSP, no client mark', async () => {
+    const L = await door({ connectors: OPEN });
+    const page = await fetch(`${L.origin}/mcp/authorize?${new URLSearchParams(L.params(pkce(), { resource: `${L.base}/mcp/public` }))}`);
+    expect(csp(page)).toBe("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai; base-uri 'none'; frame-ancestors 'none'");
+    expect(await page.text()).toContain('Conectar Claude');
+    const v = await L.signInOpen('Ana');
+    expect(L.devices.list().find((d) => d.device === v.device).client).toBeUndefined();
+    const tools = (await (await L.rpcAt('/mcp/public', v.access, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()).result.tools;
+    expect(tools[0].inputSchema.properties.contexto.description).toBe('La transcripción de esta conversación hasta ahora, en líneas "Usuario:" y "Claude:".');
+    const call = L.callAt('/mcp/public', v.access, 'wren', { mensaje: 'hola', contexto: 'Usuario: hola' });
+    await L.visits(1);
+    expect(L.got.map((g) => g.from.senderName)).toEqual(['Claude (voice)', 'Ana']);
+    L.endTurns();
+    await L.m.send('Ok.', { chatId: 'mcp:public', persona: 'wren', replyToMessageID: L.visit(0).from.msgKey });
+    await call;
   });
 });

@@ -129,13 +129,13 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
 
   // A visitor's connection: { token, device } named visitor:<id>, bound to `connector` and to `claim` (a name claimed below), `person` its name. Over `max`
   // (visitors of any connector) the one never used, else the least recently seen, is dropped first.
-  function enroll({ person, connector, claim, max = 200 } = {}) {
+  function enroll({ person, connector, claim, client, max = 200 } = {}) {
     const n = now(), mine = devices.filter((d) => d.role === 'visitor');
     const rank = (d) => (d.last_seen === d.created ? 0 : 1);
     const order = [...mine].sort((a, b) => rank(a) - rank(b) || (a.last_seen < b.last_seen ? -1 : a.last_seen > b.last_seen ? 1 : 0));
     for (const d of order.slice(0, Math.max(0, mine.length - max + 1))) revoke(d.device);
     const name = `visitor:${randomBytes(6).toString('hex')}`, token = randomBytes(32).toString('base64url');
-    devices = [...devices, { device: name, sha256: sha(token).toString('hex'), created: iso(n), last_seen: iso(n), role: 'visitor', person: deviceName(person), connector, claim }];
+    devices = [...devices, { device: name, sha256: sha(token).toString('hex'), created: iso(n), last_seen: iso(n), role: 'visitor', person: deviceName(person), connector, claim, ...(client ? { client } : {}) }];
     seenAt.set(name, n);
     save();
     log(`device "${name}" enrolled (visitor of ${connector})`);
@@ -262,7 +262,8 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
     return d ? seen(d) : null;
   }
 
-  const list = () => devices.map(({ device, created, last_seen, role, person, connector, claim }) => ({ device, role: role ?? 'operator', ...(person ? { person } : {}), ...(connector ? { connector } : {}), ...(claim ? { claim } : {}), created, last_seen }));
+  const list = () => devices.map(({ device, created, last_seen, role, person, connector, claim, client }) => ({ device, role: role ?? 'operator', ...(person ? { person } : {}), ...(connector ? { connector } : {}), ...(claim ? { claim } : {}), ...(client ? { client } : {}), created, last_seen }));
+  const clientOf = (name) => (name ? named(name)?.client ?? null : null);   // which app signed the connection in, when it is not the first one (the default)
   const connectorOf = (name) => (name ? named(name)?.connector ?? null : null);
   const roleOf = (name) => { const d = name ? named(name) : null; return d ? d.role ?? 'operator' : null; };
   // A guest device's person { id, name }; null for any other (a role written by hand, without a person, is no one).
@@ -288,5 +289,5 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
     return names;
   }
 
-  return { load, issue, pair, enroll, claimName, isClaimed, forgetName, claimOf, markUsed, rotate, auth, openSession, session, list, roleOf, connectorOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
+  return { load, issue, pair, enroll, claimName, isClaimed, forgetName, claimOf, markUsed, rotate, auth, openSession, session, list, roleOf, connectorOf, clientOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
 }
