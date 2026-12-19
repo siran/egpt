@@ -1614,6 +1614,9 @@ const narrowExact = (hits) => {
   return (exact.length === 1 ? exact : hits).map(({ exact: _e, ...h }) => h);
 };
 
+// A match as the ambiguity answer lists it: its folder slug too when that differs from the name, so two chats of one name can be told apart.
+const listed = (state, surface, h, tail = '') => { const slug = state?.contacts?.[surface]?.[h.jid]?.slug; return `${h.name}${slug && slug !== h.name ? ` [${slug}]` : ''}${tail}`; };
+
 // A surface qualifier on a /msg target: `<surface>:<name>` or `<surface>:<chat id>` (`tg:"Team Room"`, `wa:Ops`,
 // `telegram:tg:-1000000000101`, `tg:-1000000000101/3`, `app:…`). The prefix is a surface only when it is a known one: a
 // short alias (wa, tg), or a surface the state holds contacts for (surfaces are open). Anything else is not a qualifier,
@@ -1642,7 +1645,7 @@ function resolveOnSurface(state, q, term, skip, { exact = false, accept = null }
   const all = fuzzyHits(state, surface, rest, { skip, accept, byName: exact });
   const hits = exact ? all.filter((h) => h.exact).map(({ exact: _e, ...h }) => h) : narrowExact(all);
   if (hits.length === 1) return { ...hits[0], surface };
-  if (hits.length > 1) return { error: `"${rest}" matches ${hits.length} on ${surface}: ${hits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific`, ambiguous: true };
+  if (hits.length > 1) return { error: `"${rest}" matches ${hits.length} on ${surface}: ${hits.slice(0, 6).map((h) => listed(state, surface, h)).join(', ')} — be more specific`, ambiguous: true };
   return { error: `no chat matches "${rest}" on ${surface} — try the exact name or its id` };
 }
 
@@ -1671,7 +1674,7 @@ export function resolveTarget(state, term, surface, { skip = [], exact = false, 
     const alsoOn = Object.keys(state?.contacts ?? {}).filter((s) => s !== surface && fuzzyHits(state, s, term, { skip }).some((h) => h.exact));
     return alsoOn.length ? { ...ownHits[0], surface, alsoOn } : { ...ownHits[0], surface };
   }
-  if (ownHits.length > 1) return { error: `"${term}" matches ${ownHits.length}: ${ownHits.slice(0, 6).map((h) => h.name).join(', ')} — be more specific` };
+  if (ownHits.length > 1) return { error: `"${term}" matches ${ownHits.length}: ${ownHits.slice(0, 6).map((h) => listed(state, surface, h)).join(', ')} — be more specific` };
   const rawCross = [];
   for (const s of Object.keys(state?.contacts ?? {})) {
     if (s === surface) continue;
@@ -1679,7 +1682,7 @@ export function resolveTarget(state, term, surface, { skip = [], exact = false, 
   }
   const crossHits = narrowExact(rawCross);
   if (!crossHits.length) return { error: `no chat matches "${term}" — try the exact name or its @jid` };
-  if (crossHits.length > 1) return { error: `"${term}" matches ${crossHits.length}: ${crossHits.slice(0, 6).map((h) => `${h.name} (${h.surface})`).join(', ')} — be more specific` };
+  if (crossHits.length > 1) return { error: `"${term}" matches ${crossHits.length}: ${crossHits.slice(0, 6).map((h) => listed(state, h.surface, h, ` (${h.surface})`)).join(', ')} — be more specific` };
   return crossHits[0];
 }
 // Surfaces /msg and a heartbeat's `to:` never post into: chatbox visitors; a being's own conversation; a voice connector's (mcp).

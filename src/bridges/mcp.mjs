@@ -40,6 +40,8 @@ export function connectorsOf(cfg, log = () => {}) {
   return out;
 }
 export const isOpenConnector = (cfg, chatId) => connectorsOf(cfg)[String(chatId ?? '').slice(MCP_PREFIX.length)]?.open === true;
+// A configured connector that is not open: only the operator signed in, so its conversation's sends are his own.
+export const isSignedInConnector = (cfg, chatId) => { const c = isMcpChatId(chatId) ? connectorsOf(cfg)[String(chatId).slice(MCP_PREFIX.length)] : null; return !!c && c.open !== true; };
 
 export const CALLBACKS = ['https://claude.ai/api/mcp/auth_callback'];
 export const CLIENT_ID = 'egpt-claude';   // one allowed callback and PKCE: a client id carries nothing more, so none is stored

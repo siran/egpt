@@ -112,6 +112,11 @@ target, qualifier and ids included. It posts into a chat the being already answe
 from a being keeps asking), through the same delivery as an approved `/msg`: the text goes out as written, and it is
 written to the target's transcript as the being's line. The daemon log gets one `[send]` line each (being, from-chat,
 to-chat, length; never the text); a refusal is logged and printed with its reason. `msg: false` turns it off too.
+While the being's turn answers a line of a signed-in mcp connector (the operator's own voice; also for a being pinned by
+`scope:`, whose link belongs to its own conversation) both `send` and `/msg` reach any chat of the node, whether or not
+the being answers there; any other turn, or none known (a heartbeat, a background task), keeps "answers in"; a turn answering an
+open connector sends nothing.
+An ambiguous name lists each match with its folder slug in brackets when that differs from the name; use `tg:<slug>`.
 Prefer `send`/`/msg` over calling a platform API (the Telegram Bot API, say) directly: a direct call is invisible to
 the transcript, and a Telegram bot never receives its own messages, so this path is the only structural record of a bot's
 sends.

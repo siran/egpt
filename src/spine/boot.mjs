@@ -26,7 +26,7 @@ import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
-import { startMcpBridge, isMcpChatId, isOpenConnector, connectorsOf } from '../bridges/mcp.mjs';
+import { startMcpBridge, isMcpChatId, isOpenConnector, isSignedInConnector, connectorsOf } from '../bridges/mcp.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { createAppPhone } from '../bridges/app-phone.mjs';
 import { shellTokenFrom } from '../shell/auth.mjs';
@@ -4936,7 +4936,19 @@ ${more}`, 'utf8');
   // The target, the way /msg and a heartbeat's to: find it: resolveTarget (never a chatbox or a being's own conversation),
   // a chat the being answers in, not this one. { hit } or { error }. The source is the chat itself (its ev, not a slug):
   // a topic or a fork has no slug of its own, and its folder — where a /media file must sit — is what its ev resolves to.
-  async function msgPlan({ ev, being, term }) {
+  // `scope` = the being's conversation ({ surface, chatId }, its own agent conversation when scoped); `origins` = the chats the line answered
+  // comes from, besides the turns running at that scope (brain.runningChats). The being's reach beyond the chats it answers in is the
+  // operator's own only when EVERY one of them is a signed-in connector's; an open connector among them, or the being's own conversation
+  // being one, refuses; no turn known = answersIn as ever. The decision (`anywhere`) travels with the plan to msgDeliver.
+  function originReach({ being, scope, origins = [] }) {
+    const cfg = getConfig();
+    const chats = [...origins, ...brain.runningChats(being, scope).map((c) => c.chatId)];
+    if ([scope.chatId, ...chats].some((c) => isOpenConnector(cfg, c))) return { open: true, anywhere: false };
+    return { open: false, anywhere: chats.length > 0 && chats.every((c) => isSignedInConnector(cfg, c)) };
+  }
+  async function msgPlan({ ev, being, term, scope = { surface: ev.surface ?? surfaceOf(ev.network), chatId: ev.chatId }, origins = [ev.chatId] }) {
+    const reach = originReach({ being, scope, origins });
+    if (reach.open) return { error: '/msg is not available in a public conversation' };   // anyone with the address speaks there: nobody asks, nothing is sent
     if (getConfig()?.msg === false) return { error: 'off on this node (msg: false)' };
     const surface = ev.surface ?? surfaceOf(ev.network);
     if (surface === 'http') return { error: 'not from a chatbox' };
@@ -4944,16 +4956,16 @@ ${more}`, 'utf8');
     const hit = resolveTarget(state, term, surface, { skip: MSG_SKIP_SURFACES });
     if (hit.error) return { error: hit.error };
     if (hit.jid === ev.chatId) return { error: 'that is this chat' };
-    if (!being || !answersIn(getContact(state, hit.surface, hit.jid)?.entry, being)) return { error: `${being ?? 'it'} does not answer in ${hit.name}` };
+    if (!being || !(reach.anywhere || answersIn(getContact(state, hit.surface, hit.jid)?.entry, being))) return { error: `${being ?? 'it'} does not answer in ${hit.name}` };
     if (!getContact(state, surface, ev.chatId)) return { error: 'this chat has no conversation on this node to send from' };
-    return { hit, label: targetLabel(hit, surface), from: { surface, chatId: ev.chatId } };
+    return { hit, label: targetLabel(hit, surface), from: { surface, chatId: ev.chatId }, anywhere: reach.anywhere };
   }
   // The delivery, once approved: to the chat the plan found (by id, never the name again), the being still answering
   // there; the text through a beat's own output path (heartbeatOut), its /media files confined to the SOURCE chat's
   // folder. The destination's name, or throws (the reason is what the chat is told).
-  async function msgDeliver({ being, from, to, text }) {
+  async function msgDeliver({ being, from, to, text, anywhere = false }) {
     const state = await _loadState();
-    if (!answersIn(getContact(state, to.surface, to.jid)?.entry, being)) throw new Error(`${being} does not answer in ${to.name} any more`);
+    if (!(anywhere || answersIn(getContact(state, to.surface, to.jid)?.entry, being))) throw new Error(`${being} does not answer in ${to.name} any more`);
     const dest = { ev: await services.identity.spineEvent(to.surface, to.jid), ownEv: await services.identity.spineEvent(from.surface, from.chatId), name: to.name };
     await heartbeatOut({ being, ns: from.chatId, dest, text, tag: { skipSignature: true }, recordAs: being, what: 'msg' });
     return dest.name;
@@ -4980,11 +4992,11 @@ ${more}`, 'utf8');
     if (level !== 'regular' && level !== 'all') return refuse('access', `access_level ${level}: send is for regular or all (use /msg, which asks the operator)`);
     const own = chatIdForEntity(state, `${who.surface}/${who.slug}`);
     if (!own) return refuse('unknown', 'this being has no conversation here to send from');
-    const plan = await msgPlan({ ev: { chatId: own.chatId, surface: who.surface }, being, term });
+    const plan = await msgPlan({ ev: { chatId: own.chatId, surface: who.surface }, being, term, origins: [] });
     if (plan.error) return refuse('refused', plan.error);
     const text = [body.trim(), file ? `/media ${file}` : ''].filter(Boolean).join('\n');
     try {
-      await msgDeliver({ being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, text });
+      await msgDeliver({ being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, text, anywhere: plan.anywhere });
     } catch (e) { return refuse('not-delivered', `${plan.label}: ${e?.message ?? e}`); }
     log.line?.(`[send] ${flat(being)}: ${flat(own.chatId)} → ${flat(plan.hit.jid)} (${flat(plan.label)}): ${body.length} chars${file ? ' + 1 file' : ''}`);
     return { ok: true, detail: plan.label, send: true };
@@ -4995,10 +5007,9 @@ ${more}`, 'utf8');
   }
   // { error } = refused (the caller says it); otherwise asked, or (msg_approval: false) already sent.
   async function msgRequest({ ev, being, term, text, replyTo = null }) {
-    if (isOpenConnector(getConfig(), ev.chatId)) return { error: '/msg is not available in a public conversation' };   // anyone with the address speaks there: nobody asks, nothing is sent
-    const plan = await msgPlan({ ev, being, term });
+    const plan = await msgPlan({ ev, being, term, scope: await brain.scopeOf(being, ev) });
     if (plan.error) return plan;
-    const msg = { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, label: plan.label, text };
+    const msg = { being, from: plan.from, to: { surface: plan.hit.surface, jid: plan.hit.jid, name: plan.hit.name }, name: plan.hit.name, label: plan.label, text, anywhere: plan.anywhere };
     if (getConfig()?.msg_approval === false || isMcpChatId(ev.chatId)) { await msgSend(ev.chatId, msg); return { sent: true, name: msg.name, label: msg.label }; }   // a line of the mcp limb (the operator's voice, through a signed-in connector) is not asked about
     if (text.length > MSG_ASK_SHOWN) return { error: `too long to ask approval for (${text.length} characters, at most ${MSG_ASK_SHOWN}): an owner must see all of it to approve it. Shorten it and send it again` };
     if (ingestAsks.list().filter((a) => a.msg?.being === being && a.chatId === ev.chatId).length >= MSG_ASK_PENDING) return { error: `${MSG_ASK_PENDING} /msg questions from ${being} are already waiting for an answer in this chat; wait for them` };
