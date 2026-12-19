@@ -381,11 +381,10 @@ describe('boot()', () => {
       ['rooms:', '  whatsapp/new-chat:', '    heartbeats:', '      ping:',
        '        frequency: 30s', '        command: node ping.js', ''].join(String.fromCharCode(10)), 'utf8');
 
-    // ONE inbound message picks it up — the refresh is awaited inside handleFast, before this
-    // resolves, so by the time onIncoming settles the readonly view is already rewritten
+    // ONE inbound message picks it up: it starts the refresh, which runs beside the line's own turn
     await spy.onIncoming('hola', { chatId: '!room:beeper.com', chatName: 'fam', network: 'whatsapp', userId: 'u-1', senderName: 'An', msgKey: 'm2' });
 
-    expect(await fs.readFile(readonlyPath, 'utf8')).toContain('whatsapp/new-chat:ping');
+    await vi.waitFor(async () => expect(await fs.readFile(readonlyPath, 'utf8')).toContain('whatsapp/new-chat:ping'));
 
     app.stop();
   });

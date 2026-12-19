@@ -18,7 +18,7 @@
 // THE LOCK: a conversation in no room, and a room with no invited groups, must key exactly as
 // they did before this existed — same key, same prompt, same brainOptions, same thread, and
 // not one extra state or contact read.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createIdentityScope } from '../src/spine/identity-scope.mjs';
 import { createMemberResolver } from '../src/spine/boot.mjs';
 import { createBrainPool } from '../src/spine/brainpool.mjs';
@@ -495,8 +495,6 @@ function meshBridge({ chatIds = {} } = {}) {
   return b;
 }
 
-const meshFlush = async () => { await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0)); };
-
 // One envelope, as the requester's node posts it: the human's body, the origin chat's NAME, and
 // the target being.node. `to: e.do` is what puts this node on the hook.
 const envelope = (from, body) => encodeMesh({ by: 'An', body, from, from_node: 'kg', to: 'e.do', post_id: 'p1' });
@@ -516,9 +514,7 @@ describe('the mesh is TRANSPORT, not identity — a relayed group turn lands on 
     const mesh = meshOver(brain, bridge);
 
     await mesh.handle({ surface: 'whatsapp', chatId: RELAY_CHANNEL, msgId: 'm1', body: envelope(GROUP_NAME, '@e traduce esto'), isSender: true });
-    await meshFlush();
-
-    expect(pool.calls).toHaveLength(1);
+    await vi.waitFor(() => expect(pool.calls).toHaveLength(1));
     // The same three keys THE ASK asserts for a locally-delivered group message — reached the
     // long way round, they resolve identically. One E, one memory, one pair of hands.
     expect(pool.calls[0].key).toBe('e:ccode:room:acim');
@@ -542,9 +538,7 @@ describe('the mesh is TRANSPORT, not identity — a relayed group turn lands on 
     const mesh = meshOver(brain, bridge);
 
     await mesh.handle({ surface: 'whatsapp', chatId: RELAY_CHANNEL, msgId: 'm1', body: envelope('Radio EFM', '@e pon musica'), isSender: true });
-    await meshFlush();
-
-    expect(pool.calls).toHaveLength(1);
+    await vi.waitFor(() => expect(pool.calls).toHaveLength(1));
     expect(pool.calls[0].key).toMatch(/^e:ccode:whatsapp:egpt-mesh-do-kg$/);
     expect(pool.calls[0].brainOptions.sessionId).toBe(null);                    // its own thread
     expect(pool.calls[0].brainOptions.dangerouslySkipPermissions).toBe(false);  // 'regular'
