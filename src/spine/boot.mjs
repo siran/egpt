@@ -2404,6 +2404,7 @@ export async function boot({
       telegramToken: t.token, connection,
       // No invisible frame on Telegram: a quoted being is read off the stamp the sender wrote.
       personaStamps: () => Object.keys(agents()).map((being) => ({ being, bodyEmoji: bodyEmojiOf(being), label: labelOf(being) })),
+      peers: () => getConfig().limbs?.telegram?.[connection]?.peers ?? [],
       outboundFor: (chatId) => outbound(null, chatId),
       onChatMoved: (from, to) => moveChat('telegram', from, to),
       onLog: tlog,

@@ -153,6 +153,15 @@ export function mayWake(being, agent, ev, { state = null, config = {}, surface =
   return isOwner(ev, config) || allowedUsersPermits(lists, ev?.senderId);
 }
 
+// A PEER'S POST THAT IS THE OPERATOR'S TURN (bridges/peer-relay.mjs; ev.relay is set by the Telegram limb alone, from limbs.telegram.<c>.peers)
+// wakes the one being it OPENS with, and only if the peer entry lists it (wake:). Not allowed_users: that list is untouched, and no
+// other line of that bot gains anything. Everything else about the line (signed, counted toward the loop guard) is the signed-line path.
+export function relayWakes(name, agent, ev, { addressWithoutAt = true } = {}) {
+  const r = ev?.relay, being = String(name).toLowerCase();
+  if (!r || ev.surface !== 'telegram' || ev.fromNode == null || String(ev.fromNode) !== r.node || !Array.isArray(r.wake) || !r.wake.includes(being)) return false;
+  return addressed(addressingView(ev), { [name]: agent }, { addressWithoutAt }).some((h) => h.name === being && h.atStart);
+}
+
 // THE STRANGER RULE (operator 2026-10-15): dispatch.stranger_agent maps a CONNECTION to the agent
 // that answers a 1:1 from a sender on no allowed_users list. Pure; the "new conversation" half is
 // the caller's (router: no entry yet; ensureContact: a brand-new entry).
@@ -640,7 +649,7 @@ export function createRouter({ getAgents = () => ({}), getConfig = () => ({}), a
       // THE allowed_users test for one being here (see the ALLOWED_USERS GATE below). Every target
       // that can wake a being passes it, one taken by its mode included (operator 2026-10-16: "no
       // mode is above allowed_users").
-      const permits = (name, agent) => mayWake(name, agent, ev, { state, config: cfg, seed: seedFor(name) });
+      const permits = (name, agent) => mayWake(name, agent, ev, { state, config: cfg, seed: seedFor(name) }) || relayWakes(name, agent, ev, { addressWithoutAt });
       // ONE membership answer per identity per resolve() call (never per hit) — same discipline as
       // the conv-state read above. Only ever consulted for a hit that actually carries a guard, so
       // a message addressing nobody, or addressing an ordinary handle, costs nothing.
