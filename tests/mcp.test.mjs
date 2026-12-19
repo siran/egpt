@@ -36,7 +36,7 @@ function fakeTimers() {
 }
 
 // `base`: limbs.app.public_url as the config has it (a port, or none). `mcp`: false → the limb has no MCP option at all.
-async function door({ connectors = CONNECTORS, base = 'https://node.example:8443', mcp = true, copy = vi.fn(async () => {}), banned = new Set(), peers = [] } = {}) {
+async function door({ connectors = CONNECTORS, base = 'https://node.example:8443', mcp = true, copy = vi.fn(async () => {}), banned = new Set(), peers = [], groupName = undefined } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'egpt-app-mcp-'));
   let t = 1_700_000_000_000;
   const logs = [];
@@ -51,6 +51,7 @@ async function door({ connectors = CONNECTORS, base = 'https://node.example:8443
     reserved: async () => ['John', 'operator', 'jarvis', 'yarvis', 'wren', ...peers],
     connectors: () => connectors, publicUrl: () => base, beingOf: (w) => BEINGS[w] ?? null, operatorName: 'John',
     onChat: async ({ chatId }) => { chats.push(chatId); },
+    ...(groupName ? { groupName } : {}),
     // a line's turn ends when the test says so
     onIncoming: (text, from) => new Promise((done) => got.push({ text, from, done })),
     onLog: (x) => logs.push(x),
@@ -667,6 +668,23 @@ describe('an open connector: its own address, a name for a sign-in, never the op
     const r = await form2(`${L.origin}/mcp/authorize`, { ...L.params(p, { resource: `${L.base}/mcp/public` }), nombre: 'Bo', clave: PW });
     const code = new URL(r.headers.get('location')).searchParams.get('code');
     expect((await (await L.token({ grant_type: 'authorization_code', code, redirect_uri: CB, client_id: CLIENT_ID, code_verifier: p.verifier, resource: `${L.base}/mcp/other` })).json()).error).toBe('invalid_target');
+  });
+
+  it('an open connector\'s note names its group, read live; no name known: the note as it was; the signed-in connector is untouched', async () => {
+    let name = 'Fake Club';
+    const L = await door({ connectors: OPEN, groupName: async () => name });
+    const v = await L.signInOpen('Ana');
+    let k = 0;
+    const note = async (mensaje) => { const p = L.callAt('/mcp/public', v.access, 'wren', { mensaje, contexto: '' }); await L.visits(++k); L.endTurns(); await p; return L.got.filter((g) => g.from.lineMode === 'mute').at(-1).text; };
+    expect(await note('uno')).toContain('posted in this group, "Fake Club", which is this conversation: writing to that group is just answering: short, plain');
+    name = 'Renamed Club';
+    expect(await note('dos')).toContain('posted in this group, "Renamed Club", which is this conversation');
+    name = null;
+    expect(await note('tres')).toContain('posted in this group: short, plain sentences');
+    const P = await door({ groupName: async () => 'Fake Club' });
+    const s = await P.signIn();
+    const q = P.callAt('/mcp', s.access, 'jarvis', { mensaje: 'hola', contexto: 'Usuario: hola' }); await P.visits(1); P.endTurns(); await q;
+    expect(P.got.map((g) => g.text).join('\n')).not.toContain('Fake Club');
   });
 
   it('a visitor\'s line is never the operator\'s: unauthorized, its own sender id and name, its words as said; the transcript apart, as context, waking nobody; no copy_to', async () => {

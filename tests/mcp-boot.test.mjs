@@ -77,7 +77,7 @@ const newGate = () => { let open; const p = new Promise((r) => { open = r; }); g
 const GROUP = '!pub:beeper.com';
 // The Beeper account the public group lives on: what it was sent is what the group heard.
 function fakeTransport() {
-  const sent = [];
+  const sent = [], titles = {}, quiet = {};   // quiet: what only a read of the chat tells (nothing arrived from it since boot)
   let n = 0;
   const start = async () => ({
     async editMessage() { return true; },
@@ -86,9 +86,11 @@ function fakeTransport() {
     async sendReaction() { return true; },
     startStreamMessage(init, o) { const h = { chatId: o?.chatId, delivered: false, confirmedId: null, update() {}, async finish(t) { h.confirmedId = `s${++n}`; h.delivered = true; sent.push({ text: stripNodeSignature(String(t)), chatId: o?.chatId, id: h.confirmedId }); emit(); } }; return h; },
     wasSentByUs: (chatId, id) => sent.some((m) => m.id === id),
+    getChatName: (id) => titles[id] ?? null,
+    async chatRaw(id) { return quiet[id] ? { id, title: quiet[id] } : null; },
     isAlive: () => true, stop() {},
   });
-  return { start, sent, to: (chat) => sent.filter((m) => m.chatId === chat).map((m) => m.text) };
+  return { start, sent, titles, quiet, to: (chat) => sent.filter((m) => m.chatId === chat).map((m) => m.text) };
 }
 
 // open: any sender may wake a being here, so only the line's own mode keeps the transcript from doing it.
@@ -290,6 +292,26 @@ describe('a public connector through the real spine: the group is a view of its 
     const posts = n.transport.to(GROUP);
     expect(posts.filter((p) => p.startsWith('🤖 Ana:') && p.includes('primero'))).toHaveLength(1);   // the visitor's words, once
     expect(posts.filter((p) => p.includes('desde el grupo'))).toHaveLength(1);   // the being's reply (it echoes the question); the line itself is not sent back to its own group
+  });
+
+  it('the being is told the group\'s real name, live; the folder and slug stay the connector\'s', async () => {
+    const n = await bootNode({ pub: true, open: true });
+    const token = await n.signInOpen('Ana');
+    await n.visit(token, { mensaje: 'antes', contexto: '' });                // no title known: the group's id, so no name
+    expect(n.turns[0].m).toContain('posted in this group: short');
+    n.transport.quiet[GROUP] = 'Quiet Club';
+    await n.visit(token, { mensaje: 'nadie ha escrito ahí', contexto: '' });
+    expect(n.turns[1].m).toContain('posted in this group, "Quiet Club"');
+    n.transport.titles[GROUP] = 'Fake Club';
+    await n.visit(token, { mensaje: 'después', contexto: '' });
+    expect(n.turns[2].m).toContain('posted in this group, "Fake Club", which is this conversation');
+    n.transport.titles[GROUP] = 'Renamed Club';
+    await n.visit(token, { mensaje: 'otra vez', contexto: '' });
+    expect(n.turns[3].m).toContain('posted in this group, "Renamed Club"');
+    expect(n.turns[3].opts.cwd).toBe(n.turns[0].opts.cwd);
+    expect(Object.keys(n.state().contacts.mcp)).toEqual(expect.arrayContaining(['mcp:public']));
+    expect(n.state().contacts.mcp['mcp:public'].slug).toBe('public');
+    expect([...n.io.files.keys()].some((f) => /conversations[\\/]mcp[\\/]public[\\/]/.test(f))).toBe(true);
   });
 
   it('a visitor\'s command text does nothing: it is words for the being; no /msg, no ban, no question', async () => {
