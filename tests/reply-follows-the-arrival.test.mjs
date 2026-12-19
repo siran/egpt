@@ -1316,3 +1316,36 @@ describe('the ingest box\'s question in a chat both accounts are in (ingest.auto
     }
   });
 });
+
+// ── A LINE SAID INTO ANOTHER CHAT, before anything arrived there since boot (2026-12-19) ─────────
+// nu, a public connector's group: the reply went out on 'secondary' addressed by the ear's room id → 404.
+describe('a room member chat and a /msg target with NO arrival since boot are placed before the line is said', () => {
+  const contacts = () => ({ ...emptyState(), contacts: { whatsapp: {
+    [AN_GROUP]: { slug: 'origin', pushedName: 'origin' },
+    [BOTH_AS_PRIMARY]: { slug: 'both', pushedName: 'both', agents: { egpt: { threadId: 't1' } } },
+  } } });
+  const ids = (spy) => [...spy.sent, ...spy.streams].map((m) => m.chatId);
+  const saying = (text) => () => ({ async turn() { return { text, sessionId: 's1' }; }, close() {}, inject: () => false });
+
+  it('the member chat gets the line and the reply from the MOUTH, in its own room', async () => {
+    await fs.mkdir(join(_PRIVATE_HOME, 'config'), { recursive: true });
+    await fs.writeFile(join(_PRIVATE_HOME, 'config', 'rooms.yaml'), ['rooms:', '  "whatsapp/origin":', '    members:', `      - { kind: wa-group, id: "${BOTH_AS_PRIMARY}", state: active, replies: true, title: both }`, ''].join('\n'));
+    const { app, byConnection } = await bootWith(KG(), { state: contacts(), makeSession: saying('aquí estoy') });
+    try {
+      await deliver(byConnection.primary, AN_GROUP, 'e, hola');
+      await waitFor(() => ids(byConnection.secondary).filter((id) => id === BOTH_AS_SECONDARY).length >= 2);
+      expect(ids(byConnection.secondary).filter((id) => id === BOTH_AS_SECONDARY)).toHaveLength(2);
+      expect([...ids(byConnection.secondary), ...ids(byConnection.primary)]).not.toContain(BOTH_AS_PRIMARY);
+    } finally { app.stop(); await fs.rm(join(_PRIVATE_HOME, 'config', 'rooms.yaml'), { force: true }); }
+  });
+
+  it('a being\'s /msg into it goes out from the MOUTH, in its own room', async () => {
+    const { app, byConnection } = await bootWith({ ...KG(), msg_approval: false }, { state: contacts(), makeSession: saying('/e msg both hola desde aquí') });
+    try {
+      await deliver(byConnection.primary, AN_GROUP, 'e, díselo a both');
+      await waitFor(() => ids(byConnection.secondary).includes(BOTH_AS_SECONDARY));
+      expect(ids(byConnection.secondary)).toContain(BOTH_AS_SECONDARY);
+      expect([...ids(byConnection.secondary), ...ids(byConnection.primary)]).not.toContain(BOTH_AS_PRIMARY);
+    } finally { app.stop(); }
+  });
+});

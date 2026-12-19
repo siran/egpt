@@ -4636,6 +4636,7 @@ ${more}`, 'utf8');
     streamFromTab: async (o, ev) => { const { client } = await commands.chatChromeOf(ev?.surface, ev?.chatId); if (!client) throw new Error('no browser for this room'); return client.streamFromTab(o); },
     activateTarget: async (id, ev) => (await commands.chatChromeOf(ev?.surface, ev?.chatId)).client?.activateTarget(id),
     openStream: (memberId, chatId, opts = {}) => (opts.asBeing ? services.sender : memberSender).open(chatId, { being: memberId, replyTo: opts.replyTo ?? null }),
+    placeChat: (chatId) => placeChat(chatId, '[relay]'),
     showsMembers: (chatId) => !!httpPort?.owns(chatId),   // a chatbox's widget shows its team's lines
     // NO logRoomTranscript SEAM ANY MORE (operator 2026-08-31, a net deletion): a wa-group message
     // is RE-ENTERED into the room it tunnels into now, so the room's own ingestion writes its ONE
@@ -4973,6 +4974,7 @@ ${more}`, 'utf8');
   async function msgDeliver({ being, from, to, text, anywhere = false }) {
     const state = await _loadState();
     if (!(anywhere || answersIn(getContact(state, to.surface, to.jid)?.entry, being))) throw new Error(`${being} does not answer in ${to.name} any more`);
+    await placeChat(to.jid, '[msg]');   // nothing may have arrived in it since boot
     const dest = { ev: await services.identity.spineEvent(to.surface, to.jid), ownEv: await services.identity.spineEvent(from.surface, from.chatId), name: to.name };
     await heartbeatOut({ being, ns: from.chatId, dest, text, tag: { skipSignature: true }, recordAs: being, what: 'msg' });
     return dest.name;
