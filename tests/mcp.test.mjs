@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { startAppBridge } from '../src/bridges/app.mjs';
-import { startMcpBridge, CALLBACKS, CLIENT_ID, REPLY_TOOL, MCP_NOTE, connectorsOf } from '../src/bridges/mcp.mjs';
+import { startMcpBridge, WAIT_MS, CALLBACKS, CLIENT_ID, REPLY_TOOL, MCP_NOTE, connectorsOf } from '../src/bridges/mcp.mjs';
 import { createAppDevices, WRONG_MAX, SESSION_MS } from '../src/bridges/app-devices.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
 import { encodeNodeSignature, hasNodeSignature } from '../src/node-signature.mjs';
@@ -31,7 +31,8 @@ const pkce = () => { const verifier = randomBytes(32).toString('base64url'); ret
 function fakeTimers() {
   const armed = new Map();
   let n = 0;
-  return { set: (fn) => { armed.set(++n, fn); return n; }, clear: (id) => armed.delete(id), fire: () => { for (const [id, fn] of [...armed]) { armed.delete(id); fn(); } }, armed };
+  const delays = [];
+  return { set: (fn, ms) => { delays.push(ms); armed.set(++n, fn); return n; }, clear: (id) => armed.delete(id), fire: () => { for (const [id, fn] of [...armed]) { armed.delete(id); fn(); } }, armed, delays };
 }
 
 // `base`: limbs.app.public_url as the config has it (a port, or none). `mcp`: false → the limb has no MCP option at all.
@@ -46,7 +47,7 @@ async function door({ connectors = CONNECTORS, base = 'https://node.example:8443
   const port = await freeSafeHttpPort();
   // the limb, behind the app limb's port as the node has it
   const m = await startMcpBridge({
-    devices, now: () => t, timers, waitMs: 200_000, copy, floodBan: { isBanned: (net, chat, id) => net === 'mcp' && banned.has(id) },
+    devices, now: () => t, timers, copy, floodBan: { isBanned: (net, chat, id) => net === 'mcp' && banned.has(id) },
     reserved: async () => ['John', 'operator', 'jarvis', 'yarvis', 'wren', ...peers],
     connectors: () => connectors, publicUrl: () => base, beingOf: (w) => BEINGS[w] ?? null, operatorName: 'John',
     onChat: async ({ chatId }) => { chats.push(chatId); },
@@ -360,12 +361,62 @@ describe('a call', () => {
     await vi.waitFor(() => expect(L.timers.armed.size).toBe(1));
     L.timers.fire();
     expect(L.resultText(await pending)).toMatch(/^jarvis sigue trabajando.*respuesta_pendiente/);
-    expect(L.resultText(await L.call(s.access, REPLY_TOOL, {}))).toMatch(/sigue trabajando/);
+    const poll = L.call(s.access, REPLY_TOOL, {});   // waits for the answer, then gives up at the same short window
+    await vi.waitFor(() => expect(L.timers.armed.size).toBe(1));
+    L.timers.fire();
+    expect(L.resultText(await poll)).toMatch(/sigue trabajando/);
     await L.say('Terminé: hay tres cosas.');
     L.endTurns();
     await vi.waitFor(async () => expect(L.resultText(await L.call(s.access, REPLY_TOOL, {}))).toBe('Terminé: hay tres cosas.'));
     expect(L.resultText(await L.call(s.access, REPLY_TOOL, {}))).toBe('No hay ninguna respuesta pendiente.');
     expect(L.timers.armed.size).toBe(0);
+  });
+
+  it('a call is short: its wait is the short window, and a slow turn comes back as "still working" telling Claude what to do', async () => {
+    const L = await door();
+    const s = await L.signIn();
+    expect(WAIT_MS).toBeLessThanOrEqual(10_000);
+    const call = L.call(s.access, 'jarvis', { mensaje: 'investiga', contexto: '' });
+    await L.lines(1);
+    await vi.waitFor(() => expect(L.timers.armed.size).toBe(1));
+    expect(L.timers.delays).toEqual([WAIT_MS]);
+    L.timers.fire();
+    expect(L.resultText(await call)).toMatch(/sigue trabajando.*respuesta_pendiente.*llamada nueva/);
+  });
+
+  it('respuesta_pendiente waits for the answer and returns it once the turn ends; "still working" when the window passes first', async () => {
+    const L = await door();
+    const s = await L.signIn();
+    const call = L.call(s.access, 'jarvis', { mensaje: 'investiga', contexto: '' });
+    await L.lines(1);
+    L.timers.fire();
+    await call;
+    const poll = L.call(s.access, REPLY_TOOL, {});
+    await vi.waitFor(() => expect(L.timers.armed.size).toBe(1));
+    expect(L.timers.delays.at(-1)).toBe(WAIT_MS);
+    await L.say('Ya está.');
+    L.endTurns();
+    expect(L.resultText(await poll)).toBe('Ya está.');
+    expect(L.resultText(await L.call(s.access, REPLY_TOOL, {}))).toBe('No hay ninguna respuesta pendiente.');
+  });
+
+  it('a call made while the first is pending reaches the being (steers), and both answers are retrievable', async () => {
+    const L = await door();
+    const s = await L.signIn();
+    const a = L.call(s.access, 'jarvis', { mensaje: 'investiga', contexto: '' });
+    await L.lines(1);
+    L.timers.fire();
+    await a;
+    const b = L.call(s.access, 'jarvis', { mensaje: 'y mira esto', contexto: '' });
+    await L.lines(2);
+    L.timers.fire();
+    expect(L.resultText(await b)).toMatch(/sigue trabajando/);
+    await L.say('Hecho, las dos cosas.');
+    L.endTurns({ joined: Promise.resolve() });
+    const got = L.resultText(await L.call(s.access, REPLY_TOOL, {}));
+    expect(got).toContain('Hecho, las dos cosas.');
+    expect(got).toContain('«investiga»');
+    expect(got).toContain('«y mira esto»');
   });
 
   it('a line steered into a live turn waits for that turn and returns its reply; a line merely queued behind one does not take its reply', async () => {
