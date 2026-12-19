@@ -91,7 +91,7 @@ const stateWithChats = () => {
   let st = emptyState();
   for (const [surface, jid, name, agents] of [
     ['mcp', SIGNED, 'claude', { meca: { mode: 'on' } }], ['mcp', OPEN, 'public', { mimi: { mode: 'on' } }],
-    ['whatsapp', GROUP, 'fam', { meca: { mode: 'on' } }], ['whatsapp', MIMIROOM, 'Mimi Room', { mimi: { mode: 'on' } }], ['whatsapp', TARGET, 'Admin Room', {}],
+    ['whatsapp', GROUP, 'fam', { meca: { mode: 'on' } }], ['whatsapp', MIMIROOM, 'Mimi Room', { mimi: { mode: 'on' } }], ['whatsapp', TARGET, 'Admin Room', {}], ['whatsapp', '!admin-annex', 'Admin Annex', {}],
   ]) {
     st = ensureContact(st, surface, jid, { pushedName: name, slugHint: name.toLowerCase().replace(/\W+/g, '-') }).state;
     st.contacts[surface][jid].agents = agents;
@@ -243,6 +243,28 @@ describe('a being\'s /msg action', () => {
     await t.say('mimi hola', OPEN, 'mcp');
     await t.until(() => expect(t.lines.some((l) => /\[msg\] mimi → Mimi Room: refused — \/msg is not available in a public conversation/.test(l))).toBe(true));
     expect(t.sentTo(MIMIROOM).map((s) => s.text)).not.toContain('hola');
+  });
+});
+
+describe('a name that fits several chats, from the signed-in connector (nobody can tap an answer)', () => {
+  const LIST = '1. Admin Room (whatsapp) → whatsapp:"Admin Room"\n2. Admin Annex (whatsapp) → whatsapp:"Admin Annex"';
+  it('send is refused with the numbered list, each with the target to paste; the pasted target sends', async () => {
+    const t = await bootWith(CONFIG());
+    const r = await t.turn(SIGNED, 'mcp', (link) => link.send({ target: 'Admin', text: 'hola' }));
+    expect(r).toMatchObject({ ok: false, reason: 'refused' });
+    expect(r.detail).toContain(LIST);
+    expect(t.sentTo(TARGET)).toEqual([]);
+    expect((await t.turn(SIGNED, 'mcp', (link) => link.send({ target: 'whatsapp:"Admin Annex"', text: 'hola' }))).ok).toBe(true);
+    expect(t.sentTo('!admin-annex').map((s) => s.text)).toEqual(['hola']);
+  });
+  it('a /msg action is refused the same way, in the connector\'s conversation: no question, nothing sent', async () => {
+    const t = await bootWith(CONFIG());
+    t.rec.actionReply = '/meca msg Admin hola';
+    await t.say('dile hola', SIGNED, 'mcp');
+    await t.until(() => expect(t.lines.some((l) => /\[msg\] meca → Admin: refused — ¿which chat\?/.test(l))).toBe(true));
+    expect(t.sentTo(SIGNED).some((s) => s.text.startsWith('✋'))).toBe(false);
+    expect(t.sentTo(TARGET)).toEqual([]);
+    expect(t.sentTo('!admin-annex')).toEqual([]);
   });
 });
 

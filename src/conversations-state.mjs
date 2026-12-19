@@ -1599,7 +1599,7 @@ function fuzzyHits(state, surface, term, { skip = [], accept = null, byName = fa
   const needle = plain(term);
   const hits = [];
   for (const [jid, entry] of Object.entries(bucket)) {
-    if (!entry || entry.aliasOf || !entry.slug || (accept && !accept(jid))) continue;
+    if (!entry || entry.aliasOf || !entry.slug || (accept && !accept(jid, entry))) continue;
     const name = String(entry.pushedName ?? entry.slug);
     const parent = needle.includes('/') ? bucket[jid.replace(/\/[^/]+$/, '')] : null;
     const full = parent && parent !== entry && parent.slug ? `${parent.pushedName ?? parent.slug}/${name}` : '';
@@ -1685,6 +1685,45 @@ export function resolveTarget(state, term, surface, { skip = [], exact = false, 
   if (crossHits.length > 1) return { error: `"${term}" matches ${crossHits.length}: ${crossHits.slice(0, 6).map((h) => listed(state, h.surface, h, ` (${h.surface})`)).join(', ')} — be more specific` };
   return crossHits[0];
 }
+// THE TARGET OF /msg AND `send` (operator 2026-12-19): EXACT, never a fuzzy single hit. Exact = the chat's name, its slug,
+// its "Group/topic" or its id, case- and accent-blind, with or without the surface qualifier (every surface without one).
+// One exact match is the target; several exact, or none exact but similar names, are `choices` (at most MAX_CHOICES, each
+// { jid, name, surface }; `more` = how many were left out) and nothing is picked; none at all is an `error`.
+// `accept(jid, entry)` limits what is OFFERED to the chats the caller may address, so a name it could not reach is never
+// listed; a single exact hit is returned whatever it says (the caller refuses it by name). `not` = the chat the line came
+// from, never offered.
+export const MAX_CHOICES = 9;
+export function resolveChoose(state, term, { skip = [], accept = null, not = null } = {}) {
+  const q = surfaceQualifier(state, term);
+  const rest = q ? q.rest : String(term ?? '').trim();
+  if (q && skip.includes(q.surface)) return { error: `${q.surface} chats are not /msg targets` };
+  const surfaces = (q ? [q.surface] : Object.keys(state?.contacts ?? {})).filter((s) => !s.includes('@') && !skip.includes(s));
+  for (const surface of surfaces) {
+    const c = getContact(state, surface, String(term).trim()) ?? getContact(state, surface, rest);
+    if (c) return { jid: c.jid, name: c.slug, surface };
+  }
+  if (q && (/^-?\d+(\/\d+)?$/.test(rest) || /[@!]|:beeper/.test(rest))) return { error: `no chat matches "${term}" — ${q.surface} has no chat with that id (E hasn't seen it)` };
+  const all = surfaces.flatMap((surface) => fuzzyHits(state, surface, rest, { skip }).map((h) => ({ ...h, surface })));
+  const exact = all.filter((h) => h.exact);
+  if (exact.length === 1) return { jid: exact[0].jid, name: exact[0].name, surface: exact[0].surface };
+  const pool = (exact.length ? exact : all).filter((h) => h.jid !== not && (!accept || accept(h.jid, state.contacts[h.surface][h.jid])));
+  if (!pool.length) return { error: `no chat matches "${term}" — name the chat exactly, or give its id` };
+  return { choices: pool.slice(0, MAX_CHOICES).map(({ exact: _e, ...h }) => h), more: Math.max(0, pool.length - MAX_CHOICES), error: `"${term}" names no single chat` };
+}
+// The choices as the numbered lines a question or a refusal carries: `1. Name [slug] (surface)`; `paste`: + the exact
+// target to repeat the command with (surface:slug when that resolves to this chat alone, else its id).
+export function choiceLines(state, choices, { more = 0, paste = false } = {}) {
+  const target = (c) => {
+    const slug = state?.contacts?.[c.surface]?.[c.jid]?.slug;
+    const named = slug ? `${c.surface}:${/\s/.test(slug) ? `"${slug}"` : slug}` : null;
+    return named && resolveChoose(state, named).jid === c.jid ? named : c.jid;   // the one that resolves to this chat alone
+  };
+  const lines = choices.map((c, i) => `${i + 1}. ${listed(state, c.surface, c)} (${c.surface})${paste ? ` → ${target(c)}` : ''}`);
+  return more > 0 ? [...lines, `…and ${more} more: name the chat exactly`] : lines;
+}
+// The refusal for a sender nobody can answer (a being's `send`, a signed-in connector): the list, each with its target.
+export const choiceRefusal = (state, r) => `¿which chat? ${r.error}. Ask the operator which, then repeat with one of these targets:\n${choiceLines(state, r.choices, { more: r.more, paste: true }).join('\n')}`;
+
 // Surfaces /msg and a heartbeat's `to:` never post into: chatbox visitors; a being's own conversation; a voice connector's (mcp).
 export const MSG_SKIP_SURFACES = ['http', 'agent', 'mcp'];
 // Does `being` already answer in this conversation entry (a resident)? The gate /msg and a being's heartbeat `to:` share.

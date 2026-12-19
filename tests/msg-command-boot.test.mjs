@@ -3,7 +3,7 @@
 // name sees the name first), recorded in that chat's transcript as the being's line; the operator's own line reaches any
 // chat or Telegram topic of the node, anyone else's only where the being answers. /send (unsigned relay) is untouched
 // (fork-command.test.mjs). Boot seam like telegram-boot.test.mjs. Generic fixtures only.
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 
 const _HOME = vi.hoisted(() => {
   const tmp = process.env.TEMP || process.env.TMP || process.env.TMPDIR || '/tmp';
@@ -26,11 +26,12 @@ afterAll(async () => {
 });
 
 const AGENTS = { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], name: 'E' }, other: { configuration: 'egpt', handles: ['o'], name: 'O' } };
+let EXTRA = {};
 const CONFIG = () => ({
   node_name: 'kg', user_name: 'John', bridge_signature_close: '🏰',
   limbs: { beeper: { main: { account: 'you@example.com', token: 'TOK-b' } }, telegram: { main: { account: 'edw_bot' } } },
   networks: { telegram: { allowed_users: [42] } },
-  agents: AGENTS,
+  agents: AGENTS, ...EXTRA,
 });
 
 function memIo() {
@@ -101,6 +102,7 @@ async function bootWith() {
 }
 
 describe('/msg through a whole boot', () => {
+  afterEach(() => { EXTRA = {}; });
   it('REPRODUCE: the text lands exactly as written — no stamp, no signature, no node frame — and in the target transcript', async () => {
     const t = await bootWith();
     await t.say('/e msg "Contoso HQ" sol hola\nsegunda línea');
@@ -119,9 +121,21 @@ describe('/msg through a whole boot', () => {
     expect(t.tg.sent.filter((s) => s.chatId === TOPIC).map((s) => s.text)).toEqual(['dos']);
     t.app.stop();
   });
-  it('a member (not the operator) is refused where the being does not answer, nothing posted there', async () => {
+  const MEMBER = { chatType: 'group', authorized: false, isSender: false, userId: 'stranger', senderName: 'Stranger' };
+  it('a member (not the operator) is no command at all unless public_commands lists msg: nothing is said or posted', async () => {
+    EXTRA = { public_commands: ['split'] };
     const t = await bootWith();
-    await t.say('/e msg "Quiet Room" uno', { chatType: 'group', authorized: false, isSender: false, userId: 'stranger', senderName: 'Stranger' });
+    await t.say('/e msg "Contoso HQ" uno', MEMBER);
+    await t.say('/e msg "Quiet Room" uno', MEMBER);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.wa.sent.filter((s) => s.chatId === ANSWERED || s.chatId === QUIET)).toHaveLength(0);
+    expect(t.wa.sent.some((s) => /\/msg/.test(s.text))).toBe(false);
+    t.app.stop();
+  });
+  it('a member of a chat whose public_commands lists msg is refused where the being does not answer, nothing posted there', async () => {
+    EXTRA = { public_commands: ['msg'] };
+    const t = await bootWith();
+    await t.say('/e msg "Quiet Room" uno', MEMBER);
     await vi.waitFor(() => expect(t.wa.sent.some((s) => /does not answer in Quiet Room/.test(s.text))).toBe(true));
     expect(t.wa.sent.filter((s) => s.chatId === QUIET)).toHaveLength(0);
     t.app.stop();

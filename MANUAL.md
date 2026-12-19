@@ -55,10 +55,16 @@ that being (`/e agents compact`). A chat whose conversations.yaml entry sets
 `agents.<being>.handles: [ekg]` addresses that being there by those names only,
 commands included (`[]` = by none).
 
-Anyone else in a chat runs only the commands `public_commands` names: the root
+Anyone else in a chat runs only the commands `public_commands` names (`/msg` is one of them: it is the operator's unless listed): the root
 key in config.yaml (default `[split, send, end, side, secret]`; `secret` opens that group's own secrets page), or the chat's own
 conversations.yaml entry, which replaces it (`[]` = none). A listed `agents`
 opens only the bare list; its verbs stay authorized-only.
+
+A Telegram bot may answer only where an owner is: `limbs.telegram.<connection>.require_owner_present: true` (default off,
+read live). A private chat counts when its other person is an owner (`networks.telegram.allowed_users`); a group or topic
+when an owner is a member of the group (the Bot API's getChatMember; a line an owner wrote there is proof by itself; a
+join or leave settles it; a failed check keeps the last answer, and with none the group is absent). Where none is present
+the line is only recorded: no being wakes, no command runs (`/split` too), nothing is posted, reacted or transcribed.
 
 A chat's `conversations.yaml` entry may set `reply_default: <being>`: the being that takes a
 quote-reply (or reaction) to this node's bot when the quoted post carries no being's stamp (a
@@ -82,22 +88,28 @@ chat itself. `/send` in a topic copies to General; `/end` closes the topic.
 Turning Topics on makes a basic group a supergroup with a new id; the
 conversation (folder, threads, settings, a `closed_chats` rule) follows it.
 
-`/<handle> msg <chat> <text>` (anyone, a being's own line too; never from a chatbox) posts `<text>` into another chat of
+`/<handle> msg <chat> <text>` (the operator's, a being's own line, or a person where `public_commands` lists `msg`; never from a chatbox) posts `<text>` into another chat of
 this node as that being, exactly as written: no persona stamp, no signature (so a
 bot that answers only lines starting with its name, like "sol", sees the name first).
 It still goes out through the bridge and is logged in that chat's transcript as the
 being's line. It answers `sent to <chat>`. `<chat>` is the
-first word, or a "quoted name"; it matches names, slugs and `Group/topic`, ignoring
-case and accents, and sends only when exactly one chat matches (otherwise the
-matches are listed). The text is the rest of the message, line breaks kept. The
+first word, or a "quoted name"; it must be a chat's exact name, slug, `Group/topic` or id, ignoring
+case and accents, with or without the surface qualifier. Exactly one such chat: it sends. Several (the same name on two
+surfaces), or none but similar names (at most 9, the first ones when there are more): nothing is sent, and the chat gets
+a numbered question, `¿which chat? reply with the number, or no`, one line per chat with its surface and, when it differs
+from the name, its folder slug in brackets. A node owner answers with the number, as a reply to the question or a
+reaction on it (`2`, `2️⃣`); that sends the text. For a being's own `/msg` the question shows the whole text, so the number is
+also the approval; `no` drops it and running out of time (`ingest.ttl_ms`) expires it. Nothing matching at all: `no chat matches`.
+A being's `send`, and a `/msg` from a signed-in connector (nobody can tap an answer there), is refused with the same
+numbered list, each line ending in the exact target to repeat the command with (`surface:slug`, or the id where the slug is
+not the chat's alone). Only chats that sender may reach are listed. A heartbeat's `to:` and `/agents=<slug>` still match loosely. The text is the rest of the message, line breaks kept. The
 operator's own typed line may reach any chat or topic of the node; anyone else's, and
 a being's own line (it arrives on the node's account, so it cannot be told from the
 operator's), only a chat where the being already answers. Chatbox visitors, a
 being's own chat and the chat itself never are. `msg: false` in config.yaml turns it off.
 
-Which chat, when a name exists on more than one surface: a plain name searches the line's OWN surface first and
-that exact match wins, even when another surface has a chat of the same name. To reach the other one, qualify the
-target with its surface: `/<handle> msg tg:"Team Room" <text>` (`<surface>:<name>` or `<surface>:"<name with
+Which chat, when a name exists on more than one surface: a plain name is asked about (above). To reach one of them
+directly, qualify the target with its surface: `/<handle> msg tg:"Team Room" <text>` (`<surface>:<name>` or `<surface>:"<name with
 spaces>"`; `wa`/`whatsapp`, `tg`/`telegram`, `app`, `signal`, `beeper`, or any surface this node holds chats for). It
 searches only that surface, with the same name rules. A verbatim chat id works the same way, on any surface:
 `tg:-1000000000101`, a Telegram topic `tg:-1000000000101/3`, `app:...`; an id the node has not seen is refused.
@@ -116,7 +128,6 @@ While the being's turn answers a line of a signed-in mcp connector (the operator
 `scope:`, whose link belongs to its own conversation) both `send` and `/msg` reach any chat of the node, whether or not
 the being answers there; any other turn, or none known (a heartbeat, a background task), keeps "answers in"; a turn answering an
 open connector sends nothing.
-An ambiguous name lists each match with its folder slug in brackets when that differs from the name; use `tg:<slug>`.
 Prefer `send`/`/msg` over calling a platform API (the Telegram Bot API, say) directly: a direct call is invisible to
 the transcript, and a Telegram bot never receives its own messages, so this path is the only structural record of a bot's
 sends.

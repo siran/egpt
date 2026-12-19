@@ -153,6 +153,12 @@ export function answerOf(text) {
   return YES.has(t) ? true : NO.has(t) ? false : null;
 }
 
+// A number answering a question that lists `n` things (a reply "2", "2.", or a reaction 2️⃣): 1..n, else null.
+export function numberOf(text, n) {
+  const m = /^(\d)\s*[.)]?$/.exec(String(text ?? '').trim().replace(/[\uFE0F\u20E3]/g, ''));
+  return m && Number(m[1]) >= 1 && Number(m[1]) <= n ? Number(m[1]) : null;
+}
+
 // The open questions — { chatId, ids (the posts that ask it), body } for a `/to` line (an owner answers), or
 // { chatId, ids, being, ev, target } for a mention that being's allowed_users turned away (whoever may wake that
 // being answers: the Operator or its lists; ev is the line as it arrived, target the router's refused target) — kept

@@ -971,6 +971,18 @@ export const CONFIG_SCHEMA = {
         Its chats are tg:<chat id>; networks.telegram.allowed_users (Telegram
         numeric user ids) may command. A node with no limbs.beeper connection and
         no Beeper token runs on Telegram alone.
+        require_owner_present: true   (default off: other nodes run public bots) the bot answers only where an owner is.
+        Owners = networks.telegram.allowed_users joined with conversation_defaults.allowed_users (numeric ids), read live.
+        A private chat counts when its other person is an owner. A group or supergroup (topics included) counts when an owner
+        is a member (creator, administrator, member, or restricted with is_member), asked of the Bot API (getChatMember) per
+        owner and kept per group (10 min present, 1 min absent); a line an owner wrote there is proof by itself, and a
+        join or leave service message settles or voids the answer. A failed check keeps the last answer; with none the
+        group counts as absent and one line is logged. Where none is present the line is recorded in the transcript and
+        nothing else happens: no being wakes, no command runs (/split included), no question, reaction or reply is
+        posted, no voice note is transcribed or echoed; edits and reactions follow the same rule. A bot added to a group
+        before an owner joins is silent until one does, with no restart. A turn already running when the owner leaves
+        still finishes. Groups of an open mcp connector (limbs.mcp.<name>.group) and limbs.telegram peers keep working:
+        the owner is a member, and the visitors' lines are not asked about.
         peers: [ … ]   optional (src/bridges/peer-relay.mjs): another node's bot whose posts in ONE group are the
         operator's turn there, so a being of this node may be woken from them. One entry per peer and group:
             peers:
@@ -4139,6 +4151,8 @@ export const CONFIG_SCHEMA = {
       conversations.yaml, a chat's own entry: REPLACES the root list there; [] = none.
     A listed agents opens only the bare /agents list (agents_list); its verbs stay
     allowed-users only. Each command's own rules still apply (/end only in a side group).
+    /msg is a command like the rest (operator 2026-12-19): a person's is the allowed users' unless it is listed here; a
+    being's node-signed line is asked about (msg_approval) and never from a chatbox or an open connector.
   `,
 
   agents_list: `
@@ -4719,9 +4733,14 @@ export const CONFIG_SCHEMA = {
     (operator 2026-11-21; "Group/topic", name or slug, case- and accent-blind; a "quoted name" if it has
     spaces). The text goes out exactly as written: no persona stamp, no signature (2026-11-25), and is
     logged in that chat's transcript as the being's line. The operator's own typed line may reach any
-    chat or topic; anyone else's, and a being's own line, only a chat where the being already answers.
-    Never a chatbox visitor or the being's own chat. The same <chat> naming is used by a heartbeat's
-    to:.
+    chat or topic; a person's (public_commands lists msg), and a being's own line, only a chat where the being
+    already answers. Never a chatbox visitor or the being's own chat.
+    <chat> is EXACT (operator 2026-12-19): a chat's name, slug, "Group/topic" or id, case- and accent-blind, with
+    or without the surface qualifier (tg:, wa:, ...). One exact chat sends. Several, or none but similar names,
+    send nothing and ask: "¿which chat? reply with the number, or no" and up to 9 numbered lines (name [slug]
+    (surface)); a node owner's number (a reply or a reaction) sends the text, no drops it, ingest.ttl_ms expires
+    it. A being's send and a signed-in connector's /msg are refused with the same list, each with the target to
+    repeat. Only chats the sender may reach are listed. A heartbeat's to: and /agents=<slug> match loosely.
 
     DEFAULT true (on). false → /msg is refused ("off on this node"). Any other value leaves it on.
 
@@ -4735,7 +4754,8 @@ export const CONFIG_SCHEMA = {
     the chat the being wrote it in ("✋ <being> → <chat>: <text> — send it? reply yes / no", the same countdown as the
     ingest box's questions, ingest.ttl_ms). A node owner answers: a reply to the question, or a reaction on it. Yes
     sends the text as written (its own-line /media files from the being's own folder), no drops it, running out of time
-    expires it. The operator's own typed "/<handle> msg" is never asked.
+    expires it. The operator's own typed "/<handle> msg" is never asked, except which chat when its <chat> names
+    several: then a number answers, and the question does not repeat the text.
 
     DEFAULT true. false → a being's /msg is sent at once, no question. Any other value leaves the question on.
 

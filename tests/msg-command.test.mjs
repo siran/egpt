@@ -50,9 +50,12 @@ function build(keys, config = {}) {
 }
 
 describe('/msg', () => {
-  it('"dani" with only Daniel known sends to Daniel, as the being', async () => {
+  it('"daniel" (the exact name) sends to Daniel, as the being; "dani" alone is not exact and sends nothing', async () => {
     const { msg, sent, posts } = build(['daniel']);
-    await msg('/msg dani hello there');
+    await msg('/msg dani nope');
+    expect(posts).toHaveLength(0);
+    expect(sent.at(-1).text).toMatch(/which chat\?[\s\S]*1\. Daniel \(telegram\) → telegram:Daniel/);
+    await msg('/msg daniel hello there');
     expect(posts).toHaveLength(1);
     expect(posts[0].chatId).toBe('tg:201');
     expect(posts[0].text).toBe('hello there');
@@ -69,7 +72,7 @@ describe('/msg', () => {
   it('"jose" finds José (accent-blind)', async () => {
     const { msg, posts } = build(['jose']);
     await msg('/msg jose hi');
-    expect(posts[0].chatId).toBe('tg:203');
+    expect(posts[0].chatId).toBe('tg:203');   // the slug, accent-blind
   });
   it('a quoted target with spaces works', async () => {
     const { msg, posts } = build(['daniel', 'daniRuiz']);
@@ -94,15 +97,15 @@ describe('/msg', () => {
     expect(posts).toHaveLength(0);
     expect(sent.at(-1).text).toMatch(/no chat matches/);
   });
-  it('refuses a chat where the being does not answer, to anyone but the operator', async () => {
-    const { via, sent, posts } = build(['quiet']);
-    expect(await via({ body: '/leo msg quiet hi', senderId: 'stranger', raw: { chatType: 'group' } })).toBe(true);
+  it('refuses a chat where the being does not answer, to anyone but the operator (a chat that lists msg)', async () => {
+    const { via, sent, posts } = build(['quiet'], { public_commands: ['msg'] });
+    expect(await via({ body: '/leo msg "quiet room" hi', senderId: 'stranger', raw: { chatType: 'group' } })).toBe(true);
     expect(posts).toHaveLength(0);
     expect(sent.at(-1).text).toBe('`/msg`: leo does not answer in Quiet Room');
   });
   it("the operator's own line reaches any chat, a topic by Group/topic too", async () => {
     const { msg, sent, posts } = build(['quiet', 'guild', 'ops']);
-    await msg('/msg quiet hi');
+    await msg('/msg "quiet room" hi');
     await msg('/msg "guild/ops notes" there');
     expect(posts.map((p) => [p.chatId, p.text])).toEqual([['tg:205', 'hi'], ['tg:-400/9', 'there']]);
     expect(posts.every((p) => p.opts.being === 'leo')).toBe(true);
@@ -110,7 +113,7 @@ describe('/msg', () => {
   });
   it("a being's own line is refused where it does not answer, though it arrives on the operator's own account", async () => {
     const { via, sent, posts } = build(['quiet']);
-    expect(await via({ body: '🐶 leo: /leo msg Quiet Room hi', fromNode: 'n', fromBeing: 'leo', isSender: true, authorized: true })).toBe(true);
+    expect(await via({ body: '🐶 leo: /leo msg "Quiet Room" hi', fromNode: 'n', fromBeing: 'leo', isSender: true, authorized: true })).toBe(true);
     expect(posts).toHaveLength(0);
     expect(sent.at(-1).text).toBe('`/msg`: leo does not answer in Quiet Room');
   });
@@ -140,10 +143,16 @@ describe('/msg', () => {
     expect(await via({ body: '🐶 leo: /leo msg Daniel hi', fromNode: 'n', fromBeing: 'leo' })).toBe(true);
     expect(posts.map((p) => [p.chatId, p.text])).toEqual([['tg:201', 'hi']]);
   });
-  it('a non-owner person in a group runs it, with no public_commands entry', async () => {
-    const { via, posts } = build(['daniel'], { public_commands: [] });
-    expect(await via({ body: '/leo msg Daniel hi', senderId: 'stranger', raw: { chatType: 'group' } })).toBe(true);
-    expect(posts).toHaveLength(1);
+  it('a non-owner person in a group does NOT run it unless public_commands lists msg', async () => {
+    for (const config of [{ public_commands: [] }, { public_commands: ['split'] }, {}]) {
+      const { via, posts, sent } = build(['daniel'], config);
+      expect(await via({ body: '/leo msg Daniel hi', senderId: 'stranger', raw: { chatType: 'group' } })).toBe(false);
+      expect(posts).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+    }
+    const listed = build(['daniel'], { public_commands: ['msg'] });
+    expect(await listed.via({ body: '/leo msg Daniel hi', senderId: 'stranger', raw: { chatType: 'group' } })).toBe(true);
+    expect(listed.posts).toHaveLength(1);
   });
   it('an http-origin line, a person\'s or a being\'s, is not a command and posts nothing', async () => {
     const { via, posts, sent } = build(['daniel']);

@@ -11,7 +11,7 @@
 import { FOREVER } from '../flood-ban.mjs';
 import { lifecycleExit, lifecycleForce } from './ingest.mjs';
 import { isAutoMode, AUTO_MODES, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
-import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
+import { patchBeing, patchContact, deleteBeing, getContact, getBeing, recordThread, forkContact, forkKeyOf, stampThreadId, aliasContact, dropContact, aliasTargetOf, residentsOf, answersIn, resolveTarget, resolveChoose, choiceRefusal, targetLabel, MSG_SKIP_SURFACES, defaultBeingOf, setAliasMouthChat, slugDir, statsPath, conversationPathOf, seedIdentityLayers, skeletonIdentityFiles, slugSuffix, rollTranscript, fixedSlugFor, mutateState, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS, LOBBY_SLUG } from '../conversations-state.mjs';
 import { stripFrontMatter } from '../transcript-meta.mjs';
 import { scopePinOf } from './identity-scope.mjs';
 // WHERE A SANDBOXED BEING'S CLI STORE LIVES — the ONE formula, taken from the module that
@@ -821,8 +821,12 @@ export function createCommands({
     const onConsole = surfaceOf(ev) === SHELL_SURFACE && COMMAND_SET.has(body.split(/\s/)[0].toLowerCase());
     if (ev?.commandAllNodes) return isOperator(ev) && ev.fromNode == null;
     if (ev?.commandBeing == null && !onConsole) return false;
-    // /msg is anyone's, a person's or a being's line alike, except from a chatbox (http, chat-edu).
-    if (/^\/msg\b/i.test(body)) return surfaceOf(ev) !== 'http' && !isOpenConnector(cfg(), ev.chatId);   // …nor from a public connector's conversation
+    // /msg: never from a chatbox (http), nor a public connector's conversation. A being's signed line is let through (msgTo asks);
+    // a person's follows the rule below like every other command: the operator's, or where public_commands lists `msg`.
+    if (/^\/msg\b/i.test(body)) {
+      if (surfaceOf(ev) === 'http' || isOpenConnector(cfg(), ev.chatId)) return false;
+      if (ev?.fromNode != null) return true;
+    }
     // A being's line runs /super, but never this node's own S's line (author exclusion).
     if (ev?.fromNode != null && SUPER_CMD.test(body)) return !(String(ev.fromBeing ?? '').toLowerCase() === SUPER_BEING && !fromOtherNode(cfg(), ev));
     if (isOperator(ev)) return true;
@@ -4183,8 +4187,8 @@ export function createCommands({
 
   // /msg <target> <text> (operator 2026-11-21): post <text> as this command's being into another chat of this node.
   // <target> = the first word, or a "quoted name"; the text is the rest, line breaks kept. The target resolves as
-  // /agents=<slug> does (resolveTarget: name, slug or Group/topic, case- and accent-blind; ambiguity lists the
-  // matches, nothing is sent), never a chatbox visitor or a being's own chat. Any other chat only where the being
+  // an exact name, slug, Group/topic or id (resolveChoose; case- and accent-blind): one match sends; several, or only similar
+  // names, ask which by number (msgAsk) and nothing is sent. Never a chatbox visitor or a being's own chat. Any other chat only where the being
   // already answers (residentsOf — the conversation's own agents); the operator's own typed line may reach any chat.
   // A being's line is never his: it arrives on the node's own account, which isOperator reads as the operator's.
   // The text goes out exactly as written (boot's postReply: no stamp, no signature). config.msg: false turns it off.
@@ -4199,20 +4203,30 @@ export function createCommands({
     if (!term || !text) return refuse(`say where and what: ${hintOf('msg', ev)} <chat> <text> (a "quoted name" if it has spaces)`);
     if (!loadState) return refuse('no state');
     if (surfaceOf(ev) === 'http' || isOpenConnector(cfg(), ev.chatId)) return refuse('not from a chatbox');
-    const state = await loadState();
-    const hit = resolveTarget(state, term, surfaceOf(ev), { skip: MSG_SKIP_SURFACES });
-    if (hit.error) return refuse(hit.error);
-    if (hit.jid === ev.chatId) return refuse('that is this chat');
-    const label = targetLabel(hit, surfaceOf(ev));   // + the surface when it is not obvious (same name elsewhere, or another surface)
     const being = ev.commandBeing;
     const operatorsOwn = ev.fromNode == null && isOperator(ev);
-    if (!being || (!operatorsOwn && !answersIn(getContact(state, hit.surface, hit.jid)?.entry, being))) return refuse(`${being ?? 'it'} does not answer in ${hit.name}`);
-    // A being's line is model-generated: it asks the operator first (boot's msgAsk; config msg_approval false sends at once).
+    // A being's line is model-generated: it asks the operator first (boot's msgAsk, which resolves the target as this does;
+    // config msg_approval false sends at once).
     if (ev.fromNode != null && msgAsk) {
       const r = await msgAsk({ ev, being, term, text, replyTo: ev.msgId ?? null });
       if (r.error) return refuse(r.error);
       return r.sent ? `sent to ${r.label ?? r.name}` : `asked the operator — ${being} → ${r.label ?? r.name}`;
     }
+    if (!being) return refuse('it does not answer there');
+    const state = await loadState();
+    // Exact name, slug or id; the operator's own line may reach any chat, anyone else's only where the being answers.
+    const hit = resolveChoose(state, term, { skip: MSG_SKIP_SURFACES, not: ev.chatId, accept: operatorsOwn ? null : (_jid, entry) => answersIn(entry, being) });
+    // Several chats fit: the operator is asked which (boot's msgAsk, the same store as a being's), by number.
+    if (hit.choices) {
+      if (!msgAsk) return refuse(choiceRefusal(state, hit));
+      const r = await msgAsk({ ev, being, term, text, replyTo: ev.msgId ?? null, operator: operatorsOwn });
+      if (r.error) return refuse(r.error);
+      return `asked which chat — ${being} → ${term}`;
+    }
+    if (hit.error) return refuse(hit.error);
+    if (hit.jid === ev.chatId) return refuse('that is this chat');
+    const label = targetLabel(hit, surfaceOf(ev));   // + the surface when it is not obvious (same name elsewhere, or another surface)
+    if (!operatorsOwn && !answersIn(getContact(state, hit.surface, hit.jid)?.entry, being)) return refuse(`${being} does not answer in ${hit.name}`);
     const posted = await deliverTo(hit.jid, text, { being, surface: hit.surface });
     if (!posted) return refuse(`could not post to ${hit.name}`);
     await send?.(ev.chatId, `sent to ${label}`);

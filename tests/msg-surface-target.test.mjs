@@ -108,11 +108,17 @@ describe('the /msg command', () => {
     const msg = (body) => cmds.run({ chatId: WA_HERE, surface: 'whatsapp', msgId: 'm1', body, isSender: true, commandBeing: 'leo', commandHandle: 'leo' });
     return { msg, sent, posts };
   }
-  it('REPRODUCE: the plain name goes to WhatsApp and the confirmation names the surface', async () => {
+  it('a plain name that is exact on two surfaces sends nothing and lists both, each with its target', async () => {
     const { msg, sent, posts } = build();
     await msg('/msg "Team Room" hi');
+    expect(posts).toHaveLength(0);
+    expect(sent.at(-1).text).toContain('1. Team Room (whatsapp) → whatsapp:"Team Room"\n2. Team Room (telegram) → telegram:"Team Room"');
+  });
+  it('wa:"Team Room" sends to the WhatsApp one, the confirmation naming the surface', async () => {
+    const { msg, sent, posts } = build();
+    await msg('/msg wa:"Team Room" hi');
     expect(posts.map((p) => p.chatId)).toEqual([WA_SAME]);
-    expect(sent.at(-1).text).toBe('sent to Team Room (whatsapp)');
+    expect(sent.at(-1).text).toBe('sent to Team Room');
   });
   it('tg:"Team Room" goes to the telegram chat; so does the id, and a topic', async () => {
     const { msg, sent, posts } = build();
