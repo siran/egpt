@@ -1409,7 +1409,7 @@ export const CONFIG_SCHEMA = {
         wrong passwords for one name stop new sign-ins for it for 15 minutes (a connection already signed in is untouched, a refused try
         does not extend the wait). Passwords are 8 to 200 characters, kept only as a scrypt salt and hash in state/app-devices.json,
         at most 500 names (a name never used makes room; a used one is never given up). /<handle> devices forget <name> frees a name and
-        ends its connections (a ban stays: it is on the name). The sender is the name, not the connection (a device visitor:<id>, at
+        ends its connections (a ban stays: it is on the name). A RESERVED name (the operator's, a being's, a peer's, the entry's reserved: list) is taken by nobody until /<handle> pair name <name> gives its owner a one-time code (10 minutes, five wrong ones void them; it pairs no device and is refused in a public chat): the page then asks the code beside the name and password; once claimed the password alone decides, and forget frees it back to reserved. The sender is the name, not the connection (a device visitor:<id>, at
         most 200, the never-used and then the least recently seen going first). The operator's name and the names, handles and voice
         names of this node's beings are refused, and so are its synced peers' handles (sync.addressed), and the entry's own
           reserved: [ … ]   # optional: more names a visitor may not take (a node that is not synced)

@@ -845,6 +845,50 @@ describe('a name belongs to whoever took it first, by a password', () => {
     expect((await L.signInOpen('Monica')).access).toBeTruthy();
   });
 
+  it('a reserved name: refused with a code field, taken with the operator\'s one-time code, never the operator; then the password alone; forget returns it to reserved', async () => {
+    const L = await door({ connectors: OPEN });
+    const post = (o) => form2(`${L.origin}/mcp/authorize`, { ...L.params(pkce(), { resource: `${L.base}/mcp/public` }), ...o });
+    const first = await post({ nombre: 'John', clave: PW });
+    const html = await first.text();
+    expect(first.status).toBe(400);
+    expect(html).toContain('Ese nombre está reservado. Si es tuyo, pide un código al operador');
+    expect(html).toContain('name="codigo"');
+    expect(html).toContain('value="John"');
+    expect(html).not.toContain(PW);
+    const { code } = L.devices.issue(null, { name: 'John' });
+    const bad = await post({ nombre: 'John', clave: PW, codigo: '00000000' });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).toContain('Código incorrecto o vencido');
+    const short = await post({ nombre: 'John', clave: 'corta', codigo: code });   // a correctable mistake keeps the code
+    expect(short.status).toBe(400);
+    expect(await short.text()).toContain('entre 8 y 200');
+    const p = pkce(), resource = `${L.base}/mcp/public`;
+    const ok = await form2(`${L.origin}/mcp/authorize`, { ...L.params(p, { resource }), nombre: 'John', clave: PW, codigo: code });
+    expect(ok.status).toBe(302);
+    const again = await L.signInOpen('john');   // claimed: the password decides, no code
+    expect(again.status).toBeUndefined();
+    expect(again.claim).toBe('john');
+    expect((await L.signInOpen('John', 'public', 'otra clave larga')).status).toBe(401);
+    expect(L.devices.list().every((d) => d.role === 'visitor')).toBe(true);   // no operator device
+    L.devices.forgetName('John');
+    expect((await L.signInOpen('John')).status).toBe(400);
+  });
+
+  it('a reserved name\'s sender is name:<folded>, never the operator', async () => {
+    const L = await door({ connectors: OPEN });
+    const { code } = L.devices.issue(null, { name: 'John' });
+    const p = pkce(), resource = `${L.base}/mcp/public`;
+    const r = await form2(`${L.origin}/mcp/authorize`, { ...L.params(p, { resource }), nombre: 'John', clave: PW, codigo: code });
+    const c = new URL(r.headers.get('location')).searchParams.get('code');
+    const tk = await (await L.token({ grant_type: 'authorization_code', code: c, redirect_uri: CB, client_id: CLIENT_ID, code_verifier: p.verifier, resource })).json();
+    const call = L.callAt('/mcp/public', tk.access_token, 'wren', { mensaje: 'hola', contexto: '' });
+    await L.visits(1);
+    expect(L.visit(0).from).toMatchObject({ userId: 'name:john', senderName: 'John', authorized: false, isSender: false });
+    L.endTurns();
+    await L.m.send('Hola.', { chatId: 'mcp:public', persona: 'wren', replyToMessageID: L.visit(0).from.msgKey });
+    await call;
+  });
+
   it('the private connector and /app/* are as they were: a pair code signs in, a name does not, and a visitor\'s password is asked nowhere else', async () => {
     const L = await door({ connectors: OPEN });
     const c = await L.signIn();

@@ -1138,7 +1138,7 @@ export function createCommands({
     const secretMatch = /^\/secret\b[ \t]*(.*)$/i.exec(line);
     if (secretMatch) return await secretCmd(ev, secretMatch[1].trim());
 
-    // /pair [device], /pair guest <name>, /devices [revoke <device>] — the app limb's pairing (app-devices.mjs). Operator-only.
+    // /pair [device], /pair guest <name>, /pair name <name>, /devices [revoke <device>] — the app limb's pairing (app-devices.mjs). Operator-only.
     const pairMatch = /^\/pair\b[ \t]*(.*)$/i.exec(line);
     if (pairMatch) return await pairCmd(ev, pairMatch[1].trim());
     const devicesMatch = /^\/devices\b[ \t]*(.*)$/i.exec(line);
@@ -4564,11 +4564,19 @@ export function createCommands({
   async function pairCmd(ev, rest) {
     if (!isOperator(ev)) { await send?.(ev.chatId, '/pair is operator-only'); return 'not operator'; }
     if (!appDevices) { await send?.(ev.chatId, 'the app limb is not wired on this node (limbs.app)'); return 'not configured'; }
+    const claim = /^name\b[ \t]*(.*)$/i.exec(rest)?.[1].trim();   // a reserved name's one-time code: typed at the open connector's sign-in, pairs no device
+    if (claim != null) {
+      if (isOpenConnector(cfg(), ev.chatId)) { await send?.(ev.chatId, 'not here: this chat is public and would show the code. Ask for it in a private chat'); return 'refused'; }
+      const named = claim ? appDevices.issue(null, { name: claim }) : null;
+      if (!named) { await send?.(ev.chatId, `usage: ${hintOf('pair name <name>', ev)} — the reserved name (letters or digits) its owner will take at the open connector`); return 'usage'; }
+      await send?.(ev.chatId, `code for the name ${named.name}: ${named.code}\nvalid once, until ${new Date(named.until).toISOString().slice(11, 16)} UTC (10 minutes)\nits owner types it on the open connector's sign-in page with the name and a new password; it pairs no device`);
+      return 'name code';
+    }
     const app = cfg().limbs?.app;
     const guest = /^guest\b[ \t]*(.*)$/i.exec(rest)?.[1].trim();
     const operatorName = String(app?.operator_name ?? '').trim() || 'operator';
     const issued = guest == null ? appDevices.issue(rest) : guest && guest.toLowerCase() !== operatorName.toLowerCase() ? appDevices.issue(null, { guest }) : null;
-    if (!issued) { await send?.(ev.chatId, `usage: ${hintOf('pair guest <name>', ev)} — the person's name (letters or digits), not the operator's`); return 'usage'; }
+    if (!issued) { await send?.(ev.chatId, `usage: ${hintOf('pair guest <name>', ev)} — the person's name (letters or digits), not the operator's · ${hintOf('pair name <name>', ev)}`); return 'usage'; }
     const { code, until } = issued;
     const who = issued.guest ? ` for guest ${issued.name} (${issued.guest}, role guest)` : rest ? ` for "${rest}"` : '';
     const reach = issued.guest ? `\nit reaches a being whose allowed_users names ${issued.guest} or guest:*` : '';

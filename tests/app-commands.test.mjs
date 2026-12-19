@@ -10,13 +10,13 @@ import { createAppDevices } from '../src/bridges/app-devices.mjs';
 const dirs = [];
 afterEach(async () => { while (dirs.length) { const [dir, d] = dirs.pop(); await d.flush(); await rm(dir, { recursive: true, force: true }); } });
 
-async function harness({ wired = true, publicUrl = 'https://kg.example/app', frontDoor = null, operatorName = null } = {}) {
+async function harness({ wired = true, publicUrl = 'https://kg.example/app', frontDoor = null, operatorName = null, mcp = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'egpt-app-commands-'));
   const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
   dirs.push([dir, devices]);
   const sent = [];
   const cmds = createCommands({
-    getConfig: () => ({ agents: { e: {} }, limbs: { app: { port: 1, ...(publicUrl ? { public_url: publicUrl } : {}), ...(frontDoor ? { front_door: frontDoor } : {}), ...(operatorName ? { operator_name: operatorName } : {}) } } }),
+    getConfig: () => ({ agents: { e: {} }, limbs: { ...(mcp ? { mcp } : {}), app: { port: 1, ...(publicUrl ? { public_url: publicUrl } : {}), ...(frontDoor ? { front_door: frontDoor } : {}), ...(operatorName ? { operator_name: operatorName } : {}) } } }),
     send: async (chatId, text) => sent.push({ chatId, text }),
     exit: () => {},
     appDevices: wired ? devices : null,
@@ -112,6 +112,31 @@ describe('/<handle> pair guest <name> (v1.0)', () => {
     const { run, sent } = await harness();
     expect(await run('/e pair guest Juan', { authorized: false, isSender: false, senderId: 'guest:maria' })).toBe(false);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('/<handle> pair name <name>', () => {
+  it('a one-time code for the name: it claims that name, pairs no device, and says where it goes', async () => {
+    const { run, sent, devices } = await harness();
+    expect(await run('/e pair name An')).toBe(true);
+    const code = /^code for the name An: (\d{8})\nvalid once, until \d\d:\d\d UTC \(10 minutes\)\nits owner types it on the open connector's sign-in page with the name and a new password; it pairs no device$/.exec(sent[0].text)?.[1];
+    expect(code).toBeTruthy();
+    expect(devices.pair({ code, device: 'x' })).toBeNull();
+    expect(await devices.claimName({ name: 'an', password: 'una clave larga', code })).toMatchObject({ ok: true, key: 'an' });
+  });
+
+  it('no name: usage, no code; a stranger is not heard', async () => {
+    const { run, sent } = await harness();
+    await run('/e pair name');
+    await run('/e pair name ¿?');
+    expect(sent.map((m) => m.text)).toEqual([expect.stringMatching(/^usage: \/e pair name <name>/), expect.stringMatching(/^usage: \/e pair name <name>/)]);
+    expect(await run('/e pair name An', { authorized: false, isSender: false })).toBe(false);
+  });
+
+  it('typed in an open connector\'s conversation: no code, ask in a private chat', async () => {
+    const { run, sent } = await harness({ mcp: { public: { being: 'e', open: true, group: 'tg:-1' } } });
+    await run('/e pair name An', { authorized: true, chatId: 'mcp:public' });
+    expect(sent).toEqual([{ chatId: 'mcp:public', text: 'not here: this chat is public and would show the code. Ask for it in a private chat' }]);
   });
 });
 

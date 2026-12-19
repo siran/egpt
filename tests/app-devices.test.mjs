@@ -383,3 +383,69 @@ describe('role visitor (an open connector\'s sign-in, mcp.mjs)', () => {
     expect((await d.claimName({ name: 'Ana', password: 'otra clave larga' })).ok).toBe(true);
   });
 });
+
+describe('name codes (a reserved name handed to its owner)', () => {
+  const PW = 'una clave larga';
+  it('claims its own name once, with a password of the right length; a spent code is not good again', async () => {
+    const { d } = await store();
+    const { code, name } = d.issue(null, { name: 'A n a' });
+    expect(name).toBe('A n a');
+    expect(await d.claimName({ name: 'ana', password: 'corta', code })).toEqual({ error: 'password' });   // a correctable mistake does not spend it
+    expect(await d.claimName({ name: 'ana', password: PW, code })).toMatchObject({ ok: true, key: 'ana' });
+    d.forgetName('ana');
+    expect(await d.claimName({ name: 'ana', password: PW, code })).toEqual({ error: 'code' });
+  });
+
+  it('two simultaneous claims: one takes the name, the other is a password check on it', async () => {
+    const { d } = await store();
+    const { code } = d.issue(null, { name: 'Ana' });
+    const [a, b] = await Promise.all([d.claimName({ name: 'Ana', password: PW, code }), d.claimName({ name: 'Ana', password: 'otra clave larga', code })]);
+    expect(a.ok).toBe(true);
+    expect(b).toEqual({ error: 'wrong' });
+  });
+
+  it('is tied to its name; a taken name ignores the code; no code asked when `code` is undefined', async () => {
+    const { d } = await store();
+    const { code } = d.issue(null, { name: 'Ana' });
+    expect(await d.claimName({ name: 'Eva', password: PW, code })).toEqual({ error: 'code' });
+    expect(await d.claimName({ name: 'Ana', password: PW, code: '' })).toEqual({ error: 'code' });
+    expect((await d.claimName({ name: 'Ana', password: PW, code })).ok).toBe(true);
+    expect((await d.claimName({ name: 'Ana', password: PW, code: 'x' })).ok).toBe(true);
+    expect((await d.claimName({ name: 'Eva', password: PW })).ok).toBe(true);
+    expect(d.isClaimed('e v a')).toBe(true);
+    expect(d.isClaimed('nadie')).toBe(false);
+  });
+
+  it('expires after CODE_MS', async () => {
+    const { d, tick } = await store();
+    const { code } = d.issue(null, { name: 'Ana' });
+    tick(CODE_MS + 1);
+    expect(await d.claimName({ name: 'Ana', password: PW, code })).toEqual({ error: 'code' });
+  });
+
+  it('never pairs a device (with or without `as`), and no pairing code claims a name', async () => {
+    const { d } = await store();
+    const { code } = d.issue(null, { name: 'Ana' });
+    expect(d.pair({ code, device: 'x' })).toBeNull();
+    expect(d.pair({ code, device: 'x', as: 'connector' })).toBeNull();
+    for (const other of [d.issue('tablet'), d.issue(null, { guest: 'Eva' })]) expect(await d.claimName({ name: 'Ana', password: PW, code: other.code })).toEqual({ error: 'code' });
+    expect(await d.claimName({ name: 'Ana', password: PW, code })).toMatchObject({ ok: true });
+  });
+
+  it('WRONG_MAX wrong name codes void the name codes only; wrong pairing codes void the pairing codes only', async () => {
+    const { d } = await store();
+    const n = d.issue(null, { name: 'Ana' }), p = d.issue('tablet');
+    for (let i = 0; i < WRONG_MAX; i++) d.pair({ code: '00000000' });   // wrong pairing codes: a name code is not the target
+    expect(d.pair({ code: p.code })).toBeNull();   // …the pairing codes are void
+    expect((await d.claimName({ name: 'Ana', password: PW, code: n.code })).ok).toBe(true);   // …the name code is not
+    const m = d.issue(null, { name: 'Eva' }), q = d.issue('phone');
+    for (let i = 0; i < WRONG_MAX; i++) await d.claimName({ name: 'Eva', password: PW, code: '00000000' });
+    expect(await d.claimName({ name: 'Eva', password: PW, code: m.code })).toEqual({ error: 'code' });
+    expect(d.pair({ code: q.code })).toMatchObject({ device: 'phone' });
+  });
+
+  it('a name with nothing to compare gives no code', async () => {
+    const { d } = await store();
+    expect(d.issue(null, { name: '¿?' })).toBeNull();
+  });
+});
