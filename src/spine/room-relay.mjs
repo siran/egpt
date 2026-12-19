@@ -77,6 +77,7 @@ export function createRoomRelay({
   adapterOf,        // (adapterName) => Promise<{ injectScript, pollScript }|null> — the web-brain driver
   streamFromTab,    // ({ targetId, injectScript, pollScript, onUpdate }, ev) => Promise<text> — CDP engine (fake in tests); ev picks the room's browser group
   openStream,       // (memberId, chatId, { replyTo, asBeing }) => { update, finish, fail } — member-stamped sender (asBeing: the being's own stamp)
+  placeChat = async () => {},   // (chatId): which account holds a member chat nothing has arrived in since boot (boot placeChat)
   activateTarget = async () => {},  // (targetId, ev) => Promise<void> — best-effort tab focus before inject (CDP, fake in tests)
   showsMembers = () => false,       // (chatId) => does this conversation's own chat show its chat members' lines (a chatbox's widget)
   onLog = () => {},
@@ -300,6 +301,7 @@ export function createRoomRelay({
           const text = admits(m, ev);
           const slot = linkable(ev) ? postOf(ev, m.id) : null;
           if (text == null) { slot?.set(null); continue; }    // this member's mode doesn't admit the message
+          await placeChat(m.id);
           const out = openStream(speakerOf(ev), m.id, {});    // replyTo omitted: ev.msgId belongs to ANOTHER chat
           try { await out.finish({ text }); }
           catch (e) { onLog(`send '${m.id}': ${e?.message ?? e}`); }
@@ -362,7 +364,7 @@ export function createRoomRelay({
           replyTo = await Promise.race([postOf(ev, m.id).done, new Promise((r) => { timer = setTimeout(() => r(null), parentWaitMs); })]);
           clearTimeout(timer);
         }
-        try { await openStream(being, m.id, { asBeing: true, replyTo }).finish({ text: said }); }
+        try { await placeChat(m.id); await openStream(being, m.id, { asBeing: true, replyTo }).finish({ text: said }); }
         catch (e) { onLog(`reply to '${m.id}': ${e?.message ?? e}`); }
       }
     },
