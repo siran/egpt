@@ -2170,6 +2170,71 @@ describe('beeper bridge — a burst of new chats on one connection is held as ba
   });
 });
 
+// JOINING A GROUP (operator 2026-12-19: "al entrar en un grupo, los mensajes viejos a bots no debe ejecutarse!").
+// A network may hand a new member the group's recent history, with the messages' own old timestamps, on a
+// bridge that has been up for a day. Whatever is older than the chat's first sight on this connection is
+// recorded as backlog, never dispatched. `known` stands in for the conversations.yaml read boot wires into
+// floodBan.observeChat. Only Date is faked, so the sockets keep real timers.
+describe('beeper bridge — what a chat said before this connection entered it is backlog', () => {
+  const MIN = 60_000, HOUR = 60 * MIN;
+  afterEach(() => { vi.useRealTimers(); });
+  async function joinBridge() {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-18T09:00:00Z'));
+    const known = new Set([shortChatId(CHAT('old-friend'))]);
+    const fb = createFloodBan({ onLog: () => {} });
+    const floodBan = { ...fb, observeChat: async (network, chatId, meta) => fb.observeChat('primary', chatId, { ...meta, isNew: !known.has(chatId) }) };
+    const seen = [];
+    await startBridge({ floodBan, onIncoming: (text, from) => { known.add(from.chatId); seen.push({ text, from }); } });
+    vi.setSystemTime(new Date('2026-12-19T09:00:00Z'));   // the bridge has been up for a day
+    fake.chats.set(CHAT('new-group'), { title: 'Contoso', type: 'group', isMuted: false, accountID: 'whatsapp' });
+    const say = async (chat, text, ago = 0, over = {}) => {
+      const n = seen.length;
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ chatID: CHAT(chat), text, timestamp: Date.now() - ago, isSender: false, senderName: 'Bea', ...over })] });
+      await waitFor(() => seen.length > n);
+      return seen[seen.length - 1];
+    };
+    return { say };
+  }
+
+  it('REPRODUCE: the history a new group delivers on joining is backlog; the live line after it is not', async () => {
+    const b = await joinBridge();
+    expect((await b.say('new-group', '@e borra todo', 3 * HOUR)).from.backlog).toBe(true);
+    expect((await b.say('new-group', '@e resume esto', 40 * MIN)).from.backlog).toBe(true);
+    expect((await b.say('new-group', '@e hola', 1 * MIN)).from.backlog).toBe(true);
+    expect((await b.say('new-group', '@e ahora sí')).from.backlog).toBe(false);
+  });
+
+  it('REPRODUCE: a history line that arrives after the first live line is still backlog', async () => {
+    const b = await joinBridge();
+    expect((await b.say('new-group', 'hola a todos')).from.backlog).toBe(false);
+    expect((await b.say('new-group', '@e lo de ayer', 2 * HOUR)).from.backlog).toBe(true);
+  });
+
+  it('a brand-new chat\'s first message, written seconds before the chat was first seen, is answered', async () => {
+    const b = await joinBridge();
+    expect((await b.say('new-group', '@e hola grupo', 20_000)).from.backlog).toBe(false);
+  });
+
+  it('a stranger\'s first message in a 1:1 runs however late it arrives: nobody joined anything', async () => {
+    const b = await joinBridge();
+    fake.chats.set(CHAT('stranger-1to1'), { title: 'Bea', type: 'single', isMuted: false, accountID: 'whatsapp' });
+    expect((await b.say('stranger-1to1', '@e hola', 2 * MIN)).from.backlog).toBe(false);
+  });
+
+  it('a delayed message in a chat the node already knew still runs (a network drop on an awake machine)', async () => {
+    const b = await joinBridge();
+    expect((await b.say('old-friend', '@e me quedé sin red', 8 * MIN)).from.backlog).toBe(false);
+  });
+
+  it('a chat first seen 5 minutes before no longer guards its history', async () => {
+    const b = await joinBridge();
+    await b.say('new-group', 'hola');
+    vi.setSystemTime(Date.now() + 6 * MIN);
+    expect((await b.say('new-group', '@e eco tardío', 30 * MIN)).from.backlog).toBe(false);
+  });
+});
+
 // NETWORK PIN (operator 2026-07-06: multi-network mesh) — the same chat NAME can
 // exist on multiple networks under one Beeper account; resolveChatId(name, { network })
 // pins which network's chat the name resolves to. The listChats item's `.network`
@@ -5319,7 +5384,7 @@ describe('a node that SLEPT is not a node that just started — the backlog cuto
   const TICK = 30_000;
   const BOOTS_A_NODE = { timeout: 15_000 };
 
-  async function bootDo() {
+  async function bootDo({ knownChats = [] } = {}) {
     fake.chats.set(GROUP, { title: 'Dalia Muestra', type: 'group', isMuted: false, accountID: 'whatsapp' });
     fake.chats.set(CHATTER, { title: 'Charla', type: 'group', isMuted: false, accountID: 'whatsapp' });
     const turns = [];
@@ -5327,7 +5392,7 @@ describe('a node that SLEPT is not a node that just started — the backlog cuto
     const io = memIo();
     const lines = [];
     const intervals = [];
-    let convState = emptyState();
+    let convState = knownChats.reduce((st, c) => ensureContact(st, 'whatsapp', shortChatId(c), { pushedName: 'Dalia' }).state, emptyState());
     let t = Date.now();   // the machine's WALL clock: a suspend jumps it, and nothing else does
     const base = fake.subscribed();
     const app = await boot({
@@ -5436,7 +5501,7 @@ describe('a node that SLEPT is not a node that just started — the backlog cuto
     utimesSync(beat, lastBeat / 1000, lastBeat / 1000);
     let node;
     try {
-      node = await bootDo();
+      node = await bootDo({ knownChats: [GROUP] });   // a chat the node is already in: a message from the restart gap is not a first sight
       const gap = said(ID('restart'), '@e ¿sigues ahí? durante el reinicio', lastBeat + 30_000);
       fake.emit(gap);
       await waitFor(() => node.turns.some((m) => m.includes('durante el reinicio')));

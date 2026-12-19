@@ -104,6 +104,7 @@ const CREATE_GROUP_POLL_MS = 500;
 // dispatched. A constant, not a knob. It also bounds a restart (operator 2026-10-21): a gap since the
 // last alive beat up to this long is answered (the cutoff, below).
 const WAKE_ANSWER_WINDOW_MS = 15 * 60_000;
+const JOIN_GRACE_MS = 30_000;   // a new group's first message may be this old when it reaches us and still run; anything older is its history
 // The 🎧 mark and the voice-note lookup live in limb-intake.mjs, shared with the Telegram limb.
 export { LISTENING_REACTION, transcriptionForNoteId } from './limb-intake.mjs';
 
@@ -2198,8 +2199,15 @@ export async function startBeeperBridge(opts = {}) {
       onLog(`beeper: backlog message [${info.title}] (${new Date(tsMs).toISOString()} < cutoff ${new Date(backlogCutoffMs).toISOString()}) — backfilled to transcript, not dispatched`);
     }
     // …and so is a chat first seen in a NEW-CHAT BURST on this connection (src/flood-ban.mjs observeChat).
-    if (floodBan?.observeChat && (await floodBan.observeChat(acct || 'whatsapp', chatID, { chatName: info.title })).held) {
+    // Likewise whatever a GROUP said before this connection first saw it: the history a network hands a new member
+    // (operator 2026-12-19). A chat the node already knew has no first sight, so a drop's late messages stay live;
+    // a 1:1 has nobody to join, so a stranger's slow first message is still answered.
+    const entered = floodBan?.observeChat ? await floodBan.observeChat(acct || 'whatsapp', chatID, { chatName: info.title }) : null;
+    if (entered?.held) {
       if (!isBacklog) onLog(`beeper: held [${info.title}] — first seen in a new-chat burst, backfilled to transcript, not dispatched`);
+      isBacklog = true;
+    } else if (!isBacklog && info.type === 'group' && entered?.since != null && tsMs != null && tsMs < entered.since - JOIN_GRACE_MS) {
+      onLog(`beeper: backlog message [${info.title}] (${new Date(tsMs).toISOString()} is before this connection entered the chat) — backfilled to transcript, not dispatched`);
       isBacklog = true;
     }
 

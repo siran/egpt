@@ -278,6 +278,8 @@ export function startTelegramBridge({
   // The text of every message seen or sent: a reaction names its target's text, an edit its old text.
   const seenText = new Map();
   const topicOfMsg = new Map();   // `tg:<chat>#<id>` → its topic: a reaction names no topic
+  // Lines said while no owner was here: his joining later does not make them his to run, so their edits and reactions stay recorded-only too.
+  const saidAbsent = new Set();
   const remember = (chatId, id, text) => {
     if (id == null) return;
     seenText.set(`${chatId}#${id}`, String(text ?? ''));
@@ -392,7 +394,7 @@ export function startTelegramBridge({
     const fresh = (r.new_reaction ?? []).filter((x) => x.type === 'emoji' && !before.has(x.emoji)).map((x) => x.emoji);
     if (!fresh.length) return;
     const userId = String(r.user?.id ?? r.actor_chat?.id ?? '');
-    const absent = !(await ownerHere(r.chat, r.user));
+    const absent = !(await ownerHere(r.chat, r.user)) || saidAbsent.has(`${chatId}#${msgKey}`);
     const name = nameOf(r.user, r.actor_chat?.title ?? userId);
     if (stale(r.date)) { log(`reaction by ${name} → #${msgKey} [${title}] is from before the wake window — not replayed`); return; }
     const target = seenText.get(`${chatId}#${msgKey}`) ?? '';
@@ -422,7 +424,7 @@ export function startTelegramBridge({
     remember(chatId, msgKey, cur);
     if (prev == null || !cur || prev === cur) return;
     if (stale(m.edit_date ?? m.date)) return;
-    const absent = !(await ownerHere(m.chat, m.from));
+    const absent = !(await ownerHere(m.chat, m.from)) || saidAbsent.has(`${chatId}#${msgKey}`);
     if (onMessageEdit && !absent) {
       try { if (await onMessageEdit(chatId, msgKey, cur, prev)) return; }
       catch (e) { log(`onMessageEdit threw — ${e?.message ?? e}`); }
@@ -479,6 +481,7 @@ export function startTelegramBridge({
     membershipChanged(m);   // a join or leave service message has no text: settled before the drop below
     if (!text.trim() && !md) return;
     const absent = !(await ownerHere(chat, m.from));   // no owner here: the line is recorded and nothing else happens
+    if (absent && m.message_id != null) { saidAbsent.add(`${chatId}#${m.message_id}`); if (saidAbsent.size > SENT_MAX) saidAbsent.delete(saidAbsent.values().next().value); }
     if (group && me && me.can_read_all_group_messages === false && !privacyNoted) {
       privacyNoted = true;
       log(`first group message (${title}): @${me.username} has privacy mode ON, so in groups it receives only /commands, replies to it and @${me.username} mentions`);

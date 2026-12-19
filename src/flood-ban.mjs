@@ -96,6 +96,7 @@ export function createFloodBan({
 
     // Is this chat held as backlog? `isNew`: the node has never seen it (the caller's conversations.yaml read).
     // `notice`: the start line, on the one call that starts a burst (boot posts it to the admin chat).
+    // `since`: when this connection first saw the chat, for as long as the window remembers it; a message older than that was said before we entered.
     observeChat(connection, chatId, { isNew = false, chatName = '' } = {}) {
       const t = now();
       let notice = null;
@@ -117,7 +118,7 @@ export function createFloodBan({
           onLog(notice);
         }
       }
-      return { held: !!b.held?.has(chatId), notice };
+      return { held: !!b.held?.has(chatId), notice, since: b.firsts.get(chatId) ?? null };
     },
 
     // A ban decided by a caller rather than the media counter (commands.mjs: the /agents flood).

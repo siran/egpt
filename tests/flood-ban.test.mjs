@@ -161,11 +161,22 @@ describe('flood-ban: observeChat — a burst of new chats on one connection is h
     let t = 0;
     const fb = createFloodBan({ now: () => t });
     for (let i = 1; i <= 10; i++) expect(fb.observeChat('primary', `c${i}`, { isNew: true }).notice).toBe(null);
-    expect(fb.observeChat('primary', 'c11', { isNew: true, chatName: 'Tío Pepe' })).toEqual({ held: true, notice: START });
-    expect(fb.observeChat('primary', 'c12', { isNew: true })).toEqual({ held: true, notice: null });
-    expect(fb.observeChat('primary', 'c1')).toEqual({ held: true, notice: null });
+    expect(fb.observeChat('primary', 'c11', { isNew: true, chatName: 'Tío Pepe' })).toMatchObject({ held: true, notice: START });
+    expect(fb.observeChat('primary', 'c12', { isNew: true })).toMatchObject({ held: true, notice: null });
+    expect(fb.observeChat('primary', 'c1')).toMatchObject({ held: true, notice: null });
     t += 5 * 60_000;
-    expect(fb.observeChat('primary', 'c1')).toEqual({ held: false, notice: null });   // lifted: a log line only
+    expect(fb.observeChat('primary', 'c1')).toMatchObject({ held: false, notice: null });   // lifted: a log line only
+  });
+
+  it('`since` is the first sight of a chat the node never had, kept for the window; a known chat has none', () => {
+    let t = 1_000;
+    const fb = createFloodBan({ now: () => t });
+    expect(fb.observeChat('primary', 'c1', { isNew: true }).since).toBe(1_000);
+    t += 60_000;
+    expect(fb.observeChat('primary', 'c1').since).toBe(1_000);          // known by now, still inside the window
+    expect(fb.observeChat('primary', 'old').since).toBe(null);
+    t += 5 * 60_000;
+    expect(fb.observeChat('primary', 'c1').since).toBe(null);
   });
 
   it('a slow trickle never trips it: new chats spread past the window', () => {
