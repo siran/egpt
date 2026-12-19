@@ -293,6 +293,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // falls back from.
     // The Telegram limb's own bot ({ id, username }); boot hands it to Beeper bridges so they defer to it.
     botIdentity() { return real.botIdentity ? real.botIdentity() : null; },
+    hearFriend(post) { return real.hearFriend ? real.hearFriend(post) : false; },   // a friend's post a Beeper bridge heard (telegram.mjs)
 
     async selfIdentities() {
       return real.selfIdentities ? await real.selfIdentities() : [];

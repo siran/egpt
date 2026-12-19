@@ -2405,6 +2405,7 @@ export async function boot({
       // No invisible frame on Telegram: a quoted being is read off the stamp the sender wrote.
       personaStamps: () => Object.keys(agents()).map((being) => ({ being, bodyEmoji: bodyEmojiOf(being), label: labelOf(being) })),
       peers: () => getConfig().limbs?.telegram?.[connection]?.peers ?? [],
+      friends: () => getConfig().limbs?.telegram?.[connection]?.friends ?? [],
       presence: () => (getConfig().limbs?.telegram?.[connection]?.require_owner_present === true ? ownersOf(getConfig(), 'telegram') : null),   // read live, per line
       outboundFor: (chatId) => outbound(null, chatId),
       onChatMoved: (from, to) => moveChat('telegram', from, to),
@@ -3039,7 +3040,7 @@ ${more}`, 'utf8');
       // defaults standing, never an explicit undefined that would override them.
       const opts = { ...sharedBridgeOpts, beeperToken: ep.token, ...(ep.baseUrl ? { baseUrl: ep.baseUrl } : {}), ...(ep.wsUrl ? { wsUrl: ep.wsUrl } : {}), ...(ep.rediscover ? { rediscover: ep.rediscover } : {}),
         ...(ep.networks?.length ? { networks: ep.networks } : {}),
-        ...(telegramPort ? { telegramBot: () => telegramPort.botIdentity?.() ?? null } : {}),
+        ...(telegramPort ? { telegramBot: () => telegramPort.botIdentity?.() ?? null, telegramFriendPost: (p) => telegramPort.hearFriend?.(p) } : {}),
         ...(owned ? { floodBan: floodBanForEar(name ?? 'default') } : {}),   // a mouth ingests nothing: no new-chat burst check
         // THE 🎧 LISTENING MARK goes through the one placement boot's own lines use (`outbound`,
         // below — makeOutbound with the mouth), as a node line (`being` null), so it comes from the

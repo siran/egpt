@@ -23,14 +23,15 @@ import { mentionStatus } from '../auto-mode.mjs';
 import { stripNodeSignature } from '../node-signature.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { mdToTgHtml } from '../md-to-tg-html.mjs';
-import { reactionAction, editAction, isLiveStreamFrame } from '../dispatch-line.mjs';
+import { reactionAction, editAction, isLiveStreamFrame, LIVE_FRAME_MARK } from '../dispatch-line.mjs';
 import { mediaKind, MIME_BY_EXT } from '../media-kind.mjs';
 import { shouldDownload } from '../media-save.mjs';
 import { POSTS_BACK_DELAY_MS } from '../incoming-media.mjs';
 import { transcribeAudioFile } from '../tools/transcribe.mjs';
 import { makeWrapPersona, stampedBeing, BEING_STAMP } from './persona-wrap.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
-import { peerOf, relayEvidence } from './peer-relay.mjs';
+import { peerOf, friendOf, friendPostKey, relayEvidence } from './peer-relay.mjs';
+import { shortChatId } from './chat-id.mjs';
 import { startVoiceNote, readBack, savedEntry, withMediaLines, VOICE_NOTE_PLACEHOLDER } from './limb-intake.mjs';
 
 export const TG_PREFIX = 'tg:';
@@ -135,6 +136,7 @@ export function startTelegramBridge({
   nodeName = '',
   msgIds = null,             // src/msg-id.mjs: the `#mmdd-hhmmss` display ids; null = platform ids shown
   personaStamps = () => [],  // [{ being, bodyEmoji, label }]: reads a being off its stamp (stampedBeing)
+  friends = () => [],        // limbs.telegram.<connection>.friends (peer-relay.mjs): another person's node's bot, whose beings speak for themselves in one group
   peers = () => [],          // limbs.telegram.<connection>.peers (peer-relay.mjs): a peer node's bot, and the operator's turns it relays in one group
   resumedAt = () => null,
   presence = () => null,     // () => the owners' user ids, read live, when the bot answers only where an owner is (limbs.telegram.<c>.require_owner_present); null = everywhere
@@ -308,16 +310,45 @@ export function startTelegramBridge({
   // A PEER'S POST THAT IS THE OPERATOR'S TURN (peer-relay.mjs): signed with the peer's node, carrying the evidence for the router
   // (mayWake's relay clause). Once per post: the stream's later edits of it prove nothing more. null for every other line.
   const relayDone = new Set();
-  const relayOf = (chatId, msgKey, userId, text, quoted) => {
-    const peer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId);
-    if (!peer || msgKey == null || relayDone.has(`${chatId}#${msgKey}`)) return null;
+  const relayOf = (chatId, msgKey, userId, text, quoted, dateS) => {
+    const peer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId) ?? friendOf(friendList(), userId, chatId);
+    const key = msgKey != null ? `${chatId}#${msgKey}` : peer?.friend ? friendPostKey(chatId, userId, dateS, text) : null;   // a post heard through Beeper has no Telegram id
+    if (!peer || key == null || relayDone.has(key)) return null;
     const rel = relayEvidence(peer, text, quoted ? { fromId: String(quoted.from?.id ?? ''), text: String(quoted.text ?? quoted.caption ?? '') } : null);
     if (!rel) return null;
-    if (rel.kind === 'peer' && !mentionStatus(String(text).trimStart().replace(BEING_STAMP, ''), wakeWords, { addressWithoutAt }).atEAnywhere) return rel;   // names nobody yet: a later edit may
-    relayDone.add(`${chatId}#${msgKey}`);
+    if (rel.kind === 'friend' && !mentionStatus(String(text).trimStart().replace(BEING_STAMP, ''), wakeWords, { addressWithoutAt }).atEAnywhere) return rel;   // names nobody yet: a later edit may
+    relayDone.add(key);
     if (relayDone.size > SENT_MAX) relayDone.delete(relayDone.values().next().value);
     return rel;
   };
+
+  // A FRIEND'S POST HAS TWO COPIES when its entry names beeper_chat: the Bot API's (when the bot is let hear it) and the Beeper account's
+  // (beeper.mjs hands it over). The first to arrive owns the post (friendPostKey); the other is dropped, so it is recorded and wakes once.
+  const friendList = () => (typeof friends === 'function' ? friends() : friends);
+  const postOwner = new Map();
+  const claim = (by, chatId, userId, dateS, text) => {
+    if (!friendOf(friendList(), userId, chatId)?.beeper_chat) return true;
+    const k = friendPostKey(chatId, userId, dateS, text);
+    const own = postOwner.get(k);
+    if (own && own !== by) return false;
+    postOwner.set(k, by);
+    if (postOwner.size > SENT_MAX) postOwner.delete(postOwner.keys().next().value);
+    return true;
+  };
+  // The settled post of a friend's bot, heard by the Beeper account in the group the entry's beeper_chat names (beeper.mjs, where it
+  // drops this node's bot's own groups): handed on as that bot's own message, without a Telegram message id (nothing quotes or reacts to it).
+  const viaBeeper = new Set();
+  function hearFriend({ botId, chat, id, name, title, dateS, text }) {
+    const e = friendList()?.find?.((x) => x && String(x.bot) === String(botId) && x.beeper_chat && shortChatId(x.beeper_chat) === shortChatId(chat));
+    const f = e && friendOf([e], botId, e.chat);
+    const done = `${chat}#${id}`;
+    if (!f || !text || text.includes(LIVE_FRAME_MARK) || viaBeeper.has(done) || !claim('beeper', f.chat, String(botId), dateS, text)) return false;
+    viaBeeper.add(done);
+    if (viaBeeper.size > SENT_MAX) viaBeeper.delete(viaBeeper.values().next().value);
+    track(handle({ message: { via: 'beeper', date: dateS, text, from: { id: Number(botId), is_bot: true, first_name: name }, chat: { id: apiChatId(f.chat), type: 'supergroup', title } } })
+      .catch((e) => log(`a friend's post heard through Beeper could not be handled — ${e?.message ?? e}`)));
+    return true;
+  }
 
   // IS AN OWNER HERE? (require_owner_present) A private chat: its other person is an owner. A group, topics included: an owner
   // is a member, asked of the Bot API per owner and kept per group (a line an owner wrote there is proof by itself; a
@@ -421,6 +452,7 @@ export function startTelegramBridge({
     const { chatId, title, chatType } = chatOf(m.chat, m);
     const msgKey = String(m.message_id);
     const cur = String(m.text ?? m.caption ?? '');
+    if (!claim('bot', chatId, String(m.from?.id ?? ''), m.date, cur)) return;
     const prev = seenText.get(`${chatId}#${msgKey}`);
     remember(chatId, msgKey, cur);
     if (prev == null || !cur || prev === cur) return;
@@ -434,7 +466,7 @@ export function startTelegramBridge({
     if (isLiveStreamFrame(body)) return;
     const userId = String(m.from?.id ?? '');
     const editor = nameOf(m.from, userId) || 'someone';
-    const rel = relayOf(chatId, msgKey, userId, cur, m.reply_to_message);
+    const rel = relayOf(chatId, msgKey, userId, cur, m.reply_to_message, m.date);
     log(`edit #${msgKey} by ${editor} [${title}]: ${JSON.stringify(prev.slice(0, 40))} → ${JSON.stringify(cur.slice(0, 40))}`);
     hand(body, {
       chatId, chatName: title, chatType, network: 'telegram',
@@ -475,6 +507,7 @@ export function startTelegramBridge({
     const group = chatType === 'group';
     const md = pickMedia(m);
     let text = String(m.text ?? m.caption ?? '');
+    if (!claim(m.via ?? 'bot', chatId, String(m.from?.id ?? ''), m.date, text)) return;
     remember(chatId, m.message_id, text);
     // A group turned supergroup (Topics on) says so on both sides, before any later update.
     const moved = m.migrate_to_chat_id != null ? [chat.id, m.migrate_to_chat_id] : m.migrate_from_chat_id != null ? [m.migrate_from_chat_id, chat.id] : null;
@@ -565,7 +598,7 @@ export function startTelegramBridge({
       msgTs: tsMs,
       ...(absent ? { absent } : {}),
     };
-    const rel = relayOf(chatId, msgKey, userId, text, quoted);
+    const rel = relayOf(chatId, msgKey, userId, text, quoted, m.date);
     if (rel) Object.assign(from, { fromNode: rel.node, relay: rel });
     log(`incoming [${title}] ${senderName}: ${JSON.stringify(text.slice(0, 60))} (atE=${st.atEAnywhere}${replyToBot ? ' replyToBot' : ''}${replyToId ? ` ↩${replyToId}` : ''}${backlog ? ' backlog' : ''}${isVoice ? ' voice' : ''}${absent ? ' no owner here' : ''})`);
     // Not awaited: the spine owns per-chat ordering (enqueue), as with Beeper.
@@ -863,6 +896,7 @@ export function startTelegramBridge({
     // resolveConfiguredChat; nu's admin channel is a topic, 2026-11-02). A bot cannot list its chats: a name is none.
     resolveChatId: (id) => (isTelegramChatId(id) ? current(String(id)) : null),
     isAlive: () => alive,
+    hearFriend,
     botIdentity: () => (me ? { id: me.id, username: me.username } : null),   // null until getMe answers
     stop: () => {
       stopped = true;
