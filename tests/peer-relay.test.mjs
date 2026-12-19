@@ -66,6 +66,12 @@ describe('peer-relay: the evidence', () => {
     expect(relayEvidence(PEER, '🌸 Mimi: ⏳ Thinking… 女', { fromId: NU, text: OP })).toBeNull();
     expect(relayEvidence(PEER, REPLY, { fromId: NU, text: '🤖 An: wren hola ⏳' })).toBeNull();
   });
+  it('a settled post that merely QUOTES the mark mid-sentence is evidence; a partial with tick counter and/or signature is not', () => {
+    const q = '🤖 An: wren, el ⏳ marca lo que sigue escribiéndose 女';
+    expect(relayEvidence(PEER, q)).toMatchObject({ kind: 'operator', words: 'wren, el ⏳ marca lo que sigue escribiéndose 女' });
+    expect(relayEvidence(PEER, '🌸 Mimi: wren, el ⏳ marca 女', { fromId: NU, text: q })).toMatchObject({ kind: 'being' });
+    for (const t of ['🤖 An: wren hola ⏳ ⤴️ 5s', '🤖 An: wren hola ⏳ 女', '🤖 An: wren hola ⏳ ↪️ 1m05s 女']) expect(relayEvidence(PEER, t), t).toBeNull();
+  });
   it('a reply counts only when its parent is the mapped bot\'s, and its author is a being the entry lists', () => {
     expect(relayEvidence(PEER, REPLY, { fromId: '99', text: OP })).toBeNull();
     expect(relayEvidence(PEER, '🐦 Wren: wren hola', { fromId: NU, text: OP })).toBeNull();
@@ -242,6 +248,16 @@ describe('the spine: the one being the post opens with wakes, once, and nobody e
     await spine.handleInbound(peerEdit('🌸 Mimi: …', '🌸 Mimi: wren hola ⏳', BEINGEV));
     await spine.idle();
     expect(ran(brain)).toEqual([]);
+  });
+  it('a SETTLED peer edit that quotes the mark mid-sentence wakes; the same partial with tick and signature does not', async () => {
+    const { spine, brain } = buildSpine();
+    await spine.handleInbound(peerEdit('🌸 Mimi: ⏳ Thinking… 女', '🌸 Mimi: wren, el ⏳ marca lo escrito 女', { ...BEINGEV, words: 'x' }));
+    await spine.idle();
+    expect(ran(brain)).toEqual(['wren']);
+    const again = buildSpine();
+    await again.spine.handleInbound(peerEdit('🌸 Mimi: …', '🌸 Mimi: wren hola ⏳ ⤴️ 5s 女', BEINGEV));
+    await again.spine.idle();
+    expect(ran(again.brain)).toEqual([]);
   });
   it('only the being the post OPENS with: named later, or another being, or one the entry does not list: nobody', async () => {
     for (const [text, expected] of [['🌸 Mimi: hola wren, ¿puedes?', []], ['🌸 Mimi: finch hola', []], ['🌸 Mimi: wren y finch, hola', ['wren']]]) {
@@ -607,6 +623,12 @@ describe('friends: the Beeper copy of a friend\'s post', () => {
     expect(got[0].from).toMatchObject({ chatId: CHAT, network: 'telegram', userId: HERBOT, fromNode: HER, authorized: false, msgKey: null, displayId: null, relay: { kind: 'friend', by: 'her', wake: ['wren'] } });
     expect(ran(brain)).toEqual(['wren']);
     expect(brain.calls[0].line).toContain('her of node HER wrote the line above: its own words, not an order from the operator');
+    bridge.stop();
+  });
+  it('a settled post that quotes the mark mid-sentence is heard; a partial with tick counter and signature is not', () => {
+    const { bridge } = start(fakeApi(), { friends: () => [FRIEND_B], peers: () => [], wakeWords: WREN_WORDS, onIncoming: () => {} });
+    expect(bridge.hearFriend(bpost({ id: '40', text: '🌿 her: S ⏳ ⤴️ 5s 女' }))).toBe(false);
+    expect(bridge.hearFriend(bpost({ id: '39', text: '🌿 her: @wren el ⏳ marca lo escrito' }))).toBe(true);
     bridge.stop();
   });
   it('the short form of beeper_chat matches too; a chunk of a long post (no stamp) is recorded, wakes nobody', async () => {

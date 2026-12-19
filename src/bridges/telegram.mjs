@@ -23,7 +23,7 @@ import { mentionStatus } from '../auto-mode.mjs';
 import { stripNodeSignature } from '../node-signature.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { mdToTgHtml } from '../md-to-tg-html.mjs';
-import { reactionAction, editAction, isLiveStreamFrame, LIVE_FRAME_MARK } from '../dispatch-line.mjs';
+import { reactionAction, editAction, isLiveStreamFrame } from '../dispatch-line.mjs';
 import { mediaKind, MIME_BY_EXT } from '../media-kind.mjs';
 import { shouldDownload } from '../media-save.mjs';
 import { POSTS_BACK_DELAY_MS } from '../incoming-media.mjs';
@@ -342,7 +342,7 @@ export function startTelegramBridge({
     const e = friendList()?.find?.((x) => x && String(x.bot) === String(botId) && x.beeper_chat && shortChatId(x.beeper_chat) === shortChatId(chat));
     const f = e && friendOf([e], botId, e.chat);
     const done = `${chat}#${id}`;
-    if (!f || !text || text.includes(LIVE_FRAME_MARK) || viaBeeper.has(done) || !claim('beeper', f.chat, String(botId), dateS, text)) return false;
+    if (!f || !text || isLiveStreamFrame(text) || viaBeeper.has(done) || !claim('beeper', f.chat, String(botId), dateS, text)) return false;
     viaBeeper.add(done);
     if (viaBeeper.size > SENT_MAX) viaBeeper.delete(viaBeeper.values().next().value);
     track(handle({ message: { via: 'beeper', date: dateS, text, from: { id: Number(botId), is_bot: true, first_name: name }, chat: { id: apiChatId(f.chat), type: 'supergroup', title } } })

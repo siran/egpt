@@ -241,6 +241,17 @@ describe('isLiveStreamFrame — the ⏳ marker, wherever the frame carries it', 
     expect(isLiveStreamFrame(frame('tiene que botarla poe honor', 'tiene que botarla por honor'))).toBe(false);
     expect(isLiveStreamFrame(frame('senegal va a sodomizar a bé\'lgica', 'senegal va a sodomizar a bélgica'))).toBe(false);
   });
+  it('a settled message that only QUOTES the marker mid-sentence is NOT a stream frame', () => {
+    const quoting = 'el ⏳ es la marca de lo que sigue escribiéndose, nada más';
+    expect(isLiveStreamFrame(frame('🤝 don ⏳ Thinking…', `🤝 don: ${quoting} 🌉`))).toBe(false);
+    expect(isLiveStreamFrame(`🤝 don: ${quoting}`)).toBe(false);
+  });
+  it('a partial is a stream frame with its tick counter, its node signature, or both — and a plain text works too', () => {
+    for (const t of ['🌊 mer: hola ⏳', '🌊 mer: hola ⏳ ⤴️ 5s', '🌊 mer: hola ⏳ 女', '🌊 mer: hola ⏳\u{E0001}\u{E006B}\u{E007F} 🏰', '🌊 mer: hola ⏳ ↪️ 1m05s 女', '🌊 mer: ⏳ Thinking… 女', '🌊 mer: ⏳ Queued (2 ahead)…', '⏳ still thinking… ⤴️ 3s']) {
+      expect(isLiveStreamFrame(t), t).toBe(true);
+      expect(isLiveStreamFrame(frame('x', t)), t).toBe(true);
+    }
+  });
   it('is inert on anything that is not an edit body', () => {
     expect(isLiveStreamFrame('')).toBe(false);
     expect(isLiveStreamFrame(null)).toBe(false);

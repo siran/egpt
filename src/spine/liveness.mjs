@@ -31,7 +31,7 @@
 //     The CLI's ambient tasks (watchers — "not activity", its own doc) are in no status and keep none going.
 //   · background running ASK_AFTER_MS: the being is asked through the wake path whether it is still
 //     needed; no answer → one line to the logging group. Nothing is evicted or killed here.
-import { LIVE_FRAME_MARK } from '../dispatch-line.mjs';
+import { STILL_THINKING } from '../dispatch-line.mjs';
 import { elapsed } from './sender.mjs';
 
 export const LIVENESS_EVERY_MS = 15_000;       // every live message's pulse (operator 2026-10-16); config liveness.every_ms overrides (read each tick)
@@ -40,7 +40,6 @@ export const LIVENESS_BACKGROUND_CHANGE_MS = 2 * 60_000;   // a change to a chat
 export const ASK_AFTER_MS = 2 * 3_600_000;     // continuous background work this long → ask, then once per interval
 export const ASK_ANSWER_MS = 30 * 60_000;      // an ask with no answer by then → the logging group
 
-const STILL_THINKING = `${LIVE_FRAME_MARK} still thinking…`;
 // A finished task's mark, by how its session's CLI said it ended; none known → ◦.
 const ENDED = { completed: '✓ done:', failed: '✗ failed:', stopped: '⏹ stopped:' };
 // …and as a work item's state (the app's work queue, API v0.6, and the node's, v0.7: background.mjs); none known → ended.

@@ -28,6 +28,8 @@
 // So: a leading 'wa.' is the node-first WhatsApp shape; otherwise the LAST
 // dot-segment is the node. This is only a FALLBACK — callers should pass an
 // explicit { chatName, node } and skip the guessing.
+import { stripInvisible } from './invisible.mjs';
+
 export function splitSurfaceTag(surface) {
   const s = String(surface ?? '').trim();
   if (!s) return { name: '', node: '' };
@@ -222,7 +224,26 @@ export function limbAction(action = {}) {
 // still being written" from "this is what it says".
 export const LIVE_FRAME_MARK = '⏳';
 
-// Is this edit stage-direction a LIVING-MIRROR STREAM FRAME rather than history?
+// The placeholders a reply opens with (sender.mjs stamps them, liveness.mjs rolls the last),
+// and the tick counter a live message carries after its mark (sender.mjs liveFrame). Defined
+// here, beside the recogniser, so the stamper and the reader cannot drift apart.
+export const THINKING = `${LIVE_FRAME_MARK} Thinking…`;   // NOT a lone emoji (renders oversized in some clients)
+// A mention that arrives while THIS conversation's train is still running gets its
+// OWN placeholder immediately (the operator's per-message ack), opened in the QUEUED
+// state — `ahead` = how many trains run before it. When its turn starts it flips to
+// THINKING (activate) and then streams. The DISTINCT text is not cosmetic only: the
+// bridge resolves a placeholder's id by matching the newest message with identical
+// text, so two coexisting "⏳ Thinking…" placeholders would collapse onto one id (the
+// live "stuck placeholder" bug). A queued placeholder's text differs from THINKING
+// and — via `ahead` — from every other queued one, so each resolves to its own id.
+export const QUEUED = (ahead) => `${LIVE_FRAME_MARK} Queued (${ahead} ahead)…`;
+export const STILL_THINKING = `${LIVE_FRAME_MARK} still thinking…`;
+// Pulse n shows LIVE_TICKS[n % 2] on every live message (operator 2026-10-15/16).
+export const LIVE_TICKS = ['⤴️', '↪️'];
+// What liveFrame appends to its base, as a regex source (stop-guard's status line).
+export const LIVE_TICK_SUFFIX = ` (?:${LIVE_TICKS.join('|')}) \\d+(?:s|m\\d{2}s|h\\d{2}m)`;
+
+// Is this text IN PROGRESS — a message still being written — rather than history?
 //
 // A streaming reply is ONE message rewritten in place, so every frame re-upserts it and a
 // node OBSERVING that reply (a peer spine on the same shared Beeper account — the bridge
@@ -231,13 +252,18 @@ export const LIVE_FRAME_MARK = '⏳';
 // earlier message is real history and must never be caught here — which is why the test is
 // the marker OUR OWN sender stamps, not a guess about who sent it or how the text looks.
 //
-// Reads the `+` (new) side only: the SETTLE frame's `-` side is the last partial and still
-// carries the marker, and that frame is exactly the one entry we keep. PRESENCE, not
-// position — a surface may wrap a committed frame in a signature layer, so the marker is
-// not guaranteed to stay at the very end of the line.
-export function isLiveStreamFrame(editBody) {
-  const plus = String(editBody ?? '').split('\n').find((l) => l.startsWith('    + '));
-  return plus != null && plus.includes(LIVE_FRAME_MARK);
+// MARKED, not merely CONTAINING: a settled message may QUOTE ⏳ mid-sentence. In progress is
+// (1) opening with a placeholder, right after the being's stamp, or (2) ENDING with the mark,
+// then at most the tick counter and the node's signature (a short non-word symbol, beside any
+// invisible frame). Takes an edit stage-direction (reads the `+` (new) side only: the SETTLE
+// frame's `-` side is the last partial and still carries the marker, and that frame is exactly
+// the one entry we keep) or a plain text.
+const _escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const _OPENS = new RegExp(`^(?:[^:：]{0,60}[:：]\\s*)?(?:${[THINKING, QUEUED('\0'), STILL_THINKING].map(_escRe).join('|').replace('\0', '\\d+')})`, 'u');
+const _ENDS = new RegExp(`${LIVE_FRAME_MARK}\\uFE0F?(?:${LIVE_TICK_SUFFIX})?(?:\\s*[^\\s\\w\\p{P}]{1,4})?$`, 'u');
+export function isLiveStreamFrame(body) {
+  const t = stripInvisible(editNewText(body) ?? String(body ?? '')).replace(/\s+/g, ' ').trim();
+  return _OPENS.test(t) || _ENDS.test(t);
 }
 
 // THE INCREMENT — what `after` ADDED to `before`, and nothing else (operator 2026-08-27:

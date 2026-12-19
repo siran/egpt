@@ -7,8 +7,8 @@
 // the historical signature / ∎ was removed (operator 2026-07-12) — the sole agent close
 // is the agent_signature_close layer, applied downstream in the port (default empty).
 import { describe, it, expect } from 'vitest';
-import { createSender, RETAINED_SEAM } from '../src/spine/sender.mjs';
-import { LIVE_FRAME_MARK } from '../src/dispatch-line.mjs';
+import { createSender, RETAINED_SEAM, liveFrame } from '../src/spine/sender.mjs';
+import { LIVE_FRAME_MARK, isLiveStreamFrame } from '../src/dispatch-line.mjs';
 
 function fakeBridge() {
   const streams = [], sent = [];
@@ -504,6 +504,15 @@ describe('sender — the message never shrinks (append-only living mirror)', () 
 // operator text. NO thinking scaffold (no "⏳ Thinking…" placeholder, no streamed edits)
 // and NO persona tag (no bodyEmoji/label → the port stamps nothing). It posts ONCE,
 // complete, on finish; a withheld/empty reply posts nothing.
+describe('sender — withMark marks what is not already MARKED', () => {
+  it('text that quotes the mark mid-sentence still gets it; text already ending in it does not get a second', () => {
+    const quoting = 'el ⏳ marca lo que sigue escribiéndose';
+    expect(liveFrame(quoting, 5000)).toBe(`${quoting} ${LIVE_FRAME_MARK} ⤴️ 5s`);
+    expect(isLiveStreamFrame(liveFrame(quoting, 5000))).toBe(true);
+    expect(liveFrame(`hola ${LIVE_FRAME_MARK}`, 5000)).toBe(`hola ${LIVE_FRAME_MARK} ⤴️ 5s`);
+  });
+});
+
 describe('sender — mode:auto post-once (no persona head, no thinking train)', () => {
   it('posts ONCE as plain text: no placeholder/stream ever opens, streamed tokens ignored, no bodyEmoji/label', async () => {
     const bridge = fakeBridge();
