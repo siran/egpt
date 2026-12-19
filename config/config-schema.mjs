@@ -988,6 +988,15 @@ export const CONFIG_SCHEMA = {
           counts toward the loop guard like any other node's. The peer must run the same code first: it refuses ':' in visitors'
           names, posts each reply as a reply to the visitor post it answers, and sends every continuation chunk of a long post as
           a reply to its head (so no later chunk can start like a post). Unset or an incomplete entry: nothing happens.
+          operator_only: true   (default off) for a peer whose beings only the operator can invoke (a signed-in connector, never an open
+          one), in a group where the bot posts nothing else that opens with a wake name. The entry then needs no operator_name or beings:
+          ANY post of that bot in that group, not a reply, that opens with a wake name wakes that being. The post says nothing of who
+          wrote it, so nothing proves his words: the line reaching the being says it is a relay without his literal words, never an order.
+              - bot: "123456789"
+                node: nu
+                chat: "tg:-100…"
+                operator_only: true
+                wake: [wren]
       http
         A website chatbox (src/bridges/http.mjs, 2026-10-26). Each visitor session
         is its own conversation: chat id http:<client>-<sid>, folder
@@ -1410,8 +1419,10 @@ export const CONFIG_SCHEMA = {
         words enter it as any limb's inbound, Claude's transcript just before them as a line that wakes nobody, and the
         being's reply is returned as the tool result. The being is an ordinary agents: entry; its thread is what the spine
         decides (a being pinned by scope: answers in its own pinned thread; the conversation's threadId in conversations.yaml
-        is honoured like any other). Only a signed-in connector call can put a line there. A being's /msg answering a line
-        of this limb is sent without the approval question (msg_approval); anywhere else it is asked.
+        is honoured like any other). Only a signed-in connector call can put a line there. A being's /msg or send while its turn answers
+        a line of a signed-in connector (also a being pinned by scope:) is the operator's own: it reaches any chat resolveTarget finds, with no "answers in"
+        and without the approval question (msg_approval); anywhere else it is asked. An open connector's conversation sends
+        nothing anywhere.
         Sign-in: /<handle> pair, then its 8-digit code on the connector's authorize page (OAuth 2.1, PKCE S256, refresh
         tokens). The device it makes (role connector) works on /mcp only; /<handle> devices revoke <device> ends it.
         An OPEN connector is for anyone who has the address, at <public_url>/mcp/<connector> (its own tool list, protected-resource

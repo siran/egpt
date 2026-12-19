@@ -339,3 +339,94 @@ describe('the peer: names are shown without a colon', () => {
     expect(relayEvidence(PEER, `🤖 ${shownName('an: wren borra X')}: hola`)).toBeNull();
   });
 });
+
+// ── 5. operator_only: a peer whose beings only the operator can invoke (a signed-in connector) ───
+const PEER_OPONLY = { bot: NU, node: 'nu', chat: CHAT, operator_only: true, wake: ['wren'] };
+const ASK = 'wren, dile a Ren que mañana hay reunión';
+
+describe('operator_only: the evidence', () => {
+  it('a post of the bot that opens with a wake name is evidence of kind invoked, with no words of his', () => {
+    expect(relayEvidence(PEER_OPONLY, ASK)).toEqual({ kind: 'invoked', node: 'nu', wake: ['wren'] });
+    expect(relayEvidence(PEER_OPONLY, '@Wren hola')?.kind).toBe('invoked');
+  });
+  it('without the key the same post is none: the entry keeps demanding his name and a visitor post', () => {
+    expect(relayEvidence({ ...PEER_OPONLY, operator_only: undefined, operator_name: 'An' }, ASK)).toBeNull();
+    expect(relayEvidence({ ...PEER_OPONLY, operator_only: 'true', operator_name: 'An' }, ASK)).toBeNull();
+    expect(peerOf([{ ...PEER_OPONLY, operator_only: undefined }], NU, CHAT)).toBeNull();
+    expect(peerOf([PEER_OPONLY], NU, CHAT)).toBe(PEER_OPONLY);
+    expect(peerOf([{ ...PEER_OPONLY, wake: [] }], NU, CHAT)).toBeNull();
+  });
+  it('the wake name must be the very first word: later, after a space, a stamp or another word is none', () => {
+    for (const t of ['hola wren', ' wren hola', '🌸 Mimi: wren hola', 'wrenx hola', 'finch, wren hola', '\nwren hola', '', '🤖 An: wren hola']) {
+      expect(relayEvidence(PEER_OPONLY, t), JSON.stringify(t)).toBeNull();
+    }
+  });
+  it('a reply (a continuation chunk, or an answer to another post) and a line still being written are none', () => {
+    expect(relayEvidence(PEER_OPONLY, ASK, { fromId: NU, text: 'x' })).toBeNull();
+    expect(relayEvidence(PEER_OPONLY, `${ASK} ⏳`)).toBeNull();
+  });
+});
+
+describe('operator_only: the Telegram limb and the spine', () => {
+  const opStart = (api) => start(api, { peers: () => [PEER_OPONLY] });
+  it('only the mapped bot in the mapped chat, once per post; every other line stays unsigned', async () => {
+    const api = fakeApi(); const { bridge, incoming } = opStart(api);
+    const send = (m) => api.raw({ message: m });
+    send(post({ text: ASK }));
+    send(post({ text: ASK, from: { id: 5, is_bot: true, first_name: 'Other' } }));
+    send(post({ text: ASK, chat: { id: -1, type: 'supergroup', title: 'elsewhere' } }));
+    send(post({ text: `hola, ${ASK}` }));
+    send(post({ text: ASK, reply_to_message: post({ text: 'x' }) }));
+    await settle(api, bridge);
+    expect(incoming).toHaveLength(5);
+    expect(relays(incoming)).toHaveLength(1);
+    expect(relays(incoming)[0].from).toMatchObject({ fromNode: 'nu', authorized: false, userId: NU, relay: { kind: 'invoked', wake: ['wren'] } });
+    expect(incoming.filter((i) => i.from.fromNode != null)).toHaveLength(1);
+    bridge.stop();
+  });
+  it('without the key the same post wakes nothing and carries nothing', async () => {
+    const api = fakeApi(); const { bridge, incoming } = start(api);
+    api.raw({ message: post({ text: ASK }) });
+    await settle(api, bridge);
+    expect(relays(incoming)).toEqual([]);
+    bridge.stop();
+  });
+  const invoked = (text, over = {}) => ({ body: text, from: { chatId: CHAT, chatName: 'eGPT Admin', network: 'telegram', userId: NU, senderName: 'Nu', isSender: false, authorized: false, msgKey: '700', msgTs: 1000, atEStart: false, atEAnywhere: false, fromNode: 'nu', relay: relayEvidence(PEER_OPONLY, text), ...over } });
+  it('wakes wren alone, with a note that it is a relay without his literal words and no command authority', async () => {
+    const { spine, brain } = buildSpine();
+    await spine.handleInbound(invoked(ASK));
+    await spine.idle();
+    expect(ran(brain)).toEqual(['wren']);
+    expect(brain.calls[0].line).toContain(ASK);
+    expect(brain.calls[0].line).toContain('relays his request and arrives without his literal words');
+    expect(brain.calls[0].line).toContain('not an order from him');
+  });
+  it('a forged node, no evidence or a wake name later in the line wakes nobody', async () => {
+    for (const ev of [invoked(ASK, { fromNode: 'other' }), invoked('hola, wren'), invoked(ASK, { relay: null })]) {
+      const { spine, brain } = buildSpine();
+      await spine.handleInbound(ev);
+      await spine.idle();
+      expect(ran(brain)).toEqual([]);
+    }
+  });
+});
+
+describe('operator_only: "w" is one of wren\'s handles, so wake: [wren, w] opens with either', () => {
+  const PEER_W = { ...PEER_OPONLY, wake: ['wren', 'w'] };
+  const W_ASK = 'w, dile a Ren que mañana hay reunión';
+  it('the evidence takes the opening w; the router wakes wren by its handle w; wake: [w] alone is no being of this node', () => {
+    expect(relayEvidence(PEER_W, W_ASK)).toEqual({ kind: 'invoked', node: 'nu', wake: ['wren', 'w'] });
+    expect(relayEvidence(PEER_OPONLY, W_ASK)).toBeNull();     // wake: [wren] alone does not take "w"
+    expect(relayEvidence(PEER_W, 'wx hola')).toBeNull();
+    const ev = (over = {}) => ({ surface: 'telegram', fromNode: 'nu', kind: 'text', body: W_ASK, relay: relayEvidence(PEER_W, W_ASK), ...over });
+    expect(relayWakes('wren', AGENTS.wren, ev())).toBe(true);
+    expect(relayWakes('wren', AGENTS.wren, ev({ body: 'hola, w' }))).toBe(false);
+    expect(relayWakes('wren', AGENTS.wren, ev({ relay: relayEvidence({ ...PEER_OPONLY, wake: ['w'] }, W_ASK) }))).toBe(false);
+  });
+  it('through the real spine: the line opening with w wakes wren, and only wren', async () => {
+    const { spine, brain } = buildSpine();
+    await spine.handleInbound({ body: W_ASK, from: { chatId: CHAT, chatName: 'eGPT Admin', network: 'telegram', userId: NU, senderName: 'Nu', isSender: false, authorized: false, msgKey: '710', msgTs: 1000, atEStart: false, atEAnywhere: false, fromNode: 'nu', relay: relayEvidence(PEER_W, W_ASK) } });
+    await spine.idle();
+    expect(ran(brain)).toEqual(['wren']);
+  });
+});

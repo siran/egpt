@@ -791,6 +791,16 @@ export function createBrainPool({
   // hung turn is wedged on without re-deriving the engine/slug — a hung CLI must not
   // poison the next turn.
   const lastKeyByConv = new Map();
+  // The chats whose lines the RUNNING turns of a scope answer (a being's link is minted once per warm session, and a scoped being's
+  // session serves several chats): "<being>|<scope surface>|<scope chat>" → one Set per running turn.
+  // Read by boot's send/msg gate (runningChats); gone when the turn ends.
+  const running = new Map();
+  const runKey = (being, scope) => `${being}|${scope.surface}|${scope.chatId}`;
+  const holdTurn = (being, scope, ev) => {
+    const key = runKey(being, scope), turn = new Set([`${ev.surface}|${ev.chatId}`]);
+    running.set(key, [...(running.get(key) ?? []), turn]);
+    return () => { const rest = (running.get(key) ?? []).filter((t) => t !== turn); if (rest.length) running.set(key, rest); else running.delete(key); };
+  };
   // The conversation a warm key last ran for — the map read backwards (the arrival address is moved to the end).
   const newestConvOf = (key) => [...lastKeyByConv].reverse().find(([, k]) => k === key)?.[0] ?? null;
 
@@ -1077,6 +1087,7 @@ export function createBrainPool({
       // its own transcript (see resolveConv above).
       const { scope, slug, fork, sessionId, identityRefreshArmed, identityFeedHash, compactionWelcome, mode, accessLevel, allowedUsers, sandboxed, sandboxedRung, verboseThinking, compaction: compactionOver, outboxTarget, configuration, allowedPaths, sandboxPin: pin, boxAs: boxAsRaw, sources } = await resolveConv(ev, being);
       meter.scope = scope;
+      meter.release = holdTurn(being, scope, ev);
       if (!slug) throw new Error(`brainpool: no slug for ${scope.surface}/${scope.chatId}`);
 
       // Who may wake it is router.mjs mayWake's; an 'all' being with no list answers only the owners (2026-10-26).
@@ -1767,6 +1778,11 @@ export function createBrainPool({
       if (!k) { onLog(`brainpool: steer FAILED ${being} ${ev?.surface}/${ev?.chatId} — no warm key was ever recorded for this conversation`); return false; }
       return (await pool.steer?.(k, ev?.line ?? ev?.body ?? '')) ?? false;
     },
+    // The chats [{ surface, chatId }] the running turns of this being at this scope answer; [] when none is known (a heartbeat or a
+    // background task's own turn names its own conversation, never a signed connector).
+    runningChats(being, scope) {
+      return (running.get(runKey(being, scope)) ?? []).flatMap((t) => [...t]).map((c) => { const i = c.indexOf('|'); return { surface: c.slice(0, i), chatId: c.slice(i + 1) }; });
+    },
   };
 
   // AGENT USAGE STATS (operator 2026-10-16) at the one turn boundary every turn passes — reply,
@@ -1780,6 +1796,7 @@ export function createBrainPool({
     try { return await turnOnce(being, ev, onPartial, meter); }
     catch (e) { error = !e?.interrupted; throw e; }
     finally {
+      meter.release?.();
       try {
         const scope = meter.scope ?? ev ?? {};
         Promise.resolve(recordTurn(scope.surface, scope.chatId, being, {

@@ -9,11 +9,14 @@
 //              telegram.mjs send), the label equal to the operator's name folded WHOLE (Cyrillic look-alikes differ);
 //   being    — the post is a being of `beings` ("<emoji> <Being>: …") replying to such an operator post of the same bot, which still
 //              holds his words (a parent without them, or cut, is no evidence).
+//   invoked  — an entry with operator_only: true, for a peer whose beings only the operator can invoke (a signed-in connector): any post
+//              of that bot in that group, no reply, that OPENS with a wake name. No proof of his words; the post says nothing of who wrote it.
 // A line still being written (⏳) is no evidence. Anything missing or unknown: null, and the line stays what it was.
 import { foldName } from './app-devices.mjs';
 import { LIVE_FRAME_MARK } from '../dispatch-line.mjs';
 
 const OPERATOR_HEAD = /^🤖 ([^:：\n]{1,60})[:：][ \t]*/u;
+const OPENING_WORD = /^@?([\p{L}\p{N}_-]+)/u;
 const BEING_HEAD = /^[^\p{L}\p{N}\s]{1,8} ([\p{L}\p{N}_ -]{1,40})[:：][ \t]*/u;
 
 const listOf = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => String(x ?? '').trim()).filter(Boolean);
@@ -23,7 +26,7 @@ export function peerOf(peers, userId, chatId) {
   if (!Array.isArray(peers)) return null;
   const id = String(userId ?? '');
   return peers.find((p) => p && typeof p === 'object' && id !== '' && String(p.bot ?? '') === id && String(p.chat ?? '') === String(chatId ?? '')
-    && String(p.node ?? '').trim() && foldName(p.operator_name) && listOf(p.wake).length) ?? null;
+    && String(p.node ?? '').trim() && (p.operator_only === true || foldName(p.operator_name)) && listOf(p.wake).length) ?? null;
 }
 
 const operatorWords = (peer, text) => {
@@ -38,13 +41,17 @@ const operatorWords = (peer, text) => {
  * @param peer   peerOf's entry
  * @param text   the post's settled text
  * @param parent the post it replies to, { fromId, text }, or null when it is no reply
- * @returns {{ kind: 'operator'|'being', node: string, wake: string[], words: string, by?: string } | null}
+ * @returns {{ kind: 'operator'|'being'|'invoked', node: string, wake: string[], words?: string, by?: string } | null}
  */
 export function relayEvidence(peer, text, parent = null) {
   if (!peer) return null;
   const own = String(text ?? '');
   if (own.includes(LIVE_FRAME_MARK)) return null;
   const base = { node: String(peer.node).trim(), wake: listOf(peer.wake).map((w) => w.toLowerCase()) };
+  if (peer.operator_only === true) {
+    const first = OPENING_WORD.exec(own)?.[1]?.toLowerCase();
+    return !parent && first && base.wake.includes(first) ? { kind: 'invoked', ...base } : null;
+  }
   if (!parent) {
     const words = operatorWords(peer, own);
     return words ? { kind: 'operator', ...base, words } : null;
