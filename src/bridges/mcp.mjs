@@ -304,13 +304,13 @@ export async function startMcpBridge({
     return { p, door };
   };
 
-  function page(res, status, on, p, door, message = '') {
+  function page(res, status, on, p, door, message = '', { nombre = '', codigo = false } = {}) {
     res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': PAGE_CSP, 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
     const hidden = AUTHZ_FIELDS.filter((k) => p[k] != null).map((k) => `<input type="hidden" name="${k}" value="${esc(p[k])}">`).join('');
     const ask = door.open
       ? `<p><b>Este conector es público.</b> Todo lo que se diga aquí se publica en un grupo público de Telegram, y Claude envía también la transcripción de tu conversación con él. No digas nada que no quieras que lea cualquiera.</p><p>Escribe el nombre con el que aparecerás en el grupo y una clave. El primero que toma un nombre es su dueño: con su clave vuelve a entrar como la misma persona, desde cualquier teléfono. La clave sirve solo para este nombre: no uses una que uses en otro sitio, y no la digas nunca por voz.</p>`
       : `<p>${esc(new URL(p.redirect_uri).hostname)} pide acceso a este nodo. Escribe el código de 8 dígitos que te dio <code>/pair</code>.</p>`;
-    const field = door.open ? `<label>Nombre <input name="nombre" maxlength="40" autofocus required></label><br><label>Clave <input name="clave" type="password" minlength="${PASSWORD_MIN}" maxlength="${PASSWORD_MAX}" autocomplete="current-password" required></label>` : `<input name="codigo" inputmode="numeric" autocomplete="one-time-code" autofocus required>`;
+    const field = door.open ? `<label>Nombre <input name="nombre" maxlength="40"${nombre ? ` value="${esc(nombre)}"` : ' autofocus'} required></label><br><label>Clave <input name="clave" type="password" minlength="${PASSWORD_MIN}" maxlength="${PASSWORD_MAX}" autocomplete="current-password" required></label>${codigo ? `<br><label>Código <input name="codigo" inputmode="numeric" autocomplete="one-time-code" autofocus required></label>` : ''}` : `<input name="codigo" inputmode="numeric" autocomplete="one-time-code" autofocus required>`;
     res.end(`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar Claude</title>`
       + `<body style="font:16px system-ui;max-width:24rem;margin:3rem auto;padding:0 1rem"><h1>Conectar Claude</h1>${ask}`
       + `${message ? `<p role="alert">${esc(message)}</p>` : ''}<form method="post" action="${esc(`${on.base}/mcp/authorize`)}">${hidden}`
@@ -339,10 +339,17 @@ export async function startMcpBridge({
     if (!r.p) return json(res, 400, { error: 'invalid_request', error_description: r.why });
     if (r.door.open) {   // a name and its password; the connection is enrolled when the code is traded. The password goes nowhere else: not stored, not logged.
       const person = deviceName(form.get('nombre') ?? '');
-      const refuse = (why) => page(res, 400, on, r.p, r.door, why);
+      let ask = false;   // the code's field: only for a reserved name that nobody has claimed
+      const refuse = (why) => page(res, 400, on, r.p, r.door, why, { nombre: person, codigo: ask });
       if (!fold(person)) return refuse('Escribe un nombre.');
-      if ([...(await reserved()), ...(r.door.tools[0].entry.reserved ?? [])].some((x) => fold(x) === fold(person))) return refuse('Ese nombre no está disponible: elige otro.');
-      const c = await devices.claimName({ name: person, password: form.get('clave') ?? '' });
+      const taken = [...(await reserved()), ...(r.door.tools[0].entry.reserved ?? [])].some((x) => fold(x) === fold(person));
+      const code = taken ? String(form.get('codigo') ?? '').trim() : undefined;   // a reserved name: its owner's one-time code, until it is claimed
+      if (taken && !devices.isClaimed(person)) {
+        ask = true;
+        if (!code) return refuse('Ese nombre está reservado. Si es tuyo, pide un código al operador y escríbelo aquí; si no, elige otro nombre.');
+      }
+      const c = await devices.claimName({ name: person, password: form.get('clave') ?? '', code });
+      if (c.error === 'code') return refuse('Código incorrecto o vencido. Pide otro al operador, o elige otro nombre.');
       if (c.error === 'wrong') return page(res, 401, on, r.p, r.door, 'Ese nombre ya tiene dueño y la clave no es la suya. Prueba otra vez, o elige otro nombre.');
       if (c.error === 'locked') return page(res, 429, on, r.p, r.door, 'Demasiados intentos con ese nombre: espera unos minutos y prueba otra vez.');
       if (c.error === 'full') return refuse('No caben más nombres por ahora.');

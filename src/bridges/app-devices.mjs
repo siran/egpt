@@ -47,7 +47,7 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
   let devices = [];   // { device, sha256 (hex), created, last_seen, role?, person? }
   let pending = [];   // { hash, device, until, role?, person? }
   let sessions = [];  // { hash, device, until }
-  let wrong = 0;
+  let wrong = 0, nameWrong = 0;   // wrong codes: pairing's, and name codes' (apart: a stranger's guesses void only the name codes)
   let names = [];    // claimed names: { key (foldName), name (as first typed), salt, hash (hex), created, used }
   const tries = new Map();   // name key → { fails, last, until }: wrong passwords, in memory
   const serial = makeSerialByKey(), slots = { busy: 0, wait: [] };
@@ -79,7 +79,16 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
 
   // A new code for `device` (the /pair argument; empty: the name the app sends). guest: a person's name, the code a guest
   // device's ({ code, until, guest: <id>, name }); null when the name gives no key.
-  function issue(device, { guest = null } = {}) {
+  // name: a code that claims that reserved name at the open connector (role 'name', tied to the folded name; pair() never takes it).
+  function issue(device, { guest = null, name = null } = {}) {
+    if (name != null) {
+      const key = foldName(name);
+      if (!key) return null;
+      const code = String(randomInt(0, 100_000_000)).padStart(8, '0'), until = now() + CODE_MS;
+      pending = [...pending.filter((p) => p.until > now()), { hash: sha(code), device: '', role: 'name', name: key, until }];
+      nameWrong = 0;
+      return { code, until, name: deviceName(name) };
+    }
     const key = guest == null ? null : guestKey(guest);
     if (key === '') return null;
     const person = key ? { device: `${GUEST_PREFIX}${key}`, role: 'guest', person: deviceName(guest) } : { device: deviceName(device) };
@@ -96,11 +105,11 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
     const n = now();
     pending = pending.filter((p) => p.until > n);
     const hash = sha(typeof code === 'string' ? code.trim() : '');
-    const hit = pending.find((p) => same(p.hash, hash) && !(as && p.role));
+    const hit = pending.find((p) => same(p.hash, hash) && p.role !== 'name' && !(as && p.role));
     if (!hit) {
       if (++wrong >= WRONG_MAX) {
         if (pending.length) log(`${WRONG_MAX} wrong pairing codes — every pending code is void; /pair again`);
-        pending = [];
+        pending = pending.filter((p) => p.role === 'name');
         wrong = 0;
       }
       return null;
@@ -133,6 +142,23 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
     return { token, device: name };
   }
 
+  // A name code for `key`, spent: true; else false. WRONG_MAX wrong ones void every pending name code (and only those).
+  function spendNameCode(key, code) {
+    const n = now(), hash = sha(typeof code === 'string' ? code.trim() : '');
+    pending = pending.filter((p) => p.until > n);
+    const hit = pending.find((p) => p.role === 'name' && p.name === key && same(p.hash, hash));
+    if (!hit) {
+      if (++nameWrong >= WRONG_MAX) {
+        if (pending.some((p) => p.role === 'name')) log(`${WRONG_MAX} wrong name codes — every pending name code is void; /pair name again`);
+        pending = pending.filter((p) => p.role !== 'name');
+        nameWrong = 0;
+      }
+      return false;
+    }
+    pending = pending.filter((p) => p !== hit);
+    return true;
+  }
+
   // scrypt of a password, off the event loop and at most SCRYPT_PARALLEL at a time (each holds 32 MiB while it runs).
   const derive = async (password, salt) => {
     if (slots.busy >= SCRYPT_PARALLEL) await new Promise((go) => slots.wait.push(go));
@@ -142,10 +168,12 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
   };
 
   // Claim a name, or come back to it: { ok, key, name } (name as its owner first typed it; key: what its sender id is made of), or
-  // { error }: 'name' (nothing to compare), 'password' (length), 'wrong', 'locked' (see LOCK_MS: only new sign-ins wait), 'full'.
+  // { error }: 'name' (nothing to compare), 'password' (length), 'code' (see `code`), 'wrong', 'locked' (see LOCK_MS: only new sign-ins wait), 'full'.
+  // code (a string, even empty): a free name is taken only with a pending name code for it, spent after the password's length is
+  // checked and the room found; a taken name ignores it. undefined: no code needed.
   // A free name is taken with this password; a taken one signs in with its own. One at a time per name, so two claims of one name at
   // the same moment are the first's, then a return (or a wrong password) for the second.
-  const claimName = ({ name, password } = {}) => {
+  const claimName = ({ name, password, code } = {}) => {
     const shown = deviceName(name), key = foldName(shown), len = [...String(password ?? '')].length;
     if (!key) return Promise.resolve({ error: 'name' });
     if (typeof password !== 'string' || len < PASSWORD_MIN || len > PASSWORD_MAX) return Promise.resolve({ error: 'password' });
@@ -153,6 +181,7 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
       const have = names.find((c) => c.key === key), n = now();
       if (!have) {
         if (names.length >= claimsMax && !names.some((c) => !c.used)) return { error: 'full' };
+        if (code !== undefined && !spendNameCode(key, code)) return { error: 'code' };
         const salt = randomBytes(16), hash = await derive(password, salt);
         if (names.length >= claimsMax) {   // room: the oldest name nobody has used. A name that was used is never given up.
           const idle = names.filter((c) => !c.used).sort((a, b) => (a.created < b.created ? -1 : 1))[0];
@@ -187,6 +216,7 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
     log(`name "${key}" forgotten (${mine.length} connection(s) ended)`);
     return mine.length;
   }
+  const isClaimed = (name) => { const key = foldName(name); return !!key && names.some((c) => c.key === key); };
   // The claim a connection belongs to (its key), once; the first call it makes marks the name used.
   const claimOf = (device) => (device ? named(device)?.claim ?? null : null);
   const markUsed = (key) => { const c = names.find((x) => x.key === key); if (c && !c.used) { c.used = true; save(); } };
@@ -258,5 +288,5 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
     return names;
   }
 
-  return { load, issue, pair, enroll, claimName, forgetName, claimOf, markUsed, rotate, auth, openSession, session, list, roleOf, connectorOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
+  return { load, issue, pair, enroll, claimName, isClaimed, forgetName, claimOf, markUsed, rotate, auth, openSession, session, list, roleOf, connectorOf, personOf, guests, revoke, revokeAll, onRevoke: (fn) => { revoked = fn; }, flush: () => saving };
 }
