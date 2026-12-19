@@ -18,7 +18,7 @@ import { shownName } from '../src/bridges/mcp.mjs';
 import { editAction } from '../src/dispatch-line.mjs';
 import { createSignal } from './event-signal.mjs';
 
-const NU = '9167566070', CHAT = 'tg:-5524129459';
+const NU = '100000002', CHAT = 'tg:-5000000001';
 const PEER = { bot: NU, node: 'nu', chat: CHAT, operator_name: 'An', beings: ['mimi'], wake: ['wren'] };
 const OP = '🤖 An: wren hola 女';
 const REPLY = '🌸 Mimi: wren hola, ¿puedes mirar X? 女';
@@ -98,7 +98,7 @@ function fakeApi() {
     }
     api.calls.push({ method, body: JSON.parse(init.body) });
     if (method === 'getMe') return ok(ME);
-    if (method === 'sendMessage') { const id = 900 + api.calls.length; (api.sentIds ??= []).push(id); return ok({ message_id: id, chat: { id: -5524129459 }, text: '' }); }
+    if (method === 'sendMessage') { const id = 900 + api.calls.length; (api.sentIds ??= []).push(id); return ok({ message_id: id, chat: { id: -5000000001 }, text: '' }); }
     return ok(true);
   };
   api.raw = (...ups) => { const r = ok(ups.map((u) => ({ update_id: ++updateId, ...u }))); api.batches++; if (parked) { const p = parked; parked = null; handed++; p(r); } else queue.push(r); };
@@ -106,11 +106,11 @@ function fakeApi() {
 }
 const NOW_S = Math.floor(Date.now() / 1000);
 let nextId = 600;
-const post = (over = {}) => ({ message_id: ++nextId, date: NOW_S, chat: { id: -5524129459, type: 'supergroup', title: 'eGPT Public' }, from: { id: Number(NU), is_bot: true, first_name: 'Nu' }, ...over });
+const post = (over = {}) => ({ message_id: ++nextId, date: NOW_S, chat: { id: -5000000001, type: 'supergroup', title: 'eGPT Public' }, from: { id: Number(NU), is_bot: true, first_name: 'Nu' }, ...over });
 function start(api, extra = {}) {
   const incoming = [];
   const bridge = startTelegramBridge({
-    telegramToken: TOKEN, connection: 'main', fetch: api.fetch, isAllowedUser: (id) => id === '88164392', wakeWords: ['wren'], nodeName: 'kg',
+    telegramToken: TOKEN, connection: 'main', fetch: api.fetch, isAllowedUser: (id) => id === '100000001', wakeWords: ['wren'], nodeName: 'kg',
     personaStamps: () => [{ being: 'wren', bodyEmoji: '🐦', label: 'wren' }],
     peers: () => [PEER],
     onIncoming: (body, from) => { incoming.push({ body, from }); emit(); },
@@ -186,12 +186,12 @@ describe('the Telegram limb: evidence once per post, from the mapped bot in the 
 
 // ── 3. the router and the real spine ──────────────────────────────────────────────────────────────
 const AGENTS = {
-  wren: { handles: ['wren', 'w'], conversation_defaults: { allowed_users: ['16468217865'], access_level: 'all' } },
-  finch: { handles: ['finch'], conversation_defaults: { allowed_users: ['16468217865'] } },
+  wren: { handles: ['wren', 'w'], conversation_defaults: { allowed_users: ['15550100001'], access_level: 'all' } },
+  finch: { handles: ['finch'], conversation_defaults: { allowed_users: ['15550100001'] } },
 };
 function buildSpine() {
   const brain = { calls: [], async turn(being, ev) { this.calls.push({ being, line: ev.line, body: ev.body }); return { text: 'x' }; } };
-  const config = { node_name: 'kg', networks: { telegram: { allowed_users: ['88164392'] } }, dispatch: { auto_default_mode: 'mention' } };
+  const config = { node_name: 'kg', networks: { telegram: { allowed_users: ['100000001'] } }, dispatch: { auto_default_mode: 'mention' } };
   const spine = createSpine({
     bridge: { onMessage() {}, send() {}, stop() {}, wasSentByUs: () => false },
     brain, identity: createIdentity({ now: () => 1000 }),
