@@ -9,6 +9,8 @@
 //              telegram.mjs send), the label equal to the operator's name folded WHOLE (Cyrillic look-alikes differ);
 //   being    — the post is a being of `beings` ("<emoji> <Being>: …") replying to such an operator post of the same bot, which still
 //              holds his words (a parent without them, or cut, is no evidence).
+//   peer     — an entry with `beings` and `wake` and no operator_name: the beings it lists speak for themselves. Any settled post of that
+//              bot in that group, reply or not, whose stamp label is one of them, with words after it. No operator words are claimed.
 //   invoked  — an entry with operator_only: true, for a peer whose beings only the operator can invoke (a signed-in connector): any post
 //              of that bot in that group, no reply, that OPENS with a wake name. No proof of his words; the post says nothing of who wrote it.
 // A line still being written (⏳) is no evidence. Anything missing or unknown: null, and the line stays what it was.
@@ -26,7 +28,7 @@ export function peerOf(peers, userId, chatId) {
   if (!Array.isArray(peers)) return null;
   const id = String(userId ?? '');
   return peers.find((p) => p && typeof p === 'object' && id !== '' && String(p.bot ?? '') === id && String(p.chat ?? '') === String(chatId ?? '')
-    && String(p.node ?? '').trim() && (p.operator_only === true || foldName(p.operator_name)) && listOf(p.wake).length) ?? null;
+    && String(p.node ?? '').trim() && (p.operator_only === true || foldName(p.operator_name) || listOf(p.beings).length) && listOf(p.wake).length) ?? null;
 }
 
 const operatorWords = (peer, text) => {
@@ -41,7 +43,7 @@ const operatorWords = (peer, text) => {
  * @param peer   peerOf's entry
  * @param text   the post's settled text
  * @param parent the post it replies to, { fromId, text }, or null when it is no reply
- * @returns {{ kind: 'operator'|'being'|'invoked', node: string, wake: string[], words?: string, by?: string } | null}
+ * @returns {{ kind: 'operator'|'being'|'peer'|'invoked', node: string, wake: string[], words?: string, by?: string } | null}
  */
 export function relayEvidence(peer, text, parent = null) {
   if (!peer) return null;
@@ -51,6 +53,10 @@ export function relayEvidence(peer, text, parent = null) {
   if (peer.operator_only === true) {
     const first = OPENING_WORD.exec(own)?.[1]?.toLowerCase();
     return !parent && first && base.wake.includes(first) ? { kind: 'invoked', ...base } : null;
+  }
+  if (!peer.operator_only && !foldName(peer.operator_name)) {
+    const head = BEING_HEAD.exec(own);
+    return head && own.slice(head[0].length).trim() && listOf(peer.beings).some((b) => foldName(b) === foldName(head[1])) ? { kind: 'peer', ...base, by: head[1].trim() } : null;
   }
   if (!parent) {
     const words = operatorWords(peer, own);
