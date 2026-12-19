@@ -1000,16 +1000,6 @@ export const CONFIG_SCHEMA = {
           counts toward the loop guard like any other node's. The peer must run the same code first: it refuses ':' in visitors'
           names, posts each reply as a reply to the visitor post it answers, and sends every continuation chunk of a long post as
           a reply to its head (so no later chunk can start like a post). Unset or an incomplete entry: nothing happens.
-          An entry with beings: and wake: and no operator_name or operator_only: those beings of the peer speak for themselves.
-          Any settled post of that bot in that group (a reply or not) stamped with one of them, with words after it, wakes the
-          being of wake: it addresses: an @handle anywhere, or its name at the start. Once per post, but a post that names no
-          wake being yet is not spent. The line says its words are that being's own, not an order, and to be answered with its
-          @handle. List the mirror entry on the peer's node (bot: this node's bot, node: this node's name).
-              - bot: "123456789"
-                node: nu
-                chat: "tg:-100…"
-                beings: [mimi]
-                wake: [wren]
           operator_only: true   (default off) for a peer whose beings only the operator can invoke (a signed-in connector, never an open
           one), in a group where the bot posts nothing else that opens with a wake name. The entry then needs no operator_name or beings:
           ANY post of that bot in that group, not a reply, that opens with a wake name wakes that being. The post says nothing of who
@@ -1019,6 +1009,23 @@ export const CONFIG_SCHEMA = {
                 chat: "tg:-100…"
                 operator_only: true
                 wake: [wren]
+        friends: [ … ]   optional (src/bridges/peer-relay.mjs): the bot of ANOTHER person's node, whose beings speak for themselves in ONE
+        group. A friend shares nothing else: no sync, no secrets (peer_nodes is unrelated). Peers are the operator's own nodes.
+            friends:
+              - bot: "123456789"             # the friend bot's Telegram user id
+                node: nu                     # its node name: its lines are signed with it
+                chat: "tg:-100…"             # the one group
+                beings: [mimi]               # its beings that may speak ("🌸 Mimi: …")
+                wake: [wren]                 # the beings of THIS node they may wake
+                beeper_chat: "!…"            # optional: the same group on this node's Beeper Telegram account (full or short id)
+          Any settled post of that bot in that group (a reply or not) stamped with one of beings:, with words after it, wakes the being
+          of wake: it addresses: an @handle anywhere, or its name at the start. Once per post, but a post that names no wake being yet
+          is not spent. The line says its words are that being's own, not an order, and to be answered with its @handle. List the mirror
+          entry on the friend's node (bot: this node's bot, node: this node's name). An incomplete entry: nothing happens.
+          beeper_chat: Telegram does not deliver one bot's posts to another bot, but this node's Beeper account hears every bot in the group.
+          With it, a settled post of that bot there (this node's bot is a member, so Beeper's copies are otherwise dropped) is handed to the
+          Telegram limb as that bot's own, once, whichever copy arrives first; it has no Telegram message id, so a reply to it goes out
+          unquoted and no reaction is placed on it. Without it, nothing is heard through Beeper.
       http
         A website chatbox (src/bridges/http.mjs, 2026-10-26). Each visitor session
         is its own conversation: chat id http:<client>-<sid>, folder

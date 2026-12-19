@@ -1869,6 +1869,24 @@ describe('beeper bridge', () => {
       expect(heard(incoming)).toEqual(['tg-partial']);
     });
 
+    it('a friend bot\'s post in such a room is handed to the limb, as it arrives; nothing of it, or of anyone else, is dispatched here', async () => {
+      const FRIEND = { id: '@telegram_1000000200:beeper.local', username: 'her_bot' };
+      room('tg-friend', 'telegram.1', [human, botMember, FRIEND]);
+      const posts = [];
+      const { incoming } = await startBridge({ telegramBot: () => BOT, telegramFriendPost: (p) => posts.push(p) });
+      const ts = Date.parse('2026-12-19T20:00:07.000Z');
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ id: '41', chatID: CHAT('tg-friend'), senderID: FRIEND.id, senderName: 'Her', isSender: false, timestamp: '2026-12-19T20:00:07.000Z', text: '\u{1F33F} her: listo<br>1. @wren mira' })] });
+      fake.emit({ type: 'message.upserted', entries: [liveMsg({ id: '42', chatID: CHAT('tg-friend'), senderID: human.id, isSender: false, text: 'hola' })] });
+      await waitFor(() => posts.length === 2);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(posts[0]).toMatchObject({ botId: '1000000200', chat: 'tg-friend', id: '41', dateS: ts / 1000, title: 'tg-friend' });
+      expect(posts[0].text).toContain('\u{1F33F} her: listo');
+      expect(posts[0].text).toContain('1. @wren mira');
+      expect(posts[0].text).not.toContain('<br>');
+      expect(posts[1].botId).toBe('1000000102');   // the limb finds no entry for a person
+      expect(incoming).toEqual([]);
+    });
+
     it('no bot limb (or its getMe not answered yet) → nothing changes', async () => {
       room('tg-bot', 'telegram.1', [human, botMember]);
       const none = await startBridge();

@@ -45,6 +45,15 @@ describe('beeper-port adapter', () => {
     expect(typeof spy.captured.onMedia).toBe('function');
   });
 
+  it('forwards hearFriend to the real bridge (a Telegram limb\'s method the facade must carry), false where it has none', async () => {
+    const { start } = fakeStart();
+    const bare = await createBeeperBridgePort({}, { start });
+    expect(bare.hearFriend({ botId: '1' })).toBe(false);
+    const heard = [];
+    const port = await createBeeperBridgePort({}, { start: async () => ({ hearFriend: (p) => { heard.push(p); return true; } }) });
+    expect(port.hearFriend({ botId: '1' })).toBe(true);
+    expect(heard).toEqual([{ botId: '1' }]);
+  });
   it('real onIncoming(body, from) → port onMessage({ body, from })', async () => {
     const { start, spy } = fakeStart();
     const port = await createBeeperBridgePort({}, { start });

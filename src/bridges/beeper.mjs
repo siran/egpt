@@ -466,6 +466,7 @@ export async function startBeeperBridge(opts = {}) {
     // — a Beeper token belongs to an install, so probing the port range with it finds that
     // install). null ⇒ the reconnect path is exactly what it was. async () => { baseUrl, wsUrl } | null.
     rediscover = null,
+    telegramFriendPost = null,   // (post) => the Telegram limb's hearFriend: a friend's bot's post in such a chat (limbs.telegram.<c>.friends, beeper_chat) is handed to it, not dropped
     telegramBot = null,   // () => { id, username } | null — this node's own Telegram bot (its limb's getMe); a Telegram chat it is a member of is the BOT's to hear, so a copy arriving here is dropped
     networks = [],   // [] / null = process EVERY network Beeper bridges (signal/telegram/whatsapp/…). Beeper is the transport; network is metadata on each message, NOT a gate — anything that reaches the spine is processed (operator 2026-06-25). Set ['whatsapp', ...] to restrict scope (boot: limbs.beeper.<connection>.networks).
     // Host verdict for this chat's transcription service (a per-entity ROOM
@@ -2125,6 +2126,9 @@ export async function startBeeperBridge(opts = {}) {
         let info = await chatInfo(chatID);
         if (info.type !== 'single' && Date.now() - (info.at ?? 0) >= PARTICIPANTS_TTL_MS) info = await chatInfo(chatID, { refresh: true });
         if (rosterHasTelegramBot(info.raw, bot) === true) {
+          const botId = String(msg.senderID ?? '').match(/^@telegram_(\d+):/)?.[1];
+          const ms = _msgTimestampMs(msg);   // …but a friend's bot (limbs.telegram.<c>.friends) may hear nothing from the other: the limb decides whose post this is
+          if (botId && ms != null && !msg.isDeleted) telegramFriendPost?.({ botId, chat: chatID, id: msg.id, name: senderDisplay(msg), title: info.title, dateS: Math.floor(ms / 1000), text: htmlToMarkdown(msg.text).trim() });
           if (!_botDeferred.has(chatID)) { _botDeferred.add(chatID); onLog(`beeper: Telegram chat [${info.title}] has this node's bot @${bot.username} — its copy via the bot limb is the one heard; Beeper's is dropped (once per chat)`); }
           return;
         }
