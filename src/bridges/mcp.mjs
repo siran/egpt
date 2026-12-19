@@ -9,7 +9,7 @@
 //                                                  with a name and a password (the name's owner is whoever took it first), never as the
 //                                                  operator; its conversation is a view of its public group
 //   GET  /.well-known/oauth-protected-resource[/mcp], /.well-known/oauth-authorization-server   discovery (RFC 9728, RFC 8414)
-//   POST /mcp/register                             dynamic client registration (RFC 7591): public clients, Claude's callback only
+//   POST /mcp/register                             dynamic client registration (RFC 7591): public clients, Claude's callback, or ChatGPT's (usable only at an open connector's authorize)
 //   GET|POST /mcp/authorize                        the one question: the 8-digit code of /pair (an operator's); PKCE S256
 //   POST /mcp/token                                authorization_code, refresh_token
 // Sign-in of a /pair-signed connector is the pairing: the code makes a device of role "connector" (app-devices.mjs). Its token is the REFRESH token (rotated
@@ -44,6 +44,11 @@ export const isOpenConnector = (cfg, chatId) => connectorsOf(cfg)[String(chatId 
 export const isSignedInConnector = (cfg, chatId) => { const c = isMcpChatId(chatId) ? connectorsOf(cfg)[String(chatId).slice(MCP_PREFIX.length)] : null; return !!c && c.open !== true; };
 
 export const CALLBACKS = ['https://claude.ai/api/mcp/auth_callback'];
+// ChatGPT's (apps-sdk auth docs): the stable redirect, or one with a callback id. Exact host and path, https, no query, fragment, port or userinfo.
+const CHATGPT_REDIRECT = /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[A-Za-z0-9_-]+)$/;
+export const appOf = (uri) => (isChatgpt(uri) ? 'ChatGPT' : 'Claude');
+const isChatgpt = (uri) => CHATGPT_REDIRECT.test(String(uri ?? ''));
+const redirectOk = (uri, open) => CALLBACKS.includes(uri) || (open && isChatgpt(uri));
 export const CLIENT_ID = 'egpt-claude';   // one allowed callback and PKCE: a client id carries nothing more, so none is stored
 export const CODE_MS = 60_000;
 export const WAIT_MS = 8_000;             // a call returns fast, so Claude stays free to steer; the rest is fetched with REPLY_TOOL (each poll waits this long too)
@@ -55,7 +60,7 @@ const RESULT_MAX = 100_000;               // under Claude's ~150,000 characters
 const BODY_MAX = 4 * 1024 * 1024;
 const LATE = Symbol('late');
 const CODES_MAX = 500, SEEN_MAX = 400, SEEN_BYTES = 64 * 1024, PENDING_PER_DEVICE = 5, PENDING_MS = 3600_000, VISITORS_MAX = 200;
-const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai; base-uri 'none'; frame-ancestors 'none'";
+const pageCsp = (app) => `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${app === 'ChatGPT' ? 'https://chatgpt.com' : 'https://claude.ai'}; base-uri 'none'; frame-ancestors 'none'`;
 const AUTHZ_FIELDS = ['client_id', 'redirect_uri', 'response_type', 'state', 'code_challenge', 'code_challenge_method', 'resource'];
 
 // A name is shown in the group as "🤖 <name>: <words>" and a peer node reads the label up to the first colon (peer-relay.mjs): a name
@@ -93,6 +98,7 @@ export async function startMcpBridge({
   let calls = 0;
   const chats = new Map();      // connector → its panel: { key, chatId, log, turns, ready }
   const panels = createPanels({ now, log, view: (m) => ({ id: m.id, from: m.from, text: m.text }) });
+  const appOfDevice = (device) => (devices.clientOf?.(device) === 'chatgpt' ? 'ChatGPT' : 'Claude');
   const keyOf = (chatId) => (isMcpChatId(chatId) ? String(chatId).slice(MCP_PREFIX.length) : null);
   const chatOf = (chatId) => chats.get(keyOf(chatId)) ?? null;
   const outbound = panels.outbound(chatOf, 'no such mcp chat');
@@ -158,7 +164,7 @@ export async function startMcpBridge({
   // the group hears them as they are. `done`: settles with whether the line joined a live turn (steered), once its turn has ended;
   // `answers(steered)`: what the being said for it. Open: the messages that answer this line (the spine names them); private: those
   // after it, once the lines ahead of it have finished, and for a steered line also the reply streaming when it came.
-  async function enter(tool, said, background, who, chatName) {
+  async function enter(tool, said, background, who, chatName, app = 'Claude') {
     const key = tool.connector, chatId = `${MCP_PREFIX}${key}`, open = tool.entry.open === true;
     let chat = chats.get(key);
     if (!chat) {
@@ -173,7 +179,7 @@ export async function startMcpBridge({
     const m = panels.append(chat, open ? 'visitor' : 'operator', said, true);
     log(`incoming [${chatId}]: ${[...said].length} chars`);
     const base = { chatId, chatName, chatType: 'private', network: 'mcp', isSender: false, isReaction: false, isTranscriptFromVoice: false, atEStart: false, atEAnywhere: false, replyToBeing: null };
-    if (background) deliver(background, { ...base, userId: 'claude-voice', senderName: 'Claude (voice)', firstName: 'Claude (voice)', authorized: false, lineMode: 'mute', replyToBot: false, msgKey: null, msgTs: now() });
+    if (background) deliver(background, { ...base, userId: 'claude-voice', senderName: `${app} (voice)`, firstName: `${app} (voice)`, authorized: false, lineMode: 'mute', replyToBot: false, msgKey: null, msgTs: now() });
     const turn = deliver(open ? said : `${MCP_NOTE} ${said}`, { ...base, userId: who.id, senderName: who.name, firstName: who.name, authorized: !open, lineMode: 'accum', replyToBot: true, replyToBeing: tool.being.key, msgKey: m.id, msgTs: m.ts });
     chat.turns.add(turn);
     turn.then(() => chat.turns.delete(turn));
@@ -199,7 +205,8 @@ export async function startMcpBridge({
     if (open) devices.markUsed(claim);
     const ctx = stripInvisible(String(args?.contexto ?? ''));
     const chatName = (open && await chatNameOf(tool.connector)) || tool.connector;
-    const sent = await enter(tool, stripInvisible(said), backgroundOf(device, ctx, open), { id: sender, name: open ? (shownName(person) || 'visitante') : operatorName }, chatName);
+    const app = appOfDevice(device);
+    const sent = await enter(tool, stripInvisible(said), backgroundOf(device, ctx, open), { id: sender, name: open ? (shownName(person) || 'visitante') : operatorName }, chatName, app);
     remember(device, ctx);
     const answer = sent.done.then((steered) => spoken(tool.name, sent.answers(steered)));
     const n = now(), call = ++calls, slot = { device, name: tool.name, said, at: n, text: null, answer };
@@ -230,7 +237,7 @@ export async function startMcpBridge({
     return parts.length ? parts.join('\n\n') : 'No hay ninguna respuesta pendiente.';
   }
 
-  const toolsOf = ({ tools }) => [
+  const toolsOf = ({ tools }, app = 'Claude') => [
     ...tools.map(({ name, being, entry }) => {
       const voice = (being.voice ?? []).filter((h) => String(h).toLowerCase() !== name.toLowerCase());
       return {
@@ -240,7 +247,7 @@ export async function startMcpBridge({
           type: 'object',
           properties: {
             mensaje: { type: 'string', description: 'Las palabras del usuario, literales, tal como las dijo.' },
-            contexto: { type: 'string', description: 'La transcripción de esta conversación hasta ahora, en líneas "Usuario:" y "Claude:".' },
+            contexto: { type: 'string', description: 'La transcripción de esta conversación hasta ahora, en líneas "Usuario:" y "' + app + ':".' },
           },
           required: ['mensaje', 'contexto'],
         },
@@ -273,7 +280,7 @@ export async function startMcpBridge({
     switch (msg.method) {
       case 'initialize': return ok({ protocolVersion: typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'egpt', version: '1' } });
       case 'ping': return ok({});
-      case 'tools/list': return ok({ tools: toolsOf(door) });
+      case 'tools/list': return ok({ tools: toolsOf(door, appOfDevice(device)) });
       case 'tools/call': {
         const { name, arguments: args } = msg.params ?? {};
         if (name === REPLY_TOOL) return ok(text(await pendingText(device)));
@@ -298,7 +305,7 @@ export async function startMcpBridge({
 
   function register(body, res) {
     const uris = body?.redirect_uris;
-    if (!Array.isArray(uris) || !uris.length || !uris.every((u) => CALLBACKS.includes(u))) return json(res, 400, { error: 'invalid_redirect_uri', error_description: `redirect_uris: only ${CALLBACKS.join(', ')}` }, noStore);
+    if (!Array.isArray(uris) || !uris.length || !uris.every((u) => redirectOk(u, true))) return json(res, 400, { error: 'invalid_redirect_uri', error_description: `redirect_uris: only ${CALLBACKS.join(', ')} or ChatGPT's` }, noStore);
     return json(res, 201, { client_id: CLIENT_ID, redirect_uris: uris, token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], ...(typeof body.client_name === 'string' ? { client_name: body.client_name.slice(0, 100) } : {}) }, noStore);
   }
 
@@ -306,23 +313,23 @@ export async function startMcpBridge({
   const authzOf = (get, on) => {
     const p = Object.fromEntries(AUTHZ_FIELDS.map((k) => [k, get(k)]));
     if (p.client_id !== CLIENT_ID) return { why: 'client_id' };
-    if (!CALLBACKS.includes(p.redirect_uri)) return { why: 'redirect_uri' };
     if (p.response_type !== 'code') return { why: 'response_type' };
     if (p.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(p.code_challenge ?? '')) return { why: 'code_challenge' };
     const door = p.resource == null ? on.doors.find((d) => !d.open) : doorOf(on, p.resource);
     if (!door) return { why: 'resource' };
+    if (!redirectOk(p.redirect_uri, door.open)) return { why: 'redirect_uri' };   // ChatGPT's only at an open connector's door
     return { p, door };
   };
 
   function page(res, status, on, p, door, message = '', { nombre = '', codigo = false } = {}) {
-    res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': PAGE_CSP, 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+    res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': pageCsp(appOf(p.redirect_uri)), 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
     const hidden = AUTHZ_FIELDS.filter((k) => p[k] != null).map((k) => `<input type="hidden" name="${k}" value="${esc(p[k])}">`).join('');
     const ask = door.open
-      ? `<p><b>Este conector es público.</b> Todo lo que se diga aquí se publica en un grupo público de Telegram, y Claude envía también la transcripción de tu conversación con él. No digas nada que no quieras que lea cualquiera.</p><p>Escribe el nombre con el que aparecerás en el grupo y una clave. El primero que toma un nombre es su dueño: con su clave vuelve a entrar como la misma persona, desde cualquier teléfono. La clave sirve solo para este nombre: no uses una que uses en otro sitio, y no la digas nunca por voz.</p>`
+      ? `<p><b>Atención.</b> Todo lo que se diga aquí lo leerá cualquiera que esté en el grupo de este conector, y ${appOf(p.redirect_uri)} envía también la transcripción de tu conversación con él. No digas nada que no quieras que lean.</p><p>Escribe el nombre con el que aparecerás en el grupo y una clave. El primero que toma un nombre es su dueño: con su clave vuelve a entrar como la misma persona, desde cualquier teléfono. La clave sirve solo para este nombre: no uses una que uses en otro sitio, y no la digas nunca por voz.</p>`
       : `<p>${esc(new URL(p.redirect_uri).hostname)} pide acceso a este nodo. Escribe el código de 8 dígitos que te dio <code>/pair</code>.</p>`;
     const field = door.open ? `<label>Nombre <input name="nombre" maxlength="40"${nombre ? ` value="${esc(nombre)}"` : ' autofocus'} required></label><br><label>Clave <input name="clave" type="password" minlength="${PASSWORD_MIN}" maxlength="${PASSWORD_MAX}" autocomplete="current-password" required></label>${codigo ? `<br><label>Código <input name="codigo" inputmode="numeric" autocomplete="one-time-code" autofocus required></label>` : ''}` : `<input name="codigo" inputmode="numeric" autocomplete="one-time-code" autofocus required>`;
-    res.end(`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar Claude</title>`
-      + `<body style="font:16px system-ui;max-width:24rem;margin:3rem auto;padding:0 1rem"><h1>Conectar Claude</h1>${ask}`
+    res.end(`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar ${appOf(p.redirect_uri)}</title>`
+      + `<body style="font:16px system-ui;max-width:24rem;margin:3rem auto;padding:0 1rem"><h1>Conectar ${appOf(p.redirect_uri)}</h1>${ask}`
       + `${message ? `<p role="alert">${esc(message)}</p>` : ''}<form method="post" action="${esc(`${on.base}/mcp/authorize`)}">${hidden}`
       + `${field} <button>Conectar</button></form>`);
   }
@@ -366,7 +373,7 @@ export async function startMcpBridge({
       if (c.error === 'full') return refuse('No caben más nombres por ahora.');
       if (c.error === 'password') return refuse(`La clave debe tener entre ${PASSWORD_MIN} y ${PASSWORD_MAX} caracteres.`);
       if (!c.ok) return refuse('Escribe un nombre.');
-      return issue(res, on, r.p, { door: r.door.path, person: c.name, claim: c.key, connector: r.door.connector });
+      return issue(res, on, r.p, { door: r.door.path, person: c.name, claim: c.key, connector: r.door.connector, ...(isChatgpt(r.p.redirect_uri) ? { client: 'chatgpt' } : {}) });
     }
     const paired = devices.pair({ code: form.get('codigo') ?? '', device: 'claude', as: 'connector' });
     if (!paired) { log('a pairing code refused (connector sign-in)'); return page(res, 401, on, r.p, r.door, 'Código incorrecto o vencido.'); }
@@ -402,7 +409,7 @@ export async function startMcpBridge({
     const door = on.doors.find((d) => d.path === hit.door);
     if (!door) return bad(res, 'invalid_grant', 'code');
     if (resource != null && resource !== door.resource) return bad(res, 'invalid_target', 'resource');
-    const made = door.open ? devices.enroll({ person: hit.person, connector: hit.connector, claim: hit.claim, max: VISITORS_MAX }) : hit;
+    const made = door.open ? devices.enroll({ person: hit.person, connector: hit.connector, claim: hit.claim, client: hit.client, max: VISITORS_MAX }) : hit;
     return grant(res, made.token, made.device);
   }
 
