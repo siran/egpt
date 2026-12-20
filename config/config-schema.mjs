@@ -2379,6 +2379,16 @@ export const CONFIG_SCHEMA = {
               timeout_ms          DECODE budget. DEFAULT: 120000
               language            wins over the cli's language on this rung
               audio_ctx           as on whisper-server-local
+          type: "synced"
+            ANOTHER node's transcription of the same note, read from the shared
+            conversation folder: its transcript.<from>.md, matched by the audio
+            hash on the (voice transcription, Ns, audio <hash>) line. No model,
+            no network. Declines when from is this node.
+              from      node name whose transcript to read (required)
+              wait_s    wait at most this long for the line, then the next
+                        engine. DEFAULT: 120
+              poll_ms   how often the file is checked (stat; read only when
+                        changed). DEFAULT: 2000
           type: "whisper-cli"
             command, model_path, language, ffmpeg_command, threads — the
             always-available floor.

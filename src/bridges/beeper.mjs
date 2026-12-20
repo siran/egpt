@@ -650,6 +650,7 @@ export async function startBeeperBridge(opts = {}) {
     // MODEL reaches the archive on its own — Read/Glob/Grep are confined to the conversation
     // folder and `transcripts/` is inside it, which is what the pointers card sends it to.
     readTranscript = async () => null,
+    roomDirOf = null,   // async (chatID, { chatName, network }) => the chat's conversation folder | null — the `synced` transcription rung reads another node's transcript there
     transcribe = transcribeAudioFile,
     // THE ONE PLACEMENT for the 🎧 listening mark (2026-09-16): (chatId) => makeOutbound(...)(null,
     // chatId) — src/spine/sender.mjs, the object the steer ack and the /react limb place through, so
@@ -2257,7 +2258,7 @@ export async function startBeeperBridge(opts = {}) {
         ({ text, pending: _voicePending, listening: _voiceListening } = await startVoiceNote({
           path, chatId: chatID, title: info.title, msgId: msg.id, tsMs, durationSec: att?.duration, backlog: isBacklog,
           author: senderDisplay(msg), muted: info.isMuted, operatorSent: () => !!msg.isSender || isAllowedUser(msg.senderID, acct),
-          svc, echoPlan, echoMaxAgeMs, echoTimeoutMs, postsBackDelayMs, audioCfg, transcribe, outboundFor, scheduler,
+          svc, echoPlan, echoMaxAgeMs, echoTimeoutMs, postsBackDelayMs, audioCfg, roomDirOf: roomDirOf && ((id, o) => roomDirOf(id, { ...o, network: acct })), transcribe, outboundFor, scheduler,
           // BASELINE OWN-VOICE KEY (operator 2026-10-13): a single-account install's own .ogg re-enters
           // with a new id but identical bytes, which sendMedia recorded into _sentIds.
           ownEcho: (audioHash) => {
