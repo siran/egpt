@@ -2,6 +2,7 @@
 import { api } from './api.js';
 import { h, header, hhmm, uptime, size, whenShort, showError, clearError, refreshing } from './dom.js';
 import { t, lang, setLang, num } from './i18n.js';
+import { theme, setTheme, MODES, DEFAULT_ACCENT, DEFAULT_ACCENT2 } from './theme.js';
 
 function appVersion() {
   try { return window.egptNative?.version?.() ?? null; } catch { return null; }
@@ -9,7 +10,29 @@ function appVersion() {
 
 const card = (title, ...kids) => h('div', { class: 'card' }, h('h2', {}, title), ...kids);
 const facts = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v != null && v !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]),
-  h('dt', {}, t('Language')), h('dd', { class: 'langs' }, [['es', 'Español'], ['en', 'English']].map(([l, name]) => h('button', { type: 'button', class: lang() === l ? 'btn primary' : 'btn', 'aria-pressed': String(lang() === l), onclick: () => setLang(l) }, name))));
+  h('dt', {}, t('Language')), h('dd', { class: 'langs' }, [['es', 'Español'], ['en', 'English']].map(([l, name]) => h('button', { type: 'button', class: lang() === l ? 'btn primary' : 'btn', 'aria-pressed': String(lang() === l), onclick: () => setLang(l) }, name))),
+  h('dt', { class: 'wide' }, t('Theme')), h('dd', { class: 'wide' }, themeBox()));
+
+// The theme row: the mode, the accent and the second accent. It draws itself again after each choice (setTheme applies it live).
+const SWATCHES = () => [['#2b67e8', t('Blue')], ['#4f46e5', t('Indigo')], ['#0b7a7d', t('Teal')], ['#23803f', t('Green')], ['#b36b00', t('Amber')], ['#d9611a', t('Orange')], ['#d6336c', t('Rose')], ['#7c3aed', t('Violet')]];
+function themeBox() {
+  const box = h('div', { class: 'themebox' });
+  const draw = () => {
+    const cur = theme();
+    const modeName = { system: t('System'), light: t('Light'), dark: t('Dark') };
+    const pick = (patch) => () => { setTheme(patch); draw(); };
+    const swatch = (key, color, name) => h('button', { type: 'button', class: 'swatch', style: `--sw:${color}`, 'aria-label': name, title: name, 'data-color': color, 'aria-pressed': String(cur[key] === color), onclick: pick({ [key]: color }) });
+    box.replaceChildren(
+      h('div', { class: 'modes' }, MODES.map((m) => h('button', { type: 'button', class: cur.mode === m ? 'btn primary' : 'btn', 'data-mode': m, 'aria-pressed': String(cur.mode === m), onclick: pick({ mode: m }) }, modeName[m]))),
+      h('span', { class: 'lab' }, t('Accent color')),
+      h('div', { class: 'swatches' }, SWATCHES().map(([c, name]) => swatch('accent', c, name))),
+      h('span', { class: 'lab' }, t('Second color')),
+      h('div', { class: 'swatches' }, SWATCHES().map(([c, name]) => swatch('accent2', c, name)),
+        h('button', { type: 'button', class: 'swatch auto', 'data-color': 'auto', 'aria-pressed': String(cur.accent2 === DEFAULT_ACCENT2), onclick: pick({ accent2: DEFAULT_ACCENT2 }) }, t('Automatic'))));
+  };
+  draw();
+  return box;
+}
 
 const POLL_MS = 3000, GIVE_UP_MS = 5 * 60_000;
 const rows = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v != null).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));

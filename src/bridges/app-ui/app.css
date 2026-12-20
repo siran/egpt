@@ -1,19 +1,19 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f4f5f7; --panel: #fff; --text: #14161a; --muted: #69707d; --border: #e2e5ea;
-  --accent: #2b67e8; --accent-text: #fff; --mine: #d9eaff; --theirs: #fff; --code: #eef0f3;
+  --accent: #2b67e8; --accent-text: #fff; --accent-2: #e8742b; --accent-2-text: #000; --mine: #d9eaff; --theirs: #fff; --code: #eef0f3;
   --ok: #1f7a3a; --ok-bg: #e2f4e7; --bad: #a3221c; --bad-bg: #fde6e4;
   --radius: 14px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 16px;
   line-height: 1.4;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f1115; --panel: #181b21; --text: #e7e9ed; --muted: #98a0ad; --border: #2a2f38;
-    --accent: #6d9dff; --accent-text: #0b1020; --mine: #1e3a61; --theirs: #1d2129; --code: #0b0d11;
-    --ok: #7fd99a; --ok-bg: #133020; --bad: #ffb1aa; --bad-bg: #3d1513;
-  }
+/* theme.js sets data-theme (light | dark, system resolved) and, for a chosen colour, inline --accent, --accent-text, --mine, --accent-2, --accent-2-text */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1115; --panel: #181b21; --text: #e7e9ed; --muted: #98a0ad; --border: #2a2f38;
+  --accent: #6d9dff; --accent-text: #0b1020; --accent-2: #ffa266; --accent-2-text: #000; --mine: #1e3a61; --theirs: #1d2129; --code: #0b0d11;
+  --ok: #7fd99a; --ok-bg: #133020; --bad: #ffb1aa; --bad-bg: #3d1513;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
@@ -141,8 +141,8 @@ button { font: inherit; color: inherit; }
 .reorder[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .row.new .title { font-weight: 700; }
 .row.new .time { color: var(--text); }
-.unread { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
-.unread.n { box-sizing: border-box; width: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; color: var(--accent-text); font-size: 0.72rem; font-weight: 600; line-height: 18px; text-align: center; }
+.unread { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--accent-2); }
+.unread.n { box-sizing: border-box; width: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; color: var(--accent-2-text); font-size: 0.72rem; font-weight: 600; line-height: 18px; text-align: center; }
 
 .cards { padding: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; }
@@ -299,6 +299,8 @@ button { font: inherit; color: inherit; }
 .compose-row:has(.recorder.previewing, .recorder.recording) > :not(.recorder) { display: none; }
 .recorder.previewing, .recorder.recording { flex: 1; min-width: 0; gap: 6px; }
 .reclabel { font-variant-numeric: tabular-nums; font-size: 0.85rem; color: var(--muted, inherit); }
+.recorder.recording .reclabel { color: var(--accent-2); font-weight: 600; }
+.recorder.recording .reclabel::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent-2); animation: pulse 1.2s infinite; }
 
 .pressmenu { box-sizing: border-box; width: max-content; max-height: 70%; overflow-y: auto; }
 .menutitle { flex: 1 0 100%; padding: 4px 12px; text-align: center; font-weight: 600; overflow-wrap: anywhere; color: var(--muted); }
@@ -312,7 +314,7 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .foundbox { max-height: 40%; overflow: auto; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .foundbox[hidden] { display: none; }
 .foundbox p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.found .bubble { outline: 2px solid var(--accent); animation: found 3s forwards; }
+.msg.found .bubble { outline: 2px solid var(--accent-2); animation: found 3s forwards; }
 @keyframes found { to { outline-color: transparent; } }
 
 /* archived chats: the row's ⋯ (a hold does the same), its menu, the end-of-list row, the label in a search */
@@ -323,5 +325,18 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .chatmenu { position: fixed; bottom: 16px; z-index: 5; }
 .chatmenu button { min-height: 44px; min-width: 44px; }
 /* Saved messages (saved.js): the row at the top of the chats list; the star that unsaves, beside a saved row */
-.row.saved .avatar { color: var(--accent); }
-.item .pin.unsave { color: var(--accent); font-size: 1.2rem; }
+.row.saved .avatar { color: var(--accent-2); }
+.item .pin.unsave { color: var(--accent-2); font-size: 1.2rem; }
+
+/* Status: the theme row (status.js) */
+.facts .wide { grid-column: 1 / -1; }
+.facts dt.wide { margin-top: 4px; }
+.themebox { display: flex; flex-direction: column; gap: 6px; }
+.themebox .lab { color: var(--muted); font-size: 0.8rem; }
+.themebox .modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.themebox .swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+.themebox .btn { min-height: 36px; }
+.swatch { flex: none; width: 28px; height: 28px; padding: 0; border: 2px solid transparent; border-radius: 50%; background: var(--sw); box-shadow: inset 0 0 0 2px var(--panel); cursor: pointer; }
+.swatch[aria-pressed="true"] { border-color: var(--text); }
+.swatch.auto { width: auto; padding: 0 12px; border-radius: 999px; border-color: var(--border); background: var(--panel); box-shadow: none; font-size: 0.85rem; color: var(--text); }
+.swatch.auto[aria-pressed="true"] { border-color: var(--text); }
