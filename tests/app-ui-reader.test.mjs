@@ -523,7 +523,7 @@ describe('quoting in the chat', () => {
       hold(bubble);
       expect(menu.hidden).toBe(false);
       expect(menu.kids[0].className).toBe('reactrow');
-      expect(menu.kids.slice(1).map((k) => k.text())).toEqual(['Reply', 'Quote message', 'Copy']);
+      expect(menu.kids.slice(1).map((k) => k.text())).toEqual(['Reply', 'Quote message', 'Copy', 'Select text']);
       menu.kids[2].dispatchEvent(new Event('click'));
       expect(input.value).toBe(`> ${'a'.repeat(600)}…\n\n`);
       expect(menu.hidden).toBe(true);

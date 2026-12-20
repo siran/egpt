@@ -6,7 +6,7 @@
 // An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
 // the picker to choose it again.
 // Text selected in a bubble shows Quote (quote.js). A hold on a bubble selects natively; the menu (⋯ in its meta line, or a
-// hold that ends with nothing selected) offers the reactions, Reply, Quote message and Copy. Reply shows a strip over the
+// hold that ends with nothing selected) offers the reactions, Reply, Quote message, Copy and Select text; held on a path of the folder, that file's menu first (folder.js). Reply shows a strip over the
 // composer; the next text goes with reply_to, and the bubble quotes its message in a small header. In a door they are made on
 // its real chat: your reaction there is shown under your name (status.you), a message with no id in the chat yet says so.
 // A message's reactions (the emoji train, the steer ack, yours) are chips at its bubble's corner, redrawn as each edit comes;
@@ -14,9 +14,12 @@
 // 🎤 (voice.js) records a voice note and sends it as a file with X-Voice: 1: in a being's chat the node transcribes it for the being,
 // in a door it is posted on the real chat as audio.
 // 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
-// Audio (a voice note) plays inline, one <audio> per file kept across redraws; one ending starts the next below if audio.
+// Audio (a voice note) plays inline, one <audio> per file kept across redraws, its transcript open under it (a tap folds it).
+// One ending starts the next below: its audio, else its text read aloud (Read aloud in the menu starts the chain from a text
+// message; the phone's voice, egptNative.speak, else the browser's, speechSynthesis; neither: no item). The row read is marked and
+// ⏹ stops it; a message neither playable nor readable is passed over; a failed voice (egptSpoken(token, false)) stops the chain.
 // A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
-import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
+import { api, upload, sendText, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
@@ -24,7 +27,7 @@ import { composer } from './composer.js';
 import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
 import { MARK, chatWork, minutesOf, settled } from './work.js';
-import { folderHref, pathLinks } from './folder.js';
+import { folderHref, fileHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
 
@@ -64,7 +67,8 @@ export function chatView(chatId) {
   });
   const menu = h('div', { class: 'pressmenu', hidden: true });
   const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, '↓ new');
-  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, menu);
+  const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': 'Stop reading', title: 'Stop reading', onclick: () => stopSpeech() }, '⏹');
+  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
@@ -77,7 +81,7 @@ export function chatView(chatId) {
   const uploaded = new Map();   // file id of an upload this view made → what was sent ({ file, text }), for a failed save
   const resent = new Set();     // file ids sent again
   const audios = new Map();     // audio file id → its <audio>, reused by each redraw so playback goes on
-  const opened = new Set();     // message ids whose transcript is open
+  const folded = new Set();     // message ids whose transcript is folded (open by default)
   let viewer = null, links = null;   // links: the chat's folder paths (pathLinks), an operator's
   const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   const setTop = (v) => { scroller.scrollTop = v; auto = scroller.scrollTop; stick = atBottom(); if (stick) pill.hidden = true; };
@@ -136,15 +140,60 @@ export function chatView(chatId) {
     let a = audios.get(f.id);
     if (a) return a;
     a = h('audio', { controls: true, preload: 'none', src: fileUrl(f.id) });
-    a.addEventListener('play', () => { for (const o of audios.values()) if (o !== a && !o.paused) o.pause(); });
-    a.addEventListener('ended', () => {
-      const ms = [...shown.values()].map((x) => x.m);
-      const next = ms[ms.findIndex((x) => x.file?.id === f.id) + 1]?.file;
-      if (next && next.ready !== false && !next.failed && isAudio(next)) player(next).play()?.catch(showError);
-    });
+    a.addEventListener('play', () => { stopSpeech(); for (const o of audios.values()) if (o !== a && !o.paused) o.pause(); });
+    a.addEventListener('ended', () => playAfter((x) => x.file?.id === f.id));
     audios.set(f.id, a);
     return a;
   }
+
+  // The chain: the message below the one `is` finds plays (its audio, else its text read aloud), else it stops.
+  function playAfter(is) {
+    const ms = [...shown.values()].map((x) => x.m);
+    const at = ms.findIndex(is);
+    if (at < 0) return;   // gone from the list: stop
+    for (const n of ms.slice(at + 1)) {   // what is neither played nor read (image, only code, a work notice) is passed over
+      const f = n.file;
+      if (f && f.ready !== false && !f.failed && isAudio(f)) return void player(f).play()?.catch(showError);
+      if (speakable(n)) return speak(n);
+    }
+  }
+  // Read aloud: the phone's voice (egptNative.speak, ends with egptSpoken(token)) else the browser's. A voice note's transcript is not spoken.
+  const native = () => (typeof window.egptNative?.speak === 'function' ? window.egptNative : null);
+  const canSpeak = () => !!native() || !!window.speechSynthesis;
+  const speakable = (m) => canSpeak() && m.kind !== 'work' && !!m.text && !m.transcript && m.done !== false && !!plainText(m.text);
+  const plainText = (t) => t.replace(/```[\s\S]*?```/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, ' ')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/[*_`~#>|]/g, '').replace(/\s+/g, ' ').trim();
+  let speaking = null, tokens = 0;   // { token, id }: the utterance now spoken; only its end continues the chain
+  const mark = (id) => {   // the row being read: a `reading` class, and ⏹ shown meanwhile
+    for (const x of shown.values()) x.el.classList.toggle('reading', x.m.id === id);
+    stopBtn.hidden = id == null;
+  };
+  function stopSpeech() {
+    if (!speaking) return;
+    speaking = null;
+    mark(null);
+    if (native()) window.egptNative.stopSpeaking?.(); else window.speechSynthesis.cancel();
+  }
+  function speak(m) {
+    stopSpeech();
+    for (const o of audios.values()) if (!o.paused) o.pause();
+    const token = String(++tokens), words = plainText(m.text);
+    speaking = { token, id: m.id };
+    mark(m.id);
+    if (native()) return window.egptNative.speak(words, token);
+    const u = new SpeechSynthesisUtterance(words);
+    u.onend = () => window.egptSpoken?.(token);
+    u.onerror = () => window.egptSpoken?.(token, false);
+    window.speechSynthesis.speak(u);
+  }
+  window.egptSpoken = (token, ok) => {   // the app's voice (or the browser's) ended; ok === false: it failed
+    if (token !== speaking?.token) return;
+    const { id } = speaking;
+    speaking = null;
+    mark(null);
+    if (ok === false) return showError(new Error('Read aloud failed'));
+    playAfter((x) => x.id === id);
+  };
 
   // A hold on a bubble is the WebView's: it selects the word. Only a hold that ends with nothing selected opens the menu
   // (the timer alone would race the native selection, and its menu covers the Quote button). The tap that ends it is not
@@ -167,21 +216,46 @@ export function chatView(chatId) {
     replyStrip.hidden = false;
     box.input.focus();
   };
-  function offer(m) {
+  // The link to a path (a.path) at or above `n` in `bubble`, or null.
+  const linkOf = (n, bubble) => { for (let x = n; x && x !== bubble; x = x.parentNode) if (x.classList?.contains('path') && /^a$/i.test(x.tagName)) return x; return null; };
+  const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).catch(showError) : showError(new Error('Copy is not available here')));
+  // The message's text selected, so the native handles show.
+  function selectText(bubble) {
+    const md = bubble?.querySelector('.md'), sel = document.getSelection();
+    if (!md || !sel) return;
+    const r = document.createRange();
+    r.selectNodeContents(md);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  // The menu of a message; held on a path of the folder, also that file's: its name on top, Open, Go to folder, Download, Copy path.
+  function offer(m, bubble = null, link = null) {
     const act = (f) => () => { closeMenu(); f(); };
     const own = mineOn(m);
     const pick = (e) => act(() => reactTo(m, e, !own.includes(e)));
     const other = h('input', { class: 'emojiin', placeholder: 'emoji', maxlength: 16, 'aria-label': 'Other emoji',
       onkeydown: (e) => { if (e.key === 'Enter' && other.value.trim()) pick(other.value.trim())(); } });
+    const hit = link && links?.hit(link.dataset?.path);
+    const select = m.text ? h('button', { type: 'button', onclick: act(() => selectText(bubble)) }, 'Select text') : null;
+    const dirOf = hit && hit.path.slice(0, Math.max(0, hit.path.lastIndexOf('/')));
     menu.replaceChildren(
+      ...(hit ? [h('div', { class: 'menutitle' }, hit.name),
+        h('button', { type: 'button', onclick: act(() => { location.hash = (hit.type === 'dir' ? folderHref : fileHref)(hit.conversation, hit.path); }) }, 'Open'),
+        h('button', { type: 'button', onclick: act(() => { location.hash = folderHref(hit.conversation, dirOf); }) }, 'Go to folder'),
+        ...(hit.type === 'file' ? [h('a', { href: BASE + folderFilePath(hit.conversation, hit.path), download: hit.name, onclick: (e) => { closeMenu(); openInApp(e, hit); } }, 'Download')] : []),
+        h('button', { type: 'button', onclick: act(() => copy(hit.path)) }, 'Copy path'), ...(select ? [select] : [])] : []),
       h('div', { class: 'reactrow' }, ...QUICK.map((e) => h('button', { type: 'button', class: own.includes(e) ? 'on' : '', onclick: pick(e) }, e)), other),
       h('button', { type: 'button', onclick: act(() => reply(m)) }, 'Reply'),
+      ...(speakable(m) ? [h('button', { type: 'button', onclick: act(() => speak(m)) }, 'Read aloud')] : []),
       ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
-        h('button', { type: 'button', onclick: act(() => (navigator.clipboard ? navigator.clipboard.writeText(m.text).catch(showError) : showError(new Error('Copy is not available here')))) }, 'Copy')] : []));
+        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, 'Copy'), ...(hit ? [] : [select])] : []));
+    menu.scrollTop = 0;
     menu.hidden = false;
     document.addEventListener('pointerdown', outside);
   }
   scroller.addEventListener('scroll', stopPress);
+  // A hold on a path: the WebView starts a drag or its own menu (contextmenu, then pointercancel instead of pointerup), so
+  // that opens this menu, and the click it may still send is swallowed.
   function holdable(bubble, m) {
     let at = null;
     bubble.addEventListener('pointerdown', (e) => {
@@ -193,10 +267,18 @@ export function chatView(chatId) {
     });
     bubble.addEventListener('pointermove', (e) => { if ((pressing || held) && Math.hypot((e.clientX ?? 0) - at.x, (e.clientY ?? 0) - at.y) > PRESS_SLOP) stopPress(); });
     bubble.addEventListener('pointercancel', stopPress);
-    bubble.addEventListener('pointerup', () => {
+    bubble.addEventListener('pointerup', (e) => {
       const long = held;
       stopPress();
-      if (long && !document.getSelection()?.toString().trim()) { swallow = true; offer(m); }
+      if (long && !document.getSelection()?.toString().trim()) { swallow = true; offer(m, bubble, linkOf(e.target, bubble)); }
+    });
+    bubble.addEventListener('contextmenu', (e) => {
+      const link = linkOf(e.target, bubble);
+      if (!link) return;
+      e.preventDefault();
+      stopPress();
+      swallow = true;
+      offer(m, bubble, link);
     });
     bubble.addEventListener('click', (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
   }
@@ -226,11 +308,11 @@ export function chatView(chatId) {
       person ? h('div', { class: 'who' }, person) : null,
       q ? h('div', { class: 'quoted' }, q.from ? h('span', { class: 'qwho' }, nameOf(q.from)) : null, q.text ?? '') : null,
       m.file ? fileView(m.file, () => fill(el, m)) : null,
-      m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(opened.has(m.id)),
-        onclick: () => { if (!opened.delete(m.id)) opened.add(m.id); fill(el, m); keep(); } }, opened.has(m.id) ? 'transcript ▾' : 'transcript ▸') : null,
-      m.text && (!m.transcript || opened.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
+      m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(!folded.has(m.id)),
+        onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, folded.has(m.id) ? 'transcript ▸' : 'transcript ▾') : null,
+      m.text && (!m.transcript || !folded.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
-        h('button', { type: 'button', class: 'more', 'aria-label': 'Message options', onclick: () => offer(m) }, '⋯')),
+        h('button', { type: 'button', class: 'more', 'aria-label': 'Message options', onclick: (e) => offer(m, bubbleOf(e.currentTarget)) }, '⋯')),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
     holdable(bubble, m);
@@ -458,7 +540,7 @@ export function chatView(chatId) {
     dispose() {
       keepScroll();
       gone = true; clearTimeout(retry); clearTimeout(tick); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
-      stopPress(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
+      stopSpeech(); delete window.egptSpoken; stopPress(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();
       viewer?.dispose();
