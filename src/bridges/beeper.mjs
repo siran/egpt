@@ -1359,6 +1359,12 @@ export async function startBeeperBridge(opts = {}) {
     return null;
   }
 
+  // A friend's post's attachments, for the Telegram limb (telegramFriendPost): descriptors only, fetched (one retry, as persistMedia's) when the limb asks.
+  const friendFiles = (msg) => (Array.isArray(msg.attachments) ? msg.attachments : []).map((att, idx) => ({
+    type: msg.type, fileName: att?.fileName ?? null, mimeType: att?.mimeType ?? '', fileSize: att?.fileSize ?? null, isVoiceNote: !!att?.isVoiceNote,
+    fetch: async () => (await attachmentToLocalPath(att)) ?? (/^(local)?mxc:\/\//.test(att?.srcURL || '') && mediaRetryDelaysMs.length ? downloadWithRefresh(msg, att, idx, mediaRetryDelaysMs.slice(0, 1)) : null),
+  }));
+
   // What onMedia is handed for one attachment; null when the download policy skips its kind. A pending
   // voice note's arrival carries it too (`voiceMedia`), so a restart saves the audio the same way.
   function mediaMeta(msg, info, att, localPath, caption, backlog = false) {
@@ -2128,7 +2134,7 @@ export async function startBeeperBridge(opts = {}) {
         if (rosterHasTelegramBot(info.raw, bot) === true) {
           const botId = String(msg.senderID ?? '').match(/^@telegram_(\d+):/)?.[1];
           const ms = _msgTimestampMs(msg);   // …but a friend's bot (limbs.telegram.<c>.friends) may hear nothing from the other: the limb decides whose post this is
-          if (botId && ms != null && !msg.isDeleted) telegramFriendPost?.({ botId, chat: chatID, id: msg.id, name: senderDisplay(msg), title: info.title, dateS: Math.floor(ms / 1000), text: htmlToMarkdown(msg.text).trim() });
+          if (botId && ms != null && !msg.isDeleted) telegramFriendPost?.({ botId, chat: chatID, id: msg.id, name: senderDisplay(msg), title: info.title, dateS: Math.floor(ms / 1000), text: htmlToMarkdown(msg.text).trim(), files: friendFiles(msg) });
           if (!_botDeferred.has(chatID)) { _botDeferred.add(chatID); onLog(`beeper: Telegram chat [${info.title}] has this node's bot @${bot.username} — its copy via the bot limb is the one heard; Beeper's is dropped (once per chat)`); }
           return;
         }

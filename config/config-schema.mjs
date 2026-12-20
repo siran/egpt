@@ -1027,7 +1027,8 @@ export const CONFIG_SCHEMA = {
           beeper_chat: Telegram does not deliver one bot's posts to another bot, but this node's Beeper account hears every bot in the group.
           With it, a settled post of that bot there (this node's bot is a member, so Beeper's copies are otherwise dropped) is handed to the
           Telegram limb as that bot's own, once, whichever copy arrives first; it has no Telegram message id, so a reply to it goes out
-          unquoted and no reaction is placed on it. Without it, nothing is heard through Beeper.
+          unquoted and no reaction is placed on it. Its files (photo, document, audio, video, voice note) are saved and announced as any bot's
+          file in that chat, downloaded by the limb's own rules (media download policy, 20 MB). Without it, nothing is heard through Beeper.
       http
         A website chatbox (src/bridges/http.mjs, 2026-10-26). Each visitor session
         is its own conversation: chat id http:<client>-<sid>, folder

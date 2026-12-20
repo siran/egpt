@@ -1887,6 +1887,28 @@ describe('beeper bridge', () => {
       expect(incoming).toEqual([]);
     });
 
+    it('a friend bot\'s FILE is handed to the limb with lazy files: nothing is downloaded until the limb fetches one', async () => {
+      const FRIEND = { id: '@telegram_1000000200:beeper.local', username: 'her_bot' };
+      room('tg-file', 'telegram.1', [human, botMember, FRIEND]);
+      const posts = [];
+      const { incoming } = await startBridge({ telegramBot: () => BOT, telegramFriendPost: (p) => posts.push(p) });
+      const file = join(stateDir, 'fix.patch'); writeFileSync(file, 'x');
+      fake.assets.set('mxc://fix', { srcURL: pathToFileURL(file).href });
+      const att = { id: 'mxc://fix', type: 'unknown', mimeType: 'application/octet-stream', fileName: 'fix.patch', fileSize: 22784, srcURL: 'mxc://fix' };
+      const upsert = (id, over = {}) => fake.emit({ type: 'message.upserted', entries: [liveMsg({ id, chatID: CHAT('tg-file'), senderID: FRIEND.id, isSender: false, timestamp: '2026-12-19T20:00:07.000Z', type: 'FILE', text: undefined, attachments: [att], ...over })] });
+      upsert('51'); upsert('52'); upsert('53', { type: 'VOICE', attachments: [{ ...att, fileName: 'n.ogg', mimeType: 'audio/ogg', isVoiceNote: true }] });
+      await waitFor(() => posts.length === 3);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(posts[0]).toMatchObject({ id: '51', text: '' });
+      expect(posts[0].files).toHaveLength(1);
+      expect(posts[0].files[0]).toMatchObject({ type: 'FILE', fileName: 'fix.patch', mimeType: 'application/octet-stream', fileSize: 22784 });
+      expect(posts[2].files[0]).toMatchObject({ type: 'VOICE', isVoiceNote: true });
+      expect(fake.downloads).toEqual([]);
+      expect(await posts[0].files[0].fetch()).toBe(file);
+      expect(fake.downloads).toEqual(['mxc://fix']);
+      expect(incoming).toEqual([]);
+    });
+
     it('no bot limb (or its getMe not answered yet) → nothing changes', async () => {
       room('tg-bot', 'telegram.1', [human, botMember]);
       const none = await startBridge();

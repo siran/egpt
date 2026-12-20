@@ -40,8 +40,8 @@ export function friendOf(friends, userId, chatId) {
   return f ? { ...f, friend: true } : null;
 }
 
-/** One post of a friend's bot, whichever copy brings it (Bot API or Beeper): chat, bot, Telegram's own date in seconds, the stamp's label. */
-export const friendPostKey = (chatId, userId, dateS, text) => `${chatId}#${userId}@${dateS}/${foldName(BEING_HEAD.exec(String(text ?? ''))?.[1] ?? '')}`;
+/** One post of a friend's bot, whichever copy brings it (Bot API or Beeper): chat, bot, Telegram's own date in seconds, the stamp's label; a file adds its name and size. */
+export const friendPostKey = (chatId, userId, dateS, text, file = null) => `${chatId}#${userId}@${dateS}/${foldName(BEING_HEAD.exec(String(text ?? ''))?.[1] ?? '')}${file ? `|${file.name ?? ''}:${file.size ?? ''}` : ''}`;
 
 const operatorWords = (peer, text) => {
   const t = String(text ?? '');
