@@ -10,6 +10,12 @@
 // port adapter (beeper-port.mjs), as http.mjs is, so replies leave through the one sender path.
 //   POST /app/pair {code, device}                    → {token, node: {name, version}}; every other call: Authorization: Bearer <token>
 //   GET  /app/status                                 → status()
+//                                                    an operator device's also has server: {disk?: {free_bytes, total_bytes} (EGPT_HOME's volume), memory?: {free_bytes, total_bytes},
+//                                                    process?: {rss_bytes, heap_used_bytes}, load?: [1m, 5m, 15m] (not on Windows), last_upgrade?: {at, from, to, kind}
+//                                                    (commits), update?: {waiting, behind?, to?} (the 6-hourly look at upstream)}; a field the node cannot give is left out; a guest's has no server
+//   POST /app/node/restart {confirm: true}           → 202 {restarting: true}: the node's /restart (waits for turns in flight, says going down / back up in its
+//                                                    own chats), audited as /restart by this device; 400 without confirm: true; 404 on a node that offers none;
+//                                                    an operator device's alone (403), the cookie's write needs X-Egpt-App: 1
 //   GET  /app/chats                                  → [{id, title, being, emoji, last_ts, conversation, surface?, read_only?, in?}]; conversation: null but
 //                                                    in a door (surface: its network; title: the conversation's own name); read_only: why a door takes no line;
 //                                                    in: the times (epoch ms, oldest first, at most 10) of the newest lines from others, people or beings (not
@@ -287,6 +293,7 @@ export async function startAppBridge({
   devices,                    // createAppDevices (app-devices.mjs)
   node = () => ({}),          // () → { name, version }
   status = async () => ({}),  // () → GET /app/status's body, an operator's
+  restart = null,             // async (device) → asks the node's /restart (the spine's one lifecycle exit); null: POST /app/node/restart is 404
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
   beingsFor = async () => [], // (guest id | null) → [{ key, handle, name, emoji }]: the beings that take that guest; null: every one
   onChat = async () => {},    // ({ chatId, chatName, being }), awaited by POST /app/chats: the conversation, that being resident
@@ -1212,6 +1219,15 @@ export async function startAppBridge({
   // /app/node/*: the node's own work and heartbeats (v0.7). serve() lets only an operator device in.
   async function nodeCall(req, res, device, [what, id, action, ...more]) {
     const one = id == null;
+    if (what === 'restart' && one && restart) {
+      if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+      const body = await bodyOf(req, res, 1024);
+      if (!body) return;
+      if (body.confirm !== true) return json(res, 400, { error: 'send {confirm: true} to restart the node' });
+      json(res, 202, { restarting: true });   // answered first: the node leaves after its drain
+      restart(device).catch((e) => log(`restart: ${e?.message ?? e}`));
+      return;
+    }
     if (what === 'work' && one) return req.method === 'GET' ? json(res, 200, await nodeWork?.list() ?? []) : json(res, 405, { error: 'method not allowed' });
     // the two kinds of file the operator edits here: its service, the body's field (and the sub-path) of the text, its name
     const files = what === 'heartbeats' ? { svc: heartbeats, field: 'yaml', noun: 'heartbeat' } : what === 'scripts' ? { svc: scripts, field: 'text', noun: 'script' } : null;

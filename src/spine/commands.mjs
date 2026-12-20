@@ -5098,5 +5098,5 @@ export function createCommands({
   // above). `/e`/`/egpt` now carry no special meaning at all and fall through to the generic
   // catch-all like any other unrecognized token.
 
-  return { isCommand, commandOf, hintOf, run, currentRoomOf, startBrowser, chromeClientFor: ensureChrome, closeIdleChromes, browserConversationOf, chatChromeOf, autoSideGroup, linkSideGroup, forkTopic, endConversation };
+  return { isCommand, commandOf, hintOf, run, currentRoomOf, startBrowser, chromeClientFor: ensureChrome, closeIdleChromes, browserConversationOf, chatChromeOf, autoSideGroup, linkSideGroup, forkTopic, endConversation, audit: auditCommand };
 }

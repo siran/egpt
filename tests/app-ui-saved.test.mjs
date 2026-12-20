@@ -1,5 +1,5 @@
 // app-ui-saved.test.mjs — "Saved messages" in the web UI (app-ui/saved.js): a message starred from the long-press menu is a note
-// of the node's notes store (PUT /app/notes/saved-<hash>), its reference one JSON line at the end of the body. Ids, body
+// of the node's notes store (PUT /app/notes/saved-<hash>), its reference a small YAML block at the end of the body (the one-line JSON of older notes is still read). Ids, body
 // round-trip, the Saved row of the chats list (only with a saved note), the Saved view, save/unsave/save again, a guest.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -125,11 +125,25 @@ describe('the body', () => {
     expect(lines[0]).toBe('★ Maria · Familia');   // the title the phone's Notes screen shows
     expect(lines[2]).toBe('> a "quoted" line');
     expect(body).toContain('— 2026-12-02 14:00 UTC');
-    expect(lines.filter((l) => l.startsWith('egpt-saved: '))).toHaveLength(1);
-    expect(lines.at(-1)).toMatch(/^egpt-saved: \{.*\}$/);
+    expect(lines.filter((l) => l.startsWith('egpt-saved:'))).toEqual(['egpt-saved:']);   // a YAML block, flat `  key: value` lines to the end
+    expect(lines.slice(lines.indexOf('egpt-saved:') + 1).every((l) => /^  \w+: .+$/.test(l))).toBe(true);
     const back = parseBody(body);
     expect(back.text).toBe(text);
     expect(back.ref).toEqual(ref);
+  });
+
+  it('the reference ends the body as a flat YAML block, strings quoted only when they need it; and the old one-line JSON still reads', async () => {
+    const { bodyOf, parseBody } = await lib();
+    const ref = { conversation: 'whatsapp/34600000000@s.whatsapp.net', wid: '3EB0ABC', ts: 1796219200000, who: 'Maria', mine: false, title: 'Familia', surface: 'whatsapp' };
+    expect(bodyOf(ref, 'Hola').split('\n\n').at(-1)).toBe('egpt-saved:\n  conversation: whatsapp/34600000000@s.whatsapp.net\n  wid: 3EB0ABC\n  ts: 1796219200000\n  who: Maria\n  mine: false\n  title: Familia\n  surface: whatsapp\n');
+    const odd = { ...ref, wid: '1234567', who: 'José: "Pepe" #1', title: 'true', conversation: null };
+    const block = bodyOf(odd, 'Hola');
+    expect(block).toContain('  wid: "1234567"\n');
+    expect(block).toContain('  title: "true"\n');
+    expect(parseBody(block).ref).toEqual(odd);
+    const old = `★ Maria · Familia\n\n> Hola\n\n— 2026-12-02 14:00 UTC\n\negpt-saved: ${JSON.stringify(ref)}\n`;
+    expect(parseBody(old)).toEqual({ ref, text: 'Hola' });
+    expect(parseBody('> q\n\negpt-saved:\n  who: Maria\n')).toBeNull();   // no time or title: not a saved note
   });
 
   it('a very long message is cut in the quote and marked trunc; anything else is no saved note', async () => {
@@ -327,7 +341,7 @@ describe('save, unsave, save again (the long-press menu\'s item)', () => {
     const put = calls.find((c) => c.method === 'PUT');
     expect(put.url).toMatch(/^\/app\/notes\/saved-/);
     expect(put.body.base_rev).toBe(0);
-    expect(put.body.body).toMatch(/egpt-saved: \{.*"conversation":"whatsapp\/fam@g.us".*\}\n?$/);
+    expect(put.body.body).toMatch(/\negpt-saved:\n(?:  \w+: .*\n)*  conversation: whatsapp\/fam@g\.us\n(?:  \w+: .*\n?)*$/);
     expect(saved.has(chatWa, msg())).toBe(true);
     expect(saved.count()).toBe(1);
   });

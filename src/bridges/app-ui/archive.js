@@ -2,6 +2,7 @@
 // WhatsApp/Telegram: the phone keeps a list of the list's keys (a conversation, else the chat's id) in localStorage,
 // egpt-chats-archived, read and written here alone. A key of a chat no longer listed does no harm and is not counted.
 import { h, showError } from './dom.js';
+import { t } from './i18n.js';
 
 const KEY = 'egpt-chats-archived';
 
@@ -32,7 +33,7 @@ export function archiveStore() {
 // One menu for the view, over its bottom: a title and buttons; closed by a choice, Escape or a tap outside.
 export function rowMenu() {
   let back = null;
-  const el = h('div', { class: 'pressmenu chatmenu', role: 'group', 'aria-label': 'Chat options', hidden: true,
+  const el = h('div', { class: 'pressmenu chatmenu', role: 'group', 'aria-label': t('Chat options'), hidden: true,
     onkeydown: (e) => { if (e.key === 'Escape') close(true); } });
   const outside = (e) => { if (!el.contains(e.target)) close(); };
   function close(refocus = false) {

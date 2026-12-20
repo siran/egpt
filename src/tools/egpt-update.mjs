@@ -81,7 +81,7 @@ export function createEgptUpdate({
   const cfg = () => getConfig() ?? {};
   const node = () => cfg().node_name ?? '?';
   const statePath = join(home, 'state', 'egpt-update.json');
-  let st = null, lastCheck = null, run = null, noted = false;
+  let st = null, lastCheck = null, run = null, noted = false, look = null;
   let firstLook;
   const bootLook = new Promise((resolve) => { firstLook = resolve; });   // the look the spine's first tick makes
 
@@ -117,6 +117,7 @@ export function createEgptUpdate({
     const m = egptMethod(cfg());
     if (m.method === 'none') return null;
     const r = await probe();
+    if (r) look = { behind: r.behind, to: r.to };
     if (!r?.behind) return r;
     await load();
     const live = !r.ahead && (m.method === 'auto-full' || m.method === 'auto') && supervised() && st.autoTried !== r.to;
@@ -180,5 +181,8 @@ export function createEgptUpdate({
     return askLine(items, cfg());
   }
 
-  return { tick, check, askOnBoot };
+  // What the latest look found ({ behind, to }), or null before one: the app's server panel.
+  const pending = () => look;
+
+  return { tick, check, askOnBoot, pending };
 }

@@ -3,6 +3,7 @@
 // MediaRecorder, Opus in webm (ogg, or mp4 where that is all there is). The browser asks for the microphone itself (if it answers
 // after the finger is up, that press is dropped); the app's WebView is granted it for the node's origin only.
 import { h, showError } from './dom.js';
+import { t } from './i18n.js';
 
 const TAP_MS = 300;       // a press shorter than this is a tap, not a recording
 const CANCEL_PX = 80;     // slide left this far (while held) to cancel
@@ -19,19 +20,19 @@ export function recorder({ onVoice }) {
   const label = h('span', { class: 'reclabel' });
   const hint = h('span', { class: 'rechint' });
   const lock = h('span', { class: 'reclock', hidden: true, 'aria-hidden': 'true' }, '🔒');
-  const cancel = h('button', { type: 'button', class: 'icon', 'aria-label': 'Discard recording', hidden: true, onclick: () => (rec ? stop('drop') : clear()) }, '✕');
-  const halt = h('button', { type: 'button', class: 'icon', 'aria-label': 'Stop recording', hidden: true, onclick: () => stop('preview') }, '⏹');
-  const send = h('button', { type: 'button', class: 'icon', 'aria-label': 'Send the voice note', hidden: true, onclick: () => {
+  const cancel = h('button', { type: 'button', class: 'icon', 'aria-label': t('Discard recording'), hidden: true, onclick: () => (rec ? stop('drop') : clear()) }, '✕');
+  const halt = h('button', { type: 'button', class: 'icon', 'aria-label': t('Stop recording'), hidden: true, onclick: () => stop('preview') }, '⏹');
+  const send = h('button', { type: 'button', class: 'icon', 'aria-label': t('Send the voice note'), hidden: true, onclick: () => {
     if (rec) return stop('send');
     const r = ready; clear(); onVoice(r.file, r.seconds);
   } }, '➤');
   const player = h('audio', { controls: true, hidden: true });
-  const button = h('button', { type: 'button', class: 'icon recbtn', 'aria-label': 'Record a voice note', title: 'Hold to record a voice note' }, '🎤');
+  const button = h('button', { type: 'button', class: 'icon recbtn', 'aria-label': t('Record a voice note'), title: t('Hold to record a voice note') }, '🎤');
   const el = h('span', { class: 'recorder' }, lock, label, hint, player, cancel, halt, send, button);
   const draw = () => {
     const s = Math.floor((Date.now() - began) / 1000);
     label.textContent = rec ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
-    hint.textContent = rec && held && !locked ? '‹ slide to cancel' : tip;
+    hint.textContent = rec && held && !locked ? t('‹ slide to cancel') : tip;
     button.hidden = !!ready || locked;
     el.classList.toggle('previewing', !!ready);   // app.css hides the rest of the composer row meanwhile
     el.classList.toggle('recording', !!rec);
@@ -114,7 +115,7 @@ export function recorder({ onVoice }) {
     if (!held) return;
     if (locked) { held = false; draw(); return; }
     const tap = !rec || Date.now() - pressed < TAP_MS;
-    if (tap) { stop('drop'); showTip('Hold to record'); } else stop('send');
+    if (tap) { stop('drop'); showTip(t('Hold to record')); } else stop('send');
     held = false;
   });
   button.addEventListener('pointercancel', () => { if (held && !locked) stop('drop'); held = false; draw(); });

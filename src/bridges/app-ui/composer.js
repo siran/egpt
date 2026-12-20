@@ -1,11 +1,12 @@
 // composer.js — a view's composer: a textarea that grows, Send (pressing it keeps the keyboard up; Enter with a mouse),
 // and its draft in localStorage under `key`: any sent text the node has not taken yet, then the box's.
 import { h, showError } from './dom.js';
+import { t } from './i18n.js';
 
 export function composer({ key, label, onSend, above = null, lead = null }) {
   const input = h('textarea', { rows: 1, placeholder: label, 'aria-label': label });
   const el = h('div', { class: 'composer' }, above, h('div', { class: 'compose-row' }, lead, input,
-    h('button', { type: 'button', class: 'send', 'aria-label': 'Send', onpointerdown: (e) => e.preventDefault(), onclick: () => onSend() }, '➤')));
+    h('button', { type: 'button', class: 'send', 'aria-label': t('Send'), onpointerdown: (e) => e.preventDefault(), onclick: () => onSend() }, '➤')));
   const unsent = [];
   let saving = null;
   const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };

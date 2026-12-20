@@ -6,6 +6,7 @@
 import { api } from './api.js';
 import { h, dayLabel, hhmm } from './dom.js';
 import { netIcon } from './net.js';
+import { t } from './i18n.js';
 
 export const MIN_CHARS = 3, PAUSE_MS = 400, PAGE = 20;
 const EXCERPT = 140, LEAD = 40;
@@ -69,12 +70,12 @@ export function excerpt(text, marks, max = EXCERPT) {
 }
 
 const whenOf = (hit) => `${dayLabel(hit.ts)} ${hhmm(hit.ts)}`;
-const whoOf = (hit) => (hit.mine ? 'You' : hit.who);
+const whoOf = (hit) => (hit.mine ? t('You') : hit.who);
 
 // A result as a row: its chat's name and network (and "archived", when it is), who and when, the excerpt.
 export const hitRow = (hit, open, archived = false) => h('button', { type: 'button', class: 'row hit', onclick: () => open(hit) },
   h('span', { class: 'grow' },
-    h('span', { class: 'name' }, netIcon(hit.surface), h('span', { class: 'title' }, hit.title), archived ? h('span', { class: 'archtag' }, 'archived') : null),
+    h('span', { class: 'name' }, netIcon(hit.surface), h('span', { class: 'title' }, hit.title), archived ? h('span', { class: 'archtag' }, t('archived')) : null),
     h('span', { class: 'sub' }, `${whoOf(hit)} · ${whenOf(hit)}`),
     h('span', { class: 'excerpt' }, excerpt(hit.text, hit.marks))));
 
@@ -111,7 +112,7 @@ export function foundCard(g, onClose) {
   for (const [s, e] of g.marks) out.push(flat.slice(pos, s), h('mark', {}, flat.slice(s, e))), pos = e;
   out.push(flat.slice(pos));
   return h('div', { class: 'found' },
-    h('div', { class: 'sub' }, `Older than this chat shows · ${whoOf(g)} · ${whenOf(g)}`),
+    h('div', { class: 'sub' }, t('Older than this chat shows · {who} · {when}', { who: whoOf(g), when: whenOf(g) })),
     h('p', {}, g.trunc ? '… ' : '', out, g.trunc ? ' …' : ''),
-    h('button', { type: 'button', class: 'link', onclick: onClose }, 'Close'));
+    h('button', { type: 'button', class: 'link', onclick: onClose }, t('Close')));
 }

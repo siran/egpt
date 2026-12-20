@@ -1,5 +1,7 @@
 // api.js — calls to this node's /app/ API with the session cookie. Writes carry X-Egpt-App: 1 (the node's CSRF check).
 // An error is an ApiError: its HTTP status (0: no answer) and the body the node sent.
+import { t } from './i18n.js';
+
 export const BASE = '/app/';
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const RENEW_MS = 10_000;
@@ -50,7 +52,7 @@ export async function request(path, opts = {}, renewed = false) {
       headers: { ...(method !== 'GET' ? { 'X-Egpt-App': '1' } : {}), ...(body !== undefined && !raw ? { 'Content-Type': 'application/json' } : {}), ...headers },
       ...(body !== undefined ? { body: raw ? body : JSON.stringify(body) } : {}),
     });
-  } catch (e) { throw new ApiError(0, `no answer from the node — ${e?.message ?? e}`); }
+  } catch (e) { throw new ApiError(0, `${t('no answer from the server')} — ${e?.message ?? e}`); }
   if (r.status === 401 && !renewed && await renewSession()) { disconnected(false); return request(path, opts, true); }
   if (r.status === 401) disconnected(true);
   if (!r.ok) throw await failure(r);

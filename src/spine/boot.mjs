@@ -96,6 +96,7 @@ import { fanoutInbound } from './bridge-fanout.mjs';
 // relay_channel, so not a conversation at all) and whether a frame was committed by ANOTHER
 // node's spine. Both derive from the SAME agents block / node identity every other gate reads.
 import { fromOtherNode, isRelayChannelChat, ownNodeNamesOf, knownNodeNames } from './node-names.mjs';
+import { createServerStats } from '../server-stats.mjs';
 import { createIngest, lifecycleExit, lifecycleForce, isShellConnectMarker, toLine, createIngestAsks, INGEST_ASK, INGEST_EXPIRED, mentionAsk, mentionExpired, mentionQuote, askTtlMs, minutesLeft, withCountdown, withDeadline, answerOf, numberOf } from './ingest.mjs';
 import { savedEntry, withMediaLines } from '../bridges/limb-intake.mjs';
 import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
@@ -2690,13 +2691,16 @@ ${more}`, 'utf8');
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };
     return { spine: 'ok', ...Object.fromEntries(Object.entries(limbs).filter(([, ps]) => ps.length).map(([k, ps]) => [k, ps.every((p) => p.isAlive?.() !== false) ? 'ok' : 'down'])) };
   };
-  const appStatus = () => {
+  let appUpdatePending = () => null;   // egptUpdate.pending, once that exists (below)
+  const serverStats = createServerStats({ home: EGPT_HOME, now, updatePending: () => appUpdatePending() });
+  const appStatus = async () => {
     const health = appHealth();
     return {
       node: node_name, version: EGPT_VERSION, head: (appHead ??= shortSha()), uptime_s: Math.round(process.uptime()),
       beings: Object.entries(agents()).filter(([k, a]) => isLocalAgent(k, a)).map(([k]) => appBeingOf(k)).map(({ handle, emoji, name }) => ({ handle, emoji, name })),
       background: liveBackground().map((t) => ({ being: t.being, title: t.description, minutes: Math.floor((now() - t.since) / 60_000) })),
       health,
+      server: await serverStats(),
     };
   };
   // The node's background work and heartbeats for an operator's app (API v0.7): the registry's (background.mjs) and the
@@ -2774,6 +2778,8 @@ ${more}`, 'utf8');
       node: () => ({ name: node_name, version: EGPT_VERSION }),
       status: appStatus,
       health: appHealth,
+      // POST /app/node/restart: the /restart command's own exit (announceAndExit 43, the same drain and lines), audited as the command is.
+      restart: async (device) => { await commands.audit({ chatName: 'app', senderName: device }, 'restart'); await announceAndExit(43); },
       beingOf: appBeingOf,
       // Every being here; for a guest, those that take it (router.mayWake: its id or guest:* named, never '*'), asked as
       // its line in its own chat with that being would be.
@@ -4166,6 +4172,7 @@ ${more}`, 'utf8');
     beeperPending: async () => (await beeperUpdate?.pending?.()) ?? null,   // not on every node, not in every version
     onLog: (m) => log.line?.(`[egpt-update] ${m}`),
   }) : null;
+  if (egptUpdate) appUpdatePending = egptUpdate.pending;
   const browserScreens = createBrowserScreens({ egptHome: EGPT_HOME, log: (m) => log.line?.(`[chrome] ${m}`) });
   // THE OPERATOR'S TIMELINES (src/spine/timelines.mjs). Capture is fed by the spine's ingestion point (any surface; the operator is
   // router.isOwner, which every bridge's authorized/isSender flags feed). The orchestration is a normal agent beat in the group's
@@ -4883,6 +4890,8 @@ ${more}`, 'utf8');
       const head = (sc.preSha && sc.preSha !== nowSha) ? `${sc.preSha} → ${nowSha}` : nowSha;
       const pids = (sc.pid && sc.pid !== process.pid) ? `pid ${sc.pid} → ${process.pid}` : `pid ${process.pid}`;
       const subject = gitOut(['log', '-1', '--format=%s']);
+      // The app's server panel reads this: when, and from which commit to which (state/last-upgrade.json).
+      if (/^\/upgrade/.test(sc.kind ?? '') && sc.preSha && sc.preSha !== nowSha) await writeFile(join(EGPT_HOME, 'state', 'last-upgrade.json'), JSON.stringify({ at: new Date(now()).toISOString(), from: sc.preSha, to: nowSha, kind: sc.kind })).catch((e) => log.line?.(`[announce] last-upgrade: ${e?.message ?? e}`));
       // `note` (daemon-runtime.mjs's boot-failure ladder, operator 2026-08-30) is the only
       // way the recovery reaches a human: it names what the daemon did on its own and, for a
       // dirty-tree rescue, which rescue/<ts> branch the operator's uncommitted work is on.

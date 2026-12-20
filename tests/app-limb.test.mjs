@@ -1615,6 +1615,18 @@ describe('web UI (v0.4)', () => {
     expect((await L.byCookie('POST', 'chats/app%3Aegpt/messages', { text: 'x' }, W)).status).toBe(200);
   });
 
+  it('POST /app/node/restart: the cookie needs X-Egpt-App: 1, the body confirm: true; the restart is asked once, naming the device', async () => {
+    const asked = [];
+    const L = await uiLimb({ restart: async (device) => { asked.push(device); } });
+    expect((await L.byCookie('POST', 'node/restart', { confirm: true })).status).toBe(403);
+    expect((await L.byCookie('POST', 'node/restart', { confirm: true }, { 'X-Egpt-App': '0' })).status).toBe(403);
+    expect(asked).toEqual([]);
+    const r = await L.byCookie('POST', 'node/restart', { confirm: true }, W);
+    expect([r.status, await r.json()]).toEqual([202, { restarting: true }]);
+    await waitUntil(() => { if (asked.length !== 1) throw new Error('not yet'); });
+    expect(asked).toEqual(['pixel']);
+  });
+
   it('a revoke ends the cookie and the streams it opened; so does pairing that name again', async () => {
     const L = await uiLimb();
     await L.call('POST', 'chats', { being: 'e' });
@@ -1680,7 +1692,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'find.js', 'folder.js', 'markdown.js', 'net.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'status.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'find.js', 'folder.js', 'i18n.js', 'markdown.js', 'net.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'status.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -2521,6 +2533,27 @@ describe('guests and people (v1.0)', () => {
       node: 'kg', version: '0.2.0', you: { name: 'Maria', role: 'guest' }, beings: [{ handle: 'e', emoji: '🐶', name: 'E' }], operator: { name: 'An' },
     });
     expect(await (await P.asOp('GET', 'status')).json()).toEqual({ node: 'kg', beings: [], background: [], you: { name: 'An', role: 'operator' } });
+  });
+
+  it('the server panel: restart is an operator device\'s (403 for a guest, nothing asked), 400 without confirm: true, 405 not POST, 404 on a node with no restart', async () => {
+    const asked = [];
+    const P = await people({ restart: async (d) => { asked.push(d); } });
+    const r = await P.asMaria('POST', 'node/restart', { confirm: true });
+    expect([r.status, await r.json()]).toEqual([403, { error: 'operator devices only' }]);
+    for (const body of [{}, { confirm: 'true' }, { confirm: 1 }, { confirm: false }]) {
+      const b = await P.asOp('POST', 'node/restart', body);
+      expect([b.status, (await b.json()).error], JSON.stringify(body)).toEqual([400, expect.stringMatching(/confirm: true/)]);
+    }
+    expect((await P.asOp('GET', 'node/restart')).status).toBe(405);
+    expect(asked).toEqual([]);
+    const bare = await people();
+    expect((await bare.asOp('POST', 'node/restart', { confirm: true })).status).toBe(404);
+  });
+
+  it('the server panel: a guest\'s status has no server, the operator\'s has what the node gives', async () => {
+    const P = await people({ status: async () => ({ node: 'kg', beings: [], server: { memory: { free_bytes: 1, total_bytes: 2 } } }) });
+    expect(Object.keys(await (await P.asMaria('GET', 'status')).json())).not.toContain('server');
+    expect((await (await P.asOp('GET', 'status')).json()).server).toEqual({ memory: { free_bytes: 1, total_bytes: 2 } });
   });
 
   it('a guest gets 403 on /app/node/*, /app/notes, /app/conversations and a door', async () => {

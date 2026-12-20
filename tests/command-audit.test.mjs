@@ -194,3 +194,11 @@ describe('lifecycle audit', () => {
     ]);
   });
 });
+
+describe('the app\'s POST /app/node/restart is audited through the same line', () => {
+  it('cmds.audit: "/restart in app by <device>", the line a typed /restart gets', async () => {
+    const { cmds, audit } = harness();
+    await cmds.audit({ chatName: 'app', senderName: 'pixel' }, 'restart');
+    expect(audit).toEqual(['/restart in app by pixel']);
+  });
+});

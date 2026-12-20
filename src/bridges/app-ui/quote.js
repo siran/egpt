@@ -1,6 +1,7 @@
 // quote.js — quoting text into a composer, for the reader and the chat: a passage as markdown quote lines, and the
 // floating Quote button a selection shows.
 import { h } from './dom.js';
+import { t } from './i18n.js';
 
 const QUOTE_LINGER_MS = 400;
 export const CLIP = 600;
@@ -24,7 +25,7 @@ export function selectionQuoter({ within, onQuote }) {
       hide();
       document.getSelection()?.removeAllRanges();
       onQuote(p.text, p.at);
-    } }, 'Quote');
+    } }, t('Quote'));
   function onSelect() {
     const sel = document.getSelection();
     const r = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;

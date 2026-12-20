@@ -1,4 +1,6 @@
 // dom.js — element building (text is always textContent; only `html` takes markup, the markdown renderer's), times, sizes.
+import { t, locale, num } from './i18n.js';
+
 export function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props ?? {})) {
@@ -18,10 +20,10 @@ const toSettings = (e) => { if (inSettings()) { e.preventDefault(); window.egptN
 
 // A view's top bar: back link (a hash), title, actions on the right, then a reload (the shell has no pull-to-refresh).
 export const header = (title, { back = null, actions = [] } = {}) => h('header', { class: 'bar' },
-  back ? h('a', { class: 'icon back', href: back, 'aria-label': 'Back', onclick: toSettings }, '‹') : null,
+  back ? h('a', { class: 'icon back', href: back, 'aria-label': t('Back'), onclick: toSettings }, '‹') : null,
   h('h1', {}, title),
   h('div', { class: 'actions' }, actions,
-    h('button', { type: 'button', class: 'icon reload', 'aria-label': 'Reload', onclick: () => location.reload() }, '↻')));
+    h('button', { type: 'button', class: 'icon reload', 'aria-label': t('Reload'), onclick: () => location.reload() }, '↻')));
 
 const pad = (n) => String(n).padStart(2, '0');
 export const hhmm = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -30,20 +32,20 @@ export const dayKey = (ts) => { const d = new Date(ts); return `${d.getFullYear(
 export function dayLabel(ts) {
   const d = new Date(ts), today = new Date();
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (dayKey(ts) === dayKey(today)) return 'Today';
-  if (dayKey(ts) === dayKey(yesterday)) return 'Yesterday';
-  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+  if (dayKey(ts) === dayKey(today)) return t('Today');
+  if (dayKey(ts) === dayKey(yesterday)) return t('Yesterday');
+  return d.toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
 }
 
 // A list's time: HH:mm today, the day otherwise.
-export const whenShort = (ts) => (!ts ? '' : dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }));
+export const whenShort = (ts) => (!ts ? '' : dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
 
 export function size(n) {
   if (n < 1024) return `${n} B`;
   const units = ['KB', 'MB', 'GB'];
   let v = n / 1024, u = 0;
   while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
-  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[u]}`;
+  return `${num(v, { minimumFractionDigits: v < 10 ? 1 : 0, maximumFractionDigits: v < 10 ? 1 : 0 })} ${units[u]}`;
 }
 
 export function uptime(s) {
