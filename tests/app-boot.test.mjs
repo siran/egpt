@@ -605,7 +605,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect((await list()).find((c) => c.conversation === `telegram/${TG}`)).not.toHaveProperty('in');
     await fs.appendFile(fam, 'Maria@[Familia].whatsapp (09:03) #m3: otra\n\n');
     expect((await fams()).in).toHaveLength(3);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('POST /app/chats {conversation}: a new door with the conversation\'s default being, else its first; asked again, the door already open; no being on it is a 404; a door is titled by its conversation alone', async () => {
