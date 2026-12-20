@@ -116,10 +116,10 @@ export function buildTranscriptionPipeline({
       return t || null;
     } catch (e) {
       failReason.set(eng.name, e?.message ?? String(e));
-      // A 413 refuses THIS file (over the worker's body cap), not the worker: no cooldown, so the
-      // notes behind a long video still reach it.
-      if (e?.status === 413) {
-        onLog(`pipeline: remote "${eng.name}" refused this file (${e.message}) — next rung, no cooldown`);
+      // A 413 (over the worker's body cap) or a 422 (no text in it, e.g. a silent note) is about THIS
+      // file, not the worker: no cooldown, so the notes behind it still reach it.
+      if (e?.status === 413 || e?.status === 422) {
+        onLog(`pipeline: remote "${eng.name}" gave no text for this file (${e.message}) — next rung, no cooldown`);
         return null;
       }
       breaker.set(eng.name, now() + (eng.cooldown_ms ?? 30_000));
