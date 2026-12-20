@@ -951,6 +951,56 @@ describe('warm-cli-session — a background task finishes', () => {
     s.close();
   });
 
+  it('/agents stop on the CLI\'s OWN turn (live 2026-12-19: 20 minutes unstoppable): the interrupt is written, the turn settles with no report, the session stays', async () => {
+    const f = backgroundClaude();
+    const done = [];
+    const s = createWarmCliSession({ spawn: f.spawn, onBackgroundDone: (i) => done.push(i) });
+    await s.turn('START TWO');
+    f.finishBg({ hold: true });
+    await settle();
+    expect(s.background).toBe(2);
+    const ended = s.interrupt();
+    expect(ended).toBeTruthy();
+    await ended;
+    await settle();
+    expect(f.lines.filter((o) => o.type === 'control_request')).toHaveLength(1);
+    expect(done).toEqual([]);                          // dropped, as an interrupted turn's partial is
+    expect(s.background).toBe(0);                      // the CLI's own turn is over; the interrupt also killed the other AGENT (measured 2026-10-30, kept)
+    expect(s.interrupt()).toBe(false);
+    expect(await s.turn('next')).toEqual({ text: 'echo:next', sessionId: 'sess-1' });
+    s.close();
+  });
+
+  it('a turn queued behind the CLI\'s own turn runs once it is stopped, and answers once', async () => {
+    const f = backgroundClaude();
+    const done = [];
+    const s = createWarmCliSession({ spawn: f.spawn, onBackgroundDone: (i) => done.push(i) });
+    await s.turn('START BG');
+    f.finishBg({ hold: true });
+    await settle();
+    const q = s.turn('Q');
+    await settle();
+    expect(f.written).toEqual(['START BG']);
+    const ended = s.interrupt();
+    expect(ended).toBeTruthy();
+    expect((await q).text).toBe('echo:Q');
+    await ended;
+    expect(done).toEqual([]);
+    expect(f.written).toEqual(['START BG', 'Q']);
+    s.close();
+  });
+
+  it('a self turn that has not started (completion seen, no init yet) is not stoppable: false, nothing written', async () => {
+    const f = backgroundClaude();
+    const s = createWarmCliSession({ spawn: f.spawn, onBackgroundDone: () => {} });
+    await s.turn('START BG');
+    f.finishBg({ initLater: true });
+    expect(s.interrupt()).toBe(false);
+    expect(f.lines.some((o) => o.type === 'control_request')).toBe(false);
+    await settle();
+    s.close();
+  });
+
   it('the CLI\'s own turn with no answer (an empty result) reports the completion alone', async () => {
     const f = backgroundClaude();
     const done = [];

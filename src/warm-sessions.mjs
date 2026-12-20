@@ -401,16 +401,19 @@ export function createWarmPool({
     return { ack };
   }
 
-  // STOP the turn in flight on `key` (/agents stop). The session's own interrupt when it has one
+  // STOP the turn in flight on `key` (/agents stop) — a run's, or the CLI's own on a finished background task (no run, not `busy`). The session's own interrupt when it has one
   // (process, session id and the queued runs behind it all kept); a session without one, or one
   // that has not ended the turn within `graceMs`, is ended instead — the next run reopens on the
   // same session id. Never touches another key.
   async function interrupt(key, { graceMs = 5_000 } = {}) {
     const e = _s.get(key);
-    if (!e || !e.busy) return { stopped: false };
-    if (typeof e.session.interrupt !== 'function') { _evict(key, 'operator stop'); return { stopped: 'evict' }; }
+    if (!e) return { stopped: false };
+    if (typeof e.session.interrupt !== 'function') {
+      if (!e.busy) return { stopped: false };
+      _evict(key, 'operator stop'); return { stopped: 'evict' };
+    }
     const ended = e.session.interrupt();
-    if (!ended) return { stopped: false };            // the turn ended between busy and here
+    if (!ended) return { stopped: false };            // nothing runs: no turn, no CLI turn of its own
     let timer;
     const inTime = await Promise.race([
       Promise.resolve(ended).then(() => true),

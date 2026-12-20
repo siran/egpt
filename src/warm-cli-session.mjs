@@ -325,7 +325,7 @@ export function createWarmCliSession(options = {}) {
   let finishedIds = [];             // their task ids, alongside `finished`
   const adoptedAt = Date.now();
   const outcomes = new Map();       // task_id -> { status, message, at }: how each ended, the last OUTCOMES_KEPT
-  let selfTurn = null;              // the CLI's own turn on `finished` / `stray`: { done, end, timer, started, summaries, steered }
+  let selfTurn = null;              // the CLI's own turn on `finished` / `stray`: { done, end, timer, started, summaries, steered, interrupted }
   // STEERED LINES THE TURN ENDED WITHOUT INGESTING (2026-12-03). Measured (header, 2026-08-30 and 09-09): in a
   // pure-text turn the CLI does not absorb the mid-flight line — after the turn's `result` it opens a second `init`,
   // echoes the line, and answers it in a turn of its own. With no `pending` that answer reached no chat (live: 58
@@ -452,6 +452,7 @@ export function createWarmCliSession(options = {}) {
   // result: measured 2.1.309, a second notification queued behind the first gives a 0-turn "" result
   // and is answered by the next one) — the completion alone, and the being is asked to report.
   function reportSelfTurn(ev, summaries = selfTurn.summaries) {
+    const stopped = selfTurn?.interrupted === true;   // /agents stop: dropped, as an interrupted turn's partial is
     const steered = selfTurn?.steered ?? [];
     // Which tasks this report is for, so the spine can send it to the chat each was spawned in. Adopted mid-way, the
     // notification may have been replayed already (finishedIds) or only ended the task (outcomes since the adoption).
@@ -462,6 +463,7 @@ export function createWarmCliSession(options = {}) {
     const took = later.length === steered.length ? steered : steered.filter((r) => r.seen);
     endSelfTurn();
     if (took.length !== steered.length) { stray = later; expectSelfTurn(); }
+    if (stopped) { onLog(`warm-cli: the CLI's own turn on ${summaries.join('; ')} was stopped (/agents stop) — nothing reported up`); return; }
     if (typeof options.onBackgroundDone !== 'function') return;
     const reply = ev.subtype === 'success' && ev.is_error !== true && typeof ev.result === 'string' && ev.result.trim() ? ev.result : null;
     const said = steered.length ? { steered: took.map((r) => r.text) } : {};
@@ -814,8 +816,17 @@ export function createWarmCliSession(options = {}) {
     },
     // STOP the turn in flight (/agents stop). `false` = nothing to stop; else a promise that
     // settles once the turn has ended. The turn rejects with `interrupted: true`.
+    // The CLI's own turn on a finished background task is stopped the same way (it has no `pending`): the
+    // write is the same, `done` settles when it ends, and what it would have reported is dropped.
     interrupt() {
-      if (closed || !proc || !pending) return false;
+      if (closed || !proc) return false;
+      if (!pending) {
+        if (!selfTurn?.started) return false;
+        const t = selfTurn;
+        t.interrupted = true;
+        try { proc.stdin.write(interruptLine()); } catch { t.interrupted = false; return false; }
+        return t.done;
+      }
       const p = pending;
       p.interrupted = true;
       const ended = new Promise((r) => { p.onEnd = r; });
