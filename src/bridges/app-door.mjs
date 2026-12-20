@@ -160,6 +160,24 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
       }
       return out;
     },
+    // What a search may find (app-search.mjs): the text of each line the chat shows, as messagesOf gives it, with its time, who
+    // said it and its id: [{ ts, wid?, who, mine?, text }]. Not a stage direction, a stream or withheld block, this node's own
+    // output, a file's name; a voice note's transcription is on the note (wid: the note's id). want(body): the lines worth reading at all.
+    visible(text, at, want = null) {
+      const out = [];
+      for (const e of transcriptEntries(text, { at, timeZone })) {
+        const body = e.stage || e.tag ? null : bodyOf(e);
+        if (body == null || (want && !want(body))) continue;
+        const said = VOICE_MARK.exec(body), mine = isOperator(e.sender);
+        let t;
+        if (outcome(e)) t = said ? body.slice(said[0].length) : '';
+        else if (keyOf(e.sender)) t = parseReplyActions(body, { chatId: null }).prose;
+        else t = (said && e.id ? body.slice(said[0].length) : body).split('\n').filter((l) => !MEDIA_LINE.test(l.trim())).join('\n');
+        t = stripInvisible(t).trim();
+        if (t) out.push({ ts: e.ts, ...(outcome(e) ? { wid: e.replyTo } : e.id ? { wid: e.id } : {}), who: e.sender, ...(mine ? { mine } : {}), text: t });
+      }
+      return out;
+    },
     // The panel anew from the transcript's text: no notification for what it holds.
     async seed(chat, text) {
       const list = [];

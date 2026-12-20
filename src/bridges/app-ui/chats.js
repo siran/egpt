@@ -10,6 +10,7 @@ import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { netIcon, netLabel } from './net.js';
 import { countOn, loadSeen, firstUse, freshCount } from './unread.js';
+import { searcher, hitRow, keepGoto, MIN_CHARS } from './find.js';
 
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -64,6 +65,7 @@ export function chatsView() {
   const pins = stored(PINS_KEY, pinsOf, new Set());
   sorter.value = sort;
   const marks = loadSeen();
+  const finder = searcher({ onChange: () => draw(), enabled: () => !guest });   // the messages the box also looks in (find.js)
   let guest = false, items = [], last = null, gone = false, busy = false, ordering = false, shown = [];   // shown: the pinned keys on screen, in order
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   const seen = api('status').then((s) => {
@@ -78,6 +80,26 @@ export function chatsView() {
       const c = await api('chats', { method: 'POST', body: { conversation: i.conversation } });
       if (!gone) location.assign(chatHref(c.id));
     } catch (e) { showError(e); } finally { busy = false; }
+  }
+  async function openHit(hit) {   // its chat (its door made when it has none) at that message
+    if (busy) return;
+    busy = true;
+    try {
+      const id = hit.chat ?? (await api('chats', { method: 'POST', body: { conversation: hit.conversation } })).id;
+      keepGoto(id, hit);
+      if (!gone) location.assign(chatHref(id));
+    } catch (e) { showError(e); } finally { busy = false; }
+  }
+  // The "Messages" group under the chats: the results for what is typed, as many as the node gave, more on a tap.
+  function messageNodes(q) {
+    const s = finder.state;
+    if (s.off || guest || s.q !== q || q.length < MIN_CHARS || s.status === 'wait') return [];   // none while the typing goes on
+    const mine = s.status === 'busy', said = (t) => h('p', { class: 'muted pad' }, t);
+    return [h('div', { class: 'group' }, 'Messages'),
+      ...s.results.map((r) => hitRow(r, openHit)),
+      ...(s.more ? [h('button', { type: 'button', class: 'row more', disabled: mine, onclick: () => finder.more() }, 'More')] : []),
+      ...(mine ? [said('Searching…')] : s.error ? [said(`Search failed: ${s.error}`)] : !s.results.length ? [said('No message matches.')] : []),
+      ...(s.partial && !mine ? [said(`Partial: stopped at its time limit, ${s.scanned} of ${s.total} chats searched.`)] : [])];
   }
   const toggle = (key) => { if (!pins.delete(key)) pins.add(key); keep(PINS_KEY, JSON.stringify([...pins])); draw(); };
   // Place a pinned chat one step, past the pinned chat shown next to it; the others keep their places.
@@ -137,10 +159,11 @@ export function chatsView() {
         label = netLabel(i.surface);
         return [...heading, row(i)];
       })];
-    if (!nodes.length) nodes.push(items.length ? h('p', { class: 'muted pad' }, 'No chat matches.') : h('div', { class: 'empty' }, h('p', {}, 'No chats yet.'), h('a', { class: 'btn primary', href: '#/new' }, 'Start one')));
-    list.replaceChildren(...nodes);
+    const messages = messageNodes(search.value.trim());
+    if (!nodes.length && !messages.length) nodes.push(items.length ? h('p', { class: 'muted pad' }, 'No chat matches.') : h('div', { class: 'empty' }, h('p', {}, 'No chats yet.'), h('a', { class: 'btn primary', href: '#/new' }, 'Start one')));
+    list.replaceChildren(...nodes, ...messages);
   }
-  search.addEventListener('input', draw);
+  search.addEventListener('input', () => { finder.ask(search.value); draw(); });
   sorter.addEventListener('change', () => { sort = sorter.value; keep(SORT_KEY, sort); draw(); });
 
   const stop = refreshing(15_000, async () => {
@@ -157,7 +180,7 @@ export function chatsView() {
       draw();
     } catch (e) { if (!gone) showError(e); }
   });
-  return { el, dispose() { gone = true; stop(); } };
+  return { el, dispose() { gone = true; stop(); finder.stop(); } };
 }
 
 export function newChatView(handle) {

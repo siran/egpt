@@ -22,6 +22,10 @@
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface, beings, last_ts}]: where the being is resident, newest first
 //   GET  /app/conversations                          → the same for every conversation with a being on it (beings: [{handle, emoji}], the default
 //                                                    first; last_ts: its transcript's mtime) + chat: the id of the door open on it, or null; + in, as /app/chats
+//   GET  /app/search?q=<text>&limit=<n>             → {results: [{conversation, chat, title, surface, who, mine?, ts, wid?, text, marks: [[from, to]], trunc?}], more, partial, scanned, total}:
+//                                                    the messages of those conversations (the live transcript and its archives) with every word of q (or "the
+//                                                    phrase"; case and accents not counted), newest first, limit 20 (at most 100); partial: stopped at its time limit;
+//                                                    {cancelled: true} when a newer search of the device took its place; q under 3 characters 400; operator devices only, else 403
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?, transcript?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled, reacted to
 //   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
@@ -147,6 +151,7 @@ import { createAppPlugins, PLUGIN_NAME_RE, PLUGIN_PREFIX } from './app-plugins.m
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf, filesDirOf } from './app-notes.mjs';
 import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID } from './app-phone.mjs';
 import { createDoorMirror } from './app-door.mjs';
+import { createSearch, parseQuery, MIN_CHARS } from './app-search.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
 import { mediaIndexFile } from '../room-core.mjs';
 
@@ -169,6 +174,7 @@ const CHANNELS = ['stable', 'candidate'];
 const MAX_CHARS = 20_000;
 const MIRROR_BYTES = 1024 * 1024;
 const IN_MAX = 10, IN_TAIL_BYTES = 32 * 1024;   // a list's `in`: the newest lines from others it names, and how much of a transcript's end is read for them
+const SEARCH_PAGE = 20, SEARCH_MAX = 100;
 const RESULT_BYTES = 64 * 1024;
 const MESSAGES_DIR = 'app-messages';
 const OPERATOR = 'operator';
@@ -436,6 +442,23 @@ export async function startAppBridge({
     if (!p) hearing.set(path, p = heardIn(path).catch((e) => { log(`in ${path}: ${e?.message ?? e}`); return heard.get(path)?.ts ?? []; }).finally(() => hearing.delete(path)));
     return p;
   };
+  // GET /app/search: one at a time per device (a new one ends the last), ended too when the client leaves.
+  const search = transcripts && createSearch({ transcripts, visible: mirror.visible });
+  const searching = new Map();   // device → its AbortController
+  async function searchCall(res, device, url) {
+    const q = url.searchParams.get('q') ?? '', asked = Number(url.searchParams.get('limit'));
+    if (!parseQuery(q)) return json(res, 400, { error: `q: ${MIN_CHARS} characters at least` });
+    const ctl = new AbortController();
+    searching.get(device)?.abort();
+    searching.set(device, ctl);
+    res.on('close', () => ctl.abort());
+    try {
+      const open = await openDoors();
+      const r = await search.run({ q, conversations: await conversations(null), limit: Number.isInteger(asked) && asked > 0 ? Math.min(asked, SEARCH_MAX) : SEARCH_PAGE, signal: ctl.signal });
+      if (r.cancelled) return res.writableEnded || res.destroyed ? null : json(res, 200, r);
+      return json(res, 200, { ...r, results: r.results.map((x) => ({ ...x, chat: open.get(x.conversation)?.chat.chatId ?? null })) });
+    } finally { if (searching.get(device) === ctl) searching.delete(device); }
+  }
   const withIn = (ts) => (ts.length ? { in: ts } : {});
   transcripts?.onRecord((r) => {
     for (const chat of chats.values()) {
@@ -1358,6 +1381,10 @@ export async function startAppBridge({
     if (what === 'events' && id == null) return route === 'GET events' ? allEvents(device, req, res, url) : json(res, 405, { error: 'method not allowed' });
     if (what === 'work' && id == null) return route === 'GET work' ? listWork(res, sinceOf(req, url), who) : json(res, 405, { error: 'method not allowed' });
     if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1', who) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'search' && id == null && search) {
+      if (route !== 'GET search') return json(res, 405, { error: 'method not allowed' });
+      return who.role === 'operator' ? searchCall(res, device, url) : json(res, 403, { error: 'operator devices only' });
+    }
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });
       if (who.role !== 'operator') return json(res, 403, { error: 'operator devices only' });

@@ -163,6 +163,18 @@ export function transcriptArchiveStem(key, at, { node = syncNode(), timeZone = Z
   if (!node) return key ? `${threadId}--${sanitizeSlug(key)}` : String(threadId);
   return `${transcriptFile(key, node).slice(0, -'.md'.length)}.${yymmddhhmm(at, timeZone)}`;
 }
+// Is `name`, a file of transcripts/, an archive of the live transcript `live` (a file name of the folder)? What rollTranscript
+// made from it: its stem, then the stamp (transcriptArchiveStem), -N when taken; and, from before sync was on, the node-less
+// <thread_id>[--<key>] (-N) of the chat it says. Not another node's, not another side room's, not a sync artifact.
+export function archiveOf(live, name, node = syncNode()) {
+  if (!name.endsWith('.md') || isSyncArtifact(name)) return false;
+  const base = live === transcriptFile(null, node), key = base ? null : sideTranscriptKey(live, node);
+  if (!base && key == null) return false;
+  const stem = transcriptFile(key, node).slice(0, -'.md'.length);
+  if (name.startsWith(`${stem}.`) && /^\d{10}(?:-\d+)?\.md$/.test(name.slice(stem.length + 1))) return true;
+  if (/^transcript[.-]/.test(name)) return false;
+  return key == null ? !name.includes('--') : name.endsWith('.md') && new RegExp(`--${sanitizeSlug(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:-\\d+)?\\.md$`).test(name);
+}
 export function yymmddhhmm(at, timeZone = ZONE) {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: timeZone || 'UTC', hourCycle: 'h23', year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(new Date(at));
   const p = (t) => parts.find((x) => x.type === t).value;
