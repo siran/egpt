@@ -23,6 +23,7 @@ import { reactionEmoji } from '../src/dispatch-line.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 import { setRoomNode } from '../src/room-core.mjs';
 import { createSignal } from './event-signal.mjs';
+import { createMsgIdMap } from '../src/msg-id.mjs';
 
 // What the fakes below record calls emit(); waitUntil() re-checks after every emit (no clock).
 const { emit, until: waitUntil } = createSignal();
@@ -1207,6 +1208,64 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     h.say(FAM, 'Roger@[Familia].wa (12:54) #v1: (voice note, 35s — being transcribed…)');   // an old-shape index line
     expect((await roger())[2]?.file).toBeTruthy();
     expect((await roger())[2].file).toMatchObject({ name: old, ready: true });
+  });
+
+  // REPRODUCE (the operator, 2026-12-20): a Beeper door has two ids per message: the transcript carries the display id
+  // (msg-id.mjs), the media index the platform's. The app's own voice note must stay one message, with its player.
+  describe('a door whose chat has display ids apart from the platform\'s', () => {
+    const PLATFORM = '146811';
+    async function beeperDoor({ order = 'index-first', sync = true } = {}) {
+      setRoomNode('kg', null, sync ? { sync: true } : undefined); live.push(() => setRoomNode(null));
+      const msgIds = createMsgIdMap();
+      const shown = msgIds.assign('grp@g.us', PLATFORM, Date.UTC(2026, 11, 20, 11, 37, 28));
+      const h = host();
+      const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-voice-'));
+      live.push(() => rm(root, { recursive: true, force: true }));
+      const shared = join(root, 'whatsapp', 'familia');
+      const name = sync ? '20261220-113728-an-audio-0a1b2c3d.ogg' : `20261220-113728-an-audio-${PLATFORM}.ogg`;
+      await mkdir(join(shared, 'media'), { recursive: true });
+      await writeFile(join(shared, 'media', name), 'OggS voz');
+      const index = () => writeFile(join(shared, 'media', 'index.kg.md'), `- 2026-12-20 11:37 · An · audio · #${PLATFORM} · [${name}](${name})\n`);
+      if (sync && order === 'index-first') await index();
+      const doorSend = async (p) => { h.sent.push(p); return { id: shown }; };
+      const opts = { ...h, msgIds, doorSend, toOgg: async (i, o) => { await writeFile(o, 'OggS'); }, mediaDir: join(root, 'uploads'), folderOf: async (chatId) => (h.doors.has(chatId) ? shared : null) };
+      const L = await limb(opts);
+      const token = await L.pair();
+      const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      const up = await fetch(`${L.base}chats/${encodeURIComponent(id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/webm', 'X-Filename': 'voice-1.webm', 'X-Caption': '', 'X-Voice': '1' }, body: 'webm' });
+      const { message } = await up.json();
+      const mine = async (call = L.call, chat = id) => (await said(call, chat)).filter((x) => x.from === 'operator');
+      return { h, L, id, shown, message, mine, index, opts };
+    }
+
+    it('the voice note posted from the app is one message from start to end: its player once the audio is in the index, the transcript on it', async () => {
+      const { h, shown, message, mine } = await beeperDoor();
+      expect(message).toMatchObject({ file: { ready: false } });
+      h.say(FAM, `An@[Familia].wa (11:37) #${shown}: (voice note, 3s — being transcribed…)`);
+      expect(await mine()).toEqual([expect.objectContaining({ id: message.id, file: expect.objectContaining({ id: message.file.id, ready: true, mime: 'audio/ogg' }) })]);
+      h.say(FAM, `An@[Familia].wa (11:37): [re #${shown}] (voice transcription, 3s) hola mundo`);
+      expect(await mine()).toEqual([expect.objectContaining({ id: message.id, text: 'hola mundo', transcript: true, file: expect.objectContaining({ ready: true }) })]);
+    });
+
+    it('the arrival recorded before the audio is in the index: the outcome line completes the same message', async () => {
+      const { h, shown, message, mine, index } = await beeperDoor({ order: 'late' });
+      h.say(FAM, `An@[Familia].wa (11:37) #${shown}: (voice note, 3s — being transcribed…)`);
+      expect(await mine()).toEqual([expect.objectContaining({ id: message.id, file: expect.objectContaining({ ready: false }) })]);
+      await index();
+      h.say(FAM, `An@[Familia].wa (11:37): [re #${shown}] (voice transcription, 3s) hola mundo`);
+      expect(await mine()).toEqual([expect.objectContaining({ id: message.id, text: 'hola mundo', transcript: true, file: expect.objectContaining({ id: message.file.id, ready: true }) })]);
+    });
+
+    it('seeded from a transcript with display ids and platform ids in the index (sync on) or in the file name (sync off): the player is there', async () => {
+      for (const sync of [true, false]) {
+        const { h, shown, opts } = await beeperDoor({ sync });
+        h.files.set(FAM, `An@[Familia].wa (11:37) #${shown}: (voice note, 3s — being transcribed…)\n\nAn@[Familia].wa (11:37): [re #${shown}] (voice transcription, 3s) hola mundo\n\n`);
+        const L2 = await limb(opts);
+        await L2.pair();
+        const again = await (await L2.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+        expect((await said(L2.call, again.id)).filter((x) => x.from === 'operator')).toEqual([expect.objectContaining({ text: 'hola mundo', transcript: true, file: expect.objectContaining({ ready: true, mime: 'audio/ogg' }) })]);
+      }
+    });
   });
 
   it('sync off — the door does not read the media index: the audio is found by its name in media/', async () => {

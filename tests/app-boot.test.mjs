@@ -526,7 +526,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       let n = 0;
       const id = (o) => { const i = `${opts.beeperToken}${++n}`; if (o?.own !== false) spy.ids.add(i); return Promise.resolve(i); };
       return {
-        async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return { ok: true, confirmedId: id(o) }; },
+        async send(text, o) { spy.sent.push({ text, chatId: o?.chatId, ...(o?.replyToMessageID ? { replyTo: o.replyToMessageID } : {}) }); return { ok: true, confirmedId: id(o) }; },
         async sendMedia(chatId, path, o) { spy.media.push({ chatId, name: basename(path), bytes: await fs.readFile(path), caption: o?.caption ?? null }); return { ok: true, confirmedId: id(o) }; },
         wasSentByUs: (chatId, msgId) => spy.ids.has(String(msgId)),
         startStreamMessage(init, o) { const h = { chatId: o?.chatId, finals: [], update() {}, async finish(t) { this.finals.push(t); this.delivered = true; } }; spy.streams.push(h); return h; },
@@ -545,6 +545,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     return { ...n, spies };
   }
+  // The display id the spine minted for a platform id when it posted it (msg-id.mjs), which beeper.mjs hands the ear's line as displayId.
+  const shownAs = async (chat, platform) => (await fs.readFile(join(_HOME, 'state', 'msg-ids.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.c === chat && o.p === platform)?.d;
   const folderOf = (surface, id, state) => Room.forChat(surface, getContact(state, surface, id).slug).baseDir();
   const transcriptOf = (n, surface, id) => Room.forChat(surface, getContact(n.state(), surface, id).slug).transcriptPath;
   const transcriptAt = async (path, mtime) => { await fs.mkdir(dirname(path), { recursive: true }); await fs.writeFile(path, 'x'); await fs.utimes(path, mtime, mtime); };
@@ -772,7 +774,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(Object.keys(n.state().contacts.whatsapp).filter((k) => k.startsWith('app:'))).toEqual([door.id]);
 
     // The ear: the operator's line, under the id the send was confirmed as. Both beings are on in the group.
-    await n.spies.P.onIncoming('hola desde la app', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
+    await n.spies.P.onIncoming('hola desde la app', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1', displayId: await shownAs(GROUP, 'P1') });
     await until(() => expect(n.turns).toHaveLength(2));
     const folder = folderOf('whatsapp', GROUP, n.state());
     expect(n.turns.map((t) => [t.cwd, t.sessionId]).sort()).toEqual([[folder, 'thread-familia'], [folder, 'thread-wren']]);
@@ -782,7 +784,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     const msgs = await n.messages(encodeURIComponent(door.id));
     expect(msgs.filter((m) => m.from === 'operator')).toEqual([expect.objectContaining({ id: message.id, text: 'hola desde la app' })]);   // the record is the posted line, once
     expect(msgs.filter((m) => m.from === 'wren')[0]).toMatchObject({ emoji: '🐦', done: true });
-    expect(n.io.files.get(path)).toMatch(/^An@\[Familia\]\.wa \(\d\d:\d\d\) #P1: hola desde la app$/m);
+    expect(n.io.files.get(path)).toMatch(/^An@\[Familia\]\.wa \(\d\d:\d\d\) #\d{4}-\d{6}: hola desde la app$/m);
 
     // Another chat's records are not this door's.
     await n.spies.P.onIncoming('en otro grupo', { chatId: NOT_E, chatName: 'Sin E', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'x1' });
@@ -808,7 +810,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     const n = await bootDoors();
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
     await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola a todos' });
-    await n.spies.P.onIncoming('hola a todos', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
+    await n.spies.P.onIncoming('hola a todos', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1', displayId: await shownAs(GROUP, 'P1') });
     await until(() => expect(n.turns).toHaveLength(2));
     const replies = [...n.spies.P.streams, ...n.spies.S.streams].filter((s) => s.chatId === GROUP && s.finals.length);
     expect(replies).toHaveLength(2);
@@ -905,7 +907,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await fs.writeFile(tmp, bytes);
     const saved = await n.spies.P.onMedia({ chatID: GROUP, chatName: 'Familia', chatType: 'group', network: 'whatsapp', msgId: 'P1', senderName: 'An', isSender: true, ts: Date.now(), kind: 'image', mime: 'image/png', fileName: 'foto.png', caption: 'mira', isVoiceNote: false, backlog: false, localPath: tmp });
     await n.spies.P.onIncoming(withMediaLines('mira', [savedEntry(saved, { kind: 'image', localPath: tmp, fileName: 'foto.png' })]),
-      { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
+      { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1', displayId: await shownAs(GROUP, 'P1') });
     await idle(n);
     const got = (await n.messages(encodeURIComponent(id))).find((m) => m.id === message.id);
     expect(got.file.ready).toBe(true);
@@ -919,6 +921,53 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(sent).toBeTruthy();
     expect(sent).toMatchObject({ text: 'la nota', file: { name: 'nota.txt' } });
     expect(await (await n.call('GET', `files/${sent.file.id}`)).text()).toBe('de la familia');
+    n.node.stop();
+  });
+
+  // REPRODUCE (the operator, 2026-12-20): the platform's id (Beeper's number) and the display id the transcript carries are two;
+  // a message from the app must stay one bubble under both: doorSend answers the display id, the media index has the platform's.
+  it('a Beeper door: a voice note, a text and a file from the app are one message each (the record settles it), the voice note has its player and its transcript on it; a reply and a reaction to it reach the platform id', async () => {
+    const n = await bootDoors();
+    const { id } = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const folder = folderOf('whatsapp', GROUP, n.state());
+    await fs.mkdir(join(folder, 'media'), { recursive: true });
+    const chat = encodeURIComponent(id);
+    const upload = (name, type, extra, body) => fetch(`${n.base}chats/${chat}/files`, { method: 'POST', headers: { Authorization: `Bearer ${n.token()}`, 'Content-Type': type, 'X-Filename': name, 'X-Caption': '', ...extra }, body });
+    const hear = async (text, platform, extra = {}) => n.spies.P.onIncoming(text, { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: platform, displayId: await shownAs(GROUP, platform), ...extra });
+    const saveMedia = async (platform, meta, bytes) => {
+      const tmp = join(_HOME, `beeper-${platform}`);
+      await fs.writeFile(tmp, bytes);
+      const out = await n.spies.P.onMedia({ chatID: GROUP, chatName: 'Familia', chatType: 'group', network: 'whatsapp', msgId: platform, senderName: 'An', isSender: true, ts: Date.now(), backlog: false, localPath: tmp, ...meta });
+      for (const [path, data] of n.io.files) if (path.startsWith(join(folder, 'media'))) await fs.writeFile(path, data);   // memIo keeps the index in memory; the app reads the disk
+      return out;
+    };
+    const mine = async () => (await n.messages(chat)).filter((m) => m.from === 'operator');
+
+    const voice = (await (await upload('voice-1.ogg', 'audio/ogg', { 'X-Voice': '1' }, 'OggS voz')).json()).message;
+    // answered and reacted to by the id the page has: the platform's goes out
+    const reply = await n.call('POST', `chats/${chat}/messages`, { text: 'ok', reply_to: voice.id });
+    expect(reply.status).toBe(200);
+    const answered = await reply.json();
+    expect(n.spies.P.sent.find((x) => x.text === 'ok')).toMatchObject({ replyTo: 'P1' });
+    expect((await n.call('POST', `chats/${chat}/messages/${voice.id}/reactions`, { emoji: '👍' })).status).toBe(200);
+    expect(n.spies.P.reactions).toContain(`+👍 ${GROUP} #P1`);
+    await saveMedia('P1', { kind: 'audio', mime: 'audio/ogg', fileName: 'voice-1.ogg', caption: null, isVoiceNote: true }, 'OggS voz');
+    await hear('(voice note, 3s — being transcribed…)', 'P1', { voiceLine: 'arrival' });
+    await hear('(voice transcription, 3s) hola mundo', 'P1', { isTranscriptFromVoice: true, voiceLine: 'outcome' });   // answers the note: its own ids
+    const text = (await (await n.call('POST', `chats/${chat}/messages`, { text: 'hola' })).json()).message;
+    await hear('hola', 'P3');
+    const photo = (await (await upload('foto.png', 'image/png', {}, '\x89PNG')).json()).message;
+    const saved = await saveMedia('P4', { kind: 'image', mime: 'image/png', fileName: 'foto.png', caption: null, isVoiceNote: false }, '\x89PNG');
+    await hear(withMediaLines('', [savedEntry(saved, { kind: 'image', localPath: 'foto.png', fileName: 'foto.png' })]), 'P4');
+    await idle(n);
+
+    const got = await mine();
+    expect(got.map((m) => m.id)).toEqual([voice.id, answered.message.id, text.id, photo.id]);
+    expect(got[0]).toMatchObject({ text: 'hola mundo', transcript: true, file: { id: voice.file.id, name: expect.stringMatching(/audio.*\.ogg$/), ready: true } });
+    expect(await (await n.call('GET', `files/${got[0].file.id}`)).text()).toBe('OggS voz');
+    expect(got[2]).toMatchObject({ text: 'hola' });
+    expect(got[3]).toMatchObject({ file: { name: 'foto.png', ready: true } });
+
     n.node.stop();
   });
 
