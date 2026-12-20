@@ -13,6 +13,9 @@ const _PRIVATE_HOME = vi.hoisted(() => {
 import { promises as fs } from 'node:fs';
 import { dirname } from 'node:path';
 
+// importing the whole spine graph is 5-20s of transform on this box, alone; the suite's 20s hook cap is not a bound on it
+vi.setConfig({ hookTimeout: 120000 });
+
 let boot, emptyState, ensureContact;
 beforeAll(async () => {
   ({ boot } = await import('../src/spine/boot.mjs'));
@@ -102,7 +105,7 @@ async function run(actions) {
       opts, sessionId: 'sess-1',
       async turn(m, onUpdate) {
         prompts.push(m);
-        const text = prompts.length === 1 ? 'Perfecto, le aviso al equipo.\n/email Lead: Bea, Colegio San José\n/book 2026-10-20 10:00 Demo Contoso — Bea' : `↩ ${m}`;
+        const text = prompts.length === 1 ? 'Perfecto, le aviso al equipo.\n/email Lead: Bea, Colegio San José\n/book 2026-10-20 10:00 Demo Contoso — Bea' : 'Anotado.';
         onUpdate?.(text);
         return { text, sessionId: this.sessionId };
       },
@@ -133,8 +136,10 @@ describe('boot — /email and /book run for an enabled agent and wake it with th
     expect(net.ses.map((c) => c.body.Destination.ToAddresses)).toEqual([['contacto@contoso-services.example'], ['demos@contoso-services.example']]);
     expect(net.feeds).toHaveLength(1);
     expect(spy.streams.map((s) => s.chatId)).toEqual([CHAT, CHAT, CHAT]);
-    expect(prompts[1]).toContain('A background task you started has finished: /email → sent.');
-    expect(prompts[2]).toContain('A background task you started has finished: /book 2026-10-20 10:00 → booked: invitation sent to the team calendar for 2026-10-20 10:00-10:30 (America/Caracas).');
+    // the two wakes race through the gate; each outcome must arrive once, in either order
+    const wakes = prompts.slice(1).join('\n');
+    expect(wakes).toContain('A background task you started has finished: /email → sent.');
+    expect(wakes).toContain('A background task you started has finished: /book 2026-10-20 10:00 → booked: invitation sent to the team calendar for 2026-10-20 10:00-10:30 (America/Caracas).');
 
     const raw = Buffer.from(net.ses[0].body.Content.Raw.Data, 'base64').toString('utf8');
     const attachment = raw.split(/\r\n--egpt-[^\r\n]+/).find((p) => p.includes('Content-Disposition: attachment; filename="transcript-Bea-'));
