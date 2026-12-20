@@ -205,6 +205,7 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         relay: f.relay ?? null,
         // the ingest box's `/to` (src/spine/ingest.mjs): 'ingest'; else null
         via: f.via ?? null,
+        viaApp: f.viaApp === true,   // the operator's line from the app, posted by the bot: the line says so (dispatch-line VIA_APP_MARK)
         raw: from,
       };
       // The one dispatch line, built once (C7.6e). A reaction/edit is a
@@ -217,6 +218,7 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         // direction references its own target in the body, no `↩#` tag)
         replyToId: kind !== 'text' ? null : outcome ? (ev.displayId ?? ev.msgId) : (ev.replyToDisplayId ?? ev.replyToId),
         stageDirection: kind !== 'text',
+        viaApp: ev.viaApp && kind === 'text' && !outcome,
         timeZone,
       });
       // A being's line relaying the operator's turn (peer-relay.mjs): its words are its own; the operator's are the ones beside it.

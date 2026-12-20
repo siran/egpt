@@ -27,6 +27,17 @@ describe('identity.build', () => {
     expect(ev.line).toBe('An@[fam].wa (14:05) #m7: hola');
   });
 
+  it('viaApp marks the arrival line of a message, once, with a reply; the body stays bare; never the outcome line, a reaction, or an unflagged one', () => {
+    const M = '(from the app, posted by the bot) ';
+    const v = { ...FROM, viaApp: true };
+    expect(identity.build({ body: 'hola', from: v })).toMatchObject({ body: 'hola', viaApp: true, line: `An@[fam].wa (14:05) #m7: ${M}hola` });
+    expect(identity.build({ body: 'hola', from: { ...v, replyToId: '5' } }).line).toBe(`An@[fam].wa (14:05) #m7: [re #5] ${M}hola`);
+    expect(identity.build({ body: '(voice note, 3s — being transcribed…)', from: { ...v, voiceLine: 'arrival' } }).line).toBe(`An@[fam].wa (14:05) #m7: ${M}(voice note, 3s — being transcribed…)`);
+    expect(identity.build({ body: '(voice transcription, 3s) hola', from: { ...v, voiceLine: 'outcome' } }).line).toBe('An@[fam].wa (14:05): [re #m7] (voice transcription, 3s) hola');
+    expect(identity.build({ body: 'reacted 👍 to #m7', from: { ...v, isReaction: true } }).line).not.toContain('from the app');
+    expect(identity.build({ body: 'hola', from: FROM }).line).toBe('An@[fam].wa (14:05) #m7: hola');
+  });
+
   it('carries the bridge-computed mention status onto ev.mention', () => {
     const ev = identity.build({ body: '@e hi', from: { ...FROM, atEStart: true, atEAnywhere: true } });
     expect(ev.mention).toEqual({ atEStart: true, atEAnywhere: true, replyToBot: false });   // no pinned/peerOutput — symmetric nodes, no suppression (operator 2026-07-09)

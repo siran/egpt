@@ -98,7 +98,10 @@ export function dayBoundary(ts, timeZone) {
 const _DAY_BOUNDARY_RE = /^\[\s*\d{4}-\d{2}-\d{2}\s*\]$/;
 export function isDayBoundary(line) { return _DAY_BOUNDARY_RE.test(String(line ?? '').trim()); }
 
-export function formatDispatchLine({ senderName, chatName, node, surface, body, ts, msgId, replyToId, stageDirection = false, timeZone = null } = {}) {
+// Opens the body (after any `[re #<id>] `) of the operator's line written in the app and posted by the bot; transcript-log strips it.
+export const VIA_APP_MARK = '(from the app, posted by the bot) ';
+
+export function formatDispatchLine({ senderName, chatName, node, surface, body, ts, msgId, replyToId, stageDirection = false, viaApp = false, timeZone = null } = {}) {
   const tstr = hhmm(ts, timeZone);
   const sender = (senderName != null && String(senderName).trim()) ? String(senderName).trim() : 'someone';
   // Explicit { chatName, node } win; the surface tag is only a fallback source.
@@ -130,7 +133,7 @@ export function formatDispatchLine({ senderName, chatName, node, surface, body, 
   // prefix back off (transcript-log._REPLY_REF) so "the recorded body" stays byte-identical to
   // what it was before the move. Edit-block indentation (editAction) is untouched.
   const replyRef = (replyToId != null && String(replyToId).trim()) ? `[re #${String(replyToId).trim()}] ` : '';
-  return `${sender}@[${nm}].${nd} (${tstr})${idTag}: ${replyRef}${body ?? ''}`;
+  return `${sender}@[${nm}].${nd} (${tstr})${idTag}: ${replyRef}${viaApp ? VIA_APP_MARK : ''}${body ?? ''}`;
 }
 
 // The body of a reaction stage-direction (MESSAGES-FIRST-CLASS-PLAN Phase 2):

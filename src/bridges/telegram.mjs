@@ -507,7 +507,7 @@ export function startTelegramBridge({
   // --- inbound ---
   // As beeper.mjs dispatchMessage: a plain text goes straight through; media is downloaded, a voice
   // note is the shared intake's (two lines), the rest saved through onMedia and announced.
-  async function handle(update) {
+  async function handle(update, { viaApp = false } = {}) {
     const m = update?.message;
     if (!m) return;
     const chat = m.chat ?? {};
@@ -601,6 +601,7 @@ export function startTelegramBridge({
       atEStart: st.atEStart, atEAnywhere: st.atEAnywhere,
       backlog, replyToBot, replyToId, replyToBeing, replyToNode,
       isReaction: false,
+      ...(viaApp ? { viaApp: true } : {}),
       isTranscriptFromVoice: isVoice && !pending,
       // what a restart resumes a pending note from (spine/background.mjs)
       ...(pending ? { voiceLine: 'arrival', voicePath: path, voiceMedia: meta ? { ...meta, localPath: path } : null, voiceListening: listening } : {}),
@@ -847,7 +848,7 @@ export function startTelegramBridge({
     sent.delete(`${chatId}#${r.messageId}`);   // not this node's output: his line, which the spine must not take for an echo
     const { text: _t, caption: _c, ...rest } = r.message;
     const own = { ...rest, from: { id: userId, first_name: name }, ...(r.message.text !== undefined ? { text } : text.trim() ? { caption: text } : {}) };
-    track(handle({ message: own }).catch((e) => log(`operator's line threw — ${e?.message ?? e}`)));
+    track(handle({ message: own }, { viaApp: true }).catch((e) => log(`operator's line threw — ${e?.message ?? e}`)));
     return { messageId: r.messageId, confirmedId: r.confirmedId, displayId: shownId(chatId, r.messageId, (Number(r.message.date) || 0) * 1000 || now()) };   // the id its record will carry
   }
 
