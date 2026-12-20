@@ -259,9 +259,16 @@ button { font: inherit; color: inherit; }
 .qwho { margin-right: 6px; color: var(--accent); font-weight: 600; }
 .more { padding: 0 4px; border: 0; background: none; color: var(--muted); font-size: 0.9rem; line-height: 1; cursor: pointer; }
 .replystrip[hidden] { display: none; }
-.recorder { display: inline-flex; align-items: center; }
+.recorder { display: inline-flex; align-items: center; position: relative; order: 9; }   /* order: the mic sits at the row's right end, where a slide left has room */
 .recorder audio { flex: 1; min-width: 0; height: 36px; }
-/* a voice note waiting to be sent: only its player, ✕ and ➤ in the row (no attach, text box or text Send) */
-.compose-row:has(.recorder.previewing) > :not(.recorder) { display: none; }
-.recorder.previewing { flex: 1; }
+.recorder .recbtn { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.recorder .icon { flex: none; }
+.reclock { position: absolute; right: 8px; bottom: 100%; padding: 6px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); }
+.rechint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; color: var(--muted, inherit); }
+/* the tap hint floats above the button so the row does not jump */
+.recorder:not(.recording) .rechint { position: absolute; right: 0; bottom: 100%; padding: 4px 8px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border); }
+.rechint:empty { display: none; }
+/* recording, or a voice note waiting to be sent: only the recorder's own parts in the row (no attach, text box or text Send) */
+.compose-row:has(.recorder.previewing, .recorder.recording) > :not(.recorder) { display: none; }
+.recorder.previewing, .recorder.recording { flex: 1; min-width: 0; gap: 6px; }
 .reclabel { font-variant-numeric: tabular-nums; font-size: 0.85rem; color: var(--muted, inherit); }
