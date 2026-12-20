@@ -417,6 +417,14 @@ describe('compaction: one handoff path for prompt, notice and welcome', () => {
     expect(r.welcome).toBe(`read your handoff at ${rel} and continue`);
   });
 
+  it('the notice names the being\'s own folder when it differs from the cwd', async () => {
+    const pool = fakePool(), sched = makeScheduler();
+    let notice;
+    const c = createCompaction({ pool, getConfig: () => cfg('write handoffs/{agent}.handoff.md now', 'w'), scheduler: sched, dueFor: () => ({ due: false, tokens: 36_000, threshold: 40_000 }), now: () => new Date(2026, 9, 17, 22, 21) });
+    c.afterTurn({ ...TARGET, folder: '/room/e', noticeWarn: async ({ text }) => { notice = text; } }); await sched.fire();
+    expect(notice).toBe(`read it here: ${join('/room/e', 'handoffs/e.handoff.md')}`);
+  });
+
   it('a template without the timestamp token has no timestamp', async () => {
     const r = await run(cfg('write handoffs/{agent}.handoff.md now', 'read handoffs/{agent}.handoff.md'));
     expect(r.prompt).toBe('write handoffs/e.handoff.md now');

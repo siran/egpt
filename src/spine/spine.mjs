@@ -2059,8 +2059,9 @@ export function createSpine({
   function stop() {
     if (timer) { clearIntervalFn(timer); timer = null; }
     clearBacklog();   // a stopped spine tells nobody anything
-    bridge.stop?.();
+    const stopped = bridge.stop?.();   // may settle later: boot.stop awaits it
     note('spine: stopped');
+    return stopped;
   }
 
   // Resolves once nothing is queued, no turn is in flight or queued, and no refused-mention question is being asked.

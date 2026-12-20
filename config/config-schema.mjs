@@ -317,7 +317,8 @@ export const CONFIG_SCHEMA = {
     TRIGGER (operator 2026-07-02):
       An entry may use  when: <M/D/YYYY H:MMa | 24h | ISO>  INSTEAD of
       frequency: — a ONE-SHOT that fires once at/after that wall-clock time then
-      never again. Timezone from default_time_zone, else machine local. Both
+      never again. Timezone from default_time_zone, else machine local; an ISO time
+      with Z or +HH:MM / -HH:MM is that exact instant and ignores the zone. Both
       frequency + when set → invalid, skipped.
       Once means once across reloads and restarts (2026-09-28): the instant it
       fired for is kept in state/heartbeats-daily.json beside the daily: rows,
@@ -4951,7 +4952,9 @@ export const CONFIG_SCHEMA = {
         DEFAULT: log. Where the pre-compaction warning, the alert_before alert and
         the "compacted" line are said: log = the log channel, chat = the
         conversation itself (for a pinned being, the group the turn came from, read
-        from that group's own entry first). Unknown values read as log. A chat that
+        from that group's own entry first). A thread shared by several chats (a pinned
+        being) says it in the log AND in every chat where the being answers whose own
+        entry says chat. Unknown values read as log. A chat that
         cannot be posted in (an app or mcp chat, a failed send) falls back to the log.
       idle_after
         DEFAULT: unset - off (migration 0061 sets 50m, with ratio and critical_ratio 0.80, on every node). A duration. A thread with no

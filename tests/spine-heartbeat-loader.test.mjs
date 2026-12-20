@@ -312,6 +312,20 @@ describe('parseWhen', () => {
     expect(parseWhen('2026-07-02T08:20', NY)).toBe(parseWhen('7/2/2026 8:20a', NY));
     expect(parseWhen('2026-07-02T08:20:30', UTC)).toBe(Date.UTC(2026, 6, 2, 8, 20, 30));
   });
+  it('ISO with Z or a numeric offset is that absolute instant, whatever the zone', () => {
+    const at = Date.UTC(2026, 11, 14, 18, 30);
+    for (const s of ['2026-12-14T13:30:00-05:00', '2026-12-14T13:30-05:00', '2026-12-14T18:30:00Z', '2026-12-14T18:30Z', '2026-12-14T19:30:00+01:00', '2026-12-14T19:30+01:00']) {
+      expect(parseWhen(s, NY), s).toBe(at);
+      expect(parseWhen(s, UTC), s).toBe(at);
+    }
+    expect(parseWhen('2026-12-14T18:30:15.250Z', NY)).toBeNull();   // fractions were never a form
+    expect(parseWhen('2026-12-14T05:30+05:30', NY)).toBe(Date.UTC(2026, 11, 14, 0, 0));
+  });
+  it('an invalid offset is still null', () => {
+    for (const g of ['2026-12-14T13:30-25:00', '2026-12-14T13:30+05:75', '2026-12-14T13:30-5', '2026-12-14T13:30+0500x', '2026-12-14T25:30Z']) {
+      expect(parseWhen(g, UTC), g).toBeNull();
+    }
+  });
   it('garbage / out-of-range / non-string → null', () => {
     for (const g of ['', 'nope', '7/2/2026 8:20x', '7/2/26 8:20a', '2026-13-02T08:20', '7/2/2026 25:00',
                      '7/2/2026 8:70', '13/40/2026 10:00', '2026-07-02', null, undefined, 42, {}]) {
@@ -470,6 +484,21 @@ describe('createHeartbeatLoader — when: one-shots', () => {
       await stale.start();
       expect(stale.beat()).toBeUndefined();
       expect(stale.logs).toContain('remind: stale when (2026-09-28T09:00) — not refiring');
+    });
+
+    it('an old one-shot written with an offset or Z parses but stays stale: never fired late', async () => {
+      for (const when of ['2026-09-28T05:00-04:00', '2026-09-28T09:00Z']) {
+        const stale = oneShot({ clock: AT + 150_000, raw: { ...REMIND, when } });
+        await stale.start();
+        expect(stale.beat()).toBeUndefined();
+        expect(stale.logs).toContain(`remind: stale when (${when}) — not refiring`);
+        expect(stale.calls).toHaveLength(0);
+        const live = oneShot({ clock: AT - 60_000, raw: { ...REMIND, when } });
+        await live.start();
+        live.beat()(AT); await flush();
+        expect(live.calls).toHaveLength(1);
+        expect(live.disk.ledger()).toEqual({ remind: '2026-09-28T09:00:00.000Z' });
+      }
     });
 
     // Reminders are never deleted, and every inbound message reloads: a line per stale reminder per

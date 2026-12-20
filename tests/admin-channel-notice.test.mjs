@@ -290,3 +290,60 @@ describe('the compaction notice said in the conversation itself', () => {
     expect(t.lines.join('\n')).toMatch(/mcp:voice.*no poster.*log channel/);
   });
 });
+
+// Two accounts: the log group is a room only 'primary' (the ear) has; 'secondary' (the mouth) answers
+// it with a 404. Nothing has arrived in it since boot, so the node must ask which account holds it.
+describe('a config-named channel nothing has arrived in is placed before the first send', () => {
+  const PRIMARY = 'TOK-primary', SECONDARY = 'TOK-secondary';
+  const NAME_OF = { [PRIMARY]: 'primary', [SECONDARY]: 'secondary' };
+  const LOG_ROOM = '!log-group-only-primary-has';
+  const twoAccounts = () => {
+    const built = [];
+    const start = async (opts) => {
+      const connection = NAME_OF[opts.beeperToken];
+      const has = (c) => connection === 'primary' && c === LOG_ROOM;
+      const spy = { connection, sent: [], failed: [] };
+      built.push(spy);
+      const post = (text, o) => { if (!has(o?.chatId)) { spy.failed.push(o?.chatId); return null; } spy.sent.push({ text, chatId: o.chatId }); return { ok: true }; };
+      return {
+        send: async (text, o) => post(text, o),
+        sendAndGetId: async (text, o) => (post(text, o) ? 'id-1' : null),
+        startStreamMessage: (init, o) => ({ delivered: true, chatId: o?.chatId, update() {}, async finish() {} }),
+        async resolveChatId(n) { return String(n).startsWith('!') ? String(n) : null; },
+        async chatHasParticipant() { return null; },
+        async chatRaw(c) { return has(c) ? { id: c, title: 'log', participants: { items: [] } } : null; },
+        async listChatsRaw() { return []; },
+        isAlive: () => true, stop() {},
+      };
+    };
+    return { start, built };
+  };
+  const boot2 = async (extra, startBridge) => {
+    const lines = [];
+    let convState = emptyState();
+    const cfg = config({ beeper: { primary: { account: 'a@example.com', token: PRIMARY }, secondary: { account: 'b@example.org', token: SECONDARY } }, ...extra });
+    app = await boot({
+      readConfig: () => cfg, startBridge, makeSession: QUIET_SESSION, probeEndpoint: async () => ({ ok: false, status: 0 }),
+      loadState: async () => convState, writeState: async (s) => { convState = s; },
+      io: memIo(), ingest: false, tickMs: 0, spawn: () => ({ on(ev, cb) { if (ev === 'exit') cb(0); return this; } }),
+      reapPort: () => 0, now: () => Date.UTC(2026, 8, 24, 16, 0), log: { line: (s) => lines.push(s) },
+    });
+    return { lines };
+  };
+
+  it('the compaction notice reaches log_to_group on the first send', async () => {
+    const t = twoAccounts();
+    await boot2({ log_to_group: LOG_ROOM }, t.start);
+    const by = Object.fromEntries(t.built.map((b) => [b.connection, b]));
+    await app.noticeToAdmin(NOTICE, 'egpt', null);
+    expect(by.primary.sent.map((s) => s.chatId)).toEqual([LOG_ROOM]);
+    expect(by.secondary.failed).toEqual([]);
+  });
+
+  it('a send that still fails says so once, naming the config key', async () => {
+    const t = twoAccounts();
+    const { lines } = await boot2({ log_to_group: '!room-nobody-has' }, t.start);
+    await app.noticeToAdmin(NOTICE, 'egpt', null);
+    expect(lines.filter((l) => /log_to_group .*not delivered/.test(l))).toHaveLength(1);
+  });
+});

@@ -563,17 +563,35 @@ describe('compaction.notice for a pinned being', () => {
     return { said, seen };
   };
 
-  it('a turn from chat A (says chat) posts in A; a turn from chat B (says nothing) goes to the log', async () => {
-    expect((await run(groupEv)).said).toEqual([GROUP, GROUP]);
-    expect((await run(otherEv)).said).toEqual([null, null]);
+  // A thread shared by several chats: the log channel always gets the line, and each chat that asked
+  // (its own entry says `chat`) and where the being answers gets it too - whichever chat the turn came from.
+  it('a shared thread: the log gets the line and each chat that asked gets it, from any chat\'s turn', async () => {
+    expect((await run(groupEv)).said).toEqual([null, GROUP, null, GROUP]);
+    expect((await run(otherEv)).said).toEqual([null, GROUP, null, GROUP]);
   });
 
-  it('the pinned conversation\'s own `chat` applies to a chat with no say, and lands in THAT chat', async () => {
-    expect((await run(otherEv, { roomBlock: { notice: 'chat' } })).said).toEqual([OTHER, OTHER]);
+  it('a chat that did not ask, or where the being does not answer, gets nothing', async () => {
+    const st = (h) => {
+      let s = patchBeing(h.getState(), 'room', ROOM, 'e', { compaction: { ratio: 0.5 } });
+      s = patchBeing(s, 'whatsapp', GROUP, 'e', { compaction: { notice: 'chat' } });
+      s = patchBeing(s, 'whatsapp', OTHER, 'e', { compaction: { ratio: 0.9 } });
+      return patchBeing(s, 'whatsapp', '!tercero@g.us', 'x', { compaction: { notice: 'chat' } });
+    };
+    const seen = [], said = [];
+    const h = await harness({ scope: pin, afterTurn: (x) => seen.push(x), noticeTo: async (t, being, chatId) => { said.push(chatId ?? null); } });
+    h.setState(st(h));
+    await h.brain.turn('e', otherEv);
+    await seen[0].noticeWarn({ text: 'soon' });
+    expect(said).toEqual([null, GROUP]);
+  });
+
+  it('the pinned conversation\'s own `chat` applies to a chat with no say, and lands in THAT chat (plus the log and the asker)', async () => {
+    expect((await run(otherEv, { roomBlock: { notice: 'chat' } })).said).toEqual([null, OTHER, GROUP, null, OTHER, GROUP]);
   });
 
   it('the other compaction keys still resolve from the pinned conversation, not the chat\'s block', async () => {
     const r = await run(groupEv, { roomBlock: { ratio: 0.5 }, groupBlock: { notice: 'chat', ratio: 0.9 } });
     expect(r.seen[0].compaction).toEqual({ ratio: 0.5 });
+    expect(r.seen[0].folder).toMatch(/acim$/);   // the pinned conversation's own folder, for the handoff path in the notice
   });
 });
