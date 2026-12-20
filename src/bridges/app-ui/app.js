@@ -12,6 +12,7 @@ import { devicesView } from './devices.js';
 import { savedView } from './saved.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
 import { clearError, showError } from './dom.js';
+import { t, lang } from './i18n.js';
 
 const routes = [
   [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
@@ -54,6 +55,8 @@ const fit = () => {
 };
 vv?.addEventListener('resize', fit);
 
+if (document.documentElement) document.documentElement.lang = lang();
+document.getElementById('disconnected').textContent = t('Disconnected, tap to reconnect');
 document.getElementById('error').addEventListener('click', clearError);
 // The session not renewed (api.js): a reload only on a tap, the view disposed first (a chat saves its draft).
 document.getElementById('disconnected').addEventListener('click', () => { current?.dispose?.(); location.reload(); });

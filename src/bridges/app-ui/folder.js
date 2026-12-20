@@ -7,6 +7,7 @@ import { h, header, size, whenShort, showError } from './dom.js';
 import { renderMarkdown, escapeHtml } from './markdown.js';
 import { reader, readable } from './reader.js';
 import { imageViewer } from './viewer.js';
+import { t } from './i18n.js';
 
 const SORT_KEY = 'egpt-folder-sort';
 const LIST_MS = 10_000;
@@ -94,8 +95,8 @@ export function folderView(conv, path = '') {
   try { order = localStorage.getItem(SORT_KEY) === 'newest' ? 'newest' : 'name'; } catch (e) { showError(e); }
   const titleEl = h('span', { class: 'grow' }, `📁 ${split(path)[1] || '…'}`);
   const crumbs = h('nav', { class: 'crumbs' });
-  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const sort = h('button', { type: 'button', class: 'btn', 'aria-label': 'Sort', onclick: () => {
+  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const sort = h('button', { type: 'button', class: 'btn', 'aria-label': t('Sort'), onclick: () => {
     order = order === 'newest' ? 'name' : 'newest';
     try { localStorage.setItem(SORT_KEY, order); } catch (e) { showError(e); }
     load();
@@ -126,18 +127,18 @@ export function folderView(conv, path = '') {
     if (viewer) return;
     const pics = entries.filter((x) => x.type === 'file' && isImage(x));
     viewer = imageViewer(pics.map((x) => ({ src: fileOf(x), name: x.name,
-      actions: () => [h('a', { class: 'btn', href: fileOf(x), download: x.name, onclick: (ev) => openInApp(ev, x) }, 'Download')] })),
+      actions: () => [h('a', { class: 'btn', href: fileOf(x), download: x.name, onclick: (ev) => openInApp(ev, x) }, t('Download'))] })),
     pics.indexOf(e), () => { viewer = null; });
     el.append(viewer.el);
   }
   async function load() {
-    sort.textContent = order === 'newest' ? 'Newest' : 'A–Z';
+    sort.textContent = order === 'newest' ? t('Newest') : t('A–Z');
     try {
       const r = await api(`${folderPath(conv, path)}${order === 'newest' ? '&sort=newest' : ''}`);
       if (gone) return;
       entries = r.entries;
       drawCrumbs(r.title);
-      list.replaceChildren(...(entries.length ? entries.map(row) : [h('p', { class: 'muted pad' }, 'Nothing here.')]));
+      list.replaceChildren(...(entries.length ? entries.map(row) : [h('p', { class: 'muted pad' }, t('Nothing here.'))]));
     } catch (e) { if (!gone) { showError(e); list.replaceChildren(h('p', { class: 'muted pad' }, e.message)); } }
   }
   load();
@@ -149,7 +150,7 @@ export function folderFileView(conv, path) {
   const [dir, name] = split(path);
   return reader({
     chatId: conv, where: `${encodeURIComponent(conv)}/~${encodeURIComponent(path)}`, back: folderHref(conv, dir),
-    file: null, path: folderFilePath(conv, path), missing: 'This file is not in this folder.', named: () => path,
+    file: null, path: folderFilePath(conv, path), missing: t('This file is not in this folder.'), named: () => path,
     lookup: async () => (await api(folderPath(conv, dir))).entries.find((e) => e.name === name && e.type === 'file') ?? null,
   });
 }
