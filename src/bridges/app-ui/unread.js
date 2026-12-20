@@ -5,6 +5,7 @@
 // shows a dot, else the number; read here alone, after the app's own switch (egptNative.chatsCount: 'on' | 'off', the phone's
 // Settings; '' or none: not set there).
 import { h, showError } from './dom.js';
+import { t } from './i18n.js';
 
 const SEEN_KEY = 'egpt-chats-seen', COUNT_KEY = 'egpt-chats-count';
 
@@ -30,7 +31,7 @@ export function loadSeen() {
 export function unreadMark(n) {
   if (!n) return null;
   const count = countOn(), said = n > 9 ? '9+' : String(n);
-  return h('span', { class: count ? 'unread n' : 'unread', role: 'img', 'aria-label': count ? `${said} new` : 'New' }, count ? said : null);
+  return h('span', { class: count ? 'unread n' : 'unread', role: 'img', 'aria-label': count ? t('{n} new', { n: said }) : t('New') }, count ? said : null);
 }
 
 const last = (ins) => { const t = ins.at(-1); return [t, ins.filter((x) => x === t).length]; };

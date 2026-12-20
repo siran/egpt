@@ -55,7 +55,7 @@ button { font: inherit; color: inherit; }
 .bar h1 > .grow, .bar h1 > .node > .grow { overflow: hidden; text-overflow: ellipsis; }
 .bar h1 > .node { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 36px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .bar .actions { display: flex; gap: 6px; }
-@media (max-width: 340px) { .bar { gap: 4px; padding-inline: 8px; } .bar .actions { gap: 4px; } .bar .btn { padding: 6px 8px; } }
+@media (max-width: 380px) { .bar { gap: 4px; padding-inline: 8px; } .bar .actions { gap: 4px; } .bar .btn { padding: 6px 6px; font-size: 0.78rem; white-space: nowrap; } .bar h1 { font-size: 1rem; } }
 .icon { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; border: 0; background: none; border-radius: 50%; font-size: 1.3rem; text-decoration: none; color: var(--text); cursor: pointer; }
 .icon.back { font-size: 1.9rem; line-height: 1; }
 .icon[hidden] { display: none; }
@@ -76,6 +76,7 @@ button { font: inherit; color: inherit; }
 .tabs { display: flex; gap: 4px; padding: 6px 8px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .tab { padding: 6px 10px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
 .tab.on { background: var(--code); color: var(--text); font-weight: 600; }
+@media (max-width: 380px) { .tabs { gap: 2px; padding-inline: 4px; } .tab { padding: 6px 7px; font-size: 0.8rem; white-space: nowrap; } }
 .surface { padding: 0 6px; border-radius: 6px; background: var(--code); font-size: 0.75rem; font-weight: 500; }
 .beat .tag { margin-left: 6px; font-size: 0.75rem; }
 .beat .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -172,7 +173,7 @@ button { font: inherit; color: inherit; }
 .msg.failed .bubble { opacity: 1; border-color: var(--bad); }
 .msg.failed .meta { color: var(--bad); white-space: normal; }
 .meta { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0 4px; margin-top: 2px; color: var(--muted); font-size: 0.72rem; white-space: nowrap; }
-.tag { padding: 0 6px; border-radius: 6px; background: var(--code); }
+.tag { white-space: nowrap; padding: 0 6px; border-radius: 6px; background: var(--code); }
 .who { margin-bottom: 1px; color: var(--accent); font-size: 0.75rem; font-weight: 600; }
 .msg.cont .who { display: none; }
 .streaming .dots { animation: pulse 1.2s infinite; }

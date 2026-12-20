@@ -4,17 +4,20 @@
 // it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing, inSettings } from './dom.js';
+import { t, num } from './i18n.js';
 
 export const MARK = { running: '⚙️', done: '✓', failed: '✗', stopped: '⏹', ended: '◦' };
+// A task's state as a word the page's language says; one the page does not know is shown as it came.
+export const stateWord = (s) => ({ running: () => t('running'), done: () => t('done'), failed: () => t('failed'), stopped: () => t('stopped'), ended: () => t('ended') })[s]?.() ?? s;
 const JUST_MS = 10 * 60_000;    // finished work keeps its mark this long
 const STALE_MS = 15 * 60_000;   // a running post with nothing newer: liveness posts again every 10 min while work runs
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : `${dayLabel(ts)} ${hhmm(ts)}`);
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const tabs = (on) => inSettings() ? null : h('nav', { class: 'tabs' },
-  h('a', { class: on === 'work' ? 'tab on' : 'tab', href: '#/work' }, 'Work'),
-  h('a', { class: on === 'heartbeats' ? 'tab on' : 'tab', href: '#/heartbeats' }, 'Heartbeats'),
-  h('a', { class: on === 'scripts' ? 'tab on' : 'tab', href: '#/scripts' }, 'Scripts'),
-  h('a', { class: on === 'pending' ? 'tab on' : 'tab', href: '#/pending' }, 'Pending'));
+  h('a', { class: on === 'work' ? 'tab on' : 'tab', href: '#/work' }, t('Work')),
+  h('a', { class: on === 'heartbeats' ? 'tab on' : 'tab', href: '#/heartbeats' }, t('Heartbeats|tab')),
+  h('a', { class: on === 'scripts' ? 'tab on' : 'tab', href: '#/scripts' }, t('Scripts')),
+  h('a', { class: on === 'pending' ? 'tab on' : 'tab', href: '#/pending' }, t('Pending')));
 // A chat card's title: the chat (an app chat links to it) and its surface.
 const chatTitle = (chat) => [chat.surface === 'app' && chat.id ? h('a', { href: chatHref(chat.id) }, chat.title ?? chat.id) : (chat.title ?? chat.id ?? '?'), ' ', h('span', { class: 'surface' }, chat.surface ?? '?')];
 
@@ -89,7 +92,7 @@ function taskStore() {
 // A task as a Work row: its mark and title; being, kind, how it finished, minutes.
 const taskRow = (x) => h('div', { class: 'work' },
   h('div', { class: 'worktext' }, `${MARK[x.state] ?? '◦'} ${x.title}`),
-  h('div', { class: 'meta' }, [x.being, x.kind, x.state === 'running' ? null : `${x.state}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, `${minutesOf(x)} min`].filter(Boolean).join(' · ')));
+  h('div', { class: 'meta' }, [x.being, x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, t('{n} min', { n: minutesOf(x) })].filter(Boolean).join(' · ')));
 
 // What a chat's badge, footer and queue say of its work, kept live; changed() on each change. now(): { known, all, running,
 // recent } (recent: finished in the last JUST_MS; known: false until a first read). An operator's device: the node's
@@ -129,16 +132,16 @@ export function chatWork(chatOf, changed, { history = false } = {}) {
 
 // One chat's work: what runs for it now and what finished (chatWork), then its work posts as they were posted, newest first.
 export function workView(only) {
-  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const el = h('section', { class: 'view' }, header('Background work', { back: chatHref(only) }), h('div', { class: 'scroll' }, body));
+  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const el = h('section', { class: 'view' }, header(t('Background work'), { back: chatHref(only) }), h('div', { class: 'scroll' }, body));
   let chat = { id: only }, gone = false;
-  const posted = (m) => h('div', { class: 'work' }, h('div', { class: 'meta' }, `posted ${when(m.ts)}`), h('div', { class: 'worktext' }, m.text));
+  const posted = (m) => h('div', { class: 'work' }, h('div', { class: 'meta' }, t('posted {when}', { when: when(m.ts) })), h('div', { class: 'worktext' }, m.text));
   function draw() {
     const { known, all } = jobs.now(), past = jobs.history();
     body.replaceChildren(
       h('div', { class: 'card' }, h('h2', {}, h('a', { href: chatHref(only) }, `${chat.emoji || '•'} ${chat.title ?? only}`)),
-        all.length ? all.map(taskRow) : h('p', { class: 'muted' }, known ? 'Nothing running.' : 'Loading…')),
-      ...(past.length ? [h('div', { class: 'card' }, h('h2', {}, 'Posted'), past.map(posted))] : []));
+        all.length ? all.map(taskRow) : h('p', { class: 'muted' }, known ? t('Nothing running.') : t('Loading…'))),
+      ...(past.length ? [h('div', { class: 'card' }, h('h2', {}, t('Posted')), past.map(posted))] : []));
   }
   const jobs = chatWork(() => chat, draw, { history: true });
   api('chats').then((list) => { if (gone) return; chat = list.find((c) => c.id === only) ?? chat; draw(); }).catch((e) => { if (!gone) showError(e); });
@@ -148,8 +151,8 @@ export function workView(only) {
 
 // The node's work: grouped by chat, the chat with running work first; in each, running (newest first), then finished (latest first).
 export function nodeWorkView() {
-  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const el = h('section', { class: 'view' }, header('Work', { back: '#/' }), tabs('work'), h('div', { class: 'scroll' }, body));
+  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const el = h('section', { class: 'view' }, header(t('Work'), { back: '#/' }), tabs('work'), h('div', { class: 'scroll' }, body));
   const tasks = taskStore();
   function draw() {
     const groups = new Map();
@@ -160,7 +163,7 @@ export function nodeWorkView() {
     }
     body.replaceChildren(...(groups.size
       ? [...groups.values()].map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), list.map(taskRow)))
-      : [h('p', { class: 'muted pad' }, 'No background work.')]));
+      : [h('p', { class: 'muted pad' }, t('No background work.'))]));
   }
   const stop = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (list) => { tasks.read(list); draw(); }, '?node_work=1');
   const timer = setInterval(draw, 30_000);   // running minutes
@@ -171,14 +174,14 @@ export function nodeWorkView() {
 // Resume; Run now and Delete after a confirm; Edit (the beat's yaml in a box) and New (a suggested yaml, any chat, created
 // paused) for a beat that is a file of its own, the rest say where they are declared.
 export function heartbeatsView() {
-  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, 'New');
-  const el = h('section', { class: 'view' }, header('Heartbeats', { back: '#/', actions: [newBtn] }), tabs('heartbeats'), h('div', { class: 'scroll' }, body));
+  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, t('New'));
+  const el = h('section', { class: 'view' }, header(t('Heartbeats'), { back: '#/', actions: [newBtn] }), tabs('heartbeats'), h('div', { class: 'scroll' }, body));
   let beats = [], gone = false, busy = false, editing = null;   // editing: { beat?, text, error, sugg?, ns?, name? } while the box is open (the refresh leaves the screen alone)
-  const took = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+  const took = (ms) => (ms < 1000 ? `${num(ms)} ms` : `${num(ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`);
 
   async function act(b, action) {
-    if (busy || (action === 'run' && !window.confirm(`Run ${b.name} now?`))) return;
+    if (busy || (action === 'run' && !window.confirm(t('Run {name} now?', { name: b.name })))) return;
     busy = true;
     try {
       const next = await api(`node/heartbeats/${encodeURIComponent(b.id)}/${action}`, { method: 'POST' });
@@ -209,7 +212,7 @@ export function heartbeatsView() {
     finally { busy = false; }
   }
   async function remove(b) {
-    if (busy || !window.confirm(`Delete ${b.name}? Its file is kept in heartbeats/.deleted/.`)) return;
+    if (busy || !window.confirm(t('Delete {name}? Its file is kept in heartbeats/.deleted/.', { name: b.name }))) return;
     busy = true;
     try { await api(`node/heartbeats/${encodeURIComponent(b.id)}`, { method: 'DELETE' }); if (!gone) { beats = beats.filter((x) => x.id !== b.id); draw(); } } catch (e) { if (!gone) showError(e); }
     finally { busy = false; }
@@ -248,17 +251,17 @@ export function heartbeatsView() {
   function editor() {
     const e = editing, ref = {};
     const kind = () => (yget(e.text, 'daily') || dailyBlock(e.text) ? 'daily' : 'frequency');
-    const whenProps = () => (dailyBlock(e.text) ? { disabled: true, title: 'a list over several lines: edit it in Advanced' } : { disabled: false, title: '' });
+    const whenProps = () => (dailyBlock(e.text) ? { disabled: true, title: t('a list over several lines: edit it in Advanced') } : { disabled: false, title: '' });
     const sync = () => { if (ref.kind) { ref.kind.value = kind(); ref.when.value = dailyBlock(e.text) ? '' : whenOf(e.text); Object.assign(ref.kind, { disabled: dailyBlock(e.text) }); Object.assign(ref.when, whenProps()); fillBeings(); ref.prompt.value = yget(e.text, 'prompt'); ref.yaml.value = e.text; } shown(); };
     const edit = (fn) => (ev) => { fn(ev.target.value); sync(); };
     const setWhen = (k, v) => { const t = ydrop(e.text, k === 'daily' ? 'frequency' : 'daily'); e.text = k === 'daily' ? setDaily(t, v) : yset(t, k, v); };
-    ref.kind = pick([['daily', 'Every day at'], ['frequency', 'Every']], kind(), (k) => { setWhen(k, ref.when.value || (k === 'daily' ? '09:00' : '1h')); ref.yaml.value = e.text; });
-    ref.when = h('input', { type: 'text', value: dailyBlock(e.text) ? '' : whenOf(e.text), 'aria-label': 'Schedule', placeholder: '09:00 or 2h', ...(dailyBlock(e.text) ? whenProps() : {}), oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
+    ref.kind = pick([['daily', t('Every day at')], ['frequency', t('Every')]], kind(), (k) => { setWhen(k, ref.when.value || (k === 'daily' ? '09:00' : '1h')); ref.yaml.value = e.text; });
+    ref.when = h('input', { type: 'text', value: dailyBlock(e.text) ? '' : whenOf(e.text), 'aria-label': t('Schedule'), placeholder: t('09:00 or 2h'), ...(dailyBlock(e.text) ? whenProps() : {}), oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
     ref.kind.disabled = dailyBlock(e.text);
     // Being: a select of the chat's beings (a free-text box only when it has none); both write the agent: line.
     const setAgent = (v) => { e.text = yset(e.text, 'agent', v); ref.yaml.value = e.text; };
-    ref.agent = h('select', { 'aria-label': 'Being', onchange: (ev) => setAgent(ev.target.value) });
-    ref.agentText = h('input', { type: 'text', 'aria-label': 'Being', oninput: (ev) => setAgent(ev.target.value) });
+    ref.agent = h('select', { 'aria-label': t('Being'), onchange: (ev) => setAgent(ev.target.value) });
+    ref.agentText = h('input', { type: 'text', 'aria-label': t('Being'), oninput: (ev) => setAgent(ev.target.value) });
     function fillBeings() {
       const list = beingsOf(), now = yget(e.text, 'agent'), opts = list.includes(now) || !now ? list : [...list, now];
       ref.agent.replaceChildren(...opts.map((b) => h('option', { value: b, ...(b === now ? { selected: true } : {}) }, b)));
@@ -266,40 +269,40 @@ export function heartbeatsView() {
       ref.agent.className = opts.length ? '' : 'hidden'; ref.agentText.className = opts.length ? 'hidden' : '';
     }
     const block = /^[|>]/.test(yget(e.text, 'prompt'));
-    ref.prompt = h('textarea', { rows: 4, 'aria-label': 'Prompt', ...(block ? { disabled: true, title: 'a multi-line prompt: edit it in Advanced' } : {}), oninput: (ev) => { e.text = yset(e.text, 'prompt', ev.target.value, true); ref.yaml.value = e.text; } }, block ? '' : yget(e.text, 'prompt'));
-    ref.yaml = h('textarea', { rows: 12, 'aria-label': 'Heartbeat yaml', class: e.advanced ? '' : 'hidden', oninput: edit((v) => { e.text = v; }) }, e.text);
+    ref.prompt = h('textarea', { rows: 4, 'aria-label': t('Prompt'), ...(block ? { disabled: true, title: t('a multi-line prompt: edit it in Advanced') } : {}), oninput: (ev) => { e.text = yset(e.text, 'prompt', ev.target.value, true); ref.yaml.value = e.text; } }, block ? '' : yget(e.text, 'prompt'));
+    ref.yaml = h('textarea', { rows: 12, 'aria-label': t('Heartbeat yaml'), class: e.advanced ? '' : 'hidden', oninput: edit((v) => { e.text = v; }) }, e.text);
     const field = (label, ...input) => h('label', { class: 'field' }, h('span', { class: 'lab' }, label), input);
     // A command: beat has no being and no prompt: those fields go.
-    const aiFields = [field('Being', ref.agent, ref.agentText), field('Prompt', ref.prompt)];
+    const aiFields = [field(t('Being'), ref.agent, ref.agentText), field(t('Prompt'), ref.prompt)];
     function shown() { for (const f of aiFields) f.className = /^command:/m.test(e.text) ? 'field hidden' : 'field'; }
     fillBeings(); shown();
     const card = h('div', { class: 'card editor' },
-      h('h2', {}, e.beat ? `Edit ${e.beat.name}` : 'New heartbeat (starts paused)'),
+      h('h2', {}, e.beat ? t('Edit {name}', { name: e.beat.name }) : t('New heartbeat (starts paused)')),
       e.sugg ? [
-        field('Suggestion', pick(e.sugg.templates.map((t) => [t.key, t.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).yaml; useChatBeing(); draw(); })),
-        field('Chat', pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { e.ns = v; useChatBeing(); sync(); })),
-        field('Name', h('input', { type: 'text', value: e.name, 'aria-label': 'Name', oninput: (ev) => { e.name = ev.target.value; } })),
+        field(t('Suggestion'), pick(e.sugg.templates.map((x) => [x.key, x.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).yaml; useChatBeing(); draw(); })),
+        field(t('Chat'), pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { e.ns = v; useChatBeing(); sync(); })),
+        field(t('Name'), h('input', { type: 'text', value: e.name, 'aria-label': t('Name'), oninput: (ev) => { e.name = ev.target.value; } })),
       ] : null,
-      field('Schedule', h('div', { class: 'row2' }, ref.kind, ref.when)),
+      field(t('Schedule'), h('div', { class: 'row2' }, ref.kind, ref.when)),
       aiFields,
-      h('button', { type: 'button', class: 'btn', onclick: () => { e.advanced = !e.advanced; ref.yaml.className = e.advanced ? '' : 'hidden'; } }, 'Advanced'),
+      h('button', { type: 'button', class: 'btn', onclick: () => { e.advanced = !e.advanced; ref.yaml.className = e.advanced ? '' : 'hidden'; } }, t('Advanced')),
       ref.yaml,
       e.error ? h('p', { class: 'muted pad' }, e.error) : null,
       h('div', { class: 'acts' },
-        h('button', { type: 'button', class: 'btn', onclick: save }, e.beat ? 'Save' : 'Create'),
-        h('button', { type: 'button', class: 'btn', onclick: () => done() }, 'Cancel')));
+        h('button', { type: 'button', class: 'btn', onclick: save }, e.beat ? t('Save') : t('Create')),
+        h('button', { type: 'button', class: 'btn', onclick: () => done() }, t('Cancel'))));
     e.card = card;
     return card;
   }
   const row = (b) => h('div', { class: 'work beat' },
-    h('div', { class: 'worktext' }, b.name, b.paused ? h('span', { class: 'tag' }, 'paused') : null, b.silent ? h('span', { class: 'tag' }, 'silent') : null, b.running ? h('span', { class: 'tag' }, 'running') : null),
+    h('div', { class: 'worktext' }, b.name, b.paused ? h('span', { class: 'tag' }, t('paused')) : null, b.silent ? h('span', { class: 'tag' }, t('silent')) : null, b.running ? h('span', { class: 'tag' }, t('running')) : null),
     h('div', { class: 'meta' }, [b.being, b.kind, b.schedule].filter(Boolean).join(' · ')),
-    h('div', { class: 'meta' }, `next: ${b.paused ? 'paused' : b.next_ts ? when(b.next_ts) : 'none'}`),
-    h('div', { class: 'meta' }, b.last ? `last: ${b.last.ok ? '✓' : '✗'} ${when(b.last.ts)} · ${took(b.last.ms)}${b.last.summary ? ` · ${b.last.summary}` : ''}` : 'last: not run yet'),
+    h('div', { class: 'meta' }, t('next: {when}', { when: b.paused ? t('paused') : b.next_ts ? when(b.next_ts) : t('none') })),
+    h('div', { class: 'meta' }, b.last ? t('last: {result} {when} · {took}', { result: b.last.ok ? '✓' : '✗', when: when(b.last.ts), took: took(b.last.ms) }) + (b.last.summary ? ` · ${b.last.summary}` : '') : t('last: not run yet')),
     h('div', { class: 'acts' },
-      h('button', { type: 'button', class: 'btn', onclick: () => act(b, b.paused ? 'resume' : 'pause') }, b.paused ? 'Resume' : 'Pause'),
-      h('button', { type: 'button', class: 'btn', onclick: () => act(b, 'run') }, 'Run now'),
-      b.editable ? [h('button', { type: 'button', class: 'btn', onclick: () => openEdit(b) }, 'Edit'), h('button', { type: 'button', class: 'btn', onclick: () => remove(b) }, 'Delete')] : null),
+      h('button', { type: 'button', class: 'btn', onclick: () => act(b, b.paused ? 'resume' : 'pause') }, b.paused ? t('Resume') : t('Pause')),
+      h('button', { type: 'button', class: 'btn', onclick: () => act(b, 'run') }, t('Run now')),
+      b.editable ? [h('button', { type: 'button', class: 'btn', onclick: () => openEdit(b) }, t('Edit')), h('button', { type: 'button', class: 'btn', onclick: () => remove(b) }, t('Delete'))] : null),
     b.editable === false && b.read_only ? h('div', { class: 'meta' }, b.read_only) : null);
   function draw() {
     const groups = new Map([['node', { chat: null, list: [] }]]);
@@ -310,8 +313,8 @@ export function heartbeatsView() {
     }
     const shown = [...groups.values()].filter((g) => g.list.length);
     body.replaceChildren(...[editing ? editor() : null, ...(shown.length
-      ? shown.map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chat ? chatTitle(chat) : 'Node'), list.map(row)))
-      : [h('p', { class: 'muted pad' }, 'No heartbeats.')])].filter(Boolean));   // a null child would be written as the text "null"
+      ? shown.map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chat ? chatTitle(chat) : t('Node')), list.map(row)))
+      : [h('p', { class: 'muted pad' }, t('No heartbeats.'))])].filter(Boolean));   // a null child would be written as the text "null"
     editing?.card.scrollIntoView?.({ block: 'start' });
   }
   const stop = refreshing(15_000, async () => {
@@ -326,9 +329,9 @@ export function heartbeatsView() {
 // Every script (a conversation's scripts/*.x.md), grouped by chat: Edit (its text in a box), Delete after a confirm (the file
 // is kept in scripts/.deleted/), New (a suggested text, any chat). Plain files: nothing runs or reloads from here.
 export function scriptsView() {
-  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, 'New');
-  const el = h('section', { class: 'view' }, header('Scripts', { back: '#/', actions: [newBtn] }), tabs('scripts'), h('div', { class: 'scroll' }, body));
+  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, t('New'));
+  const el = h('section', { class: 'view' }, header(t('Scripts'), { back: '#/', actions: [newBtn] }), tabs('scripts'), h('div', { class: 'scroll' }, body));
   let list = [], gone = false, busy = false, editing = null;   // editing: { item?, text, error, sugg?, ns?, name?, card? } while the box is open (the refresh leaves the screen alone)
   const done = (next) => { editing = null; if (!gone) { if (next) list = list.some((x) => x.id === next.id) ? list.map((x) => (x.id === next.id ? next : x)) : [...list, next]; draw(); } };
   async function openEdit(x) {
@@ -349,7 +352,7 @@ export function scriptsView() {
     finally { busy = false; }
   }
   async function remove(x) {
-    if (busy || !window.confirm(`Delete ${x.name}? Its file is kept in scripts/.deleted/.`)) return;
+    if (busy || !window.confirm(t('Delete {name}? Its file is kept in scripts/.deleted/.', { name: x.name }))) return;
     busy = true;
     try { await api(`node/scripts/${encodeURIComponent(x.id)}`, { method: 'DELETE' }); if (!gone) { list = list.filter((y) => y.id !== x.id); draw(); } } catch (e) { if (!gone) showError(e); }
     finally { busy = false; }
@@ -359,24 +362,24 @@ export function scriptsView() {
   function editor() {
     const e = editing;
     e.card = h('div', { class: 'card editor' },
-      h('h2', {}, e.item ? `Edit ${e.item.name}` : 'New script'),
+      h('h2', {}, e.item ? t('Edit {name}', { name: e.item.name }) : t('New script')),
       e.sugg ? [
-        field('Suggestion', pick(e.sugg.templates.map((t) => [t.key, t.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).text; draw(); })),
-        field('Chat', pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { e.ns = v; })),
-        field('Name', h('input', { type: 'text', value: e.name, 'aria-label': 'Name', oninput: (ev) => { e.name = ev.target.value; } })),
+        field(t('Suggestion'), pick(e.sugg.templates.map((x) => [x.key, x.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).text; draw(); })),
+        field(t('Chat'), pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { e.ns = v; })),
+        field(t('Name'), h('input', { type: 'text', value: e.name, 'aria-label': t('Name'), oninput: (ev) => { e.name = ev.target.value; } })),
       ] : null,
-      h('textarea', { rows: 12, 'aria-label': 'Script text', oninput: (ev) => { e.text = ev.target.value; } }, e.text),
+      h('textarea', { rows: 12, 'aria-label': t('Script text'), oninput: (ev) => { e.text = ev.target.value; } }, e.text),
       e.error ? h('p', { class: 'muted pad' }, e.error) : null,
       h('div', { class: 'acts' },
-        h('button', { type: 'button', class: 'btn', onclick: save }, e.item ? 'Save' : 'Create'),
-        h('button', { type: 'button', class: 'btn', onclick: () => done() }, 'Cancel')));
+        h('button', { type: 'button', class: 'btn', onclick: save }, e.item ? t('Save') : t('Create')),
+        h('button', { type: 'button', class: 'btn', onclick: () => done() }, t('Cancel'))));
     return e.card;
   }
   const row = (x) => h('div', { class: 'work beat' },
     h('div', { class: 'worktext' }, x.name),
     h('div', { class: 'acts' },
-      h('button', { type: 'button', class: 'btn', onclick: () => openEdit(x) }, 'Edit'),
-      h('button', { type: 'button', class: 'btn', onclick: () => remove(x) }, 'Delete')));
+      h('button', { type: 'button', class: 'btn', onclick: () => openEdit(x) }, t('Edit')),
+      h('button', { type: 'button', class: 'btn', onclick: () => remove(x) }, t('Delete'))));
   function draw() {
     const groups = new Map();
     for (const x of [...list].sort((a, b) => a.name.localeCompare(b.name))) {
@@ -386,7 +389,7 @@ export function scriptsView() {
     }
     body.replaceChildren(...[editing ? editor() : null, ...(groups.size
       ? [...groups.values()].map(({ chat, list: l }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), l.map(row)))
-      : [h('p', { class: 'muted pad' }, 'No scripts.')])].filter(Boolean));   // a null child would be written as the text "null"
+      : [h('p', { class: 'muted pad' }, t('No scripts.'))])].filter(Boolean));   // a null child would be written as the text "null"
     editing?.card.scrollIntoView?.({ block: 'start' });
   }
   const stop = refreshing(15_000, async () => {
@@ -403,8 +406,8 @@ export function scriptsView() {
 // tabs are. An answer takes the item off; 410 (answered in the chat meanwhile, or expired) says so and takes it off too.
 export const left = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 export function pendingView() {
-  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const el = h('section', { class: 'view' }, header('Pending', { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
+  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const el = h('section', { class: 'view' }, header(t('Pending'), { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
   let list = [], gone = false, tick = null, note = null;
   const sending = new Set();   // keys being answered: a second tap is not a second answer
   const key = (q) => `${q.chatId}\n${q.id}`;
@@ -415,7 +418,7 @@ export function pendingView() {
     try { await api(`pending/${encodeURIComponent(q.chatId)}/${encodeURIComponent(q.id)}`, { method: 'POST', body: { answer: a } }); note = null; }
     catch (e) {
       if (e.status !== 410) return void (gone || showError(e));
-      note = 'Already answered or expired.';
+      note = t('Already answered or expired.');
     } finally { sending.delete(key(q)); }
     if (gone) return;
     list = list.filter((x) => key(x) !== key(q));
@@ -423,25 +426,25 @@ export function pendingView() {
   }
   const btn = (q, label, a) => h('button', { type: 'button', class: 'btn', onclick: () => answer(q, a) }, label);
   const row = (q) => {
-    const clock = h('div', { class: 'meta' }, q.expiresAt ? `${left(q.expiresAt - Date.now())} left` : 'no deadline');
+    const clock = h('div', { class: 'meta' }, q.expiresAt ? t('{time} left', { time: left(q.expiresAt - Date.now()) }) : t('no deadline'));
     clocks.set(key(q), clock);
     return h('div', { class: 'work beat' },
       h('div', { class: 'worktext' }, q.title ?? q.chatId, h('span', { class: 'tag' }, q.what)),
       h('div', { class: 'worktext' }, q.text ?? ''),
       clock,
-      h('div', { class: 'acts' }, q.choices?.length ? [...q.choices.map((c, i) => btn(q, `${i + 1}. ${c}`, i + 1)), btn(q, 'No', 'no')] : [btn(q, 'Yes', 'yes'), btn(q, 'No', 'no')]));
+      h('div', { class: 'acts' }, q.choices?.length ? [...q.choices.map((c, i) => btn(q, `${i + 1}. ${c}`, i + 1)), btn(q, t('No'), 'no')] : [btn(q, t('Yes'), 'yes'), btn(q, t('No'), 'no')]));
   };
   function draw() {
     clocks.clear();
     body.replaceChildren(...[note ? h('p', { class: 'muted pad' }, note) : null,
-      ...(list.length ? [h('div', { class: 'card' }, list.map(row))] : [h('p', { class: 'muted pad' }, 'Nothing pending.')])].filter(Boolean));   // a null child would be written as the text "null"
+      ...(list.length ? [h('div', { class: 'card' }, list.map(row))] : [h('p', { class: 'muted pad' }, t('Nothing pending.'))])].filter(Boolean));   // a null child would be written as the text "null"
   }
   function ticking() {
     clearTimeout(tick);
     tick = setTimeout(() => {
-      const t = Date.now(), over = list.filter((q) => q.expiresAt && q.expiresAt <= t);
+      const now = Date.now(), over = list.filter((q) => q.expiresAt && q.expiresAt <= now);
       if (over.length) { list = list.filter((q) => !over.includes(q)); draw(); }
-      else for (const q of list) if (q.expiresAt) { const c = clocks.get(key(q)); if (c) c.replaceChildren(`${left(q.expiresAt - t)} left`); }
+      else for (const q of list) if (q.expiresAt) { const c = clocks.get(key(q)); if (c) c.replaceChildren(t('{time} left', { time: left(q.expiresAt - now) })); }
       if (!gone) ticking();
     }, 1000);
   }

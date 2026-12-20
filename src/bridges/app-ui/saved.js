@@ -2,12 +2,14 @@
 // operator's: PUT/DELETE /app/notes/<id>, GET /app/notes). No store or endpoint of its own. The id is saved-<hash> of the
 // conversation key plus the message id (never the app's chat id: it differs per node, and notes are shared between nodes); an
 // own chat of the app has no conversation, so its node's name and chat id are hashed (and kept) too.
-// The body reads as markdown (the message quoted, who · chat · when) and ends with ONE line, `egpt-saved: {json}`, the reference.
+// The body reads as markdown (the message quoted, who · chat · when) and ends with a small YAML block, `egpt-saved:` and its
+// flat `  key: value` lines, the reference. Notes saved before it end with ONE line, `egpt-saved: {json}`: still read.
 // Unsave is a DELETE (a tombstone); Save again is a PUT over it with its current rev, which revives it.
 // The row "Saved" of the chats list (savedRow) and the view #/saved (savedView) open a message through find.js (openAt).
 import { api } from './api.js';
 import { h, header, showError } from './dom.js';
 import { hitRow, openAt } from './find.js';
+import { t } from './i18n.js';
 
 export const MARK = 'egpt-saved: ';
 const PREFIX = 'saved-', QUOTE_MAX = 2000, SAVED_RE = /^saved-[0-9a-z]{22}$/;
@@ -46,15 +48,34 @@ export function bodyOf(ref, text) {
   if (cut) t = t.slice(0, QUOTE_MAX);
   const r = cut ? { ...ref, trunc: true } : ref;
   // First line ★ who · chat: the note's title on the phone's Notes screen (its first line), not the quote.
-  return `★ ${ref.mine ? 'You' : ref.who} · ${ref.title}\n\n${t.split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n')}\n\n— ${when(ref.ts)}\n\n${MARK}${JSON.stringify(r)}\n`;
+  return `★ ${ref.mine ? 'You' : ref.who} · ${ref.title}\n\n${t.split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n')}\n\n— ${when(ref.ts)}\n\n${yamlOf(r)}`;
+}
+
+// The reference as a flat YAML block: a string is plain when YAML reads it back as that string, else double-quoted (JSON's quoting).
+const PLAIN = /^[\p{L}\p{N}_][\p{L}\p{N}_./@+-]*(?: [\p{L}\p{N}_./@+-]+)*$/u, RESERVED = /^(?:true|false|null|yes|no|on|off|y|n)$/i, NUMBERISH = /^(?:[-+]?[\d.]+(?:e[-+]?\d+)?|0[xob]\w*)$/i;
+const scalar = (v) => (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) ? String(v)
+  : typeof v === 'string' && PLAIN.test(v) && !RESERVED.test(v) && !NUMBERISH.test(v) ? v : JSON.stringify(String(v)));
+const yamlOf = (r) => `${MARK.trim()}\n${Object.entries(r).filter(([, v]) => v !== undefined).map(([k, v]) => `  ${k}: ${scalar(v)}`).join('\n')}\n`;
+// A value of that block back (a number, true / false, null, a quoted or a plain string).
+function unscalar(v) {
+  if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { return v; } }
+  if (/^'.*'$/.test(v)) return v.slice(1, -1).replace(/''/g, "'");
+  if (v === 'null' || v === '~') return null;
+  if (v === 'true' || v === 'false') return v === 'true';
+  return /^-?\d+(?:\.\d+)?$/.test(v) ? Number(v) : v;
 }
 // { ref, text } of a saved note's body, or null when it is not one.
 export function parseBody(body) {
   const lines = flat(body).split('\n');
-  const at = lines.findLastIndex((l) => l.startsWith(MARK));
+  const at = lines.findLastIndex((l) => l.startsWith(MARK) || l.trimEnd() === MARK.trim());
   if (at < 0) return null;
   let ref;
-  try { ref = JSON.parse(lines[at].slice(MARK.length)); } catch { return null; }
+  if (lines[at].startsWith(MARK)) {   // the one-line form, notes saved before the block
+    try { ref = JSON.parse(lines[at].slice(MARK.length)); } catch { return null; }
+  } else {
+    ref = {};
+    for (const l of lines.slice(at + 1)) { const m = /^[ \t]+([A-Za-z_]\w*):[ \t]*(.*?)[ \t]*$/.exec(l); if (!m) break; ref[m[1]] = unscalar(m[2]); }
+  }
   if (!ref || typeof ref !== 'object' || !Number.isFinite(ref.ts) || typeof ref.title !== 'string') return null;
   const quote = [];
   for (const l of lines.slice(Math.max(0, lines.findIndex((x) => x.startsWith('>'))))) { if (!l.startsWith('>')) break; quote.push(l.replace(/^> ?/, '')); }
@@ -119,11 +140,11 @@ export const saved = (() => {
 
 // The row at the top of the chats list.
 export const savedRow = (n) => h('a', { class: 'row saved', href: '#/saved' }, h('span', { class: 'avatar' }, '★'),
-  h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, 'Saved')), h('span', { class: 'sub' }, n === 1 ? '1 message' : `${n} messages`)));
+  h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, t('Saved'))), h('span', { class: 'sub' }, n === 1 ? t('1 message') : t('{n} messages', { n }))));
 
 export function savedView() {
-  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const el = h('section', { class: 'view' }, header('Saved', { back: '#/' }), h('div', { class: 'scroll' }, list));
+  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const el = h('section', { class: 'view' }, header(t('Saved'), { back: '#/' }), h('div', { class: 'scroll' }, list));
   let gone = false, opening = false;
   // An own chat of another node has the same id here and there (app:wren): opening it would open the wrong chat.
   const elsewhere = (ref) => !ref.conversation && ref.node && ref.node !== saved.node;
@@ -135,14 +156,14 @@ export function savedView() {
   async function unsave(id) { await saved.unsave(id); if (!gone) draw(); }
   const offNode = (x) => h('div', { class: 'row hit' }, h('span', { class: 'grow' },
     h('span', { class: 'name' }, h('span', { class: 'title' }, x.ref.title)),
-    h('span', { class: 'sub' }, `On ${x.ref.node}`),
+    h('span', { class: 'sub' }, t('On {node}', { node: x.ref.node })),
     h('span', { class: 'excerpt' }, x.text)));
   function draw() {
     const rows = saved.list();
     list.replaceChildren(...(rows.length
       ? rows.map((x) => h('div', { class: 'item' }, elsewhere(x.ref) ? offNode(x) : hitRow(asHit(x.ref, x.text), open),
-        h('button', { type: 'button', class: 'pin unsave', 'aria-label': 'Unsave', title: 'Unsave', onclick: () => unsave(x.id) }, '★')))
-      : [h('p', { class: 'muted pad' }, saved.can ? 'Nothing saved yet. Hold a message and choose Save.' : 'Saved messages are not available here.')]));
+        h('button', { type: 'button', class: 'pin unsave', 'aria-label': t('Unsave'), title: t('Unsave'), onclick: () => unsave(x.id) }, '★')))
+      : [h('p', { class: 'muted pad' }, saved.can ? t('Nothing saved yet. Hold a message and choose Save.') : t('Saved messages are not available here.'))]));
   }
   saved.load().then(() => { if (!gone) draw(); });
   return { el, dispose() { gone = true; } };

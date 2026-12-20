@@ -23,12 +23,13 @@
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, upload, sendText, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
+import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
 import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
-import { MARK, chatWork, minutesOf, settled } from './work.js';
+import { MARK, chatWork, minutesOf, settled, stateWord } from './work.js';
 import { folderHref, fileHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
@@ -48,12 +49,12 @@ export function chatView(chatId) {
   // The viewer's own line: the operator's; a guest's (v1.0), whose chats are its own. In a DM, the side the other is not.
   const isGuest = (from) => String(from ?? '').startsWith('guest:');
   const mine = (m) => (chat.kind === 'dm' ? (isGuest(chat.person?.id) ? m.from === 'operator' : isGuest(m.from)) : m.from === 'operator' || isGuest(m.from));
-  const live = h('span', { class: 'live', title: 'live' });
+  const live = h('span', { class: 'live', title: t('live') });
   const titleEl = h('span', { class: 'grow' }, '…');
   const avatarEl = h('span', { class: 'avatar sm' });
   const netEl = h('span');
   const badge = h('a', { class: 'btn badge', href: `#/work/${encodeURIComponent(chatId)}` });
-  const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': 'Folder', title: 'Folder', hidden: true }, '📁');
+  const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': t('Folder'), title: t('Folder'), hidden: true }, '📁');
   const list = h('div', { class: 'messages' });
   const pendingBox = h('div', {});
   const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
@@ -62,16 +63,16 @@ export function chatView(chatId) {
   let replying = null;   // the message the next text answers
   const voice = voiceSupported() ? recorder({ onVoice: (file) => deliver({ file, text: '', id: newId(), voice: true }) }) : null;
   const replyStrip = h('div', { class: 'ref replystrip', hidden: true });
-  const box = composer({ key: `egpt-draft:${chatId}`, label: 'Message', onSend: send, above: [replyStrip, chips],
-    lead: [h('label', { class: 'icon', 'aria-label': 'Attach a file', title: 'Attach a file' }, '📎', picker), voice?.el] });
+  const box = composer({ key: `egpt-draft:${chatId}`, label: t('Message'), onSend: send, above: [replyStrip, chips],
+    lead: [h('label', { class: 'icon', 'aria-label': t('Attach a file'), title: t('Attach a file') }, '📎', picker), voice?.el] });
   const bubbleOf = (n) => { for (let x = n; x && x !== list; x = x.parentNode) if (x.classList?.contains('bubble')) return x; return null; };
   const quoter = selectionQuoter({
     within: (r) => (bubbleOf(r.commonAncestorContainer) ? {} : null),
     onQuote: (text) => box.add(`${asQuote(text)}\n\n`),
   });
   const menu = h('div', { class: 'pressmenu', hidden: true });
-  const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, '↓ new');
-  const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': 'Stop reading', title: 'Stop reading', onclick: () => stopSpeech() }, '⏹');
+  const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, t('↓ new'));
+  const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, '⏹');
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
   const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), found, pane, box.el);
@@ -125,11 +126,11 @@ export function chatView(chatId) {
         redraw();
       };
       return h('button', { type: 'button', class: 'filecard failed', onclick: retry }, h('span', { class: 'fileicon' }, '⚠️'),
-        h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, resent.has(f.id) ? 'failed — sent again' : uploaded.has(f.id) ? 'failed — tap to retry' : 'failed — send again')));
+        h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, resent.has(f.id) ? t('failed — sent again') : uploaded.has(f.id) ? t('failed — tap to retry') : t('failed — send again'))));
     }
     if (f.ready === false) {
       return h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, isImage(f.mime) ? '🖼️' : '📄'),
-        h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, 'processing…')));
+        h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, t('processing…'))));
     }
     if (isAudio(f)) return h('div', { class: 'voice' }, player(f));
     if (isImage(f.mime)) {
@@ -199,7 +200,7 @@ export function chatView(chatId) {
     const { id } = speaking;
     speaking = null;
     mark(null);
-    if (ok === false) return showError(new Error('Read aloud failed'));
+    if (ok === false) return showError(new Error(t('Read aloud failed')));
     playAfter((x) => x.id === id);
   };
 
@@ -214,18 +215,18 @@ export function chatView(chatId) {
   const mineBy = (by) => mine({ from: by }) || (!!chat.conversation && by === me);
   const mineOn = (m) => (m.reactions ?? []).filter((r) => mineBy(r.by)).map((r) => r.emoji);
   const reactTo = (m, emoji, on) => api(`${chatPath(chatId)}/messages/${encodeURIComponent(m.id)}/reactions`, { method: 'POST', body: { emoji, on } }).then((r) => upsert(r.message)).catch(showError);
-  const nameOf = (from) => (mine({ from }) ? 'You' : from);
+  const nameOf = (from) => (mine({ from }) ? t('You') : from);
   const reply = (m) => {
     replying = m;
     const first = String(m.text ?? '').trim().split('\n')[0];
     replyStrip.replaceChildren(h('span', { class: 'grow' }, `↩ ${nameOf(m.from)}: ${first || (m.file ? m.file.name : '')}`),
-      h('button', { type: 'button', class: 'x', 'aria-label': 'Cancel reply', onclick: () => { replying = null; replyStrip.hidden = true; } }, '✕'));
+      h('button', { type: 'button', class: 'x', 'aria-label': t('Cancel reply'), onclick: () => { replying = null; replyStrip.hidden = true; } }, '✕'));
     replyStrip.hidden = false;
     box.input.focus();
   };
   // The link to a path (a.path) at or above `n` in `bubble`, or null.
   const linkOf = (n, bubble) => { for (let x = n; x && x !== bubble; x = x.parentNode) if (x.classList?.contains('path') && /^a$/i.test(x.tagName)) return x; return null; };
-  const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).catch(showError) : showError(new Error('Copy is not available here')));
+  const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).catch(showError) : showError(new Error(t('Copy is not available here'))));
   // The message's text selected, so the native handles show.
   function selectText(bubble) {
     const md = bubble?.querySelector('.md'), sel = document.getSelection();
@@ -240,23 +241,23 @@ export function chatView(chatId) {
     const act = (f) => () => { closeMenu(); f(); };
     const own = mineOn(m);
     const pick = (e) => act(() => reactTo(m, e, !own.includes(e)));
-    const other = h('input', { class: 'emojiin', placeholder: 'emoji', maxlength: 16, 'aria-label': 'Other emoji',
+    const other = h('input', { class: 'emojiin', placeholder: t('emoji'), maxlength: 16, 'aria-label': t('Other emoji'),
       onkeydown: (e) => { if (e.key === 'Enter' && other.value.trim()) pick(other.value.trim())(); } });
     const hit = link && links?.hit(link.dataset?.path);
-    const select = m.text ? h('button', { type: 'button', onclick: act(() => selectText(bubble)) }, 'Select text') : null;
+    const select = m.text ? h('button', { type: 'button', onclick: act(() => selectText(bubble)) }, t('Select text')) : null;
     const dirOf = hit && hit.path.slice(0, Math.max(0, hit.path.lastIndexOf('/')));
     menu.replaceChildren(
       ...(hit ? [h('div', { class: 'menutitle' }, hit.name),
-        h('button', { type: 'button', onclick: act(() => { location.hash = (hit.type === 'dir' ? folderHref : fileHref)(hit.conversation, hit.path); }) }, 'Open'),
-        h('button', { type: 'button', onclick: act(() => { location.hash = folderHref(hit.conversation, dirOf); }) }, 'Go to folder'),
-        ...(hit.type === 'file' ? [h('a', { href: BASE + folderFilePath(hit.conversation, hit.path), download: hit.name, onclick: (e) => { closeMenu(); openInApp(e, hit); } }, 'Download')] : []),
-        h('button', { type: 'button', onclick: act(() => copy(hit.path)) }, 'Copy path'), ...(select ? [select] : [])] : []),
+        h('button', { type: 'button', onclick: act(() => { location.hash = (hit.type === 'dir' ? folderHref : fileHref)(hit.conversation, hit.path); }) }, t('Open')),
+        h('button', { type: 'button', onclick: act(() => { location.hash = folderHref(hit.conversation, dirOf); }) }, t('Go to folder')),
+        ...(hit.type === 'file' ? [h('a', { href: BASE + folderFilePath(hit.conversation, hit.path), download: hit.name, onclick: (e) => { closeMenu(); openInApp(e, hit); } }, t('Download'))] : []),
+        h('button', { type: 'button', onclick: act(() => copy(hit.path)) }, t('Copy path')), ...(select ? [select] : [])] : []),
       h('div', { class: 'reactrow' }, ...QUICK.map((e) => h('button', { type: 'button', class: own.includes(e) ? 'on' : '', onclick: pick(e) }, e)), other),
-      h('button', { type: 'button', onclick: act(() => reply(m)) }, 'Reply'),
-      ...(speakable(m) ? [h('button', { type: 'button', onclick: act(() => speak(m)) }, 'Read aloud')] : []),
-      ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
-        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, 'Copy'), ...(hit ? [] : [select])] : []),
-      ...(saved.can && textOf(m) ? [h('button', { type: 'button', onclick: act(() => saved.toggle(chat, m, mine(m))) }, saved.has(chat, m) ? 'Unsave' : 'Save')] : []));
+      h('button', { type: 'button', onclick: act(() => reply(m)) }, t('Reply')),
+      ...(speakable(m) ? [h('button', { type: 'button', onclick: act(() => speak(m)) }, t('Read aloud'))] : []),
+      ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, t('Quote message')),
+        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, t('Copy')), ...(hit ? [] : [select])] : []),
+      ...(saved.can && textOf(m) ? [h('button', { type: 'button', onclick: act(() => saved.toggle(chat, m, mine(m))) }, saved.has(chat, m) ? t('Unsave') : t('Save'))] : []));
     menu.scrollTop = 0;
     menu.hidden = false;
     document.addEventListener('pointerdown', outside);
@@ -293,10 +294,10 @@ export function chatView(chatId) {
       q ? h('div', { class: 'quoted' }, q.from ? h('span', { class: 'qwho' }, nameOf(q.from)) : null, q.text ?? '') : null,
       m.file ? fileView(m.file, () => fill(el, m)) : null,
       m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(!folded.has(m.id)),
-        onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, folded.has(m.id) ? 'transcript ▸' : 'transcript ▾') : null,
+        onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, folded.has(m.id) ? t('transcript ▸') : t('transcript ▾')) : null,
       m.text && (!m.transcript || !folded.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
-      h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, 'note') : null, m.edited ? 'edited · ' : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
-        h('button', { type: 'button', class: 'more', 'aria-label': 'Message options', onclick: (e) => offer(m, bubbleOf(e.currentTarget)) }, '⋯')),
+      h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, t('note')) : null, m.edited ? t('edited · ') : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
+        h('button', { type: 'button', class: 'more', 'aria-label': t('Message options'), onclick: (e) => offer(m, bubbleOf(e.currentTarget)) }, '⋯')),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
     holdable(bubble, m);
@@ -311,7 +312,7 @@ export function chatView(chatId) {
     clearTimeout(tick);
     work = jobs.now();
     const s = settled(work.recent);
-    badge.textContent = work.running.length ? `${MARK.running} ${work.running.length} running` : `${MARK[s]} ${s}`;
+    badge.textContent = work.running.length ? `${MARK.running} ${t('{n} running', { n: work.running.length })}` : `${MARK[s]} ${stateWord(s)}`;
     badge.hidden = !work.running.length && !work.recent.length;
     if (!badge.hidden) tick = setTimeout(drawBadge, 30_000);
     drawFoot();
@@ -320,12 +321,12 @@ export function chatView(chatId) {
   function drawFoot() {
     foot.hidden = badge.hidden;
     if (foot.hidden) return;
-    const { running, recent } = work, t = Date.now(), s = settled(recent);
+    const { running, recent } = work, now = Date.now(), s = settled(recent);
     const said = running.length
-      ? `${MARK.running} ${running.length} running · ${Math.max(...running.map((x) => minutesOf(x, t)))} min`
-      : `${MARK[s]} ${s}: ${recent.map((x) => x.title).join(', ')}`;
+      ? `${MARK.running} ${t('{n} running', { n: running.length })} · ${t('{n} min', { n: Math.max(...running.map((x) => minutesOf(x, now))) })}`
+      : `${MARK[s]} ${stateWord(s)}: ${recent.map((x) => x.title).join(', ')}`;
     foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawFoot(); keep(); } }, said),
-      ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, `${MARK[x.state] ?? '◦'} ${x.title} · ${x.state} · ${minutesOf(x, t)} min`)))] : []));
+      ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, `${MARK[x.state] ?? '◦'} ${x.title} · ${stateWord(x.state)} · ${t('{n} min', { n: minutesOf(x, now) })}`)))] : []));
   }
   const jobs = chatWork(() => chat, drawBadge);
   drawBadge();
@@ -396,9 +397,9 @@ export function chatView(chatId) {
   function drawChips() {
     chips.replaceChildren(...staged.map((f) => {
       const label = `${f.name} · ${size(f.size)}`;
-      const x = h('button', { type: 'button', class: 'x', 'aria-label': `Remove ${f.name}`, onclick: () => unstage(f) }, '×');
+      const x = h('button', { type: 'button', class: 'x', 'aria-label': t('Remove {name}', { name: f.name }), onclick: () => unstage(f) }, '×');
       return thumbs.has(f)
-        ? h('span', { class: 'chip pic' }, h('button', { type: 'button', class: 'peek', 'aria-label': `Preview ${f.name}`, onclick: () => previewStaged(f) }, h('img', { src: thumbs.get(f), alt: '' }), label), x)
+        ? h('span', { class: 'chip pic' }, h('button', { type: 'button', class: 'peek', 'aria-label': t('Preview {name}', { name: f.name }), onclick: () => previewStaged(f) }, h('img', { src: thumbs.get(f), alt: '' }), label), x)
         : h('span', { class: 'chip' }, `📎 ${label}`, x);
     }));
     chips.hidden = !staged.length;
@@ -426,13 +427,13 @@ export function chatView(chatId) {
   function viewImages(fileId) {
     const files = [...shown.values()].map(({ m }) => m.file).filter((f) => f && f.ready !== false && isImage(f.mime));
     view(files.map((f) => ({ src: fileUrl(f.id), name: f.name,
-      actions: () => [h('a', { class: 'btn', href: fileUrl(f.id), download: f.name, onclick: (e) => openInApp(e, f) }, 'Download')] })),
+      actions: () => [h('a', { class: 'btn', href: fileUrl(f.id), download: f.name, onclick: (e) => openInApp(e, f) }, t('Download'))] })),
     files.findIndex((f) => f.id === fileId));
   }
   function previewStaged(file) {
     const files = staged.filter((f) => thumbs.has(f));
     view(files.map((f) => ({ src: thumbs.get(f), name: f.name,
-      actions: () => [h('button', { type: 'button', class: 'btn', onclick: () => { unstage(f); viewer?.close(); } }, 'Remove')] })),
+      actions: () => [h('button', { type: 'button', class: 'btn', onclick: () => { unstage(f); viewer?.close(); } }, t('Remove'))] })),
     files.indexOf(file));
   }
 
@@ -454,7 +455,7 @@ export function chatView(chatId) {
 
   // Shown at once as sending; sent in order; on failure the node's answer, Retry (the same client id) and Discard.
   function deliver(p) {
-    const status = h('span', {}, p.file ? 'uploading…' : 'sending…');
+    const status = h('span', {}, p.file ? t('uploading…') : t('sending…'));
     const acts = h('span', { class: 'acts' });
     const row = h('div', { class: 'msg mine sending' }, h('div', { class: 'bubble' },
       p.file ? h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, '📎'), h('span', { class: 'grow' }, h('span', { class: 'fname' }, p.file.name), h('span', { class: 'sub' }, size(p.file.size)))) : null,
@@ -466,10 +467,10 @@ export function chatView(chatId) {
     toBottom();
     const attempt = async () => {
       row.classList.remove('failed');
-      status.textContent = p.file ? 'uploading…' : 'sending…';
+      status.textContent = p.file ? t('uploading…') : t('sending…');
       acts.replaceChildren();
       try {
-        if (p.file && p.file.size > MAX_FILE_BYTES) throw new ApiError(413, `${p.file.name} is ${size(p.file.size)}; the node takes up to ${size(MAX_FILE_BYTES)}`);
+        if (p.file && p.file.size > MAX_FILE_BYTES) throw new ApiError(413, t('{name} is {size}; the server takes up to {max}', { name: p.file.name, size: size(p.file.size), max: size(MAX_FILE_BYTES) }));
         const { message } = p.file
           ? await upload(chatId, p.file, p.text, p.id, p.batch, p.voice)
           : await sendText(chatId, p.text, p.id, p.reply);
@@ -483,8 +484,8 @@ export function chatView(chatId) {
         row.classList.add('failed');
         status.textContent = e.message;
         acts.replaceChildren(
-          ...(e.status === 413 ? [] : [h('button', { type: 'button', class: 'link', onclick: () => { queue = queue.then(attempt); } }, 'Retry')]),
-          h('button', { type: 'button', class: 'link', onclick: () => { row.remove(); box.settled(p.text); } }, 'Discard'));
+          ...(e.status === 413 ? [] : [h('button', { type: 'button', class: 'link', onclick: () => { queue = queue.then(attempt); } }, t('Retry'))]),
+          h('button', { type: 'button', class: 'link', onclick: () => { row.remove(); box.settled(p.text); } }, t('Discard')));
       }
       keep();
     };
@@ -511,7 +512,7 @@ export function chatView(chatId) {
       titleEl.textContent = chat.title ?? chatId;
       avatarEl.textContent = chat.emoji || '•';
       netEl.append(netIcon(chat.surface ?? 'app'));
-      if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, `Read-only: ${chat.read_only}`));
+      if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
       drawBadge();
       for (const m of first.messages) upsert(m);
       follow = null;

@@ -1,6 +1,7 @@
 // viewer.js — images full screen over a view: two fingers pinch, one pans (zoomed) or swipes to the next or previous
 // (at 1×), a double tap 1× / 2×. Open, it is a history entry: Back (the app's too) closes it, the view under it as it was.
 import { h } from './dom.js';
+import { t } from './i18n.js';
 
 const MAX_SCALE = 5;
 const SWIPE_PX = 60;
@@ -14,7 +15,7 @@ export function imageViewer(items, at, onClosed) {
   const img = h('img', { alt: '', draggable: 'false' });
   const name = h('span', { class: 'grow' });
   const acts = h('div', { class: 'actions' });
-  const closeBtn = h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Close');
+  const closeBtn = h('button', { type: 'button', class: 'btn', onclick: () => close() }, t('Close'));
   const stage = h('div', { class: 'stage' }, img);
   const el = h('div', { class: 'viewer', role: 'dialog', 'aria-modal': 'true' }, h('header', { class: 'bar' }, h('h1', {}, name), acts), stage);
 
