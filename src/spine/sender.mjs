@@ -21,7 +21,8 @@
 // (isLiveStreamFrame) lives — this file is the STAMPER and imports it. They were two
 // independent literals, so changing either silently stopped the guard recognising real
 // frames while every fixture-built test stayed green.
-import { LIVE_FRAME_MARK } from '../dispatch-line.mjs';
+import { LIVE_FRAME_MARK, THINKING, QUEUED, LIVE_TICKS, LIVE_TICK_SUFFIX, isLiveStreamFrame } from '../dispatch-line.mjs';
+export { THINKING, QUEUED, LIVE_TICKS, LIVE_TICK_SUFFIX };
 // A target is named to the mouth by the SAME two functions the bridge mints ev.msgHash/msgTs with (makeOutbound `keyOf`).
 import { crossAccountMsgKey, _msgTimestampMs } from '../bridges/beeper.mjs';
 // The model's own silence word (config 40-rules.md). isDeliberateSilence = a NON-EMPTY '…'/'...'
@@ -78,17 +79,6 @@ const commandMark = (verbs = []) => `⚙️ processing ${verbs.length > 1 ? 'com
 // legible record of WHAT ran is the transcript stage-direction (dispatch-line.limbAction), written
 // regardless of verbose — so suppressing this chat line drops no record.
 const quietLimbMark = () => '✓';
-export const THINKING = `${LIVE_FRAME_MARK} Thinking…`;   // NOT a lone emoji (renders oversized in some clients)
-// A mention that arrives while THIS conversation's train is still running gets its
-// OWN placeholder immediately (the operator's per-message ack), opened in the QUEUED
-// state — `ahead` = how many trains run before it. When its turn starts it flips to
-// THINKING (activate) and then streams. The DISTINCT text is not cosmetic only: the
-// bridge resolves a placeholder's id by matching the newest message with identical
-// text, so two coexisting "⏳ Thinking…" placeholders would collapse onto one id (the
-// live "stuck placeholder" bug). A queued placeholder's text differs from THINKING
-// and — via `ahead` — from every other queued one, so each resolves to its own id.
-export const QUEUED = (ahead) => `${LIVE_FRAME_MARK} Queued (${ahead} ahead)…`;
-
 // LIVENESS (operator 2026-10-15: "perhaps the bridge can maintain an animation"). A live message is
 // re-edited with its elapsed time (src/spine/liveness.mjs). WhatsApp refuses an edit ~15 min after
 // the post, so NOTHING here edits a message older than LIVE_EDIT_MS — 2 min short, for clock skew:
@@ -102,12 +92,8 @@ export function elapsed(ms) {
   return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
 }
 // The ⏳ is what keeps a pulse off the record and out of the spine (dispatch-line.isLiveStreamFrame).
-const withMark = (s) => (String(s).includes(LIVE_FRAME_MARK) ? String(s) : `${s} ${LIVE_FRAME_MARK}`);
-// Pulse n shows LIVE_TICKS[n % 2] on every live message (operator 2026-10-15/16).
-export const LIVE_TICKS = ['⤴️', '↪️'];
+const withMark = (s) => (isLiveStreamFrame(s) ? String(s) : `${s} ${LIVE_FRAME_MARK}`);
 export const liveFrame = (base, ms, n = 0) => `${withMark(base)} ${LIVE_TICKS[n % 2]} ${elapsed(ms)}`;
-// What liveFrame appends to its base, as a regex source (stop-guard's status line).
-export const LIVE_TICK_SUFFIX = ` (?:${LIVE_TICKS.join('|')}) \\d+(?:s|m\\d{2}s|h\\d{2}m)`;
 
 // THE MESSAGE IS APPEND-ONLY (operator 2026-08-28: "the message is replaced for a 'final'
 // message, and the in-transit thinking is deleted … sometimes it is writing something and

@@ -616,6 +616,54 @@ describe('warm-session pool — interrupt', () => {
     expect(made[0].interrupts).toBe(1);
     expect(made[0].closed).toBe(true);
   });
+  // The CLI's own turn on a finished background task: no run holds `busy`, yet the session can be stopped.
+  function selfTurnFactory() {
+    const made = [];
+    const makeSession = () => {
+      let release; const gate = new Promise((r) => { release = r; });
+      const s = {
+        closed: false, turns: [], interrupts: 0,
+        close() { this.closed = true; },
+        async turn(msg) { if (msg === 'next') await gate; this.turns.push(msg); return { text: `echo:${msg}`, sessionId: 'sid' }; },
+        interrupt() { s.interrupts++; setImmediate(release); return gate; },
+      };
+      made.push(s);
+      return s;
+    };
+    return { makeSession, made };
+  }
+
+  it('a session running its own turn (no run, key not busy) is interrupted, and stays warm', async () => {
+    const { makeSession, made } = selfTurnFactory();
+    const pool = createWarmPool({ makeSession });
+    await pool.run('k', 'a');
+    expect(pool.busy('k')).toBe(false);
+    expect(await pool.interrupt('k')).toEqual({ stopped: 'interrupt' });
+    expect(made[0].interrupts).toBe(1);
+    expect(made[0].closed).toBe(false);
+    expect(pool.has('k')).toBe(true);
+  });
+
+  it('a run queued behind the session\'s own turn: stop ends that turn, the run then answers', async () => {
+    const { makeSession, made } = selfTurnFactory();
+    const pool = createWarmPool({ makeSession });
+    const queued = pool.run('k', 'next');
+    await new Promise((r) => setImmediate(r));
+    expect(pool.busy('k')).toBe(true);
+    expect(await pool.interrupt('k')).toEqual({ stopped: 'interrupt' });
+    expect((await queued).text).toBe('echo:next');
+    expect(made[0].closed).toBe(false);
+  });
+
+  it('an idle session with no interrupt is not evicted by a stop; another key is untouched', async () => {
+    const { makeSession, made } = stoppableFactory({ hasInterrupt: false });
+    const pool = createWarmPool({ makeSession });
+    await pool.run('k', 'a');
+    await pool.run('other', 'b');
+    expect(await pool.interrupt('k')).toEqual({ stopped: false });
+    expect(pool.has('k')).toBe(true);
+    expect(made.every((s) => !s.closed)).toBe(true);
+  });
 });
 
 // A background task a being started (live 2026-10-15). The session reports its completion up

@@ -15,7 +15,7 @@
 //              of that bot in that group, no reply, that OPENS with a wake name. No proof of his words; the post says nothing of who wrote it.
 // A line still being written (⏳) is no evidence. Anything missing or unknown: null, and the line stays what it was.
 import { foldName } from './app-devices.mjs';
-import { LIVE_FRAME_MARK } from '../dispatch-line.mjs';
+import { isLiveStreamFrame } from '../dispatch-line.mjs';
 
 const OPERATOR_HEAD = /^🤖 ([^:：\n]{1,60})[:：][ \t]*/u;
 const OPENING_WORD = /^@?([\p{L}\p{N}_-]+)/u;
@@ -45,7 +45,7 @@ export const friendPostKey = (chatId, userId, dateS, text) => `${chatId}#${userI
 
 const operatorWords = (peer, text) => {
   const t = String(text ?? '');
-  if (t.includes(LIVE_FRAME_MARK)) return null;
+  if (isLiveStreamFrame(t)) return null;
   const m = OPERATOR_HEAD.exec(t);
   if (!m || foldName(m[1]) !== foldName(peer.operator_name)) return null;
   return t.slice(m[0].length).trim() || null;
@@ -60,7 +60,7 @@ const operatorWords = (peer, text) => {
 export function relayEvidence(peer, text, parent = null) {
   if (!peer) return null;
   const own = String(text ?? '');
-  if (own.includes(LIVE_FRAME_MARK)) return null;
+  if (isLiveStreamFrame(own)) return null;
   const base = { node: String(peer.node).trim(), wake: listOf(peer.wake).map((w) => w.toLowerCase()) };
   if (peer.operator_only === true) {
     const first = OPENING_WORD.exec(own)?.[1]?.toLowerCase();
