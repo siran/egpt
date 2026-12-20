@@ -3175,3 +3175,102 @@ describe('the plugins (v1.4): a loopback web passed through under a ticket, sand
     await s.close();
   });
 });
+
+describe('POST /app/folder/resolve: the paths of a message, found in its chat\'s folder alone', () => {
+  // A door made with e (pinned: it has a room) into a conversation whose folder is another; e's own chat is its room.
+  async function resolveLimb() {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-resolve-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const room = join(root, 'agents', 'e-room'), shared = join(root, 'whatsapp', 'familia');
+    for (const d of [join(shared, 'desktop', 'obra'), join(shared, 'handoffs'), join(shared, 'files'), join(shared, 'media'), room, join(root, 'out')]) await mkdir(d, { recursive: true });
+    await writeFile(join(shared, 'informe.md'), 'del chat');
+    await writeFile(join(shared, 'desktop', 'obra', 'mi informe.pdf'), '%PDF');
+    await writeFile(join(shared, 'handoffs', 'paso.md'), 'paso');
+    await writeFile(join(shared, 'files', 'lista.txt'), 'pan');
+    await writeFile(join(shared, 'media', 'foto.jpg'), 'jpg');
+    await writeFile(join(room, 'cuarto.md'), 'del cuarto');
+    await writeFile(join(root, 'outside.txt'), 'no');
+    await writeFile(join(root, 'out', 'x.txt'), 'no');
+    await symlink(join(root, 'out'), join(shared, 'escape'), 'junction');
+    const at = { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' };
+    const doors = new Map();
+    const L = await limb({
+      conversations: async () => [at],
+      onDoor: async (d) => { doors.set(d.chatId, at); return at; },
+      doorOf: async (chatId) => (doors.has(chatId) ? { ...at } : null),
+      folderOf: async (chatId) => (doors.has(chatId) ? shared : null),
+      roomOf: async (c) => (c.being === 'egpt' ? { surface: 'agent', slug: 'e', dir: room } : null),
+    });
+    await L.pair();
+    const door = (await (await L.call('POST', 'chats', { being: 'e', conversation: at.conversation })).json()).id;
+    const resolve = async (candidates, chat = door) => L.call('POST', 'folder/resolve', { chat, candidates });
+    const found = async (candidates, chat) => { const r = await resolve(candidates, chat); expect(r.status).toBe(200); return (await r.json()).found; };
+    return { ...L, root, room, shared, door, resolve, found };
+  }
+
+  it('each hit says where to open it, and its id serves the bytes', async () => {
+    const F = await resolveLimb();
+    const got = await F.found(['informe.md', 'files/lista.txt', 'nope.md']);
+    expect(Object.keys(got).sort()).toEqual(['files/lista.txt', 'informe.md']);
+    expect(got['informe.md']).toEqual({ conversation: F.door, path: 'informe.md', type: 'file', id: expect.stringMatching(/^[\w-]{22}$/), name: 'informe.md', mime: 'text/markdown', size: 8 });
+    expect(await (await F.call('GET', `files/${got['informe.md'].id}`)).text()).toBe('del chat');
+  });
+
+  it('a door made with a pinned being shows the conversation\'s folder, and a path of the being\'s own room is not found; its own chat is its room', async () => {
+    const F = await resolveLimb();
+    const j = await (await F.call('GET', `folder?conversation=${encodeURIComponent(F.door)}&path=`)).json();
+    expect(j.entries.map((e) => e.name)).toContain('informe.md');
+    expect(j.entries.map((e) => e.name)).not.toContain('cuarto.md');
+    expect(await F.found(['cuarto.md', join(F.room, 'cuarto.md')])).toEqual({});
+    await F.call('POST', 'chats', { being: 'e' });
+    expect(Object.keys(await F.found(['cuarto.md'], 'app:egpt'))).toEqual(['cuarto.md']);
+    expect(await F.found(['informe.md'], 'app:egpt')).toEqual({});
+  });
+
+  it('spellings: ./, a line suffix, an absolute path (Windows, mixed, /c/ or POSIX, ~) that falls inside', async () => {
+    const F = await resolveLimb();
+    const abs = join(F.shared, 'informe.md'), fwd = abs.replace(/\\/g, '/');
+    const msys = process.platform === 'win32' ? fwd.replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`) : fwd;
+    const mixed = process.platform === 'win32' ? `${fwd.slice(0, fwd.lastIndexOf('/'))}\\informe.md` : fwd;
+    const home = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = process.env.USERPROFILE = F.root;
+    try {
+      const names = ['./informe.md', 'informe.md:12', 'informe.md:12:3', abs, fwd, msys, mixed, '~/whatsapp/familia/informe.md', '~\\whatsapp\\familia\\informe.md'];
+      const got = await F.found(names);
+      for (const n of names) expect([n, got[n]?.path]).toEqual([n, 'informe.md']);
+    } finally { for (const [k, v] of Object.entries(home)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
+  });
+
+  it('a whole code span with spaces, a directory, and a bare name looked for at the root and in desktop/, files/, media/, handoffs/', async () => {
+    const F = await resolveLimb();
+    const got = await F.found(['desktop/obra/mi informe.pdf', 'desktop/obra/', 'desktop/obra', 'mi informe.pdf', 'paso.md', 'lista.txt', 'foto.jpg', 'obra']);
+    expect(got['desktop/obra/mi informe.pdf']).toMatchObject({ path: 'desktop/obra/mi informe.pdf', type: 'file', name: 'mi informe.pdf', mime: 'application/pdf' });
+    expect(got['desktop/obra/']).toEqual({ conversation: F.door, path: 'desktop/obra', type: 'dir', name: 'obra' });
+    expect(got['desktop/obra']).toMatchObject({ type: 'dir' });
+    expect(got['mi informe.pdf']).toBeUndefined();   // one level deeper than a bare name is looked for
+    expect(got['paso.md']).toMatchObject({ path: 'handoffs/paso.md' });
+    expect(got['lista.txt']).toMatchObject({ path: 'files/lista.txt' });
+    expect(got['foto.jpg']).toMatchObject({ path: 'media/foto.jpg' });
+    expect(got.obra).toBeUndefined();   // a bare name is a file name
+  });
+
+  it('never outside the folder: ../, an absolute path elsewhere, a link out; nothing is guessed', async () => {
+    const F = await resolveLimb();
+    const names = ['../outside.txt', 'desktop/../../outside.txt', join(F.root, 'outside.txt'), join(F.root, 'outside.txt').replace(/\\/g, '/'), 'escape/x.txt', 'escape', join(F.shared, 'escape', 'x.txt'), '..', '/', 'C:\\Windows\\win.ini', '/etc/hostname', '~/.ssh/id_rsa', ''];
+    expect(await F.found(names)).toEqual({});
+  });
+
+  it('limits: at most 40 candidates answered, none over 300 chars; POST with JSON; operator devices only', async () => {
+    const F = await resolveLimb();
+    expect(await F.found([...Array.from({ length: 40 }, (_, i) => `n${i}.md`), 'informe.md'])).toEqual({});
+    expect(Object.keys(await F.found([`${'a/'.repeat(200)}x.md`, 'informe.md']))).toEqual(['informe.md']);
+    expect((await F.call('GET', 'folder/resolve')).status).toBe(405);
+    expect((await F.call('POST', 'folder/resolve', { chat: F.door, candidates: 'informe.md' })).status).toBe(400);
+    expect((await F.call('POST', 'folder/resolve', { chat: 'app:nope', candidates: ['informe.md'] })).status).toBe(404);
+    F.setToken(null);
+    expect((await F.resolve(['informe.md'])).status).toBe(401);
+    await F.pairGuest();
+    const r = await F.resolve(['informe.md']);
+    expect([r.status, await r.json()]).toEqual([403, { error: 'operator devices only' }]);
+  });
+});

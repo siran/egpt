@@ -52,9 +52,24 @@ const LISTINGS = {
   desktop: [dir('dojo-1202')],
   'desktop/dojo-1202': [file('homework.jpg', 'image/jpeg'), file('otra.png', 'image/png'), file('notas.md', 'text/markdown', 6), file('informe.html', 'text/html'), file('x.pdf', 'application/pdf')],
 };
+const found = (path, mime = 'text/markdown') => ({ conversation: 'app:egpt', path, type: 'file', id: `F-${path.replace(/\W/g, '')}`, name: path.split('/').pop(), mime, size: 3 });
+const HITS = {
+  'desktop/dojo-1202/homework.jpg': found('desktop/dojo-1202/homework.jpg', 'image/jpeg'),
+  'desktop/dojo-1202/notas.md': found('desktop/dojo-1202/notas.md'),
+  'desktop/dojo-1202/': { conversation: 'app:egpt', path: 'desktop/dojo-1202', type: 'dir', name: 'dojo-1202' },
+  'desktop/mi informe.pdf': found('desktop/mi informe.pdf', 'application/pdf'),
+  'informe.md': found('desktop/informe.md'),
+  'C:\\Users\\x\\.egpt\\conversations\\app\\e\\notas.md:12': found('notas.md'),
+  'files/otra.md': found('files/otra.md'),
+};
 const BYTES = { 'desktop/dojo-1202/notas.md': enc('# Hola <script>x</script>') };
-let said, role, chats, listed, streams, doc, win, loc, downloads, store, posts, pushed;
+let said, role, chats, listed, asked, streams, doc, win, loc, downloads, store, posts, pushed;
 const node = vi.fn(async (url, init = {}) => {
+  if (url === '/app/folder/resolve') {
+    const body = JSON.parse(init.body);
+    asked.push(body);
+    return json({ found: Object.fromEntries(body.candidates.filter((c) => c in HITS).map((c) => [c, HITS[c]])) });
+  }
   if (init.method === 'POST') { posts.push({ url, body: JSON.parse(init.body) }); return json({ message: { seq: 9, id: 'n1', from: 'operator', text: '', ts: T, edited: false, done: true } }); }
   const u = new URL(url, 'https://node.test');
   if (u.pathname === '/app/folder') {
@@ -80,6 +95,7 @@ beforeEach(() => {
   posts = [];
   pushed = [];
   listed = [];
+  asked = [];
   streams = [];
   said = [];
   role = 'operator';
@@ -260,62 +276,79 @@ describe('a folder\'s file in the reader', () => {
 describe('paths in a being\'s message', () => {
   const line = (seq, from, text, done = true) => ({ seq, id: `m${seq}`, from, text, ts: T, edited: false, done });
   const mdOf = (v, id) => v.el.all((e) => e.className === 'md')[id].innerHTML;
+  const open = async () => { const { chatView } = await import('../src/bridges/app-ui/chat.js'); const v = chatView('app:egpt'); await flush(); return v; };
+  const a = (href, text, path = text) => `<a class="path" href="${href}" data-path="${path}" draggable="false">${text}</a>`;
 
-  it('a path there is a link (a file to the reader, a directory to the folder); one not there stays text; each directory listed once', async () => {
+  it('a path there is a link (a file to the reader, a directory to the folder); one not there stays text; the node is asked once per message', async () => {
     said = [
       line(1, 'e', 'Lo dejé en `desktop/dojo-1202/homework.jpg` y desktop/dojo-1202/notas.md; ver desktop/dojo-1202/ y files/x/nada.pdf o https://x.com/desktop/a.md'),
       line(2, 'operator', 'mira desktop/dojo-1202/notas.md'),
       line(3, 'e', 'otra vez desktop/dojo-1202/homework.jpg', false),
     ];
-    const { chatView } = await import('../src/bridges/app-ui/chat.js');
-    const v = chatView('app:egpt');
-    await flush();
+    const v = await open();
     const md = mdOf(v, 0);
-    expect(md).toContain(`<code><a class="path" href="#/file/${C}/desktop%2Fdojo-1202%2Fhomework.jpg">desktop/dojo-1202/homework.jpg</a></code>`);
-    expect(md).toContain(`<a class="path" href="#/file/${C}/desktop%2Fdojo-1202%2Fnotas.md">desktop/dojo-1202/notas.md</a>`);
-    expect(md).toContain(`<a class="path" href="#/folder/${C}/desktop%2Fdojo-1202">desktop/dojo-1202/</a>`);
+    expect(md).toContain(`<code>${a(`#/file/${C}/desktop%2Fdojo-1202%2Fhomework.jpg`, 'desktop/dojo-1202/homework.jpg')}</code>`);
+    expect(md).toContain(a(`#/file/${C}/desktop%2Fdojo-1202%2Fnotas.md`, 'desktop/dojo-1202/notas.md'));
+    expect(md).toContain(a(`#/folder/${C}/desktop%2Fdojo-1202`, 'desktop/dojo-1202/'));
     expect(md).toContain(' files/x/nada.pdf ');
     expect(md).toContain('<a href="https://x.com/desktop/a.md" target="_blank" rel="noopener noreferrer">https://x.com/desktop/a.md</a>');
     expect(mdOf(v, 1)).toBe(renderMarkdown('mira desktop/dojo-1202/notas.md'));
     expect(mdOf(v, 2)).toBe(renderMarkdown('otra vez desktop/dojo-1202/homework.jpg'));   // streaming: not yet
-    expect(listed.sort()).toEqual(['desktop', 'desktop/dojo-1202', 'files/x']);
+    expect(asked).toEqual([{ chat: 'app:egpt', candidates: ['desktop/dojo-1202/homework.jpg', 'desktop/dojo-1202/notas.md', 'desktop/dojo-1202/', 'files/x/nada.pdf'] }]);
+    expect(listed).toEqual([]);
     v.dispose();
   });
 
-  it('a file written since: a later message names it, its directory is listed again, and it is a link', async () => {
-    said = [line(1, 'e', 'en desktop/dojo-1202/notas.md')];
-    const { chatView } = await import('../src/bridges/app-ui/chat.js');
-    const v = chatView('app:egpt');
+  it('spellings: a whole code span with spaces, a bare name, an absolute path with a line suffix; trailing punctuation stays out', async () => {
+    const abs = 'C:\\Users\\x\\.egpt\\conversations\\app\\e\\notas.md:12';
+    said = [line(1, 'e', `Ver \`desktop/mi informe.pdf\`, \`informe.md\`, \`ls -la\` y ${abs}. Listo: files/otra.md.`)];
+    const v = await open();
+    const md = mdOf(v, 0);
+    expect(asked[0].candidates).toEqual(['desktop/mi informe.pdf', 'informe.md', abs, 'files/otra.md']);
+    expect(md).toContain(`<code>${'desktop/mi informe.pdf'}</code>`.replace(/^<code>(.*)<\/code>$/, (_, t) => `<code>${a(`#/file/${C}/desktop%2Fmi%20informe.pdf`, t)}</code>`));
+    expect(md).toContain(`<code>${a(`#/file/${C}/desktop%2Finforme.md`, 'informe.md')}</code>`);
+    expect(md).toContain('<code>ls -la</code>');
+    expect(md).toContain(`${a(`#/file/${C}/notas.md`, abs.replace(/&/g, '&amp;'), abs)}. Listo`);
+    expect(md).toContain(`${a(`#/file/${C}/files%2Fotra.md`, 'files/otra.md')}.`);
+    v.dispose();
+  });
+
+  it('a file written since: a miss is asked again after a while, a hit never; one path asked once while it is known', async () => {
+    said = [line(1, 'e', 'en desktop/dojo-1202/notas.md y files/nuevo.md')];
+    const v = await open();
+    expect(asked.map((x) => x.candidates)).toEqual([['desktop/dojo-1202/notas.md', 'files/nuevo.md']]);
+    HITS['files/nuevo.md'] = found('files/nuevo.md');
+    streams.at(-1).onmessage({ data: JSON.stringify(line(2, 'e', 'otra vez desktop/dojo-1202/notas.md')) });
     await flush();
-    expect(listed).toEqual(['desktop/dojo-1202']);
-    LISTINGS['desktop/dojo-1202'].push(file('nuevo.md', 'text/markdown'));
+    expect(asked).toHaveLength(1);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11_000);
     try {
-      streams.at(-1).onmessage({ data: JSON.stringify(line(2, 'e', 'listo: desktop/dojo-1202/nuevo.md')) });
+      streams.at(-1).onmessage({ data: JSON.stringify(line(3, 'e', 'listo: files/nuevo.md y desktop/dojo-1202/notas.md')) });
       await flush();
-    } finally { clock.mockRestore(); LISTINGS['desktop/dojo-1202'].pop(); }
-    expect(listed).toEqual(['desktop/dojo-1202', 'desktop/dojo-1202']);
-    expect(mdOf(v, 1)).toContain(`<a class="path" href="#/file/${C}/desktop%2Fdojo-1202%2Fnuevo.md">desktop/dojo-1202/nuevo.md</a>`);
+    } finally { clock.mockRestore(); delete HITS['files/nuevo.md']; }
+    expect(asked.map((x) => x.candidates)).toEqual([['desktop/dojo-1202/notas.md', 'files/nuevo.md'], ['files/nuevo.md']]);
+    expect(mdOf(v, 2)).toContain(a(`#/file/${C}/files%2Fnuevo.md`, 'files/nuevo.md'));
     v.dispose();
   });
 
-  it('not looked up in a DM, nor on a guest\'s device', async () => {
+  it('not asked in a DM, nor on a guest\'s device', async () => {
     said = [line(1, 'e', 'en desktop/dojo-1202/notas.md')];
     const { chatView } = await import('../src/bridges/app-ui/chat.js');
     chatView('app:dm.maria');
     role = 'guest';
     chatView('app:egpt');
     await flush();
-    expect(listed).toEqual([]);
+    expect(asked).toEqual([]);
   });
 
-  it('pathsIn and linkPaths: relative paths alone, never in a URL, an absolute path or an existing link; the text escaped as it was', async () => {
-    const { pathsIn, linkPaths } = await import('../src/bridges/app-ui/folder.js');
-    expect(pathsIn('a/b.md, ./media/c.ogg, /abs/x/y.md, ~/h/i.md, https://e.com/p/q.png, C:\\x\\y.md, and/or 24/7, d/e/, a/b.md/c, ñandú/año.txt, a/b.tar.gz.'))
-      .toEqual(['a/b.md', 'media/c.ogg', 'd/e/', 'ñandú/año.txt', 'a/b.tar.gz']);
+  it('candidatesIn and linkPaths: relative and absolute paths alone, never in a URL or an existing link; the text escaped as it was', async () => {
+    const { candidatesIn, linkPaths } = await import('../src/bridges/app-ui/folder.js');
+    expect(candidatesIn(renderMarkdown('a/b.md, ./media/c.ogg, /c/x/y.md, ~/h/i.md, https://e.com/p/q.png, and/or 24/7, d/e/, a/b.md/c, ñandú/año.txt, a/b.tar.gz. y a/b.md:3:4 /home/u/z.md, en q/r/. y s/.git'))).toEqual(
+      ['a/b.md', 'media/c.ogg', '/c/x/y.md', '~/h/i.md', 'd/e/', 'ñandú/año.txt', 'a/b.tar.gz', 'a/b.md:3:4', '/home/u/z.md', 'q/r/']);
+    expect(candidatesIn(renderMarkdown('`C:/x/y z.md` `x.md` `no` `a b` `https://e.com/a.md`'))).toEqual(['C:/x/y z.md', 'C:/x/y', 'x.md']);
     const html = renderMarkdown('[a/b.md](https://e.com/a/b.md) <b>a/b.md</b> "a/b.md"');
     expect(linkPaths(html, (p) => (p === 'a/b.md' ? '#/file/c/a%2Fb.md"x' : null)))
-      .toBe('<p><a href="https://e.com/a/b.md" target="_blank" rel="noopener noreferrer">a/b.md</a> &lt;b&gt;<a class="path" href="#/file/c/a%2Fb.md&quot;x">a/b.md</a>&lt;/b&gt; &quot;<a class="path" href="#/file/c/a%2Fb.md&quot;x">a/b.md</a>&quot;</p>');
+      .toBe(`<p><a href="https://e.com/a/b.md" target="_blank" rel="noopener noreferrer">a/b.md</a> &lt;b&gt;${a('#/file/c/a%2Fb.md&quot;x', 'a/b.md')}&lt;/b&gt; &quot;${a('#/file/c/a%2Fb.md&quot;x', 'a/b.md')}&quot;</p>`);
     expect(linkPaths(html, () => null)).toBe(html);
   });
 });
