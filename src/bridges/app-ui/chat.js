@@ -16,7 +16,8 @@
 // 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
 // Audio (a voice note) plays inline, one <audio> per file kept across redraws, its transcript open under it (a tap folds it).
 // One ending starts the next below: its audio, else its text read aloud (Read aloud in the menu starts the chain from a text
-// message; the phone's voice, egptNative.speak, else the browser's, speechSynthesis; neither: no item). Any play stops the voice.
+// message; the phone's voice, egptNative.speak, else the browser's, speechSynthesis; neither: no item). The row read is marked and
+// ⏹ stops it; a message neither playable nor readable is passed over; a failed voice (egptSpoken(token, false)) stops the chain.
 // A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
 import { api, upload, sendText, newId, chatPath, fileUrl, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
@@ -66,7 +67,8 @@ export function chatView(chatId) {
   });
   const menu = h('div', { class: 'pressmenu', hidden: true });
   const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, '↓ new');
-  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, menu);
+  const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': 'Stop reading', title: 'Stop reading', onclick: () => stopSpeech() }, '⏹');
+  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
@@ -147,21 +149,29 @@ export function chatView(chatId) {
   // The chain: the message below the one `is` finds plays (its audio, else its text read aloud), else it stops.
   function playAfter(is) {
     const ms = [...shown.values()].map((x) => x.m);
-    const n = ms[ms.findIndex(is) + 1];
-    const f = n?.file;
-    if (f && f.ready !== false && !f.failed && isAudio(f)) player(f).play()?.catch(showError);
-    else if (n && speakable(n)) speak(n);
+    const at = ms.findIndex(is);
+    if (at < 0) return;   // gone from the list: stop
+    for (const n of ms.slice(at + 1)) {   // what is neither played nor read (image, only code, a work notice) is passed over
+      const f = n.file;
+      if (f && f.ready !== false && !f.failed && isAudio(f)) return void player(f).play()?.catch(showError);
+      if (speakable(n)) return speak(n);
+    }
   }
   // Read aloud: the phone's voice (egptNative.speak, ends with egptSpoken(token)) else the browser's. A voice note's transcript is not spoken.
   const native = () => (typeof window.egptNative?.speak === 'function' ? window.egptNative : null);
   const canSpeak = () => !!native() || !!window.speechSynthesis;
-  const speakable = (m) => canSpeak() && !!m.text && !m.transcript && m.done !== false;
+  const speakable = (m) => canSpeak() && m.kind !== 'work' && !!m.text && !m.transcript && m.done !== false && !!plainText(m.text);
   const plainText = (t) => t.replace(/```[\s\S]*?```/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, ' ')
     .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/[*_`~#>|]/g, '').replace(/\s+/g, ' ').trim();
   let speaking = null, tokens = 0;   // { token, id }: the utterance now spoken; only its end continues the chain
+  const mark = (id) => {   // the row being read: a `reading` class, and ⏹ shown meanwhile
+    for (const x of shown.values()) x.el.classList.toggle('reading', x.m.id === id);
+    stopBtn.hidden = id == null;
+  };
   function stopSpeech() {
     if (!speaking) return;
     speaking = null;
+    mark(null);
     if (native()) window.egptNative.stopSpeaking?.(); else window.speechSynthesis.cancel();
   }
   function speak(m) {
@@ -169,15 +179,19 @@ export function chatView(chatId) {
     for (const o of audios.values()) if (!o.paused) o.pause();
     const token = String(++tokens), words = plainText(m.text);
     speaking = { token, id: m.id };
+    mark(m.id);
     if (native()) return window.egptNative.speak(words, token);
     const u = new SpeechSynthesisUtterance(words);
-    u.onend = u.onerror = () => window.egptSpoken?.(token);
+    u.onend = () => window.egptSpoken?.(token);
+    u.onerror = () => window.egptSpoken?.(token, false);
     window.speechSynthesis.speak(u);
   }
-  window.egptSpoken = (token) => {   // the app's voice (or the browser's) ended
+  window.egptSpoken = (token, ok) => {   // the app's voice (or the browser's) ended; ok === false: it failed
     if (token !== speaking?.token) return;
     const { id } = speaking;
     speaking = null;
+    mark(null);
+    if (ok === false) return showError(new Error('Read aloud failed'));
     playAfter((x) => x.id === id);
   };
 
