@@ -229,7 +229,7 @@ async function harness({ rooms, results = [{ text: 'ok', sessionId: ACIM_THREAD 
     ...(afterTurn ? { afterTurn } : {}),
     ...(noticeTo ? { noticeTo } : {}),
   });
-  return { brain, pool, io, getState: () => state };
+  return { brain, pool, io, getState: () => state, setState: (s) => { state = s; } };
 }
 
 const roomEv = { surface: 'room', chatId: ROOM, chatName: ROOM, line: 'An@[acim].room (14:05): sigue con el capítulo 3', body: 'sigue con el capítulo 3' };
@@ -542,5 +542,38 @@ describe('the mesh is TRANSPORT, not identity — a relayed group turn lands on 
     expect(pool.calls[0].key).toMatch(/^e:ccode:whatsapp:egpt-mesh-do-kg$/);
     expect(pool.calls[0].brainOptions.sessionId).toBe(null);                    // its own thread
     expect(pool.calls[0].brainOptions.dangerouslySkipPermissions).toBe(false);  // 'regular'
+  });
+});
+
+// compaction.notice for a PINNED being: one thread serves several chats, and `notice` is read from
+// the entry of the chat the turn came from, then the pinned conversation's own.
+describe('compaction.notice for a pinned being', () => {
+  const OTHER = '!otro@g.us';
+  const otherEv = { surface: 'whatsapp', chatId: OTHER, chatName: 'otro', line: 'An@[otro].wa (14:05): hola', body: 'hola' };
+  const pin = async () => ({ surface: 'room', chatId: ROOM, pinned: true });
+  const run = async (e, { roomBlock = { ratio: 0.5 }, groupBlock = { notice: 'chat' } } = {}) => {
+    const seen = [], said = [];
+    const h = await harness({ scope: pin, afterTurn: (x) => seen.push(x), noticeTo: async (t, being, chatId) => { said.push(chatId ?? null); } });
+    let st = patchBeing(h.getState(), 'room', ROOM, 'e', { compaction: roomBlock });
+    st = patchBeing(st, 'whatsapp', GROUP, 'e', { compaction: groupBlock });
+    h.setState(st);
+    await h.brain.turn('e', e);
+    await seen[0].noticeCompacted({ tokens: 300_000 });
+    await seen[0].noticeWarn({ text: 'soon' });
+    return { said, seen };
+  };
+
+  it('a turn from chat A (says chat) posts in A; a turn from chat B (says nothing) goes to the log', async () => {
+    expect((await run(groupEv)).said).toEqual([GROUP, GROUP]);
+    expect((await run(otherEv)).said).toEqual([null, null]);
+  });
+
+  it('the pinned conversation\'s own `chat` applies to a chat with no say, and lands in THAT chat', async () => {
+    expect((await run(otherEv, { roomBlock: { notice: 'chat' } })).said).toEqual([OTHER, OTHER]);
+  });
+
+  it('the other compaction keys still resolve from the pinned conversation, not the chat\'s block', async () => {
+    const r = await run(groupEv, { roomBlock: { ratio: 0.5 }, groupBlock: { notice: 'chat', ratio: 0.9 } });
+    expect(r.seen[0].compaction).toEqual({ ratio: 0.5 });
   });
 });

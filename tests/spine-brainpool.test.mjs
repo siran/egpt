@@ -3697,3 +3697,48 @@ describe('brainpool.turn - the re-feed is keyed on the injected feed hash', () =
     expect(pool.calls[0].message).toBe(ev.line);                                                  // and nothing was re-fed
   });
 });
+
+// ── compaction.notice: WHERE the notice is said. noticeTo(line, being, chatId): chatId null = the
+// log channel (boot's), the chat's id = said in that conversation. Same three tiers as every
+// other compaction key; both the warning and the "compacted" line follow it.
+describe('brainpool.turn: compaction.notice picks the log channel or the chat', () => {
+  const placed = async (opts) => {
+    const seen = [], said = [], logs = [];
+    const { brain } = harness([{ text: 'ok', sessionId: 'sid-n' }], { ...opts, onLog: (m) => logs.push(m), afterTurn: (x) => seen.push(x), noticeTo: async (text, being, chatId) => { said.push(chatId ?? null); } });
+    await brain.turn('e', ev);
+    await seen[0].noticeCompacted({ tokens: 480_000 });
+    await seen[0].noticeWarn({ text: 'soon' });
+    return { said, logs, seen };
+  };
+  const agentTier = (compaction) => ({ agents: { e: { conversation_defaults: { access_level: 'regular', compaction } } } });
+
+  it('unset and `log` go to the log channel, as before', async () => {
+    expect((await placed({})).said).toEqual([null, null]);
+    expect((await placed({ config: { compaction: { notice: 'log' } } })).said).toEqual([null, null]);
+  });
+
+  it('`chat` at the node tier posts both lines in the chat the turn came from', async () => {
+    expect((await placed({ config: { compaction: { notice: 'chat' } } })).said).toEqual([ev.chatId, ev.chatId]);
+  });
+
+  it('`chat` at the agent-default tier and at the conversation tier', async () => {
+    expect((await placed({ config: agentTier({ notice: 'chat' }) })).said).toEqual([ev.chatId, ev.chatId]);
+    expect((await placed({ seedAgents: { e: { compaction: { notice: 'chat' } } } })).said).toEqual([ev.chatId, ev.chatId]);
+  });
+
+  it('the conversation tier beats the node, key by key: `log` wins over a node `chat`, and a block that omits notice defers to the node', async () => {
+    expect((await placed({ config: { compaction: { notice: 'chat' } }, seedAgents: { e: { compaction: { notice: 'log' } } } })).said).toEqual([null, null]);
+    expect((await placed({ config: { compaction: { notice: 'chat' } }, seedAgents: { e: { compaction: { ratio: 0.4 } } } })).said).toEqual([ev.chatId, ev.chatId]);
+  });
+
+  it('an unknown value reads as `log` and is logged once', async () => {
+    const r = await placed({ config: { compaction: { notice: 'banana' } } });
+    expect(r.said).toEqual([null, null]);
+    expect(r.logs.filter((l) => /compaction\.notice/.test(l))).toHaveLength(1);
+  });
+
+  it('the override handed to the compaction service is untouched by `notice` handling', async () => {
+    const r = await placed({ seedAgents: { e: { compaction: { ratio: 0.4, notice: 'chat' } } } });
+    expect(r.seen[0].compaction).toEqual({ ratio: 0.4, notice: 'chat' });
+  });
+});

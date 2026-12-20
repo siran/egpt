@@ -579,6 +579,7 @@ networks:
 # must be below the window). Durations (cooling, alert_before): "3h", "90m", "30s", "1h30m" or ms; cooling_ms is still read.
 # Every key works at all three tiers: this block, agents.<being>.conversation_defaults.compaction, and a conversation's own compaction:.
 # compaction: { ratio: 400k, critical_ratio: 800k, cooling: 3h, alert_before: 10m }   # alert_before: unset = no alert
+# notice: log (default, the log channel) or chat (said in the conversation itself), e.g. compaction: { notice: chat } on one conversation.
 # Graceful compaction (all OPTIONAL; unset = today's behavior - no handoff turn, re-feed with no
 # welcome). {agent} is replaced with the being's handle, {YYMMDD-HHMM} with the warn's local time
 # (one stamp, so prompt, notice and welcome name the same file). Full reference: config/config-schema.mjs.

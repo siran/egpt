@@ -31,6 +31,8 @@ const TOKEN = 'TOK-primary';
 const SELF_DM = '!self-dm';
 const ADMIN_ROOM = '!egpt-admin-room';
 const LOGS_ROOM = '!egpt-logs-room';
+const GROUP_ROOM = '!some-group-room';
+const BROKEN_ROOM = '!broken-room';
 const CHATS_BY_NAME = { 'eGPT Admin': ADMIN_ROOM, 'eGPT Logs': LOGS_ROOM };
 const NOTICE = '🗜️ kg · E in Fiona Ejemplar compacted its context (was 480k tokens). The full history stays in its transcript.md.';
 
@@ -40,7 +42,7 @@ function fakeTransport() {
     const spy = { token: opts.beeperToken, sent: [], resolved: [] };
     built.push(spy);
     return {
-      async send(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return { ok: true }; },
+      async send(text, o) { if (o?.chatId === BROKEN_ROOM) throw new Error('cannot post here'); spy.sent.push({ text, chatId: o?.chatId, opts: o }); return { ok: true }; },
       async sendAndGetId(text, o) { spy.sent.push({ text, chatId: o?.chatId }); return 'status-1'; },
       startStreamMessage(init, o) { return { delivered: true, chatId: o?.chatId, update() {}, async finish() {} }; },
       // The bridge's own resolver, as src/bridges/beeper.mjs exports it: a room id is itself, a
@@ -243,5 +245,48 @@ describe('the compaction notice goes to log_to_group, and to admin_channel only 
     await t.app.dispatchHeartbeatPost({ ns: 'whatsapp/primes', text: 'el primo es 1637', silent: true });
     expect(t.sentTo(ADMIN_ROOM)).toHaveLength(1);
     expect(t.sentTo(LOGS_ROOM)).toHaveLength(0);
+  });
+});
+
+// compaction.notice: chat. noticeToAdmin(text, being, chatId): a chat id says the line in that
+// conversation through the same sayOnce (a system line: it wakes no being, starts no turn); null is
+// the log channel as before. A chat that cannot be posted in falls back to the log channel, logged.
+describe('the compaction notice said in the conversation itself', () => {
+  const cfg = () => config({ admin_channel: 'eGPT Admin', log_to_group: 'eGPT Logs' });
+
+  it('a chat id posts the line there, and nothing goes to the log channel', async () => {
+    const t = await bootWith(cfg());
+    await t.app.noticeToAdmin(NOTICE, 'egpt', GROUP_ROOM);
+    const hits = t.sentTo(GROUP_ROOM);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].text).toContain(NOTICE);
+    expect(t.sentTo(LOGS_ROOM)).toHaveLength(0);
+  });
+
+  it('it is a system line: the loop guard neither counts nor holds it, so it is never taken for a being\'s own output', async () => {
+    const t = await bootWith(cfg());
+    for (let i = 0; i < 12; i++) await t.app.noticeToAdmin(NOTICE, 'egpt', GROUP_ROOM);
+    expect(t.sentTo(GROUP_ROOM)).toHaveLength(12);
+  });
+
+  it('no chat id is the log channel, as before', async () => {
+    const t = await bootWith(cfg());
+    await t.app.noticeToAdmin(NOTICE, 'egpt', null);
+    expect(t.sentTo(LOGS_ROOM)).toHaveLength(1);
+    expect(t.sentTo(GROUP_ROOM)).toHaveLength(0);
+  });
+
+  it('a chat that cannot be posted in (the send fails) falls back to the log channel, and the log says why', async () => {
+    const t = await bootWith(cfg());
+    await t.app.noticeToAdmin(NOTICE, 'egpt', BROKEN_ROOM);
+    expect(t.sentTo(LOGS_ROOM)).toHaveLength(1);
+    expect(t.lines.join('\n')).toMatch(/could not be said in .*broken-room.*log channel/);
+  });
+
+  it('a chat with no poster (an app or mcp chat) falls back to the log channel, and the log says why', async () => {
+    const t = await bootWith(cfg());
+    for (const id of ['mcp:voice', 'app:phone']) await t.app.noticeToAdmin(NOTICE, 'egpt', id);
+    expect(t.sentTo(LOGS_ROOM)).toHaveLength(2);
+    expect(t.lines.join('\n')).toMatch(/mcp:voice.*no poster.*log channel/);
   });
 });
