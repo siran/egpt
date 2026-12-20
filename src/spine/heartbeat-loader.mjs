@@ -432,6 +432,7 @@ export function zonedWallClockToEpoch({ year, month, day, hour, minute, second =
 //   • M/D/YYYY H:MMa|p   12-hour, am/pm (a/p/am/pm, optional space): "7/2/2026 8:20a"
 //   • M/D/YYYY HH:MM     24-hour:                                    "7/2/2026 08:20"
 //   • YYYY-MM-DDTHH:MM   ISO, optional :seconds:                     "2026-07-02T08:20"
+//   • the ISO form + Z or +HH:MM / -HH:MM: that absolute instant, the zone ignored  "2026-07-02T08:20-04:00"
 // Anything else → null (skipped + logged, never fatal).
 function _assemble(year, month, day, hour, minute, second, timeZone) {
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 ||
@@ -443,7 +444,15 @@ export function parseWhen(str, { timeZone } = {}) {
   const s = str.trim();
   if (!s) return null;
 
-  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);   // ISO
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:Z|([+-])(\d{2}):(\d{2}))$/);   // ISO with Z or an offset
+  if (m) {
+    const off = m[7] ? (m[7] === '-' ? -1 : 1) * (+m[8] * 60 + +m[9]) * 60_000 : 0;
+    if (+m[8] > 23 || +m[9] > 59) return null;
+    const wall = _assemble(+m[1], +m[2], +m[3], +m[4], +m[5], m[6] ? +m[6] : 0, 'UTC');
+    return wall === null ? null : wall - off;
+  }
+
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);   // ISO
   if (m) return _assemble(+m[1], +m[2], +m[3], +m[4], +m[5], m[6] ? +m[6] : 0, timeZone);
 
   m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})\s*([ap])m?$/i);   // 12-hour am/pm

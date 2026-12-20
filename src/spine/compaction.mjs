@@ -281,7 +281,7 @@ export function createCompaction({
         // next. you can read the handoff here: {path}". brainpool's closure prefixes its node · chat
         // line. NON-FATAL; unset/blank text or no sink → skipped. Its own catch, like the handoff's.
         const rel = MD_PATH.exec(handoffPrompt)?.[0] ?? `handoffs/${agent}.handoff.md`;
-        const cwd = target.brainOptions?.cwd;
+        const cwd = target.folder ?? target.brainOptions?.cwd;   // the being's own room folder, which is not always its cwd
         const body = warnNoticeBody(agent, tokens, window, cwd && !isAbsolute(rel) ? join(cwd, rel) : rel);
         if (body) {
           try { await target.noticeWarn?.({ text: body }); }
@@ -342,7 +342,7 @@ export function createCompaction({
   return {
     // Called after every bot turn. (Re)arms the cooling timer for this conversation;
     // the check + /compact run only once it goes quiet for the cooling period.
-    afterTurn({ key, klass = 'conversation', sessionId, model, cwd, allowedTools, compaction, armIdentityRefresh, noticeCompacted, noticeWarn, chat = null } = {}) {
+    afterTurn({ key, klass = 'conversation', sessionId, model, cwd, folder = null, allowedTools, compaction, armIdentityRefresh, noticeCompacted, noticeWarn, chat = null } = {}) {
       const over = _obj(compaction);
       if (!pool || !key || !sessionId) return;
       // The resolved ratio is FROZEN ONTO THE TARGET, not re-read when the timer fires: the
@@ -356,7 +356,7 @@ export function createCompaction({
       // `noticeCompacted` / `noticeWarn` are frozen for the same reason: each is bound to the being
       // and the conversation of the turn that armed this compaction, which is what the line names.
       const { window, ratio: frozenRatio } = compactionPolicy(getConfig(), model, over);
-      const target = { klass, sessionId, model, window, ratio: frozenRatio, warnGap: warnGapFor(over, window), chat, armIdentityRefresh, noticeCompacted, noticeWarn, brainOptions: { sessionId, cwd, model, allowedTools } };
+      const target = { klass, sessionId, model, window, ratio: frozenRatio, warnGap: warnGapFor(over, window), chat, armIdentityRefresh, noticeCompacted, noticeWarn, folder, brainOptions: { sessionId, cwd, model, allowedTools } };
       targets.set(key, target);   // kept even with compaction off: /agents compact is asked for
       if (!enabledFor(over)) return;
       const prev = pending.get(key);

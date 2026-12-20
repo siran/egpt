@@ -1222,7 +1222,8 @@ room's own `config.yaml`.
 
 - **Trigger** — `frequency: <ms|"30s"|"5m"|"1.5h">` (recurring) OR `when: <one-shot
   wall-clock time>` (`7/2/2026 8:20a`, `2026-07-02T08:20`, ...; zone from
-  `default_time_zone`) OR `daily: "HH:MM"` or a list `daily: ["07:00", "10:00", "13:00"]`
+  `default_time_zone`; with a `Z` or `-05:00` offset, `2026-07-02T08:20-05:00`,
+  that exact instant, any zone ignored) OR `daily: "HH:MM"` or a list `daily: ["07:00", "10:00", "13:00"]`
   (every day at that 24-hour time, or at each of them, in `time_zone:`, default
   `default_time_zone`; each time once per local day, a missed window is skipped
   and a restart late-runs only the latest due time; last fire kept in

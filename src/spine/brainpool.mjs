@@ -26,7 +26,7 @@
 // the brains registry, never frozen into readonly. Every one gets the kickoff feed for
 // its own `personality:` (see wrapFresh below), and its thread persists in a per-agent
 // NESTED block (recordThread(..., being)).
-import { slugDir, getBeing, getContact, forkKeyOf, recordThread, patchBeing, readIdentityFeed, seedIdentityLayers, readAutoModeLayer, appendThreadStat, recordAgentTurn, turnUser, mutateState, nowIsoString, rollTranscript, stampThreadId, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS } from '../conversations-state.mjs';
+import { slugDir, getBeing, getContact, recentContacts, answersIn, MSG_SKIP_SURFACES, forkKeyOf, recordThread, patchBeing, readIdentityFeed, seedIdentityLayers, readAutoModeLayer, appendThreadStat, recordAgentTurn, turnUser, mutateState, nowIsoString, rollTranscript, stampThreadId, DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT, DEFAULT_ALLOWED_TOOLS } from '../conversations-state.mjs';
 import { backgroundAgentEnvOf } from '../background-agents.mjs';
 // THE wake vocabulary, imported — not re-read here. `handles:` (else the map key) plus the
 // CONDITIONAL fallback_handle, exactly as the mention matcher resolves them, so what the card
@@ -709,7 +709,7 @@ export function createBrainPool({
   writeCard = writeConfigCard,      // (room, being, block, {io, onLog}) -> <room>/directives/config.readonly.yaml when it changed
   loadAutoLayer = readAutoModeLayer,// () -> the `mode: auto` operator-role instruction layer (appended to an auto conversation's kickoff)
   loadManifest = null,              // () -> e_identity.md fallback (default below)
-  afterTurn = null,                 // ({key, klass, sessionId, model, cwd, allowedTools, compaction, outbox, armIdentityRefresh, noticeCompacted, noticeWarn}) — THE post-turn hook (auto-compaction AND the room-outbox drain ride this one, never a second). `armIdentityRefresh` is a CALLBACK the service invokes after a compact that succeeded — see the arming block at the end of turn(); `noticeWarn` ({text}) is the PRE-compaction admin notice (the primary one, said at the warn threshold) and `noticeCompacted` ({tokens}) the post-hoc confirmation, both null unless noticeTo is wired; `outbox` is {target:{key,to,unknown}, surface, slug, being, chatId} or null (src/room-outbox.mjs)
+  afterTurn = null,                 // ({key, klass, sessionId, model, cwd, folder, allowedTools, compaction, outbox, armIdentityRefresh, noticeCompacted, noticeWarn}) — THE post-turn hook (auto-compaction AND the room-outbox drain ride this one, never a second). `armIdentityRefresh` is a CALLBACK the service invokes after a compact that succeeded — see the arming block at the end of turn(); `noticeWarn` ({text}) is the PRE-compaction admin notice (the primary one, said at the warn threshold) and `noticeCompacted` ({tokens}) the post-hoc confirmation, both null unless noticeTo is wired; `outbox` is {target:{key,to,unknown}, surface, slug, being, chatId} or null (src/room-outbox.mjs)
   loadPermission = loadPermissionLevel,  // (level) -> {dangerouslySkipPermissions, allowedTools}|null — config/permissions/<level>.md for /agents ... access_level; injectable (tests), NO caching in the real implementation (see permission-levels.mjs)
   // THE PLATFORM THIS NODE RUNS ON, injected rather than read off the global, so a test can
   // drive win32 AND posix in one run without redefining process.platform (same options-DI
@@ -1635,6 +1635,19 @@ export function createBrainPool({
       // the chat (unless compaction.notice is `chat`), so it names the conversation: the ROOM for a chat invited into one - the
       // room's thread is the one compacted - else the chat's own name.
       const noticeAt = () => (noticeWhere([originCompaction, compactionOver], getConfig(), warnNoticeOnce) === 'chat' ? ev.chatId : null);
+      // One thread serves several chats (scope): the log channel gets the line, and so does every chat
+      // where the being answers and whose own entry says `notice: chat`, plus the origin chat as above.
+      // An unshared conversation is one noticeTo, exactly as before.
+      const say = async (line) => {
+        if (!scope.scoped) return noticeTo(line, being, noticeAt());
+        const state = await loadState();
+        const asked = recentContacts(state, { limit: Infinity }).filter((r) => !MSG_SKIP_SURFACES.includes(r.surface) && !(r.surface === scope.surface && r.jid === scope.chatId) && answersIn(r.entry, being)
+          && !getBeing(state, r.surface, r.jid, being).metasplit
+          && noticeWhere([compactionOverrideOf(getBeing(state, r.surface, r.jid, being), null, being)], null) === 'chat').map((r) => r.jid);
+        const chats = [...new Set([noticeAt(), ...asked].filter(Boolean))];
+        const sent = await Promise.all([null, ...chats].map((chatId) => noticeTo(line, being, chatId)));
+        return sent.some(Boolean);
+      };
       const noticeCompacted = typeof noticeTo === 'function'
         ? ({ tokens } = {}) => {
           const line = compactedNotice({
@@ -1645,7 +1658,7 @@ export function createBrainPool({
             config: getConfig(),
             transcript: historyFile(fork),
           });
-          return line ? noticeTo(line, being, noticeAt()) : false;   // blank in system_messages: not posted
+          return line ? say(line) : false;   // blank in system_messages: not posted
         }
         : null;
       // THE PRE-COMPACTION WARN NOTICE (operator 2026-10-08) — the PRIMARY compaction notice, said a
@@ -1662,10 +1675,10 @@ export function createBrainPool({
             text,
             config: getConfig(),
           });
-          return line ? noticeTo(line, being, noticeAt()) : false;
+          return line ? say(line) : false;
         }
         : null;
-      try { afterTurn?.({ key, klass, sessionId: newSession ?? sessionId ?? null, model: def.model, cwd, allowedTools: baseOpts.allowedTools, compaction: compactionOver, outbox, armIdentityRefresh, noticeCompacted, noticeWarn, chat: scope.scoped ? slug : (ev.chatName || slug) }); } catch { /* non-fatal */ }
+      try { afterTurn?.({ key, klass, sessionId: newSession ?? sessionId ?? null, model: def.model, cwd, folder: convDir, allowedTools: baseOpts.allowedTools, compaction: compactionOver, outbox, armIdentityRefresh, noticeCompacted, noticeWarn, chat: scope.scoped ? slug : (ev.chatName || slug) }); } catch { /* non-fatal */ }
       // `verbose` (the one reading of verbose_thinking resolved above) rides out on the reply so the
       // spine can gate the limb-only commandMark on it without a second config read (src/spine/sender.mjs).
       return { text, sessionId: newSession ?? sessionId ?? null, being, verbose, ...(r?.failed ? { failed: true, failReason: r.failReason ?? null } : {}) };
