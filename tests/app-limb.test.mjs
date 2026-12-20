@@ -1117,6 +1117,23 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       expect(JSON.stringify(r)).not.toContain('/t/');
     });
 
+    it('each hit is one message of its chat as the page gets it, so a tap opens it there (the page\'s own findHit)', async () => {
+      const { call, h } = await searchable();
+      h.files.set(FAM, `[ 2026-12-04 ]\n\n${SAID.join('\n\n')}\n\n`);
+      const { findHit } = await import('../src/bridges/app-ui/find.js');
+      const door = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      const { messages } = await (await call('GET', `chats/${encodeURIComponent(door.id)}/messages?since=0`)).json();
+      for (const q of ['dias', '"que tal"', 'eso fue lo que', 'hola']) {
+        const { results } = await (await find(call, q)).json();
+        const mine = results.filter((r) => r.conversation === 'whatsapp/grp@g.us');
+        expect(mine.length, q).toBeGreaterThan(0);
+        for (const g of mine) {   // by its id, an edited one too; a being's line has none: by its text
+          const m = findHit(messages, g);
+          expect(m && (g.wid ? m.wid : m.text), q).toBe(g.wid ?? g.text);
+        }
+      }
+    });
+
     it('the operator\'s own line is found and says so; a voice note\'s transcription is on the note', async () => {
       const { call } = await searchable();
       expect((await (await find(call, '"que tal"')).json()).results[0]).toMatchObject({ who: 'An', mine: true, wid: 'a1' });

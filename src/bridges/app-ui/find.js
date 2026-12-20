@@ -89,8 +89,14 @@ export function takeGoto(chatId) {
   } catch { return null; }
 }
 
-// Is this message of the chat's list that result? By its id in the chat; with none, by its time and text.
-export const isHit = (m, g) => (g.wid ? m.wid === g.wid : m.ts === g.ts && (g.trunc ? String(m.text).startsWith(g.text.slice(0, 50)) : String(m.text).trim() === g.text.trim()));
+// The message of the chat's list that is that result, or null: by its id in the chat; with none (a being's line), the same text
+// on the same side, the nearest in time, a day at most (the chat dates it when it began, the transcript when it ended).
+export function findHit(messages, g) {
+  if (g.wid) return messages.find((m) => m.wid === g.wid) ?? null;
+  const same = (m) => (m.from === 'operator') === !!g.mine && (g.trunc ? String(m.text).includes(g.text.trim().slice(0, 50)) : String(m.text).trim() === g.text.trim());
+  const off = (m) => Math.abs(m.ts - g.ts);
+  return messages.filter((m) => same(m) && off(m) <= 86_400_000).sort((a, b) => off(a) - off(b))[0] ?? null;
+}
 
 // The result in full, for a message older than the chat's list.
 export function foundCard(g, onClose) {

@@ -229,6 +229,23 @@ describe('a chat opened from a result', () => {
     expect(rows()[5].classList.contains('found')).toBe(true);
   });
 
+  it('with no id (a being\'s line), the same text on the same side nearest in time: the chat dates it when it began, the transcript when it ended', async () => {
+    const day = 86_400_000, msgs = many().map(({ wid, ...m }) => m);
+    Object.assign(msgs[1], { from: 'e', text: 'listo', ts: T - 3 * day });
+    Object.assign(msgs[4], { from: 'operator', text: 'listo', ts: T });
+    Object.assign(msgs[6], { from: 'e', text: 'listo', ts: T - 40 * 60_000 });
+    const { rows, card } = await open(msgs, goto({ wid: null, who: 'E', ts: T, text: 'listo' }));
+    expect(rows().map((r) => r.classList.contains('found')).indexOf(true)).toBe(6);
+    expect(card().hidden).toBe(true);
+  });
+
+  it('a long message is found by the piece the result carries, wherever it was cut', async () => {
+    const msgs = many().map(({ wid, ...m }) => m);
+    msgs[2].text = `${'antes '.repeat(80)}la palabra buscada y lo que sigue hasta el final del mensaje`;
+    const { rows } = await open(msgs, goto({ wid: null, ts: msgs[2].ts, text: 'la palabra buscada y lo que sigue hasta el final del mensaje', trunc: true }));
+    expect(rows()[2].classList.contains('found')).toBe(true);
+  });
+
   it('a message older than the list: the chat opens at its end and the result is shown in full, marked, over the list; Close hides it', async () => {
     const { scroller, card } = await open(many(), goto({ wid: 'old1', text: 'un mensaje viejo con la palabra', marks: [[24, 31]] }));
     expect(scroller.scrollTop).toBe(20 * 100 - VIEW);
