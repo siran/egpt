@@ -1,27 +1,18 @@
-// theme.js — the page's theme: a mode (system | light | dark) and two accent colours. theme() is the ONE place that says which
-// (the same pattern as lang() in i18n.js): the app's (egptNative.theme(), a JSON string
-// {"mode":"system"|"light"|"dark","accent":"#rrggbb","accent2":"#rrggbb"}; "" or absent when not set), else the page's own choice
-// (localStorage 'egpt-theme', the same JSON), else the default (system, the stylesheet's own accents). The app leaves out every
-// key that is the default, so "{}" is a real choice (all default) and does NOT fall through to localStorage; "", absent or a
-// non-object is no choice, and does. A key that is absent or not valid is the default (mode system; the default colours).
-// applyTheme() runs once at startup (app.js): it puts data-theme="light"|"dark" on <html> (system follows the phone live), and the
-// inline variables --accent, --accent-text, --mine (accent) and --accent-2, --accent-2-text (second accent). A colour equal to the
-// default sets nothing: app.css has the tuned light and dark values. It also defines window.egptThemeChanged(), which the app
-// calls when its Settings change the theme: it reads egptNative.theme() again and applies it, with no reload.
-// setTheme(obj) is for browsers without the app (the Status row): save, and apply at once.
+// theme.js — mode (system | light | dark) + two accent colours. theme() picks the source: egptNative.theme() (JSON; "{}" is a real
+// all-default choice), else localStorage 'egpt-theme', else the defaults.
+// applyTheme() runs at startup and on window.egptThemeChanged() (called by the app's Settings); setTheme() is the browser-only Status row.
 
 const KEY = 'egpt-theme';
 export const MODES = ['system', 'light', 'dark'];
 export const DEFAULT_ACCENT = '#2b67e8';
 export const DEFAULT_ACCENT2 = '#e8742b';
 const HEX = /^#[0-9a-f]{6}$/i;
-const BG = { light: '#ffffff', dark: '#0f1115' };   // what the own-bubble tint is mixed toward
-const LIGHT_UP = 0.35;                              // a chosen colour in dark mode: this much toward white
+const BG = { light: '#ffffff', dark: '#0f1115' };   // own-bubble tint target
+const LIGHT_UP = 0.35;                              // dark mode: lift a chosen colour toward white
 
 const DEFAULTS = Object.freeze({ mode: 'system', accent: DEFAULT_ACCENT, accent2: DEFAULT_ACCENT2 });
 
-// A source's JSON → { mode?, accent?, accent2? } with only the valid fields ({} is a valid all-default choice), or null when it is
-// not a JSON object at all ("", garbage: no choice from that source).
+// JSON → the valid fields only ({} = all default), or null when not an object (no choice).
 function parse(v) {
   let o = v;
   if (typeof v === 'string') { try { o = JSON.parse(v); } catch { return null; } }
@@ -35,8 +26,8 @@ function parse(v) {
 
 export function theme() {
   let got = null;
-  try { got = parse(window.egptNative?.theme?.()); } catch { /* no app, or an old one: the next */ }
-  if (!got) { try { got = parse(localStorage.getItem(KEY)); } catch { /* blocked storage: the default */ } }
+  try { got = parse(window.egptNative?.theme?.()); } catch { /* no app or old app: next source */ }
+  if (!got) { try { got = parse(localStorage.getItem(KEY)); } catch { /* blocked: default */ } }
   return { ...DEFAULTS, ...got };
 }
 
@@ -46,7 +37,7 @@ const hex = (c) => `#${c.map((x) => Math.round(Math.min(255, Math.max(0, x))).to
 export const mix = (a, b, p) => { const x = rgb(a), y = rgb(b); return hex(x.map((v, i) => v * (1 - p) + y[i] * p)); };
 const lum = (h) => { const [r, g, b] = rgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 export const contrast = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
-// black or white, whichever reads better on the colour (WCAG)
+// black or white, whichever has more contrast (WCAG)
 export const textOn = (c) => (contrast(c, '#ffffff') >= contrast(c, '#000000') ? '#ffffff' : '#000000');
 
 let current = null, watching = false;
@@ -79,11 +70,11 @@ export function applyTheme() {
   }
 }
 
-// Browsers without the app: keep what is valid, save, apply now. (In the app, Settings decide: egptNative.theme() wins on the next start.)
+// Browser only: save the valid fields and apply (in the app, egptNative.theme() wins).
 export function setTheme(obj) {
   const got = parse(obj);
   if (!got || !Object.keys(got).length) return;
   current = { ...theme(), ...got };
-  try { localStorage.setItem(KEY, JSON.stringify(current)); } catch { /* blocked: applied for now only */ }
+  try { localStorage.setItem(KEY, JSON.stringify(current)); } catch { /* blocked: not saved */ }
   render(current);
 }
