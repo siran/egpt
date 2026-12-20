@@ -4594,7 +4594,7 @@ ${more}`, 'utf8');
 
   const heartbeatLoader = createHeartbeatLoader({
     resolver: configResolver, aliveMs, aliveCommand, now, dispatchTurn: dispatchHeartbeatTurn, dispatchPost: dispatchHeartbeatPost, placeChat: placeHeartbeatChat,
-    spawnBoxed: spawnHeartbeatBoxed,
+    spawnBoxed: spawnHeartbeatBoxed, beingLink,
     // `browser: true` beats start the browser through /chrome's own launch path first — the one the
     // being link's `browser start` takes (commands.startBrowser).
     startBrowser: async (ns) => { const t = chatIdForEntity(await _loadState(), ns); return t ? commands.startBrowser(await commands.browserConversationOf(t.surface, t.chatId)) : { ok: false, detail: `no conversation for ${ns}` }; },

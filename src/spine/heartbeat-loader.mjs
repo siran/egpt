@@ -127,7 +127,7 @@
 // per beat, oldest out; follows rekey, goes with a deleted beat). Nothing new → no turn, no post, one log line. Else the
 // turn runs with the new items (20 shown, 300 chars each, the rest counted) after its prompt, as data. A check that
 // fails, times out or is refused FAILS OPEN: the turn runs, its prompt saying why. Items are recorded only when that
-// turn ended well. The last result reads `checked: nothing new` / `checked: N new`. Invalid: no agent:+prompt:, or with
+// turn ended well. An operator's beat with `browser: true` runs its check with its chat's browser link in the environment (EGPT_CDP …, filtered as for a boxed being, revoked when the check ends; not minted → fails open). The last result reads `checked: nothing new` / `checked: N new`. Invalid: no agent:+prompt:, or with
 // command:/script_path:, or not a non-empty string.
 //
 // THE KEY WAS `ai_run:` UNTIL 2026-08-22. It named neither a path nor its type, while
@@ -707,6 +707,7 @@ export function rekeyBeatRows(map, fromNs, toNs, { later = false } = {}) {
  * @param {(p:{ns:string, name:string, text:string, silent?:boolean, to?:string}) => Promise<any>} [deps.dispatchPost]   a `post:` beat's message — AND every beat's firing announcement — into its entity's chat, injected by boot. `silent` → boot posts to eGPT Admin, not the entity's chat. Throws → the run logs FAILED (an announce failure only logs).
  * @param {(p:{ns:string, name:string}) => Promise<any>} [deps.placeChat]   boot's seeding of which connection holds an entity's chat, asked once per entity when a beat that SENDS into it (post:, agent:) is registered — so a scheduled send finds the holder a message arrival would have recorded
  * @param {(p:{ns:string, name:string, cwd:string, command:string, scriptPath?:string}) => Promise<any>} [deps.spawnBoxed]   a BEING-WRITTEN command beat's runner, injected by boot (createHeartbeatBoxRunner): refuses (rejects) unless the conversation runs boxed, else resolves the child of setup/sandbox-logon-launcher.ps1 running the command as the conversation's pool account. `scriptPath` marks a script_path: beat, refused when there is no sandbox credential for its textecute (every boxed beat is handed it when there is). The loader never spawns a being's command itself.
+ * @param {{forBeing:(who:object)=>{mint:()=>{env:string[], revoke:()=>void}}}} [deps.beingLink]   boot's being-link: an OPERATOR beat's `check:` with `browser: true` gets its chat's browser link (EGPT_CDP …), revoked when the check ends
  * @param {(ns:string) => Promise<{ok:boolean, detail?:string}>} [deps.startBrowser]   a `browser: true` beat's browser start for its conversation's group Chrome, injected by boot: commands.startBrowser, /chrome's own launch path (idempotent)
  * @param {(fn:() => void, ms:number) => () => void} [deps.timer]   timeout seam for a `check:` (returns its cancel); default setTimeout
  * @param {string} [deps.platform]                      process.platform seam — win32 runs command beats under POSIX bash
@@ -727,6 +728,7 @@ export function createHeartbeatLoader({
   dispatchPost = null,
   placeChat = null,
   spawnBoxed = null,
+  beingLink = null,
   startBrowser = null,
   timer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t); },
   platform = process.platform,
@@ -879,14 +881,16 @@ export function createHeartbeatLoader({
   function _spawnAction(entry, stats, startedMs, onSettle, capture = null) {
     const { queueDepth = 0, oldestMs = 0 } = stats?.() ?? {};
     const childEnv = { ...env, EGPT_HOME: egptHome, EGPT_QUEUE_DEPTH: String(queueDepth), EGPT_QUEUE_OLDEST_MS: String(oldestMs) };
-    const { command, cwd, post, ns, beingWritten, scriptPath, silent, to } = entry.action;
+    const { command, cwd, post, ns, beingWritten, scriptPath, silent, to, browserLink } = entry.action;
     let settled = false;
+    let link = null;   // an operator check's browser link (below), revoked when the run settles
     let stdout = '';
     let kid = null, cancelTimer = null;
     const settle = async (failure) => {
       if (settled) return;
       settled = true;
       cancelTimer?.();
+      link?.revoke();
       if (capture) { onSettle(!failure, String(failure ?? ''), stdout); return; }
       let posted = '';
       if (!failure && post) {
@@ -917,6 +921,14 @@ export function createHeartbeatLoader({
       // scriptPath rides along so boot can refuse a script beat when there is no credential for textecute
       Promise.resolve().then(() => spawnBoxed({ ns, name: entry.name, cwd, command, ...(scriptPath ? { scriptPath } : {}) })).then(watch, (e) => settle(e?.message ?? e));
       return;
+    }
+    if (browserLink) {   // boxed: true = the filtered CDP, and no `send`; the same mint the box runner makes
+      try {
+        if (!beingLink) throw new Error('no being link wired — boot injects beingLink');
+        const i = ns.indexOf('/');
+        link = beingLink.forBeing({ being: entry.name, surface: ns.slice(0, i), slug: ns.slice(i + 1), boxed: true }).mint();
+        for (const e of link.env) childEnv[e.slice(0, e.indexOf('='))] = e.slice(e.indexOf('=') + 1);
+      } catch (e) { settle(`browser link not minted — ${e?.message ?? e}`); return; }
     }
     let child;
     // win32 + a resolved POSIX bash → `bash -c <command>` for a DECLARED beat; the injected
@@ -998,7 +1010,7 @@ export function createHeartbeatLoader({
     let fresh = [], why = '', preface = '';
     try {
       if (a.browser) preface = await _browserPreface(entry.name, a.ns);
-      const probe = { name: entry.name, action: { kind: 'command', command: a.check, cwd: a.cwd, ns: a.ns, beingWritten: a.beingWritten } };
+      const probe = { name: entry.name, action: { kind: 'command', command: a.check, cwd: a.cwd, ns: a.ns, beingWritten: a.beingWritten, browserLink: a.browser && !a.beingWritten } };
       const r = await new Promise((res) => _spawnAction(probe, stats, startedMs, (ok, reason, out) => res({ ok, reason, out }), { timeoutMs: _CHECK_TIMEOUT_MS }));
       if (r.ok) {
         _seen ??= await _readJson(seenPath, 'seen record');
