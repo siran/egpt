@@ -2785,6 +2785,8 @@ ${more}`, 'utf8');
         if (!await contacts.resolve('app', chatId, { chatName, seed: strangerSeedOf({ surface: 'app', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
       },
       conversations: async (being) => appConversations(await _loadState(), being),
+      pending: async () => pendingList(),
+      answerPending,
       // The door's alias, written as a side room's is (createAliasedSideGroup): under the registry's lock, its own log beside the chat's.
       onDoor: async ({ chatId, being, conversation }) => {
         const at = appConversations(await _loadState(), being).find((c) => c.conversation === conversation);
@@ -5187,9 +5189,29 @@ ${more}`, 'utf8');
   // Resolves once no pass over the open questions is running. The tick starts one and does not wait for it, so a
   // test that pulses the spine awaits this (exposed below) instead of sleeping.
   async function asksIdle() { while (asking) await asking; }
+  const answeredBy = new WeakMap();   // ask → the ev whose answerIngest took it: who won a race (answerPending)
+  // The app's Pending tab (app.mjs /app/pending): the live questions, shaped; and an answer as the operator's text reply to one.
+  function pendingList() {
+    return ingestAsks.list().filter((a) => ingestAsks.find(a.chatId, a.ids[0]) === a).map((a) => ({
+      chatId: a.chatId, id: a.ids[0], what: a.msg ? '/msg' : a.being ? `@${a.being}` : '/to',
+      title: a.ev?.chatName ?? null,
+      text: a.post?.text ?? (a.msg ? `${a.msg.being} → ${a.msg.label ?? a.msg.name}: ${a.msg.text ?? ''}` : a.body ?? a.ev?.body ?? ''),
+      ...(a.msg?.choices ? { choices: a.msg.choices.map((c) => c.name) } : {}),
+      expiresAt: Number.isFinite(a.expiresAt) ? a.expiresAt : null,
+    }));
+  }
+  async function answerPending(chatId, id, answer) {
+    const ask = ingestAsks.find(chatId, id);
+    if (!ask || ask.chatId !== chatId) return 'gone';
+    const ev = { kind: 'text', chatId: ask.chatId, replyToId: String(id), body: String(answer), network: 'app', authorized: true, isSender: false, userId: 'operator', senderName: String(cfg.limbs?.app?.operator_name ?? '').trim() || 'operator' };
+    if (!await ingestAnswerOf(ev)) return ingestAsks.has(ask) ? 'bad' : 'gone';
+    await answerIngest(ev);
+    return answeredBy.get(ask) === ev ? 'ok' : 'gone';
+  }
   async function answerIngest(ev) {
     const a = await ingestAnswerOf(ev);
-    if (!a) return;
+    if (!a || !ingestAsks.has(a.ask)) return;   // has + take with no await between: of two answers at once, one takes it
+    answeredBy.set(a.ask, ev);
     await ingestAsks.take(a.ask);
     const { chatId } = a.ask;
     if (a.ask.msg) {

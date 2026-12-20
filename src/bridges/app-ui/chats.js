@@ -112,6 +112,7 @@ export function chatsView() {
   const stop = refreshing(15_000, async () => {
     try {
       await seen;
+      if (!guest) api('pending').then((q) => { if (!gone) work.replaceChildren(q.length ? `Work ${q.length}` : 'Work'); }).catch(() => {});   // the open questions: a count on Work, none when zero
       const [chats, convs] = await Promise.all([api('chats'), guest ? null : api('conversations')]);
       if (gone) return;
       const now = JSON.stringify([chats, convs]);

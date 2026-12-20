@@ -41,11 +41,12 @@ const CONVS = () => [
   { conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: beings('e'), last_ts: 3000, chat: null },
   { conversation: 'whatsapp/alfa', title: 'Alfa', surface: 'whatsapp', beings: beings('e'), last_ts: 7000, chat: null },
 ];
-let store, chats, convs, role, fetched, posts, loc, err, doc;
+let pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc;
 const node = vi.fn(async (url, init = {}) => {
   fetched.push(url);
   if (init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ id: 'app:e.dddddddddddd' }); }
   if (url === '/app/status') return json({ you: { name: 'x', role } });
+  if (url === '/app/pending') return json(pendingQs);
   if (url === '/app/chats') return json(chats);
   if (url === '/app/conversations') return json(convs);
   return json({ error: 'not found' }, 404);
@@ -55,7 +56,7 @@ beforeEach(() => {
   vi.resetModules();
   node.mockClear();
   store = new Map();
-  chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
+  pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
   err = new El('div');
   const ids = { error: err, disconnected: new El('button') };
   doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] });
@@ -94,6 +95,21 @@ describe('the chats list', () => {
     expect(rows()[0].tagName).toBe('button');   // no door yet: a tap makes it
     expect(fetched.filter((u) => u === '/app/conversations')).toHaveLength(1);
     v.dispose();
+  });
+
+  it('the Work button carries the number of open questions; none when zero; a guest has no Work', async () => {
+    const work = (v) => v.el.find((e) => e.tagName === 'a' && e.href === '#/work');
+    let v = await show();
+    expect(work(v.v).text()).toBe('Work');
+    v.v.dispose();
+    pendingQs = [{ id: '1' }, { id: '2' }];
+    v = await show();
+    expect(work(v.v).text()).toBe('Work 2');
+    v.v.dispose();
+    role = 'guest'; fetched = [];
+    v = await show();
+    expect(fetched).not.toContain('/app/pending');
+    v.v.dispose();
   });
 
   it('the icon says the network: title and aria-label with its name', async () => {

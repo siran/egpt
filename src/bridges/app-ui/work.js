@@ -1,6 +1,6 @@
 // work.js — background work. #/work: the node's (v0.7, GET /app/node/work), every task grouped by chat across surfaces,
 // running first, live over /app/events?node_work=1 ({node_work}); its Heartbeats tab, #/heartbeats (GET
-// /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion; its Scripts tab, #/scripts (GET /app/node/scripts): the same for a chat's scripts/*.x.md. #/work/<chat id>: that chat's queue, what runs for
+// /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion; its Pending tab, #/pending (GET /app/pending): the open yes / no questions, answered by buttons (POST /app/pending/<chat>/<id>); its Scripts tab, #/scripts (GET /app/node/scripts): the same for a chat's scripts/*.x.md. #/work/<chat id>: that chat's queue, what runs for
 // it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing } from './dom.js';
@@ -13,7 +13,8 @@ const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const tabs = (on) => h('nav', { class: 'tabs' },
   h('a', { class: on === 'work' ? 'tab on' : 'tab', href: '#/work' }, 'Work'),
   h('a', { class: on === 'heartbeats' ? 'tab on' : 'tab', href: '#/heartbeats' }, 'Heartbeats'),
-  h('a', { class: on === 'scripts' ? 'tab on' : 'tab', href: '#/scripts' }, 'Scripts'));
+  h('a', { class: on === 'scripts' ? 'tab on' : 'tab', href: '#/scripts' }, 'Scripts'),
+  h('a', { class: on === 'pending' ? 'tab on' : 'tab', href: '#/pending' }, 'Pending'));
 // A chat card's title: the chat (an app chat links to it) and its surface.
 const chatTitle = (chat) => [chat.surface === 'app' && chat.id ? h('a', { href: chatHref(chat.id) }, chat.title ?? chat.id) : (chat.title ?? chat.id ?? '?'), ' ', h('span', { class: 'surface' }, chat.surface ?? '?')];
 
@@ -382,4 +383,57 @@ export function scriptsView() {
     } catch (e) { if (!gone) showError(e); }
   });
   return { el, dispose() { gone = true; stop(); } };
+}
+
+// The open yes / no questions the node waits on (GET /app/pending), each with a Yes / No button, or one per numbered choice and
+// No. The countdown runs in the page from expiresAt (one local 1-s timer, no request); the list is read again as the other
+// tabs are. An answer takes the item off; 410 (answered in the chat meanwhile, or expired) says so and takes it off too.
+export const left = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+export function pendingView() {
+  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
+  const el = h('section', { class: 'view' }, header('Pending', { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
+  let list = [], gone = false, tick = null, note = null;
+  const key = (q) => `${q.chatId}\n${q.id}`;
+  const clocks = new Map();   // key → the element that shows its time left
+  async function answer(q, a) {
+    try { await api(`pending/${encodeURIComponent(q.chatId)}/${encodeURIComponent(q.id)}`, { method: 'POST', body: { answer: a } }); note = null; }
+    catch (e) {
+      if (e.status !== 410) return void (gone || showError(e));
+      note = 'Already answered or expired.';
+    }
+    if (gone) return;
+    list = list.filter((x) => key(x) !== key(q));
+    draw();
+  }
+  const btn = (q, label, a) => h('button', { type: 'button', class: 'btn', onclick: () => answer(q, a) }, label);
+  const row = (q) => {
+    const clock = h('div', { class: 'meta' }, q.expiresAt ? `${left(q.expiresAt - Date.now())} left` : 'no deadline');
+    clocks.set(key(q), clock);
+    return h('div', { class: 'work beat' },
+      h('div', { class: 'worktext' }, q.title ?? q.chatId, h('span', { class: 'tag' }, q.what)),
+      h('div', { class: 'worktext' }, q.text ?? ''),
+      clock,
+      h('div', { class: 'acts' }, q.choices?.length ? [...q.choices.map((c, i) => btn(q, `${i + 1}. ${c}`, i + 1)), btn(q, 'No', 'no')] : [btn(q, 'Yes', 'yes'), btn(q, 'No', 'no')]));
+  };
+  function draw() {
+    clocks.clear();
+    body.replaceChildren(...[note ? h('p', { class: 'muted pad' }, note) : null,
+      ...(list.length ? [h('div', { class: 'card' }, list.map(row))] : [h('p', { class: 'muted pad' }, 'Nothing pending.')])].filter(Boolean));   // a null child would be written as the text "null"
+  }
+  function ticking() {
+    clearTimeout(tick);
+    tick = setTimeout(() => {
+      const t = Date.now(), over = list.filter((q) => q.expiresAt && q.expiresAt <= t);
+      if (over.length) { list = list.filter((q) => !over.includes(q)); draw(); }
+      else for (const q of list) if (q.expiresAt) { const c = clocks.get(key(q)); if (c) c.replaceChildren(`${left(q.expiresAt - t)} left`); }
+      if (!gone) ticking();
+    }, 1000);
+  }
+  const stop = refreshing(15_000, async () => {
+    try {
+      const l = await api('pending');
+      if (!gone) { list = l; draw(); ticking(); }
+    } catch (e) { if (!gone) showError(e); }
+  });
+  return { el, dispose() { gone = true; clearTimeout(tick); stop(); } };
 }

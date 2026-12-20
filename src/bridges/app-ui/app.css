@@ -73,12 +73,12 @@ button { font: inherit; color: inherit; }
 .workfoot { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.8rem; }
 .worksum { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workitems { margin: 4px 0 0; padding: 0; list-style: none; }
-.tabs { display: flex; gap: 4px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
-.tab { padding: 6px 14px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
+.tabs { display: flex; gap: 4px; padding: 6px 8px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.tab { padding: 6px 10px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
 .tab.on { background: var(--code); color: var(--text); font-weight: 600; }
 .surface { padding: 0 6px; border-radius: 6px; background: var(--code); font-size: 0.75rem; font-weight: 500; }
 .beat .tag { margin-left: 6px; font-size: 0.75rem; }
-.beat .acts { display: flex; gap: 6px; margin-top: 6px; }
+.beat .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .editor .field { display: block; margin-bottom: 8px; }
 .editor input, .editor select, .editor textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; font: inherit; }
 .editor .lab { display: block; text-align: left; color: var(--muted); font-size: 0.8rem; }
