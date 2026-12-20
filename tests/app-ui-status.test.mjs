@@ -39,7 +39,7 @@ beforeEach(() => {
   status = { node: 'n1', uptime_s: 1000, you: { name: 'x', role: 'operator' }, server: SERVER };
   ids = { error: new El('div'), disconnected: new El('button') };
   vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { hash: '', reload: vi.fn() });
   vi.stubGlobal('navigator', { language: 'en-US' });
   vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) });

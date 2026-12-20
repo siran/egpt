@@ -50,7 +50,7 @@ beforeEach(() => {
   routes = {}; role = 'operator'; downloads = []; written = []; ranges = [];
   const ids = { error: new El('div'), disconnected: new El('button') };
   const selection = { removeAllRanges: () => ranges.push('clear'), addRange: (r) => ranges.push(r.of), getRangeAt: () => null, rangeCount: 0, isCollapsed: true, toString: () => '' };
-  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id], getSelection: () => selection, createRange: () => ({ selectNodeContents(n) { this.of = n; } }) });
+  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id], getSelection: () => selection, createRange: () => ({ selectNodeContents(n) { this.of = n; } }) });
   vi.stubGlobal('window', Object.assign(new EventTarget(), { egptNative: { download: (...a) => downloads.push(a) } }));
   vi.stubGlobal('document', doc);
   vi.stubGlobal('navigator', { clipboard: { writeText: async (t) => { written.push(t); } } });

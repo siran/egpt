@@ -57,7 +57,14 @@ button { font: inherit; color: inherit; }
 .bar .actions { display: flex; gap: 6px; }
 @media (max-width: 380px) { .bar { gap: 4px; padding-inline: 8px; } .bar .actions { gap: 4px; } .bar .btn { padding: 6px 6px; font-size: 0.78rem; white-space: nowrap; } .bar h1 { font-size: 1rem; } }
 .icon { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; border: 0; background: none; border-radius: 50%; font-size: 1.3rem; text-decoration: none; color: var(--text); cursor: pointer; }
-.icon.back { font-size: 1.9rem; line-height: 1; }
+.icon.back { line-height: 1; }
+/* The UI icons (icons.js): drawn in the text's colour, 1.15em of the font-size around them. */
+.ico { flex: none; width: 1.15em; height: 1.15em; vertical-align: -0.2em; pointer-events: none; }
+.icon .ico { width: 1.25rem; height: 1.25rem; }
+.icon.back .ico { width: 1.5rem; height: 1.5rem; }
+.ico[data-icon="square"] { fill: currentColor; }   /* stop: solid, as the old glyph was */
+.row.saved .avatar .ico { fill: currentColor; }
+.pin.unsave svg { fill: currentColor; stroke-width: 2; }
 .icon[hidden] { display: none; }
 .btn { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--text); text-decoration: none; font-size: 0.9rem; cursor: pointer; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }

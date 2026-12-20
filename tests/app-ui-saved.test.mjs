@@ -34,7 +34,7 @@ beforeEach(() => {
   const ids = { error: new El('div'), disconnected: new El('button') };
   loc = { hash: '', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', loc);
   vi.stubGlobal('sessionStorage', { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => session.set(k, String(v)), removeItem: (k) => session.delete(k) });
   vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {

@@ -29,7 +29,8 @@ import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
 import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
-import { MARK, chatWork, minutesOf, settled, stateWord } from './work.js';
+import { markIcon, chatWork, minutesOf, settled, stateWord } from './work.js';
+import { icon } from './icons.js';
 import { folderHref, fileHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
@@ -54,7 +55,7 @@ export function chatView(chatId) {
   const avatarEl = h('span', { class: 'avatar sm' });
   const netEl = h('span');
   const badge = h('a', { class: 'btn badge', href: `#/work/${encodeURIComponent(chatId)}` });
-  const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': t('Folder'), title: t('Folder'), hidden: true }, '📁');
+  const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': t('Folder'), title: t('Folder'), hidden: true }, icon('folder'));
   const list = h('div', { class: 'messages' });
   const pendingBox = h('div', {});
   const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
@@ -64,15 +65,15 @@ export function chatView(chatId) {
   const voice = voiceSupported() ? recorder({ onVoice: (file) => deliver({ file, text: '', id: newId(), voice: true }) }) : null;
   const replyStrip = h('div', { class: 'ref replystrip', hidden: true });
   const box = composer({ key: `egpt-draft:${chatId}`, label: t('Message'), onSend: send, above: [replyStrip, chips],
-    lead: [h('label', { class: 'icon', 'aria-label': t('Attach a file'), title: t('Attach a file') }, '📎', picker), voice?.el] });
+    lead: [h('label', { class: 'icon', 'aria-label': t('Attach a file'), title: t('Attach a file') }, icon('paperclip'), picker), voice?.el] });
   const bubbleOf = (n) => { for (let x = n; x && x !== list; x = x.parentNode) if (x.classList?.contains('bubble')) return x; return null; };
   const quoter = selectionQuoter({
     within: (r) => (bubbleOf(r.commonAncestorContainer) ? {} : null),
     onQuote: (text) => box.add(`${asQuote(text)}\n\n`),
   });
   const menu = h('div', { class: 'pressmenu', hidden: true });
-  const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, t('↓ new'));
-  const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, '⏹');
+  const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, icon('arrow-down'), ' ', t('new'));
+  const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
   const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), found, pane, box.el);
@@ -125,11 +126,11 @@ export function chatView(chatId) {
         deliver({ file: sent.file, text: sent.text, id: newId() });
         redraw();
       };
-      return h('button', { type: 'button', class: 'filecard failed', onclick: retry }, h('span', { class: 'fileicon' }, '⚠️'),
+      return h('button', { type: 'button', class: 'filecard failed', onclick: retry }, h('span', { class: 'fileicon' }, icon('alert-triangle')),
         h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, resent.has(f.id) ? t('failed — sent again') : uploaded.has(f.id) ? t('failed — tap to retry') : t('failed — send again'))));
     }
     if (f.ready === false) {
-      return h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, isImage(f.mime) ? '🖼️' : '📄'),
+      return h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, icon(isImage(f.mime) ? 'image' : 'file')),
         h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, t('processing…'))));
     }
     if (isAudio(f)) return h('div', { class: 'voice' }, player(f));
@@ -141,7 +142,7 @@ export function chatView(chatId) {
     }
     const card = readable(f) ? { href: readerHref(chatId, f.id), onclick: () => remember(f) } : { href, download: f.name, onclick: open };
     return h('a', { class: 'filecard', ...card },
-      h('span', { class: 'fileicon' }, '📄'),
+      h('span', { class: 'fileicon' }, icon('file')),
       h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, `${size(f.size)} · ${f.mime}`)));
   }
 
@@ -219,8 +220,8 @@ export function chatView(chatId) {
   const reply = (m) => {
     replying = m;
     const first = String(m.text ?? '').trim().split('\n')[0];
-    replyStrip.replaceChildren(h('span', { class: 'grow' }, `↩ ${nameOf(m.from)}: ${first || (m.file ? m.file.name : '')}`),
-      h('button', { type: 'button', class: 'x', 'aria-label': t('Cancel reply'), onclick: () => { replying = null; replyStrip.hidden = true; } }, '✕'));
+    replyStrip.replaceChildren(h('span', { class: 'grow' }, icon('reply'), ` ${nameOf(m.from)}: ${first || (m.file ? m.file.name : '')}`),
+      h('button', { type: 'button', class: 'x', 'aria-label': t('Cancel reply'), onclick: () => { replying = null; replyStrip.hidden = true; } }, icon('x')));
     replyStrip.hidden = false;
     box.input.focus();
   };
@@ -294,10 +295,10 @@ export function chatView(chatId) {
       q ? h('div', { class: 'quoted' }, q.from ? h('span', { class: 'qwho' }, nameOf(q.from)) : null, q.text ?? '') : null,
       m.file ? fileView(m.file, () => fill(el, m)) : null,
       m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(!folded.has(m.id)),
-        onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, folded.has(m.id) ? t('transcript ▸') : t('transcript ▾')) : null,
+        onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, t('transcript'), ' ', icon(folded.has(m.id) ? 'chevron-right' : 'chevron-down')) : null,
       m.text && (!m.transcript || !folded.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, t('note')) : null, m.edited ? t('edited · ') : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
-        h('button', { type: 'button', class: 'more', 'aria-label': t('Message options'), onclick: (e) => offer(m, bubbleOf(e.currentTarget)) }, '⋯')),
+        h('button', { type: 'button', class: 'more', 'aria-label': t('Message options'), onclick: (e) => offer(m, bubbleOf(e.currentTarget)) }, icon('ellipsis'))),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
     holdable(bubble, m);
@@ -307,26 +308,26 @@ export function chatView(chatId) {
     }
   }
 
-  // ⚙️ n running, or what finished (✓ done) for JUST_MS; else nothing. Redrawn every 30 s while shown: minutes, expiry.
+  // A gear and n running, or what finished (a tick, done) for JUST_MS; else nothing. Redrawn every 30 s while shown: minutes, expiry.
   function drawBadge() {
     clearTimeout(tick);
     work = jobs.now();
     const s = settled(work.recent);
-    badge.textContent = work.running.length ? `${MARK.running} ${t('{n} running', { n: work.running.length })}` : `${MARK[s]} ${stateWord(s)}`;
+    badge.replaceChildren(...(work.running.length ? [markIcon('running'), ` ${t('{n} running', { n: work.running.length })}`] : [markIcon(s), ` ${stateWord(s)}`]));
     badge.hidden = !work.running.length && !work.recent.length;
     if (!badge.hidden) tick = setTimeout(drawBadge, 30_000);
     drawFoot();
   }
-  // As the badge: ⚙️ n running · the longest's minutes, or ✓ done: the titles; a tap lists them, running first.
+  // As the badge: n running · the longest's minutes, or done: the titles; a tap lists them, running first.
   function drawFoot() {
     foot.hidden = badge.hidden;
     if (foot.hidden) return;
     const { running, recent } = work, now = Date.now(), s = settled(recent);
     const said = running.length
-      ? `${MARK.running} ${t('{n} running', { n: running.length })} · ${t('{n} min', { n: Math.max(...running.map((x) => minutesOf(x, now))) })}`
-      : `${MARK[s]} ${stateWord(s)}: ${recent.map((x) => x.title).join(', ')}`;
+      ? [markIcon('running'), ` ${t('{n} running', { n: running.length })} · ${t('{n} min', { n: Math.max(...running.map((x) => minutesOf(x, now))) })}`]
+      : [markIcon(s), ` ${stateWord(s)}: ${recent.map((x) => x.title).join(', ')}`];
     foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawFoot(); keep(); } }, said),
-      ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, `${MARK[x.state] ?? '◦'} ${x.title} · ${stateWord(x.state)} · ${t('{n} min', { n: minutesOf(x, now) })}`)))] : []));
+      ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, markIcon(x.state), ` ${x.title} · ${stateWord(x.state)} · ${t('{n} min', { n: minutesOf(x, now) })}`)))] : []));
   }
   const jobs = chatWork(() => chat, drawBadge);
   drawBadge();
@@ -397,10 +398,10 @@ export function chatView(chatId) {
   function drawChips() {
     chips.replaceChildren(...staged.map((f) => {
       const label = `${f.name} · ${size(f.size)}`;
-      const x = h('button', { type: 'button', class: 'x', 'aria-label': t('Remove {name}', { name: f.name }), onclick: () => unstage(f) }, '×');
+      const x = h('button', { type: 'button', class: 'x', 'aria-label': t('Remove {name}', { name: f.name }), onclick: () => unstage(f) }, icon('x'));
       return thumbs.has(f)
         ? h('span', { class: 'chip pic' }, h('button', { type: 'button', class: 'peek', 'aria-label': t('Preview {name}', { name: f.name }), onclick: () => previewStaged(f) }, h('img', { src: thumbs.get(f), alt: '' }), label), x)
-        : h('span', { class: 'chip' }, `📎 ${label}`, x);
+        : h('span', { class: 'chip' }, icon('paperclip'), ` ${label}`, x);
     }));
     chips.hidden = !staged.length;
   }
@@ -458,7 +459,7 @@ export function chatView(chatId) {
     const status = h('span', {}, p.file ? t('uploading…') : t('sending…'));
     const acts = h('span', { class: 'acts' });
     const row = h('div', { class: 'msg mine sending' }, h('div', { class: 'bubble' },
-      p.file ? h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, '📎'), h('span', { class: 'grow' }, h('span', { class: 'fname' }, p.file.name), h('span', { class: 'sub' }, size(p.file.size)))) : null,
+      p.file ? h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, icon('paperclip')), h('span', { class: 'grow' }, h('span', { class: 'fname' }, p.file.name), h('span', { class: 'sub' }, size(p.file.size)))) : null,
       p.text ? h('div', { class: 'md', html: renderMarkdown(p.text) }) : null,
       h('div', { class: 'meta' }, status, acts)));
     pendingBox.append(row);

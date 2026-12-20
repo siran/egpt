@@ -1,5 +1,6 @@
 // dom.js — element building (text is always textContent; only `html` takes markup, the markdown renderer's), times, sizes.
 import { t, locale, num } from './i18n.js';
+import { icon } from './icons.js';
 
 export function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
@@ -20,10 +21,10 @@ const toSettings = (e) => { if (inSettings()) { e.preventDefault(); window.egptN
 
 // A view's top bar: back link (a hash), title, actions on the right, then a reload (the shell has no pull-to-refresh).
 export const header = (title, { back = null, actions = [] } = {}) => h('header', { class: 'bar' },
-  back ? h('a', { class: 'icon back', href: back, 'aria-label': t('Back'), onclick: toSettings }, '‹') : null,
+  back ? h('a', { class: 'icon back', href: back, 'aria-label': t('Back'), onclick: toSettings }, icon('chevron-left')) : null,
   h('h1', {}, title),
   h('div', { class: 'actions' }, actions,
-    h('button', { type: 'button', class: 'icon reload', 'aria-label': t('Reload'), onclick: () => location.reload() }, '↻')));
+    h('button', { type: 'button', class: 'icon reload', 'aria-label': t('Reload'), onclick: () => location.reload() }, icon('refresh-cw'))));
 
 const pad = (n) => String(n).padStart(2, '0');
 export const hhmm = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };

@@ -5,8 +5,11 @@
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing, inSettings } from './dom.js';
 import { t, num } from './i18n.js';
+import { icon } from './icons.js';
 
-export const MARK = { running: '⚙️', done: '✓', failed: '✗', stopped: '⏹', ended: '◦' };
+// A task state's mark: the icon's name; markIcon(state) draws it (one the page does not know: a dot).
+export const MARK = { running: 'settings', done: 'check', failed: 'x', stopped: 'square', ended: 'circle' };
+export const markIcon = (state) => icon(MARK[state] ?? 'circle');
 // A task's state as a word the page's language says; one the page does not know is shown as it came.
 export const stateWord = (s) => ({ running: () => t('running'), done: () => t('done'), failed: () => t('failed'), stopped: () => t('stopped'), ended: () => t('ended') })[s]?.() ?? s;
 const JUST_MS = 10 * 60_000;    // finished work keeps its mark this long
@@ -91,7 +94,7 @@ function taskStore() {
 
 // A task as a Work row: its mark and title; being, kind, how it finished, minutes.
 const taskRow = (x) => h('div', { class: 'work' },
-  h('div', { class: 'worktext' }, `${MARK[x.state] ?? '◦'} ${x.title}`),
+  h('div', { class: 'worktext' }, markIcon(x.state), ` ${x.title}`),
   h('div', { class: 'meta' }, [x.being, x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, t('{n} min', { n: minutesOf(x) })].filter(Boolean).join(' · ')));
 
 // What a chat's badge, footer and queue say of its work, kept live; changed() on each change. now(): { known, all, running,

@@ -9,6 +9,7 @@ class El extends EventTarget {
   setAttribute(k, v) { this[k] = v; }
   removeAttribute(k) { delete this[k]; }
   append(...k) { this.kids.push(...k); }
+  replaceChildren(...k) { this.kids = k; }
   all(p, out = []) { for (const k of this.kids) if (k instanceof El) { if (p(k)) out.push(k); k.all(p, out); } return out; }
   find(p) { return this.all(p)[0] ?? null; }
 }
@@ -34,7 +35,7 @@ beforeEach(async () => {
   now = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   mic = { stopped: 0 };
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { createElement: (t) => new El(t), getElementById: () => new El('div') }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: () => new El('div') }));
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => mic.stopped++ }] }) } });
   vi.stubGlobal('MediaRecorder', FakeRecorder);
   onVoice = vi.fn();
@@ -73,7 +74,7 @@ describe('voice recorder', () => {
     release();
     expect(mic_().hidden).toBe(true);
     expect(btn('Discard recording').hidden).toBe(false);
-    expect(btn('Discard recording').textContent).toBe('🗑');
+    expect(btn('Discard recording').kids[0]['data-icon']).toBe('trash-2');
     expect(onVoice).not.toHaveBeenCalled();
     btn('Send the voice note').dispatchEvent(new Event('click'));
     expect(onVoice).toHaveBeenCalledTimes(1);
@@ -97,7 +98,7 @@ describe('voice recorder', () => {
     btn('Stop recording').dispatchEvent(new Event('click'));
     expect(onVoice).not.toHaveBeenCalled();
     expect(v.el.className).toContain('previewing');
-    expect(btn('Discard recording').textContent).toBe('✕');
+    expect(btn('Discard recording').kids[0]['data-icon']).toBe('x');
     btn('Send the voice note').dispatchEvent(new Event('click'));
     expect(onVoice).toHaveBeenCalledTimes(1);
     expect(v.el.className).not.toContain('previewing');

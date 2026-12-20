@@ -60,7 +60,7 @@ beforeEach(() => {
   focused = null; pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
   err = new El('div');
   const ids = { error: err, disconnected: new El('button') };
-  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] });
+  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] });
   loc = { hash: '', reload: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('document', doc);

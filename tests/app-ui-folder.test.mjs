@@ -30,7 +30,7 @@ class El extends EventTarget {
     return out;
   }
   find(p) { return this.all(p)[0] ?? null; }
-  text() { return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
+  text() { if (this.tagName === 'svg') return `[${this['data-icon']}]`; return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
   get textContent() { return this.text(); }
   set textContent(v) { this.kids = [String(v)]; }
 }
@@ -101,7 +101,7 @@ beforeEach(() => {
   role = 'operator';
   chats = [{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null }, { id: 'app:dm.maria', title: 'Maria', being: null, emoji: '', kind: 'dm', person: { id: 'guest:maria', name: 'Maria' } }];
   const ids = { error: new El('div'), disconnected: new El('button'), view: new El('main') };
-  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id], getSelection: () => null });
+  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id], getSelection: () => null });
   win = Object.assign(new EventTarget(), { egptNative: { download: (...a) => downloads.push(a), renewSession: () => {} } });
   loc = { hash: '', href: 'https://node.test/app/ui/', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', win);
@@ -146,7 +146,7 @@ describe('📁 in a chat\'s header', () => {
     expect(button(early).hidden).toBe(true);
     await flush();
     expect(button(early)).toMatchObject({ hidden: false, href: '#/folder/app%3Aegpt', tagName: 'a' });
-    expect(button(early).text()).toBe('📁');
+    expect(button(early).text()).toBe('[folder]');
     early.dispose();
     expect(button(await chat('app:egpt.0123456789ab'))).toMatchObject({ hidden: false, href: '#/folder/app%3Aegpt.0123456789ab' });
     expect(button(await chat('app:dm.maria')).hidden).toBe(true);
@@ -160,15 +160,15 @@ describe('the folder view', () => {
   it('the conversation\'s name heads it; dirs first; a dir opens in place, a readable file in the reader, any other through the app', async () => {
     const v = await folder();
     expect(listed).toEqual(['']);
-    expect(v.el.find((e) => e.tagName === 'h1').text()).toBe('📁 kg.app.e');
+    expect(v.el.find((e) => e.tagName === 'h1').text()).toBe('[folder] kg.app.e');
     expect(crumbs(v)).toBe('kg.app.e');
-    expect(rows(v)).toEqual([['📁', 'desktop', `#/folder/${C}/desktop`], ['📁', 'media', `#/folder/${C}/media`], ['📄', 'notas.md', `#/file/${C}/notas.md`]]);
+    expect(rows(v)).toEqual([['[folder]', 'desktop', `#/folder/${C}/desktop`], ['[folder]', 'media', `#/folder/${C}/media`], ['[file]', 'notas.md', `#/file/${C}/notas.md`]]);
     expect(v.el.find((e) => e.className === 'icon back').href).toBe(`#/chat/${C}`);
     const deep = await folder('desktop/dojo-1202');
     expect(rows(deep)).toEqual([
-      ['🖼️', 'homework.jpg', 'button'], ['🖼️', 'otra.png', 'button'],
-      ['📄', 'notas.md', `#/file/${C}/desktop%2Fdojo-1202%2Fnotas.md`], ['📄', 'informe.html', `#/file/${C}/desktop%2Fdojo-1202%2Finforme.html`],
-      ['📎', 'x.pdf', `/app/folder/file?conversation=${C}&path=desktop%2Fdojo-1202%2Fx.pdf`],
+      ['[image]', 'homework.jpg', 'button'], ['[image]', 'otra.png', 'button'],
+      ['[file]', 'notas.md', `#/file/${C}/desktop%2Fdojo-1202%2Fnotas.md`], ['[file]', 'informe.html', `#/file/${C}/desktop%2Fdojo-1202%2Finforme.html`],
+      ['[paperclip]', 'x.pdf', `/app/folder/file?conversation=${C}&path=desktop%2Fdojo-1202%2Fx.pdf`],
     ]);
     const pdf = deep.el.find((e) => e.classList.contains('row') && e.text().includes('x.pdf'));
     expect(pdf.download).toBe('x.pdf');
@@ -180,7 +180,7 @@ describe('the folder view', () => {
   it('down a directory: the breadcrumb links up to each one above, back goes to the parent; nothing there says so', async () => {
     const v = await folder('desktop/dojo-1202');
     expect(listed).toEqual(['desktop/dojo-1202']);
-    expect(v.el.find((e) => e.tagName === 'h1').text()).toBe('📁 dojo-1202');
+    expect(v.el.find((e) => e.tagName === 'h1').text()).toBe('[folder] dojo-1202');
     expect(crumbs(v)).toBe(`[kg.app.e](#/folder/${C}) / [desktop](#/folder/${C}/desktop) / dojo-1202`);
     expect(v.el.find((e) => e.className === 'icon back').href).toBe(`#/folder/${C}/desktop`);
     LISTINGS.empty = [];
@@ -232,7 +232,7 @@ describe('a folder\'s file in the reader', () => {
     expect(v.el.find((e) => e.className === 'icon back').href).toBe(`#/folder/${C}/desktop%2Fdojo-1202`);
     expect(click(v.el.find((e) => e.tagName === 'a' && e.text() === 'Download')).defaultPrevented).toBe(true);
     expect(downloads).toEqual([['F-notasmd', 'notas.md', 'text/markdown']]);
-    expect(v.el.find((e) => e.className === 'ref').text().replace(/×$/, '')).toBe('📄 desktop/dojo-1202/notas.md');
+    expect(v.el.find((e) => e.className === 'ref').text().replace(/\[x\]$/, '')).toBe('📄 desktop/dojo-1202/notas.md');
     const input = v.el.find((e) => e.tagName === 'textarea');
     input.value = 'revisa esto';
     input.dispatchEvent(new Event('input'));

@@ -8,6 +8,7 @@ import { renderMarkdown, escapeHtml } from './markdown.js';
 import { reader, readable } from './reader.js';
 import { imageViewer } from './viewer.js';
 import { t } from './i18n.js';
+import { icon } from './icons.js';
 
 const SORT_KEY = 'egpt-folder-sort';
 const LIST_MS = 10_000;
@@ -93,7 +94,8 @@ export function pathLinks(chatId) {
 export function folderView(conv, path = '') {
   let gone = false, entries = [], viewer = null, order = 'name';
   try { order = localStorage.getItem(SORT_KEY) === 'newest' ? 'newest' : 'name'; } catch (e) { showError(e); }
-  const titleEl = h('span', { class: 'grow' }, `📁 ${split(path)[1] || '…'}`);
+  const nameEl = h('span', {}, split(path)[1] || '…');
+  const titleEl = h('span', { class: 'grow' }, icon('folder'), ' ', nameEl);
   const crumbs = h('nav', { class: 'crumbs' });
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const sort = h('button', { type: 'button', class: 'btn', 'aria-label': t('Sort'), onclick: () => {
@@ -107,14 +109,14 @@ export function folderView(conv, path = '') {
   // The conversation's name, then each directory down to this one.
   function drawCrumbs(title) {
     const names = path ? path.split('/') : [];
-    if (!path) titleEl.textContent = `📁 ${title}`;
+    if (!path) nameEl.textContent = title;
     crumbs.replaceChildren(names.length ? h('a', { href: folderHref(conv) }, title) : h('span', {}, title),
       ...names.flatMap((n, i) => [' / ', i < names.length - 1 ? h('a', { href: folderHref(conv, names.slice(0, i + 1).join('/')) }, n) : h('span', {}, n)]));
   }
   const fileOf = (e) => BASE + folderFilePath(conv, inDir(path, e.name));
   function row(e) {
     const kids = [
-      h('span', { class: 'avatar' }, e.type === 'dir' ? '📁' : isImage(e) ? '🖼️' : readable(e) ? '📄' : '📎'),
+      h('span', { class: 'avatar' }, icon(e.type === 'dir' ? 'folder' : isImage(e) ? 'image' : readable(e) ? 'file' : 'paperclip')),
       h('span', { class: 'grow' }, h('span', { class: e.name.startsWith('.') ? 'title dot' : 'title' }, e.name), h('span', { class: 'sub' }, e.type === 'dir' ? whenShort(e.mtime) : `${size(e.size)} · ${whenShort(e.mtime)}`)),
     ];
     if (e.type === 'dir') return h('a', { class: 'row', href: folderHref(conv, inDir(path, e.name)) }, ...kids);

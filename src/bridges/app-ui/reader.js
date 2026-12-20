@@ -8,6 +8,7 @@ import { renderMarkdown } from './markdown.js';
 import { composer } from './composer.js';
 import { asQuote, selectionQuoter } from './quote.js';
 import { t } from './i18n.js';
+import { icon } from './icons.js';
 
 export const PREVIEW_MAX = 2 * 1024 * 1024;
 const SENT_MS = 3000;
@@ -75,7 +76,7 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
   // A window of its own (the app's, beside the chat in split screen); a browser's new tab. An app without it: none.
   const app = window.egptNative;
   const ownWindow = !app || typeof app.openWindow === 'function'
-    ? h('button', { type: 'button', class: 'icon', 'aria-label': t('Open in new window'), title: t('Open in new window'), onclick: () => (app ? app.openWindow(location.href) : window.open(location.href, '_blank', 'noopener')) }, '↗')
+    ? h('button', { type: 'button', class: 'icon', 'aria-label': t('Open in new window'), title: t('Open in new window'), onclick: () => (app ? app.openWindow(location.href) : window.open(location.href, '_blank', 'noopener')) }, icon('external-link'))
     : null;
   const body = h('div', { class: 'scroll reader' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const quoter = selectionQuoter({
@@ -85,7 +86,7 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
 
   // The note's first line names the file, and the section of the last passage quoted (× drops it), kept with the draft.
   const refText = h('span', { class: 'grow' });
-  const drop = h('button', { type: 'button', class: 'x', 'aria-label': t('Without the section'), onclick: () => setSection(null) }, '×');
+  const drop = h('button', { type: 'button', class: 'x', 'aria-label': t('Without the section'), onclick: () => setSection(null) }, icon('x'));
   const notes = h('div', { class: 'notes' });
   const box = composer({ key: `egpt-note:${where}`, label: t('A note on this file'), onSend: send, above: [notes, h('div', { class: 'ref' }, refText, drop)] });
   const atKey = `egpt-note-at:${where}`;

@@ -24,7 +24,7 @@ class El extends EventTarget {
     return out;
   }
   find(p) { return this.all(p)[0] ?? null; }
-  text() { return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
+  text() { if (this.tagName === 'svg') return `[${this['data-icon']}]`; return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
 }
 class FakeEventSource {
   static CLOSED = 2;
@@ -53,7 +53,7 @@ beforeEach(() => {
   const ids = { error: new El('div'), disconnected: new El('button') };
   loc = { reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', loc);
   vi.stubGlobal('fetch', vi.fn(async (url) => { fetched.push({ url, streams: streams.length }); return !(url in routes) ? json({ error: 'not found' }, 404) : typeof routes[url] === 'function' ? routes[url]() : json(routes[url]); }));
   vi.stubGlobal('EventSource', FakeEventSource);
@@ -92,12 +92,12 @@ describe('a chat', () => {
   }
   const E = (id, state, extra = {}) => item(id, APP, state, { being: 'e', ...extra });
 
-  it('work messages are not in the stream; the badge says ⚙️ n running and opens the chat\'s work queue', async () => {
+  it('work messages are not in the stream; the badge says a gear and n running and opens the chat\'s work queue', async () => {
     const { v, rows, badge } = await open([line(1, 'operator', 'hola'), work(2, 'running', RUN2), line(3, 'e', 'respuesta')], [E('a', 'running'), E('b', 'running')]);
     expect(rows().map((r) => r.find((e) => e.className === 'md').innerHTML)).toEqual([expect.stringContaining('hola'), expect.stringContaining('respuesta')]);
     expect(v.el.text()).not.toContain('status 2');
     expect(badge.hidden).toBe(false);
-    expect(badge.textContent).toBe('⚙️ 2 running');
+    expect(badge.text()).toBe('[settings] 2 running');
     expect(badge.href).toBe('#/work/app%3Aegpt');
     v.dispose();
     expect(streams.every((s) => s.readyState === FakeEventSource.CLOSED)).toBe(true);
@@ -107,12 +107,12 @@ describe('a chat', () => {
     const { v, rows, badge, own, node } = await open([line(1, 'e', 'hola')]);
     expect(badge.hidden).toBe(true);
     push(node(), { node_work: E('a', 'running', { started_ts: T }) });
-    expect([badge.hidden, badge.textContent]).toEqual([false, '⚙️ 1 running']);
+    expect([badge.hidden, badge.text()]).toEqual([false, '[settings] 1 running']);
     push(node(), { node_work: E('a', 'done', { ended_ts: T, minutes: 9 }) });
-    expect([badge.hidden, badge.textContent]).toEqual([false, '✓ done']);
+    expect([badge.hidden, badge.text()]).toEqual([false, '[check] done']);
     push(own(), work(4, 'running', RUN2));
     push(node(), { node_work: E('a', 'running', { started_ts: T }) });
-    expect(badge.textContent).toBe('✓ done');
+    expect(badge.text()).toBe('[check] done');
     expect(rows()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(10 * min - 30_000);
     expect(badge.hidden).toBe(false);
@@ -132,11 +132,11 @@ describe('a chat', () => {
     expect(feet()).toHaveLength(1);
     expect(footOf(rows()[2])).toBe(feet()[0]);
     expect(feet()[0].hidden).toBe(false);
-    expect(feet()[0].text()).toBe('⚙️ 2 running · 4 min');
-    expect(badge.textContent).toBe('⚙️ 2 running');
+    expect(feet()[0].text()).toBe('[settings] 2 running · 4 min');
+    expect(badge.text()).toBe('[settings] 2 running');
     tap();
     expect(feet()[0].find((e) => e.className === 'worksum')['aria-expanded']).toBe('true');
-    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['⚙️ Lint · running · 1 min', '⚙️ Run the audit · running · 4 min']);
+    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['[settings] Lint · running · 1 min', '[settings] Run the audit · running · 4 min']);
 
     push(own(), line(6, 'e', 'otra'));
     expect(feet()).toHaveLength(1);
@@ -149,20 +149,20 @@ describe('a chat', () => {
     expect(footOf(rows()[4])).toBe(feet()[0]);
 
     await vi.advanceTimersByTimeAsync(2 * min);
-    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('⚙️ 2 running · 6 min');
+    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('[settings] 2 running · 6 min');
     push(node(), { node_work: E('a', 'done', { title: 'Run the audit', ended_ts: Date.now(), minutes: 9 }) });
     push(node(), { node_work: E('b', 'done', { title: '<img src=x onerror=alert(1)>', ended_ts: Date.now(), minutes: 2 }) });
-    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('✓ done: Run the audit, <img src=x onerror=alert(1)>');
+    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('[check] done: Run the audit, <img src=x onerror=alert(1)>');
     noMarkup(v.el);
     tap();
     expect(feet()[0].all((e) => e.tagName === 'li')).toEqual([]);
     tap();
-    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['✓ Run the audit · done · 9 min', '✓ <img src=x onerror=alert(1)> · done · 2 min']);
+    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['[check] Run the audit · done · 9 min', '[check] <img src=x onerror=alert(1)> · done · 2 min']);
     await vi.advanceTimersByTimeAsync(10 * min);
     expect([badge.hidden, feet()[0].hidden]).toEqual([true, true]);
     push(node(), { node_work: E('c', 'failed', { title: 'Crawl', ended_ts: Date.now() - 1000 }) });
     push(node(), { node_work: E('d', 'stopped', { title: 'Wait', ended_ts: Date.now() }) });
-    expect([badge.textContent, feet()[0].hidden, feet()[0].find((e) => e.className === 'worksum').text()]).toEqual(['✗ failed', false, '✗ failed: Wait, Crawl']);
+    expect([badge.text(), feet()[0].hidden, feet()[0].find((e) => e.className === 'worksum').text()]).toEqual(['[x] failed', false, '[x] failed: Wait, Crawl']);
     v.dispose();
   });
 
@@ -191,10 +191,10 @@ describe('a chat on a device the registry refuses (403): the work posts of every
     expect(fetched.map((f) => f.url)).toEqual(expect.arrayContaining(['/app/node/work', '/app/work?since=0']));
     expect(document.getElementById('error').textContent).toBe('');
     expect(byUrl('/app/events?node_work=1').readyState).toBe(FakeEventSource.CLOSED);
-    expect(badge.textContent).toBe('⚙️ 2 running');
-    expect(foot().text()).toBe('⚙️ 2 running · 4 min');
+    expect(badge.text()).toBe('[settings] 2 running');
+    expect(foot().text()).toBe('[settings] 2 running · 4 min');
     await vi.advanceTimersByTimeAsync(15 * min - 30_000);
-    expect([badge.hidden, foot().text()]).toEqual([false, '⚙️ 2 running · 18 min']);
+    expect([badge.hidden, foot().text()]).toEqual([false, '[settings] 2 running · 18 min']);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(badge.hidden).toBe(true);
     v.dispose();
@@ -202,13 +202,13 @@ describe('a chat on a device the registry refuses (403): the work posts of every
 
   it('a newer post of the same being in any chat that has an item finished ends it here; a finished post: its mark for 10 minutes', async () => {
     const { v, badge, all } = await open([{ chat: A, message: work(3, 'running', RUN2) }]);
-    expect(badge.textContent).toBe('⚙️ 2 running');
+    expect(badge.text()).toBe('[settings] 2 running');
     push(all(), { cursor: 4, chat: B, message: { ...work(4, 'running', [{ title: 'Lint', state: 'done', minutes: 2 }]), from: 'wren' } });
-    expect(badge.textContent).toBe('⚙️ 2 running');
+    expect(badge.text()).toBe('[settings] 2 running');
     push(all(), { cursor: 5, chat: B, message: work(5, 'done', [{ title: 'Lint', state: 'done', minutes: 2 }]) });
-    expect(badge.textContent).toBe('⚙️ 1 running');
+    expect(badge.text()).toBe('[settings] 1 running');
     push(all(), { cursor: 6, chat: A, message: { ...work(6, 'ended', [{ title: 'Run the audit', state: 'stopped', minutes: 5 }]), ts: Date.now() } });
-    expect(badge.textContent).toBe('◦ ended');
+    expect(badge.text()).toBe('[circle] ended');
     await vi.advanceTimersByTimeAsync(10 * min);
     expect(badge.hidden).toBe(true);
     v.dispose();
@@ -225,12 +225,12 @@ describe('a chat\'s work queue', () => {
     const { workView } = await import('../src/bridges/app-ui/work.js');
     const v = workView('app:wren');
     await flush();
-    expect(cards(v)).toEqual([['🐦 Wren', ['⚙️ task a', '✓ task c']], ['Posted', ['status 20']]]);
+    expect(cards(v)).toEqual([['🐦 Wren', ['[settings] task a', '[check] task c']], ['Posted', ['status 20']]]);
     expect(v.el.all((e) => e.className === 'meta').map((e) => e.text())).toEqual(['wren · agent · 10 min', expect.stringMatching(/^wren · agent · done \d\d:\d\d · 2 min$/), expect.stringMatching(/^posted \d\d:\d\d$/)]);
     expect(v.el.find((e) => e.className === 'icon back').href).toBe('#/chat/app%3Awren');
     push(byUrl('/app/events'), { cursor: 50, chat: A, message: work(50, 'running', RUN2) });
     push(byUrl('/app/events?node_work=1'), { node_work: item('a', WA, 'done', { pinned: true, ended_ts: T, minutes: 10 }) });
-    expect(cards(v)).toEqual([['🐦 Wren', ['✓ task a', '✓ task c']], ['Posted', ['status 20']]]);
+    expect(cards(v)).toEqual([['🐦 Wren', ['[check] task a', '[check] task c']], ['Posted', ['status 20']]]);
     routes['/app/work?since=50'] = [{ chat: B, message: work(60, 'done', []) }];
     const posts = byUrl('/app/events');
     posts.readyState = FakeEventSource.CLOSED;
@@ -250,7 +250,7 @@ describe('a chat\'s work queue', () => {
     const { workView } = await import('../src/bridges/app-ui/work.js');
     const v = workView('app:egpt');
     await flush();
-    expect(cards(v)).toEqual([['🐶 E', ['⚙️ Run the audit', '⚙️ Lint']], ['Posted', ['status 30', 'status 10']]]);
+    expect(cards(v)).toEqual([['🐶 E', ['[settings] Run the audit', '[settings] Lint']], ['Posted', ['status 30', 'status 10']]]);
     await vi.advanceTimersByTimeAsync(15 * min);
     v.dispose();
   });
@@ -283,9 +283,9 @@ describe('the node\'s Work view (v0.7)', () => {
     expect(fetched).toEqual([{ url: '/app/node/work', streams: 1 }]);
     expect(streams[0].url).toBe('/app/events?node_work=1');
     expect(cards(v)).toEqual([
-      ['Familia whatsapp', ['⚙️ task a', '✓ task c']],
-      ['E app', ['⚙️ task b']],
-      ['<b>Tg</b> telegram', ['✗ <img src=x onerror=alert(1)>']],
+      ['Familia whatsapp', ['[settings] task a', '[check] task c']],
+      ['E app', ['[settings] task b']],
+      ['<b>Tg</b> telegram', ['[x] <img src=x onerror=alert(1)>']],
     ]);
     const metas = v.el.all((e) => e.className === 'meta').map((e) => e.text());
     expect(metas[0]).toBe('wren · agent · 4 min');
@@ -308,19 +308,19 @@ describe('the node\'s Work view (v0.7)', () => {
     push(streams[0], { node_work: item('a', WA, 'done', { ended_ts: T, minutes: 4 }) });
     push(streams[0], { cursor: 9, chat: { id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶' }, message: work(9, 'running', RUN2) });
     expect(cards(v)).toEqual([
-      ['E app', ['⚙️ task b']],
-      ['Familia whatsapp', ['✓ task a', '✓ task c']],
-      ['<b>Tg</b> telegram', ['✗ <img src=x onerror=alert(1)>']],
+      ['E app', ['[settings] task b']],
+      ['Familia whatsapp', ['[check] task a', '[check] task c']],
+      ['<b>Tg</b> telegram', ['[x] <img src=x onerror=alert(1)>']],
     ]);
     push(streams[0], { node_work: item('e', { surface: 'app', id: 'app:wren', title: 'Wren' }, 'running', { started_ts: T - min }) });
-    expect(cards(v)[0]).toEqual(['Wren app', ['⚙️ task e']]);
+    expect(cards(v)[0]).toEqual(['Wren app', ['[settings] task e']]);
     streams[0].readyState = FakeEventSource.CLOSED;
     streams[0].onerror();
     await vi.advanceTimersByTimeAsync(1000);
     await flush();
     expect(fetched.at(-1)).toEqual({ url: '/app/node/work', streams: 2 });
     expect(streams[1].url).toBe('/app/events?node_work=1');
-    expect(cards(v).find(([t]) => t === 'Familia whatsapp')[1]).toEqual(['✓ task a', '✓ task c']);
+    expect(cards(v).find(([t]) => t === 'Familia whatsapp')[1]).toEqual(['[check] task a', '[check] task c']);
     v.dispose();
   });
 
@@ -656,7 +656,7 @@ describe('a chat says what runs now, from the node\'s registry', () => {
     const foot = () => v.el.find((e) => e.className === 'workfoot');
     return { v, badge: v.el.find((e) => e.className === 'btn badge'), foot, node: () => streams.find((s) => s.url === '/app/events?node_work=1') };
   }
-  const running = (v) => v.el.all((e) => e.className === 'work').filter((r) => r.find((e) => e.className === 'worktext').text().startsWith('⚙️'));
+  const running = (v) => v.el.all((e) => e.className === 'work').filter((r) => r.find((e) => e.className === 'worktext').text().startsWith('[settings]'));
 
   it('its last work post says running while the registry runs nothing: nothing running is shown', async () => {
     const { v, badge, foot } = await openChat(B, [line(1, 'operator', 'hola'), WREN(2, 'running', RUN2), line(3, 'wren', 'ok')], [
@@ -676,17 +676,17 @@ describe('a chat says what runs now, from the node\'s registry', () => {
       item('f', WA, 'running', { being: 'e' }),
     ];
     const { v, badge, foot, node } = await openChat(B, [line(1, 'wren', 'hola')], tasks);
-    expect(badge.textContent).toBe('⚙️ 2 running');
-    expect(foot().text()).toBe('⚙️ 2 running · 7 min');
+    expect(badge.text()).toBe('[settings] 2 running');
+    expect(foot().text()).toBe('[settings] 2 running · 7 min');
     push(node(), { node_work: item('a', WA, 'done', { pinned: true, ended_ts: T, minutes: 7 }) });
-    expect(badge.textContent).toBe('⚙️ 1 running');
+    expect(badge.text()).toBe('[settings] 1 running');
     v.dispose();
 
     const e = await openChat(A, [], tasks);
-    expect(e.badge.textContent).toBe('⚙️ 1 running');
+    expect(e.badge.text()).toBe('[settings] 1 running');
     e.v.dispose();
     const door = await openChat(DOOR, [], tasks);
-    expect(door.badge.textContent).toBe('⚙️ 1 running');
+    expect(door.badge.text()).toBe('[settings] 1 running');
     door.v.dispose();
   });
 
@@ -702,7 +702,7 @@ describe('a chat says what runs now, from the node\'s registry', () => {
     const w = nodeWorkView();
     await flush();
     const wrens = running(w).filter((r) => r.find((e) => e.className === 'meta').text().startsWith('wren'));
-    expect(badge.textContent).toBe(`⚙️ ${wrens.length} running`);
+    expect(badge.text()).toBe(`[settings] ${wrens.length} running`);
     w.dispose();
     v.dispose();
   });
