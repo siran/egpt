@@ -416,7 +416,7 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     window.confirm = vi.fn(() => false);
     routes['/app/node/heartbeats'] = beats;
     routes['/app/node/heartbeats/b1/yaml'] = { yaml: 'frequency: 30m\n' };
-    routes['/app/node/heartbeats/suggestions'] = { templates: [{ key: 'daily-summary', title: 'Daily summary', yaml: 'daily: "09:00"\nagent: HANDLE\nprompt: Resume.\n' }], chats: [{ ns: 'room/dj', surface: 'room', id: null, title: 'dj', being: 'pi' }] };
+    routes['/app/node/heartbeats/suggestions'] = { templates: [{ key: 'daily-summary', title: 'Daily summary', yaml: 'daily: "09:00"\nagent: HANDLE\nprompt: Resume.\n' }], chats: [{ ns: 'room/dj', surface: 'room', id: null, title: 'dj', being: 'pi', beings: ['wren', 'pi'] }] };
     vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
       if (init.method && init.method !== 'GET') { calls.push({ method: init.method, url, body: init.body && JSON.parse(init.body) }); return url.endsWith('/new') ? json(beat('n1', 'daily-summary', { paused: true })) : url.endsWith('/yaml') ? json(beat('b1', 'dj', { schedule: 'every 10m' })) : json({ id: 'b1', deleted: true }); }
       return url in routes ? json(routes[url]) : json({ error: 'not found' }, 404);
@@ -464,6 +464,41 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     v.dispose();
   });
 
+  it('a prompt with quotes and a newline survives being saved and opened again, twice', async () => {
+    const { v, button } = await open([beat('b1', 'dj')]);
+    const prompt = 'Di "hola"\nlinea 2 \\ fin';
+    routes['/app/node/heartbeats/b1/yaml'] = { yaml: 'frequency: 30m\nagent: pi\nprompt: "x"\n' };
+    button('Edit').dispatchEvent(new Event('click'));
+    await flush();
+    type(named(v, 'Prompt'), prompt);
+    button('Save').dispatchEvent(new Event('click'));
+    await flush();
+    const saved = calls.at(-1).body.yaml;
+    expect(saved).toBe(`frequency: 30m\nagent: pi\nprompt: ${JSON.stringify(prompt)}\n`);
+    for (let i = 0; i < 2; i++) {
+      routes['/app/node/heartbeats/b1/yaml'] = { yaml: saved };
+      button('Edit').dispatchEvent(new Event('click'));
+      await flush();
+      expect(named(v, 'Prompt').text()).toBe(prompt);
+      button('Save').dispatchEvent(new Event('click'));
+      await flush();
+      expect(calls.at(-1).body.yaml).toBe(saved);
+    }
+    v.dispose();
+  });
+
+  it('a command: beat has no being and no prompt fields; its schedule stays', async () => {
+    const { v, button } = await open([beat('b1', 'dj')]);
+    routes['/app/node/heartbeats/b1/yaml'] = { yaml: 'frequency: 1h\ncommand: echo hola\n' };
+    button('Edit').dispatchEvent(new Event('click'));
+    await flush();
+    const field = (label) => v.el.find((e) => e.tagName === 'label' && e.find((x) => x.className === 'lab')?.text() === label);
+    expect(field('Being').className).toBe('field hidden');
+    expect(field('Prompt').className).toBe('field hidden');
+    expect(field('Schedule').className).toBe('field');
+    v.dispose();
+  });
+
   it('Delete asks first, then DELETEs and the row goes', async () => {
     const { v, button } = await open([beat('b1', 'dj')]);
     button('Delete').dispatchEvent(new Event('click'));
@@ -483,6 +518,8 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     button('New').dispatchEvent(new Event('click'));
     await flush();
     expect([named(v, 'Schedule').value, named(v, 'Being').value, named(v, 'Prompt').text()]).toEqual(['09:00', 'pi', 'Resume.']);
+    expect(named(v, 'Being').tagName).toBe('select');
+    expect(named(v, 'Being').all((e) => e.tagName === 'option').map((e) => e.text())).toEqual(['wren', 'pi']);
     type(named(v, 'Schedule'), '08:30');
     button('Create').dispatchEvent(new Event('click'));
     await flush();

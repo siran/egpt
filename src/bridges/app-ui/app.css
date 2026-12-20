@@ -76,6 +76,7 @@ button { font: inherit; color: inherit; }
 .beat .acts { display: flex; gap: 6px; margin-top: 6px; }
 .editor .field { display: block; margin-bottom: 8px; }
 .editor input, .editor select, .editor textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; font: inherit; }
+.editor .lab { display: block; text-align: left; color: var(--muted); font-size: 0.8rem; }
 .editor .row2 { display: flex; gap: 6px; }
 .editor .row2 select { width: auto; }
 .editor .acts { display: flex; gap: 6px; margin-top: 8px; }

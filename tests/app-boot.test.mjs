@@ -303,7 +303,7 @@ describe('the node (v0.7) through a real boot', () => {
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     const sugg = await (await n.call('GET', 'node/heartbeats/suggestions')).json();
     const chat = sugg.chats.find((c) => c.ns === `app/${slug}`);
-    expect(chat).toMatchObject({ title: 'E', being: null });
+    expect(chat).toMatchObject({ title: 'E', being: null, beings: [] });
     const tmpl = sugg.templates.find((t) => t.key === 'daily-summary');
     expect(sugg.templates.map((t) => t.key)).not.toContain('weekly-review');
 

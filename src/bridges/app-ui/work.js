@@ -186,7 +186,11 @@ export function heartbeatsView() {
   }
   const done = (next) => { editing = null; if (!gone) { if (next) beats = beats.some((x) => x.id === next.id) ? beats.map((x) => (x.id === next.id ? next : x)) : [...beats, next]; draw(); } };
   async function openEdit(b) {
-    try { editing = { beat: b, text: (await api(`node/heartbeats/${encodeURIComponent(b.id)}/yaml`)).yaml, error: null }; draw(); } catch (e) { showError(e); }
+    try {
+      const text = (await api(`node/heartbeats/${encodeURIComponent(b.id)}/yaml`)).yaml;
+      const chat = b.chat && (await api('node/heartbeats/suggestions')).chats.find((c) => c.surface === b.chat.surface && (b.chat.id ? c.id === b.chat.id : c.title === b.chat.title));
+      editing = { beat: b, text, beings: chat?.beings ?? [], error: null }; draw();
+    } catch (e) { showError(e); }
   }
   async function openNew() {
     try { const sugg = await api('node/heartbeats/suggestions'); editing = { sugg, text: sugg.templates[0]?.yaml ?? '', ns: sugg.chats[0]?.ns, name: sugg.templates[0]?.key ?? '', error: null }; useChatBeing(); draw(); } catch (e) { showError(e); }
@@ -210,38 +214,59 @@ export function heartbeatsView() {
   }
   const pick = (opts, value, onchange) => h('select', { onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, label]) => h('option', { value: v, ...(v === value ? { selected: true } : {}) }, label)));
   // The fields and the yaml are one text (editing.text): a field rewrites its key's line, the yaml box is the text itself.
-  const yget = (text, key) => { const m = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(text); return m ? m[1].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1') : ''; };
+  // A double-quoted value is what yset wrote (JSON.stringify): read it back with JSON.parse, so quotes and newlines round-trip.
+  const yget = (text, key) => {
+    const m = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(text), v = m ? m[1].trim() : '';
+    if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { /* not JSON: shown as written */ } }
+    return v.replace(/^'(.*)'$/, '$1');
+  };
   const yset = (text, key, value, quote) => {
     const line = `${key}: ${quote ? JSON.stringify(value) : value}`, re = new RegExp(`^${key}:.*$`, 'm');
     return re.test(text) ? text.replace(re, () => line) : `${text.replace(/\n*$/, '\n')}${line}\n`;
   };
   const ydrop = (text, key) => text.replace(new RegExp(`^${key}:.*\\n?`, 'm'), '');
-  const chatBeing = () => editing.sugg?.chats.find((c) => c.ns === editing.ns)?.being ?? '';
-  // A template's agent: HANDLE (or the previous chat's being) becomes the picked chat's being, when it has one.
-  const useChatBeing = (prev) => { const was = yget(editing.text, 'agent'), now = chatBeing(); if (now && (!was || was === 'HANDLE' || was === prev)) editing.text = yset(editing.text, 'agent', now); };
+  // The beings that can do a beat here: the picked chat's (a new beat) or the beat's own chat's (an edit).
+  const beingsOf = () => editing.beings ?? editing.sugg?.chats.find((c) => c.ns === editing.ns)?.beings ?? [];
+  // An agent that is not one of the chat's beings (HANDLE, or the previous chat's) becomes its default, else its first.
+  const useChatBeing = () => {
+    const list = beingsOf(), was = yget(editing.text, 'agent'), want = editing.sugg?.chats.find((c) => c.ns === editing.ns)?.being || list[0];
+    if (list.length && !list.includes(was)) editing.text = yset(editing.text, 'agent', want);
+  };
   function editor() {
     const e = editing, ref = {};
-    const sync = () => { if (ref.kind) { ref.kind.value = yget(e.text, 'daily') ? 'daily' : 'frequency'; ref.when.value = yget(e.text, 'daily') || yget(e.text, 'frequency'); ref.agent.value = yget(e.text, 'agent'); ref.prompt.value = yget(e.text, 'prompt'); ref.yaml.value = e.text; } };
+    const sync = () => { if (ref.kind) { ref.kind.value = yget(e.text, 'daily') ? 'daily' : 'frequency'; ref.when.value = yget(e.text, 'daily') || yget(e.text, 'frequency'); fillBeings(); ref.prompt.value = yget(e.text, 'prompt'); ref.yaml.value = e.text; } shown(); };
     const edit = (fn) => (ev) => { fn(ev.target.value); sync(); };
     const kind = () => (yget(e.text, 'daily') ? 'daily' : 'frequency');
     const setWhen = (k, v) => { e.text = yset(ydrop(e.text, k === 'daily' ? 'frequency' : 'daily'), k, v, k === 'daily'); };
     ref.kind = pick([['daily', 'Every day at'], ['frequency', 'Every']], kind(), (k) => { setWhen(k, ref.when.value || (k === 'daily' ? '09:00' : '1h')); ref.yaml.value = e.text; });
     ref.when = h('input', { type: 'text', value: yget(e.text, 'daily') || yget(e.text, 'frequency'), 'aria-label': 'Schedule', placeholder: '09:00 or 2h', oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
-    ref.agent = h('input', { type: 'text', value: yget(e.text, 'agent'), 'aria-label': 'Being', oninput: (ev) => { e.text = yset(e.text, 'agent', ev.target.value); ref.yaml.value = e.text; } });
+    // Being: a select of the chat's beings (a free-text box only when it has none); both write the agent: line.
+    const setAgent = (v) => { e.text = yset(e.text, 'agent', v); ref.yaml.value = e.text; };
+    ref.agent = h('select', { 'aria-label': 'Being', onchange: (ev) => setAgent(ev.target.value) });
+    ref.agentText = h('input', { type: 'text', 'aria-label': 'Being', oninput: (ev) => setAgent(ev.target.value) });
+    function fillBeings() {
+      const list = beingsOf(), now = yget(e.text, 'agent'), opts = list.includes(now) || !now ? list : [...list, now];
+      ref.agent.replaceChildren(...opts.map((b) => h('option', { value: b, ...(b === now ? { selected: true } : {}) }, b)));
+      ref.agent.value = now; ref.agentText.value = now;
+      ref.agent.className = opts.length ? '' : 'hidden'; ref.agentText.className = opts.length ? 'hidden' : '';
+    }
     const block = /^[|>]/.test(yget(e.text, 'prompt'));
     ref.prompt = h('textarea', { rows: 4, 'aria-label': 'Prompt', ...(block ? { disabled: true, title: 'a multi-line prompt: edit it in Advanced' } : {}), oninput: (ev) => { e.text = yset(e.text, 'prompt', ev.target.value, true); ref.yaml.value = e.text; } }, block ? '' : yget(e.text, 'prompt'));
     ref.yaml = h('textarea', { rows: 12, 'aria-label': 'Heartbeat yaml', class: e.advanced ? '' : 'hidden', oninput: edit((v) => { e.text = v; }) }, e.text);
-    const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'meta' }, label), input);
+    const field = (label, ...input) => h('label', { class: 'field' }, h('span', { class: 'lab' }, label), input);
+    // A command: beat has no being and no prompt: those fields go.
+    const aiFields = [field('Being', ref.agent, ref.agentText), field('Prompt', ref.prompt)];
+    function shown() { for (const f of aiFields) f.className = /^command:/m.test(e.text) ? 'field hidden' : 'field'; }
+    fillBeings(); shown();
     const card = h('div', { class: 'card editor' },
       h('h2', {}, e.beat ? `Edit ${e.beat.name}` : 'New heartbeat (starts paused)'),
       e.sugg ? [
         field('Suggestion', pick(e.sugg.templates.map((t) => [t.key, t.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).yaml; useChatBeing(); draw(); })),
-        field('Chat', pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { const prev = chatBeing(); e.ns = v; useChatBeing(prev); sync(); })),
+        field('Chat', pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { e.ns = v; useChatBeing(); sync(); })),
         field('Name', h('input', { type: 'text', value: e.name, 'aria-label': 'Name', oninput: (ev) => { e.name = ev.target.value; } })),
       ] : null,
       field('Schedule', h('div', { class: 'row2' }, ref.kind, ref.when)),
-      field('Being', ref.agent),
-      field('Prompt', ref.prompt),
+      aiFields,
       h('button', { type: 'button', class: 'btn', onclick: () => { e.advanced = !e.advanced; ref.yaml.className = e.advanced ? '' : 'hidden'; } }, 'Advanced'),
       ref.yaml,
       e.error ? h('p', { class: 'muted pad' }, e.error) : null,
