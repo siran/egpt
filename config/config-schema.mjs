@@ -2492,6 +2492,18 @@ export const CONFIG_SCHEMA = {
       server
         token  HMAC auth (same value on the worker + the main spine's voice_service
                engine block); unsigned/stale requests are rejected and logged.
+      engine
+        "piper" (DEFAULT) | "kokoro". With kokoro and Piper installed, a failed render
+        falls back to piper for that request (one log line). The client's voice names the
+        piper voice (the fallback; unused with kokoro-only); the kokoro voice is set here.
+      kokoro
+        voice  DEFAULT "ef_dora" · lang  DEFAULT "es"
+        python  interpreter with kokoro-onnx (e.g. /opt/kokoro/venv/bin/python on a
+                Mac). DEFAULT: the piper venv's python under RADIO_PIPER.
+        dir     folder holding kokoro-v1.0.int8.onnx + voices-v1.0.bin.
+                DEFAULT: $RADIO_PIPER/kokoro.
+        A host WITHOUT Piper sets engine: kokoro + kokoro.python + kokoro.dir and needs no
+        RADIO_PIPER; a kokoro failure there is a plain 500 (no fallback).
       ffmpeg_command
         ffmpeg path for the WAV->Opus/ogg transcode. DEFAULT: "ffmpeg" (PATH lookup).
         Deliberately NOT shared with transcription.cli.ffmpeg_command — set it again

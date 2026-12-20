@@ -103,6 +103,35 @@ describe('synthesizer worker — start wiring', () => {
     });
   });
 
+  it('engine defaults to piper; kokoro config passes voice/lang and model paths under RADIO_PIPER/kokoro', async () => {
+    const base = { enabled: true, server: { token: 'K' } };
+    const a = fakes();
+    await createSynthesizerWorker({ getConfig: () => ({ synthesizer: base }), platform: 'win32', ...a }).start();
+    expect(a.calls.server[0].engine).toBe('piper');
+    expect(a.calls.server[0].kokoro).toMatchObject({ voice: 'ef_dora', lang: 'es' });
+
+    const b = fakes();
+    await createSynthesizerWorker({ getConfig: () => ({ synthesizer: { ...base, engine: 'kokoro', kokoro: { voice: 'ef_fake' } } }), platform: 'win32', ...b }).start();
+    expect(b.calls.server[0]).toMatchObject({ engine: 'kokoro', kokoro: {
+      voice: 'ef_fake', lang: 'es',
+      modelPath: 'C:\\radio\\piper\\kokoro\\kokoro-v1.0.int8.onnx',
+      voicesPath: 'C:\\radio\\piper\\kokoro\\voices-v1.0.bin',
+    } });
+  });
+
+  it('Piper-less kokoro host: no RADIO_PIPER, python/dir from config, no piper paths', async () => {
+    delete process.env.RADIO_PIPER;
+    const f = fakes();
+    await createSynthesizerWorker({
+      getConfig: () => ({ synthesizer: { enabled: true, engine: 'kokoro', server: { token: 'K' }, kokoro: { python: '/fake/py', dir: '/fake/models' } } }),
+      platform: 'darwin', ...f,
+    }).start();
+    const o = f.calls.server[0];
+    expect(o.pythonPath).toBeUndefined();
+    expect(o.voicesDir).toBeUndefined();
+    expect(o.kokoro).toMatchObject({ pythonPath: '/fake/py', modelPath: '/fake/models/kokoro-v1.0.int8.onnx', voicesPath: '/fake/models/voices-v1.0.bin' });
+  });
+
   it('POSIX venv layout: venv/bin/python off Windows', async () => {
     process.env.RADIO_PIPER = '/opt/piper';
     const f = fakes();
