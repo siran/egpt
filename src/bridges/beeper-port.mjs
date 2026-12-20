@@ -272,6 +272,8 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
       return real.sendMedia?.(chat, filePath, { caption, persona: opts.persona, replyTo: opts.replyTo ?? null, ...(opts.own === false ? { own: false } : {}) });
     },
     editOwn(chat, msgId, text, opts = {}) { return real.editMessage?.(chat, msgId, wrapPersona(opts, text)); },
+    // An app door's line into a Telegram bot chat, posted by the bot and taken as the operator's own (telegram.mjs postAsOperator); null elsewhere.
+    postAsOperator(chat, opts) { return real.postAsOperator ? real.postAsOperator(chat, opts) : null; },
     wasSentByUs(chat, msgId) { return real.wasSentByUs?.(chat, msgId); },
     // Why the last send to `chat` failed (beeper.mjs sendFailure) — the reason a lost reply reports. null without one.
     sendFailure(chat) { return real.sendFailure ? real.sendFailure(chat) : null; },
