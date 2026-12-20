@@ -403,9 +403,10 @@ export async function startAppBridge({
     for (const s of feeds) if (s.nodeWork) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ node_work: item })}\n\n`); }
   }));
   // A notes change (v0.9): {notes_changed: now} to an operator's streams opened with ?notes=1, likewise with no id.
+  const notesHeard = new Set();   // the node's own listeners (port.notes.onChange), told with the feeds
   const notes = notesDir ? createAppNotes({
     dir: notesDir, indexPath: stateDir ? join(stateDir, 'app-notes.json') : null, now, log: (m) => log(`notes: ${m}`),
-    onChange: (n) => inFeed(() => { for (const s of feeds) if (s.notes) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ notes_changed: n })}\n\n`); } }),
+    onChange: (n) => { for (const f of notesHeard) try { f(n); } catch (e) { log(`notes: listener — ${e?.message ?? e}`); } inFeed(() => { for (const s of feeds) if (s.notes) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ notes_changed: n })}\n\n`); } }) },
   }) : null;
   await notes?.load().catch((e) => log(`notes: not loaded — ${e?.message ?? e}`));
   // The plugins (v1.4): their pending numbers are polled, one look for all the streams opened with ?plugins=1, only while one is open.
@@ -1257,6 +1258,8 @@ export async function startAppBridge({
   return {
     startupReady,
     visibleOnly: true,   // read by the port (beeper-port.mjs): the app gets no invisible frame
+    // The node's own use of the notes: the store's list and edit (app-notes.mjs), and onChange(fn): told when a note changed; returns the stop.
+    notes: notes ? { list: notes.list, edit: notes.edit, onChange: (fn) => { notesHeard.add(fn); return () => notesHeard.delete(fn); } } : null,
     ping: keepalive,     // seam: a test's in-order barrier on its open streams
     bare: true,          // …nor a stamp or signature layers: the app shows the being itself
     ...panels.outbound(chatOf, 'no such app chat', { fileOf }),

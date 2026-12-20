@@ -237,15 +237,19 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return { note: viewNote(n) };
   });
 
-  // A line added at the end of the note (a file's link), as a rev bump by `device`; null: no such note, or deleted.
-  const append = (id, text, device) => serial(async () => {
+  // The note's body made fn(body) as a rev bump by `device`, read and written inside the queue, so no PUT falls between and no
+  // rev is stale: { note }; null: no such note, or deleted. fn returning null or the same text writes nothing.
+  const edit = (id, fn, device) => serial(async () => {
     const cur = await current(id);
     if (!cur || cur.deleted) return null;
-    const body = `${cur.body.trimEnd()}${cur.body.trim() ? '\n\n' : ''}${text}\n`;
+    const body = fn(cur.body);
+    if (body == null || body === cur.body) return { note: viewNote(cur) };
     const n = await save({ ...cur, updated: tick(), rev: cur.rev + 1, device, body });
-    log(`${id}: rev ${n.rev} by ${device} (a file added)`);
+    log(`${id}: rev ${n.rev} by ${device} (edited)`);
     return { note: viewNote(n) };
   });
+  // A line added at the end of the note (a file's link).
+  const append = (id, text, device) => edit(id, (body) => `${body.trimEnd()}${body.trim() ? '\n\n' : ''}${text}\n`, device);
 
   // The folder read again: what arrived from another node (Syncthing) reaches the devices.
   const rescan = () => serial(scan);
@@ -260,5 +264,5 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     } catch (e) { log(`${dir} is not watched (${e?.message ?? e})`); return () => {}; }
   }
 
-  return { load, list, put, remove, append, rescan, watch };
+  return { load, list, put, remove, append, edit, rescan, watch };
 }

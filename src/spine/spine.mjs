@@ -156,6 +156,7 @@ export function createSpine({
   turns: injectedTurns = null,
   identity, router, gating, sender, transcript, heartbeats,
   timelines = null,                    // optional (src/spine/timelines.mjs): { capture(ev, { human }) } — the operator's timelines: fed at the ingestion point (any surface)
+  ingested = null,                     // optional observer (ev, { human }) => void: every line the ingestion point takes, any surface; fire and forget, never touches routing
   commands,                            // optional §2c command intercept (operator slash commands)
   mesh,                                // optional §2c mesh service (Phase 4b cross-node relay)
   actions,                             // optional §2c reply-actions service (E's limbs: react/reply/media/edit/delete emitted in a reply)
@@ -822,6 +823,10 @@ export function createSpine({
     if (timelines && !isTransit(ev) && !isEnvelope(ev) && !ev.recorded) {
       try { Promise.resolve(timelines.capture(ev, { human: humanTurn(ev) })).catch((e) => note(`timelines: ${e?.message ?? e}`)); }
       catch (e) { note(`timelines: ${e?.message ?? e}`); }
+    }
+    if (ingested && !isTransit(ev) && !isEnvelope(ev) && !ev.recorded) {
+      try { Promise.resolve(ingested(ev, { human: humanTurn(ev) })).catch((e) => note(`ingested: ${e?.message ?? e}`)); }
+      catch (e) { note(`ingested: ${e?.message ?? e}`); }
     }
     background?.noteVoice(ev);
     // Radio relay: a genuine inbound voice note, in a room joined to a radio, airs on the
