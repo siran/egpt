@@ -53,7 +53,7 @@ beforeEach(() => {
   node.mockClear();
   postReply = (b) => json({ message: { seq: 6, id: 'm1', from: 'operator', text: b.text, ts: Date.now(), edited: false, done: true } });
   const ids = { error: new El('div'), disconnected: banner };
-  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] });
+  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] });
   win = Object.assign(new EventTarget(), { egptNative: { renewSession: () => { renewals++; } } });
   loc = { reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', win);

@@ -4,6 +4,7 @@
 // after the finger is up, that press is dropped); the app's WebView is granted it for the node's origin only.
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
+import { icon } from './icons.js';
 
 const TAP_MS = 300;       // a press shorter than this is a tap, not a recording
 const CANCEL_PX = 80;     // slide left this far (while held) to cancel
@@ -19,15 +20,16 @@ export function recorder({ onVoice }) {
   let held = false, locked = false, gen = 0, x0 = 0, y0 = 0, tip = '', tipTimer = null;
   const label = h('span', { class: 'reclabel' });
   const hint = h('span', { class: 'rechint' });
-  const lock = h('span', { class: 'reclock', hidden: true, 'aria-hidden': 'true' }, '🔒');
-  const cancel = h('button', { type: 'button', class: 'icon', 'aria-label': t('Discard recording'), hidden: true, onclick: () => (rec ? stop('drop') : clear()) }, '✕');
-  const halt = h('button', { type: 'button', class: 'icon', 'aria-label': t('Stop recording'), hidden: true, onclick: () => stop('preview') }, '⏹');
+  const lock = h('span', { class: 'reclock', hidden: true, 'aria-hidden': 'true' }, icon('lock'));
+  const cancel = h('button', { type: 'button', class: 'icon', 'aria-label': t('Discard recording'), hidden: true, onclick: () => (rec ? stop('drop') : clear()) }, icon('x'));
+  const halt = h('button', { type: 'button', class: 'icon', 'aria-label': t('Stop recording'), hidden: true, onclick: () => stop('preview') }, icon('square'));
   const send = h('button', { type: 'button', class: 'icon', 'aria-label': t('Send the voice note'), hidden: true, onclick: () => {
     if (rec) return stop('send');
     const r = ready; clear(); onVoice(r.file, r.seconds);
-  } }, '➤');
+  } }, icon('send-horizontal'));
+  let cancelIcon = 'x';
   const player = h('audio', { controls: true, hidden: true });
-  const button = h('button', { type: 'button', class: 'icon recbtn', 'aria-label': t('Record a voice note'), title: t('Hold to record a voice note') }, '🎤');
+  const button = h('button', { type: 'button', class: 'icon recbtn', 'aria-label': t('Record a voice note'), title: t('Hold to record a voice note') }, icon('mic'));
   const el = h('span', { class: 'recorder' }, lock, label, hint, player, cancel, halt, send, button);
   const draw = () => {
     const s = Math.floor((Date.now() - began) / 1000);
@@ -37,7 +39,7 @@ export function recorder({ onVoice }) {
     el.classList.toggle('previewing', !!ready);   // app.css hides the rest of the composer row meanwhile
     el.classList.toggle('recording', !!rec);
     lock.hidden = !(rec && held && !locked);
-    cancel.textContent = ready ? '✕' : '🗑';
+    if (cancelIcon !== (ready ? 'x' : 'trash-2')) { cancelIcon = ready ? 'x' : 'trash-2'; cancel.replaceChildren(icon(cancelIcon)); }
     cancel.hidden = !(locked || ready);
     halt.hidden = !locked;
     send.hidden = !(locked || ready);

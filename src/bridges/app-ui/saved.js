@@ -10,6 +10,7 @@ import { api } from './api.js';
 import { h, header, showError } from './dom.js';
 import { hitRow, openAt } from './find.js';
 import { t } from './i18n.js';
+import { icon } from './icons.js';
 
 export const MARK = 'egpt-saved: ';
 const PREFIX = 'saved-', QUOTE_MAX = 2000, SAVED_RE = /^saved-[0-9a-z]{22}$/;
@@ -139,7 +140,7 @@ export const saved = (() => {
 })();
 
 // The row at the top of the chats list.
-export const savedRow = (n) => h('a', { class: 'row saved', href: '#/saved' }, h('span', { class: 'avatar' }, '★'),
+export const savedRow = (n) => h('a', { class: 'row saved', href: '#/saved' }, h('span', { class: 'avatar' }, icon('star')),
   h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, t('Saved'))), h('span', { class: 'sub' }, n === 1 ? t('1 message') : t('{n} messages', { n }))));
 
 export function savedView() {
@@ -162,7 +163,7 @@ export function savedView() {
     const rows = saved.list();
     list.replaceChildren(...(rows.length
       ? rows.map((x) => h('div', { class: 'item' }, elsewhere(x.ref) ? offNode(x) : hitRow(asHit(x.ref, x.text), open),
-        h('button', { type: 'button', class: 'pin unsave', 'aria-label': t('Unsave'), title: t('Unsave'), onclick: () => unsave(x.id) }, '★')))
+        h('button', { type: 'button', class: 'pin unsave', 'aria-label': t('Unsave'), title: t('Unsave'), onclick: () => unsave(x.id) }, icon('star'))))
       : [h('p', { class: 'muted pad' }, saved.can ? t('Nothing saved yet. Hold a message and choose Save.') : t('Saved messages are not available here.'))]));
   }
   saved.load().then(() => { if (!gone) draw(); });

@@ -38,7 +38,7 @@ beforeEach(() => {
   const ids = { error: new El('div'), disconnected: new El('button') };
   loc = { hash: '', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', loc);
   vi.stubGlobal('EventSource', FakeEventSource);
   vi.stubGlobal('requestAnimationFrame', (f) => f());

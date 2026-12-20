@@ -19,7 +19,7 @@ class El extends EventTarget {
     return out;
   }
   find(p) { return this.all(p)[0] ?? null; }
-  text() { return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
+  text() { if (this.tagName === 'svg') return `[${this['data-icon']}]`; return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
 }
 
 const json = (v) => new Response(JSON.stringify(v), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -33,7 +33,7 @@ beforeEach(() => {
   const ids = { error: new El('div'), disconnected: new El('button') };
   win = Object.assign(new EventTarget(), { egptNative: native });
   vi.stubGlobal('window', win);
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { hash: '', reload: vi.fn(), assign: vi.fn() });
   vi.stubGlobal('fetch', node);
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
@@ -50,7 +50,7 @@ async function show() {
 describe('the chats list header and the app\'s node selector', () => {
   it('several nodes: the name with an arrow, a button; a tap opens the node list; the app is told once', async () => {
     const { v, title, pick } = await show();
-    expect(title.text()).toBe('kg▾');
+    expect(title.text()).toBe('kg[chevron-down]');
     expect(title.text()).not.toContain('Chats');
     pick.dispatchEvent(new Event('click'));
     expect(native.pickNode).toHaveBeenCalledTimes(1);

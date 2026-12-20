@@ -33,7 +33,7 @@ beforeEach(() => {
   Object.defineProperty(win, 'egptNative', { get: () => native });
   const ids = { error: new El('div'), disconnected: new El('button') };
   vi.stubGlobal('window', win);
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { hash: '', reload });
   vi.stubGlobal('navigator', { get language() { return nav; } });
   vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) });

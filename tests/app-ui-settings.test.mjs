@@ -33,7 +33,7 @@ beforeEach(() => {
   win = new EventTarget();
   Object.defineProperty(win, 'egptNative', { get: () => native });
   vi.stubGlobal('window', win);
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { hash: '', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() });
   vi.stubGlobal('fetch', vi.fn(async (url) => (url in routes ? json(routes[url]) : json({ error: 'not found' }, 404))));
   vi.stubGlobal('EventSource', class { constructor() { this.readyState = 0; } close() {} });

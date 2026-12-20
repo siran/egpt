@@ -22,7 +22,7 @@ class El extends EventTarget {
     return out;
   }
   find(p) { return this.all(p)[0] ?? null; }
-  text() { return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
+  text() { if (this.tagName === 'svg') return `[${this['data-icon']}]`; return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
 }
 
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
@@ -53,7 +53,7 @@ beforeEach(() => {
   store = new Map(); focused = null; chats = CHATS(); convs = CONVS(); role = 'operator';
   searchBody = { results: [], more: false, partial: false, scanned: 1, total: 1 };
   const ids = { error: new El('div'), disconnected: new El('button') };
-  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id], getSelection: () => null });
+  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id], getSelection: () => null });
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('document', doc);
   vi.stubGlobal('location', { hash: '', reload: vi.fn(), assign: vi.fn() });
@@ -176,13 +176,13 @@ describe('archived chats', () => {
     const t = await show();
     t.archive('Alfa'); t.archive('Zeta');
     t.click(t.rowOf('Archived (2)'));
-    expect(t.titles()).toEqual(['‹ Chats', 'Alfa', 'Zeta']);
+    expect(t.titles()).toEqual(['[chevron-left] Chats', 'Alfa', 'Zeta']);
     expect(t.v.el.all((e) => e.className === 'pin')).toEqual([]);   // an archived chat is not pinned
     hold(t.rowOf('Zeta'));
     expect(t.entries()).toEqual(['Unarchive']);
     t.click(t.entry('Unarchive'));
-    expect(t.titles()).toEqual(['‹ Chats', 'Alfa']);
-    t.click(t.rowOf('‹ Chats'));
+    expect(t.titles()).toEqual(['[chevron-left] Chats', 'Alfa']);
+    t.click(t.rowOf('[chevron-left] Chats'));
     expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'E', 'Archived (1)']);   // Zeta back where recent puts it
     t.click(t.rowOf('Archived (1)'));
     t.click(t.label('Options for Alfa'));

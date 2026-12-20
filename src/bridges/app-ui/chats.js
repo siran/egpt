@@ -1,7 +1,7 @@
 // chats.js — the chats list and the New-chat picker. The list: the app's own chats and DMs (GET /app/chats) and, for an
 // operator, every conversation with a being on it (GET /app/conversations), each once, named by its own name with its
 // network's icon; searched, sorted (recent, A–Z, network) and pinned (localStorage; the pinned stay on top in the order the
-// operator gave them, moved ▲ ▼ in a reorder mode). A chat with lines from others since it was last opened on this phone is
+// operator gave them, moved up and down in a reorder mode). A chat with lines from others since it was last opened on this phone is
 // marked: its title bold, a dot or the number (unread.js; the node's `in`). A conversation opens its door, made
 // by POST /app/chats {conversation} when it has none. New chat: a being (GET /app/status), then its own chat or a door
 // into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person (GET /app/contacts,
@@ -9,6 +9,7 @@
 import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { netIcon, netLabel } from './net.js';
+import { icon } from './icons.js';
 import { loadSeen, firstUse, freshCount, unreadMark } from './unread.js';
 import { searcher, hitRow, openAt, MIN_CHARS } from './find.js';
 import { saved, savedRow } from './saved.js';
@@ -34,7 +35,7 @@ function itemsOf(chats, convs) {
   for (const c of chats) if (c.conversation && !((doors.get(c.conversation)?.last_ts ?? -1) >= (c.last_ts ?? 0))) doors.set(c.conversation, c);
   const listed = new Set((convs ?? []).map((c) => c.conversation));
   return [
-    ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? '👤' : '•'), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in,
+    ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? null : '•'), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in,
       sub: c.kind === 'dm' ? t('direct message') : t('{being} · own chat', { being: c.being }) })),
     ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in,
       last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0), sub: c.beings.map((b) => `${b.emoji} ${b.handle}`.trim()).join(' · ') })),
@@ -49,7 +50,7 @@ function nodeTitle() {
   const name = n?.pickNode ? n.nodeName?.() : null, count = Number(n?.nodeCount?.());
   if (!name || !(count > 0)) return null;
   return count > 1
-    ? h('button', { type: 'button', class: 'node', 'aria-label': t('Node {name}: switch', { name }), onclick: () => n.pickNode() }, h('span', { class: 'grow' }, name), h('span', { 'aria-hidden': 'true' }, '▾'))
+    ? h('button', { type: 'button', class: 'node', 'aria-label': t('Node {name}: switch', { name }), onclick: () => n.pickNode() }, h('span', { class: 'grow' }, name), h('span', { 'aria-hidden': 'true' }, icon('chevron-down')))
     : h('span', { class: 'grow' }, name);
 }
 if (nodeTitle()) window.egptNative.headerHasNode?.(true);   // once per page load, whatever view it opens on: the app hides its own node row
@@ -59,7 +60,7 @@ export function chatsView() {
   const work = h('a', { class: 'btn', href: '#/work' }, t('Work'));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search chats'), 'aria-label': t('Search chats') });
   const sorter = h('select', { class: 'sort', 'aria-label': t('Sort chats') }, SORTS.map(([k, l]) => h('option', { value: k }, l())));
-  const reorder = h('button', { type: 'button', class: 'reorder', 'aria-label': t('Reorder pinned chats'), 'aria-pressed': 'false', title: t('Reorder pinned chats'), hidden: true, onclick: () => { ordering = !ordering; draw(); } }, '⇅');
+  const reorder = h('button', { type: 'button', class: 'reorder', 'aria-label': t('Reorder pinned chats'), 'aria-pressed': 'false', title: t('Reorder pinned chats'), hidden: true, onclick: () => { ordering = !ordering; draw(); } }, icon('arrow-up-down'));
   const controls = h('div', { class: 'controls', hidden: true }, search, sorter, reorder);
   const node = nodeTitle();
   const menu = rowMenu(), holding = press();   // the row menu (a hold, ⋯) and its hold; archived chats: archive.js
@@ -132,7 +133,7 @@ export function chatsView() {
   }
   const row = (i, { up = false, down = false } = {}) => {
     const n = freshCount(marks, i.key, i.in);
-    const body = [h('span', { class: 'avatar' }, i.emoji),
+    const body = [h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
       h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
         archived(i) && search.value.trim() ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, i.sub)),
       unreadMark(n),
@@ -144,13 +145,13 @@ export function chatsView() {
     holding.hold(main, { open: () => options(i, main) });
     const moves = ['up', 'down'].map((dir) => {
       const off = !(dir === 'up' ? up : down);
-      const button = h('button', { type: 'button', class: 'move', 'aria-label': dir === 'up' ? t('Move {title} up', { title: i.title }) : t('Move {title} down', { title: i.title }), title: dir === 'up' ? t('Move up') : t('Move down'), disabled: off, onclick: () => move(i.key, dir) }, dir === 'up' ? '▲' : '▼');
+      const button = h('button', { type: 'button', class: 'move', 'aria-label': dir === 'up' ? t('Move {title} up', { title: i.title }) : t('Move {title} down', { title: i.title }), title: dir === 'up' ? t('Move up') : t('Move down'), disabled: off, onclick: () => move(i.key, dir) }, icon(dir === 'up' ? 'arrow-up' : 'arrow-down'));
       movers.set(`${i.key} ${dir}`, { button, off });
       return button;
     });
     return h('div', { class: `item${on ? ' pinned' : ''}` }, main, archived(i) || !on ? null : ordering ? moves
       : h('button', { type: 'button', class: 'pin', 'aria-pressed': 'true', 'aria-label': t('Unpin {title}', { title: i.title }), title: t('Unpin'), onclick: () => toggle(i.key), html: PIN }),
-    ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': t('Options for {title}', { title: i.title }), title: t('Options'), onclick: (e) => options(i, e.currentTarget) }, '⋯'));
+    ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': t('Options for {title}', { title: i.title }), title: t('Options'), onclick: (e) => options(i, e.currentTarget) }, icon('ellipsis')));
   };
   const byRecent = (a, b) => b.last_ts - a.last_ts;
   const ORDER = {
@@ -173,7 +174,7 @@ export function chatsView() {
     reorder.hidden = guest || items.filter((i) => pins.has(i.key)).length < 2;
     reorder.setAttribute('aria-pressed', String(ordering));
     const nodes = [
-      ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, t('‹ Chats'))))] : []),
+      ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, icon('chevron-left'), ' ', t('Chats'))))] : []),
       ...(!q && !guest && !viewing && saved.count() ? [savedRow(saved.count())] : []),
       ...(sort === 'network' && top.length ? [head(t('Pinned'))] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
       ...rest.flatMap((i) => {
@@ -239,7 +240,7 @@ export function newChatView(handle) {
             ? h('button', { type: 'button', class: 'row', onclick: () => open({ being: b.handle }) }, ...being(b))
             : h('a', { class: 'row', href: `#/new/${encodeURIComponent(b.handle)}` }, ...being(b)))),
           ...people.map((p) => h('button', { type: 'button', class: 'row', onclick: () => open({ person: p.id }) },
-            h('span', { class: 'avatar' }, '👤'),
+            h('span', { class: 'avatar' }, icon('user')),
             h('span', { class: 'grow' }, h('span', { class: 'title' }, p.name), h('span', { class: 'sub' }, t('{id} · direct message', { id: p.id }))))));
         if (!beings.length && !people.length) body.append(h('p', { class: 'muted pad' }, t('No one to talk to on this node.')));
         return;

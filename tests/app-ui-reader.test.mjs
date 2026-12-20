@@ -87,7 +87,7 @@ beforeEach(() => {
   posts = [];
   postReply = () => json({ message: { seq: 9, id: 'n1', from: 'operator', text: posts.at(-1).body.text, ts: 2, edited: false, done: true } });
   const ids = { error: new El('div'), disconnected: new El('button'), view: new El('main') };
-  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id], getSelection: () => selection });
+  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id], getSelection: () => selection });
   win = Object.assign(new EventTarget(), { egptNative: { download: (...a) => downloads.push(a), renewSession: () => {} } });
   loc = { hash: '', href: 'https://node.test/app/ui/#/view/app%3Aegpt/Fmd', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', win);
@@ -392,7 +392,7 @@ describe('notes on a file', () => {
     const t = await openReader(FILES.txt);
     const nt = notesOf(t);
     expect(nt.ref()).toBe('📄 run.log › Old');
-    click(button(t, '×'));
+    click(t.el.find((e) => e['aria-label'] === 'Without the section'));
     expect(nt.ref()).toBe('📄 run.log');
     expect(store.has('egpt-note-at:app%3Aegpt/Ftxt')).toBe(false);
     selection = selecting(t.el.find((e) => e.tagName === 'pre'), 'a <b>');

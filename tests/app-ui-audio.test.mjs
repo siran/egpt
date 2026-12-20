@@ -29,7 +29,7 @@ class El extends EventTarget {
     return out;
   }
   find(p) { return this.all(p)[0] ?? null; }
-  text() { return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
+  text() { if (this.tagName === 'svg') return `[${this['data-icon']}]`; return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
 }
 class FakeEventSource {
   static CLOSED = 2;
@@ -49,7 +49,7 @@ beforeEach(() => {
   routes = {};
   const ids = { error: new El('div'), disconnected: new El('button') };
   vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { reload: vi.fn(), replace: vi.fn(), assign: vi.fn() });
   vi.stubGlobal('fetch', vi.fn(async (url) => (url in routes ? json(routes[url]) : json({ error: 'not found' }, 404))));
   vi.stubGlobal('EventSource', FakeEventSource);
@@ -91,16 +91,16 @@ describe('audio in the chat', () => {
     const { v, rows, audio, md, toggle } = await open([voice(1, { text: 'hola mundo', transcript: true })]);
     const a = audio(rows()[0]);
     expect(md(rows()[0])).toContain('hola mundo');
-    expect(toggle(rows()[0]).text()).toBe('transcript ▾');
+    expect(toggle(rows()[0]).text()).toBe('transcript [chevron-down]');
     toggle(rows()[0]).dispatchEvent(new Event('click'));
     expect(md(rows()[0])).toBeNull();
-    expect(toggle(rows()[0]).text()).toBe('transcript ▸');
+    expect(toggle(rows()[0]).text()).toBe('transcript [chevron-right]');
     streams[0].onmessage({ data: JSON.stringify(voice(1, { seq: 2, text: 'hola mundo', transcript: true, reactions: [{ emoji: '👀', by: 'e' }] })) });
     expect(audio(rows()[0])).toBe(a);
     expect(md(rows()[0])).toBeNull();
     toggle(rows()[0]).dispatchEvent(new Event('click'));
     expect(md(rows()[0])).toContain('hola mundo');
-    expect(toggle(rows()[0]).text()).toBe('transcript ▾');
+    expect(toggle(rows()[0]).text()).toBe('transcript [chevron-down]');
     v.dispose();
   });
 

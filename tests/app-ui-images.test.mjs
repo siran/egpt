@@ -22,7 +22,7 @@ class El extends EventTarget {
     return out;
   }
   find(p) { return this.all(p)[0] ?? null; }
-  text() { return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
+  text() { if (this.tagName === 'svg') return `[${this['data-icon']}]`; return this.kids.map((k) => (k instanceof El ? k.text() : String(k))).join(''); }
   get textContent() { return this.text(); }
   set textContent(v) { this.kids = [String(v)]; }
 }
@@ -67,7 +67,7 @@ beforeEach(() => {
   win = Object.assign(new EventTarget(), { egptNative: { download: (...a) => downloads.push(a), renewSession: () => {} } });
   loc = { hash: '#/chat/app%3Aegpt', href: 'https://node.test/app/ui/#/chat/app%3Aegpt', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', win);
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', loc);
   vi.stubGlobal('history', { pushState: (state, title) => { expect([state, title]).toEqual([{ viewer: true }, '']); pushes++; }, back: () => { backs++; win.dispatchEvent(new Event('popstate')); } });
   vi.stubGlobal('fetch', node);
@@ -123,7 +123,8 @@ describe('staged images', () => {
     expect(peek.kids[0]).toMatchObject({ tagName: 'img', src: 'blob:1', alt: '' });
     expect(peek.kids[1]).toBe('foto.png · 3 B');
     expect(doc.className).toBe('chip');
-    expect(doc.kids[0]).toBe('📎 doc.pdf · 3 B');
+    expect(doc.kids[0]).toMatchObject({ tagName: 'svg', 'data-icon': 'paperclip' });
+    expect(doc.kids[1]).toBe(' doc.pdf · 3 B');
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
 
     click(peek);
@@ -142,7 +143,7 @@ describe('staged images', () => {
     click(button(viewer(), 'Remove'));
     expect(viewer()).toBeNull();
     expect([pushes, backs]).toEqual([2, 2]);
-    expect(chips(v).kids.map((k) => k.text())).toEqual(['📎 doc.pdf · 3 B×']);
+    expect(chips(v).kids.map((k) => k.text())).toEqual(['[paperclip] doc.pdf · 3 B[x]']);
     expect(revoked).toEqual(['blob:1']);
 
     pick(v, png('otra.png'));
@@ -275,7 +276,7 @@ describe('a file not saved yet, a thumbnail that fails', () => {
     const { v } = await open();
     const card = () => v.el.find((e) => e.className === 'filecard' && e.text().includes('c.png'));
     expect(card().tagName).toBe('div');
-    expect(card().text()).toBe('🖼️c.pngprocessing…');
+    expect(card().text()).toBe('[image]c.pngprocessing…');
     expect(v.el.find((e) => e.className === 'thumb' && e.href === '/app/files/Fc')).toBeNull();
     const es = streams[0];
     es.onmessage({ data: JSON.stringify(msg(6, { id: 'Fc', name: 'c.png', mime: 'image/png' }, { id: 'm5' })) });
@@ -291,7 +292,7 @@ describe('a file not saved yet, a thumbnail that fails', () => {
     click(v.el.find((e) => e.className === 'send'));
     await flush();
     expect(v.el.find((e) => e.className === 'thumb' && e.href === '/app/files/U1')).toBeTruthy();
-    expect(v.el.find((e) => e.text?.() === '🖼️d.pngprocessing…')).toBeNull();
+    expect(v.el.find((e) => e.text?.() === '[image]d.pngprocessing…')).toBeNull();
   });
 
   it('a thumbnail that fails to load is asked for again after 1, 2 and 4 s, then left', async () => {
@@ -329,20 +330,20 @@ describe('an upload whose save failed (v0.7)', () => {
     expect(uploads).toHaveLength(1);
     es.onmessage({ data: JSON.stringify(msg(30, { id: 'U1', name: 'd.png', mime: 'image/png', ready: false, failed: true }, { id: 'm11', from: 'operator', text: 'mira' })) });
     expect(failedCard('d.png').tagName).toBe('button');
-    expect(failedCard('d.png').text()).toBe('⚠️d.pngfailed — tap to retry');
+    expect(failedCard('d.png').text()).toBe('[alert-triangle]d.pngfailed — tap to retry');
     click(failedCard('d.png'));
     await flush();
     expect(uploads).toHaveLength(2);
     expect(uploads[1].body).toBe(file);
     expect(uploads[1].headers).toMatchObject({ 'X-Filename': 'd.png', 'X-Caption': 'mira' });
     expect(uploads[1].headers['X-Id']).not.toBe(uploads[0].headers['X-Id']);
-    expect(failedCard('d.png').text()).toBe('⚠️d.pngfailed — sent again');
+    expect(failedCard('d.png').text()).toBe('[alert-triangle]d.pngfailed — sent again');
 
     const picker = v.el.find((e) => e.tagName === 'input');
     picker.click = vi.fn();
     click(failedCard('d.png'));
     es.onmessage({ data: JSON.stringify(msg(31, { id: 'Fz', name: 'z.png', mime: 'image/png', ready: false, failed: true }, { from: 'operator' })) });
-    expect(failedCard('z.png').text()).toBe('⚠️z.pngfailed — send again');
+    expect(failedCard('z.png').text()).toBe('[alert-triangle]z.pngfailed — send again');
     click(failedCard('z.png'));
     expect(picker.click).toHaveBeenCalledTimes(2);
     expect(uploads).toHaveLength(2);
@@ -362,7 +363,7 @@ describe('an upload whose save failed before its POST was answered', () => {
     click(v.el.find((e) => e.className === 'send'));
     await flush();
     const card = v.el.find((e) => e.className === 'filecard failed');
-    expect(card.text()).toBe('⚠️e.pngfailed — tap to retry');
+    expect(card.text()).toBe('[alert-triangle]e.pngfailed — tap to retry');
     uploadReply = (init) => json({ message: msg(50, { id: 'U2', name: init.body.name, mime: init.body.type, ready: false }, { from: 'operator' }) });
     click(card);
     await flush();

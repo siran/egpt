@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.resetModules();
   streams = []; routes = {}; store = new Map();
   const ids = { error: new El('div'), disconnected: new El('button') };
-  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] });
+  doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] });
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('document', doc);
   vi.stubGlobal('location', { reload: vi.fn(), replace: vi.fn(), assign: vi.fn(), hash: '' });

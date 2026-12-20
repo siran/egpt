@@ -46,7 +46,7 @@ beforeEach(() => {
   routes = {};
   const ids = { error: new El('div'), disconnected: new El('button') };
   vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { reload: vi.fn(), replace: vi.fn(), assign: vi.fn() });
   vi.stubGlobal('fetch', vi.fn(async (url) => (url in routes ? json(routes[url]) : json({ error: 'not found' }, 404))));
   vi.stubGlobal('EventSource', FakeEventSource);
