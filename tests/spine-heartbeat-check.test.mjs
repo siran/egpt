@@ -29,13 +29,13 @@ function fakeChild(answer) {
 }
 
 // `beat`: the operator's rung declares it; `files`: heartbeats/<f>.yaml of a being (loads beingWritten).
-function build({ beat = OPERATOR, files = null, seed = {}, spawnBoxed } = {}) {
+function build({ beat = OPERATOR, files = null, seed = {}, spawnBoxed, mint } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'egpt-hb-check-'));
   const slug = 'e-2612010900', ns = `whatsapp/${slug}`, dir = join(home, 'conversations', 'whatsapp', slug);
   mkdirSync(join(dir, 'heartbeats'), { recursive: true });
   for (const [f, text] of Object.entries(files ?? {})) writeFileSync(join(dir, 'heartbeats', f), text);
   const mem = new Map(Object.entries(seed).map(([k, v]) => [join(home, k), JSON.stringify(v)]));
-  const h = { logs: [], turns: [], posts: [], spawned: [], boxed: [], timers: [], order: [], answers: [], failTurn: false, spawnThrows: false, home, dir, ns, mem, full: `${ns}:${NAME}` };
+  const h = { whoLinked: [], minted: 0, revoked: 0, logs: [], turns: [], posts: [], spawned: [], boxed: [], timers: [], order: [], answers: [], failTurn: false, spawnThrows: false, home, dir, ns, mem, full: `${ns}:${NAME}` };
   const answer = () => h.answers.shift() ?? { out: '' };
   const resolver = createConfigResolver({
     getConfig: () => CONFIG,
@@ -47,6 +47,7 @@ function build({ beat = OPERATOR, files = null, seed = {}, spawnBoxed } = {}) {
   h.loader = createHeartbeatLoader({
     resolver, aliveMs: 0, egptHome: home, procCwd: '/co', platform: 'linux', env: { PATH: '/bin' },
     spawn: (cmd, opts) => { if (h.spawnThrows) throw new Error('EACCES nope'); h.order.push('check'); const child = fakeChild(answer()); h.spawned.push({ cmd, opts, child }); return child; },
+    beingLink: mint === null ? null : { forBeing: (who) => ({ mint: () => { h.whoLinked.push(who); if (mint) return mint(); h.minted++; return { env: ['EGPT_CDP=file:///fake/being-cdp.mjs', 'EGPT_BEING_TOKEN=fake-token'], revoke: () => { h.revoked++; } }; } }) },
     spawnBoxed: spawnBoxed ?? (async (p) => { h.order.push('check'); const child = fakeChild(answer()); h.boxed.push({ ...p, child }); return child; }),
     dispatchTurn: async (t) => { h.order.push('turn'); h.turns.push(t); if (h.failTurn) throw new Error('turn broke'); return { text: 'told' }; },
     dispatchPost: async (p) => { h.posts.push(p); },
@@ -199,6 +200,63 @@ describe('check: fails open', () => {
     expect(h.turns).toHaveLength(1);
     expect(promptOf(h)).toMatch(/timed out after 180s/);
     expect(h.view().running).toBe(false);
+  });
+});
+
+describe('check: an operator beat with browser: true gets its chat\'s browser link', () => {
+  const BROWSER = { ...OPERATOR, browser: true };
+
+  it('the check\'s env carries the link, minted for this beat in this chat, boxed (filtered CDP); revoked when it ends', async () => {
+    const h = build({ beat: BROWSER }); await h.start();
+    await h.run('alpha\n');
+    expect(h.whoLinked).toEqual([{ being: h.full, surface: 'whatsapp', slug: 'e-2612010900', boxed: true }]);
+    expect(h.spawned[0].opts.env).toMatchObject({ PATH: '/bin', EGPT_HOME: h.home, EGPT_CDP: 'file:///fake/being-cdp.mjs', EGPT_BEING_TOKEN: 'fake-token' });
+    expect(h.revoked).toBe(1);
+    expect(h.turns).toHaveLength(1);
+  });
+
+  it('revoked when the check times out too', async () => {
+    const h = build({ beat: BROWSER }); await h.start();
+    await h.run('hang');
+    expect(h.revoked).toBe(0);
+    h.timers[0].fn(); await flush();
+    expect(h.revoked).toBe(1);
+  });
+
+  it('nothing new is released the same way', async () => {
+    const h = build({ beat: BROWSER }); await h.start();
+    await h.run('');
+    expect(h.minted).toBe(1); expect(h.revoked).toBe(1);
+  });
+
+  it('without browser: true: no link, no env', async () => {
+    const h = build(); await h.start();
+    await h.run('alpha\n');
+    expect(h.whoLinked).toEqual([]);
+    expect(h.spawned[0].opts.env.EGPT_CDP).toBeUndefined();
+  });
+
+  it('a link that cannot be minted fails open: the check never runs, the turn runs, its prompt says why', async () => {
+    const h = build({ beat: BROWSER, mint: () => { throw new Error('no entropy'); } }); await h.start();
+    await h.run('alpha\n');
+    expect(h.spawned).toEqual([]);
+    expect(h.turns).toHaveLength(1);
+    expect(promptOf(h)).toMatch(/browser link not minted — no entropy/);
+  });
+
+  it('no being link wired: the same', async () => {
+    const h = build({ beat: BROWSER, mint: null }); await h.start();
+    await h.run('alpha\n');
+    expect(h.spawned).toEqual([]);
+    expect(promptOf(h)).toMatch(/browser link not minted — no being link wired/);
+  });
+
+  it('a beat a being wrote never reaches it: boxed path, nothing minted, the spine\'s spawn unused', async () => {
+    const h = build({ files: { 'news.yaml': `${BEING_FILE['news.yaml']}browser: true\n` } }); await h.start();
+    await h.run('alpha\n');
+    expect(h.boxed).toHaveLength(1);
+    expect(h.spawned).toEqual([]);
+    expect(h.whoLinked).toEqual([]);
   });
 });
 
