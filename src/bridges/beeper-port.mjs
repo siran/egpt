@@ -371,6 +371,8 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     getChatName(id) {
       return real.getChatName ? real.getChatName(id) : null;
     },
+    // The app limb's notes ({ list, edit, onChange }, app.mjs), for the node's own use (app-links.mjs); null on any other transport.
+    notes: real.notes ?? null,
     // …and the RAW MESSAGES of one chat (operator 2026-09-07, the mouth link's reaction verb),
     // forwarded for exactly the reason the two rosters above are: a READ of this account's own
     // copies, never an outbound. The mouth is told WHICH message to react to by content hash

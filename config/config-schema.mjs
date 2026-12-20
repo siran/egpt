@@ -1451,6 +1451,11 @@ export const CONFIG_SCHEMA = {
                     AWS keys are secrets/<node_name>/route53-acme.credentials (AWS shared-credentials
                     format), given to that Caddy alone; without the file it does not start (logged).
                     A change applies at restart (limbs).
+        links       optional: { details: false }. true: this node adds indented lines under each link of the app's links-YYYY-MM-DD notes (last 30 days):
+                    title: (the page's own title; YouTube by oEmbed), sent: <day time> · <person or group> · <network> (a line the operator wrote
+                    holding that link, in any chat this node hears), got: <day time> · <sender> · <group> · <network> (somebody else's; no group in a 1:1).
+                    One line per kind, chat and day, 10 at most per link; the app ignores them. Set it on ONE node only: the notes folder is shared
+                    between nodes and two writers would fight. Pages are fetched only from public addresses (256 KB, redirects checked). Off by default. A change applies at restart.
       mcp
         { <connector>: { being, copy_to } }: the Claude app's voice mode (src/bridges/mcp.mjs), one entry per
         connector, as limbs.http has its chatboxes. Absent: no /mcp route (404). It has no listener of its own: the
