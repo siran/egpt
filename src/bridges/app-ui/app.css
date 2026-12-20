@@ -301,3 +301,11 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .foundbox p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.found .bubble { outline: 2px solid var(--accent); animation: found 3s forwards; }
 @keyframes found { to { outline-color: transparent; } }
+
+/* archived chats: the row's ⋯ (a hold does the same), its menu, the end-of-list row, the label in a search */
+.item .row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
+.item .opts { flex: none; width: 44px; border: 0; background: none; color: var(--muted); font-size: 1rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.row.archived, .row.back { min-height: 44px; color: var(--muted); }
+.archtag { flex: none; padding: 0 6px; border-radius: 6px; background: var(--code); color: var(--muted); font-size: 0.72rem; font-weight: 400; }
+.chatmenu { position: fixed; bottom: 16px; z-index: 5; }
+.chatmenu button { min-height: 44px; min-width: 44px; }

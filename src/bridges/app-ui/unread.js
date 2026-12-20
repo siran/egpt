@@ -4,7 +4,7 @@
 // egpt-chats-seen {init, seen}; init: the list has had its first use, when everything counts as seen. egpt-chats-count: off
 // shows a dot, else the number; read here alone, after the app's own switch (egptNative.chatsCount: 'on' | 'off', the phone's
 // Settings; '' or none: not set there).
-import { showError } from './dom.js';
+import { h, showError } from './dom.js';
 
 const SEEN_KEY = 'egpt-chats-seen', COUNT_KEY = 'egpt-chats-count';
 
@@ -24,6 +24,13 @@ export function loadSeen() {
     if (!s || typeof s.seen !== 'object') throw new Error('seen chats: not a record');
     return { init: s.init === true, seen: s.seen };
   } catch (e) { showError(e); return { init: false, seen: {} }; }
+}
+
+// The discreet mark of n new lines: a dot, or the number (9+) while the counter is on; none for 0.
+export function unreadMark(n) {
+  if (!n) return null;
+  const count = countOn(), said = n > 9 ? '9+' : String(n);
+  return h('span', { class: count ? 'unread n' : 'unread', role: 'img', 'aria-label': count ? `${said} new` : 'New' }, count ? said : null);
 }
 
 const last = (ins) => { const t = ins.at(-1); return [t, ins.filter((x) => x === t).length]; };

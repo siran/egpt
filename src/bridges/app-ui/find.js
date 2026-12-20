@@ -71,10 +71,10 @@ export function excerpt(text, marks, max = EXCERPT) {
 const whenOf = (hit) => `${dayLabel(hit.ts)} ${hhmm(hit.ts)}`;
 const whoOf = (hit) => (hit.mine ? 'You' : hit.who);
 
-// A result as a row: its chat's name and network, who and when, the excerpt.
-export const hitRow = (hit, open) => h('button', { type: 'button', class: 'row hit', onclick: () => open(hit) },
+// A result as a row: its chat's name and network (and "archived", when it is), who and when, the excerpt.
+export const hitRow = (hit, open, archived = false) => h('button', { type: 'button', class: 'row hit', onclick: () => open(hit) },
   h('span', { class: 'grow' },
-    h('span', { class: 'name' }, netIcon(hit.surface), h('span', { class: 'title' }, hit.title)),
+    h('span', { class: 'name' }, netIcon(hit.surface), h('span', { class: 'title' }, hit.title), archived ? h('span', { class: 'archtag' }, 'archived') : null),
     h('span', { class: 'sub' }, `${whoOf(hit)} · ${whenOf(hit)}`),
     h('span', { class: 'excerpt' }, excerpt(hit.text, hit.marks))));
 
