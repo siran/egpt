@@ -632,6 +632,8 @@ export const CONFIG_SCHEMA = {
           false  as before: in 'on' the train opens once the being works (a tool
                  use, ten seconds, text; operator 2026-10-18), elsewhere at once,
                  and a "…" in mention/mention-direct/accum is posted.
+        A friend's being (limbs.telegram.<c>.friends) waking one of ours still gets
+        the reaction train on its post, as a person's line does (2026-12-19).
         A HUMAN's turn is untouched either way. Read live (src/spine/gating.mjs
         decide/surfaces).
       thinking_train
