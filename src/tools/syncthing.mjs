@@ -62,12 +62,14 @@ function rewriteFile(path, text) {
 // sync.chats → .stignore: first match wins, so the per-chat dirs go first, then each shared chat or surface, then everything else.
 // `addressed` (sync.addressed): outbox/<node>/ for each node syncs, the files of the root outbox/ still do not.
 // `nodes` (sync.nodes names): only a node-suffixed beat travels; a plain heartbeats/<name>.yaml stays where it was written until it is marked.
-export function stignoreOf(chats, addressed = [], nodes = []) {
+// `media` (sync.media, default true): false keeps every chat's media/ on its node.
+export function stignoreOf(chats, addressed = [], nodes = [], media = true) {
   const shared = sharedChats(chats);
   return [
     '// egpt writes this file from sync.chats; edits are overwritten',
     '#escape=\\',
     ...NODE_ONLY.flatMap((d) => (d === 'outbox' && addressed.length ? [...addressed.map((n) => `!/*/*/outbox/${n}`), '/*/*/outbox/*'] : [`/*/*/${d}`])),
+    ...(media ? [] : ['/*/*/media']),
     ...nodes.flatMap((n) => [`!/*/*/heartbeats/*.${n}.yaml`, `!/*/*/heartbeats/*.${n}.yaml.pausado`]),
     ...(nodes.length ? ['/*/*/heartbeats/*.yaml', '/*/*/heartbeats/*.yaml.pausado'] : []),
     ...(shared ? [...shared.map((c) => `!/${c.replace(/[\\*?[\]{}]/g, '\\$&')}`), '*'] : []),
@@ -103,7 +105,7 @@ export function peersOf({ node, nodes = {}, addresses = {} }) {
  * Seams (tests): spawn, fetch, platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout, guiAddress, options.
  */
 export function createSyncthing({
-  egptHome, root, node, nodes = {}, addresses = {}, chats = [], knowledge = null, secrets = null, notes = null, addressed = false, minDiskFree = MIN_DISK_FREE, log = () => {},
+  egptHome, root, node, nodes = {}, addresses = {}, chats = [], knowledge = null, secrets = null, notes = null, addressed = false, media = true, minDiskFree = MIN_DISK_FREE, log = () => {},
   spawn = nodeSpawn, fetch = globalThis.fetch, platform = process.platform, arch = process.arch,
   argvOf = procArgv, kill = (pid) => process.kill(pid), onExit = (fn) => process.once('exit', fn),
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout, guiAddress = GUI_ADDRESS, options = OPTIONS,
@@ -268,7 +270,7 @@ export function createSyncthing({
       mkdirSync(home, { recursive: true });
       mkdirSync(root, { recursive: true });
       for (const c of [].concat(chats ?? []).map((x) => String(x).trim())) if (c !== 'all' && !CHAT_RE.test(c)) log(`sync.chats: ${JSON.stringify(c)} is not <surface>, <surface>/<folder> or all; not shared`);
-      const text = stignoreOf(chats, addressed ? Object.keys(nodes ?? {}) : [], Object.keys(nodes ?? {}));
+      const text = stignoreOf(chats, addressed ? Object.keys(nodes ?? {}) : [], Object.keys(nodes ?? {}), media);
       if ((existsSync(stignore) ? readFileSync(stignore, 'utf8') : null) !== text) rewriteFile(stignore, text);
       if (knowledge) {
         mkdirSync(knowledge, { recursive: true });

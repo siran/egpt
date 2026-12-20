@@ -213,6 +213,15 @@ describe('sync: the secrets folder', () => {
 });
 
 describe('sync: the .stignore at the conversations root', () => {
+  it('media false: every chat\'s media/ stays on its node, ahead of the shared chats; the default syncs it', () => {
+    const shared = stignoreOf(['whatsapp/x'], [], [], false).split('\n');
+    expect(shared).toContain('/*/*/media');
+    expect(shared.indexOf('/*/*/media')).toBeLessThan(shared.indexOf('!/whatsapp/x'));
+    expect(stignoreOf('all', [], [], false).split('\n')).toContain('/*/*/media');
+    expect(stignoreOf(['whatsapp/x'])).not.toContain('media');
+    expect(stignoreOf('all', [], [], true)).not.toContain('media');
+  });
+
   it('only a node-suffixed beat travels: the node globs come before the plain ones, both before the shared chats', () => {
     const lines = stignoreOf(['whatsapp/x'], [], ['kg', 'nu']).split('\n');
     const at = (l) => lines.indexOf(l);
