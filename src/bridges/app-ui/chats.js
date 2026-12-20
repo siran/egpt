@@ -34,14 +34,27 @@ function itemsOf(chats, convs) {
   ];
 }
 
+// The app's node selector (egptNative), drawn in place of the title: the name, a button for the node list when there are
+// several. None in a browser, an older app or a document window (no nodeCount).
+function nodeTitle() {
+  const n = window.egptNative;
+  const name = n?.pickNode ? n.nodeName?.() : null, count = Number(n?.nodeCount?.());
+  if (!name || !(count > 0)) return null;
+  return count > 1
+    ? h('button', { type: 'button', class: 'node', 'aria-label': `Node ${name}: switch`, onclick: () => n.pickNode() }, h('span', { class: 'grow' }, name), h('span', { 'aria-hidden': 'true' }, '▾'))
+    : h('span', { class: 'grow' }, name);
+}
+if (nodeTitle()) window.egptNative.headerHasNode?.(true);   // once per page load, whatever view it opens on: the app hides its own node row
+
 export function chatsView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, 'Loading…'));
   const work = h('a', { class: 'btn', href: '#/work' }, 'Work');
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats' });
   const sorter = h('select', { class: 'sort', 'aria-label': 'Sort chats' }, SORTS.map(([k, l]) => h('option', { value: k }, l)));
   const controls = h('div', { class: 'controls', hidden: true }, search, sorter);
+  const node = nodeTitle();
   const el = h('section', { class: 'view' },
-    header('Chats', { actions: [work, h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
+    header(node ?? 'Chats', { actions: [work, h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
     controls, h('div', { class: 'scroll' }, list));
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
