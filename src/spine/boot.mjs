@@ -4137,7 +4137,7 @@ ${more}`, 'utf8');
     seedOf: strangerSeedOf,                           // a new chat's public_commands, before its entry exists
     beeperUpdate,                                     // /update beeper
     migrate: (args) => runMigrationsChild({ egptHome: EGPT_HOME, args, log: (m) => log.line?.(`[migrate] ${m}`) }),   // /migrate: the runner, through the daemon's own child helper
-    secretLink,                                       // /<handle> secret [name | confirm <code>]: the secrets page's link (public_url or a tunnel) and its chat confirmation
+    secretLink,                                       // /<handle> secret [name]: the secrets page's link (public_url or a tunnel)
     appDevices,                                       // /<handle> pair [device], /<handle> devices [revoke <device>]: the app limb's paired devices
     floodBan,                                         // /unban + /bans — the SAME in-memory instance the bridges observe into
     banFind: (chats, who) => banLimb.find(chats, who),   // /ban <name>: the recent senders it may mean

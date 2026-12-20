@@ -14,7 +14,6 @@
 //                         SameSite=Strict, Path=<prefix>, a hash of it kept here) and the form opens at once; until then <token>[/]
 //                         shows only an Open button (link-preview bots GET it), every other route is 404
 //   <token>[/]            owner: the page (http-secrets.html; ?name=<secret> opens on that one); any other browser: 404
-//   /<handle> secret confirm <code>   no longer needed (the chat says so); kept so the old habit does not error
 //   <token>/page.js       its script;  <token>/crypto.js  http-secrets-crypto.mjs: what locks a value in the browser
 //   <token>/api/list      {who, expires, secrets: [{name, locked, created_by, created_at, changed_by, changed_at}]}
 //   <token>/api/secret?name=<name>   {secret: {name, value (as stored), locked, …meta}, history: [{stamp, kind, fingerprint, …}]}

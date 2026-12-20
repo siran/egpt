@@ -206,11 +206,10 @@ sends.
                                                config; bare lists pending,
                                                approved, declined (see
                                                "Migrations that ask" below)
-/<handle> secret [name | confirm <code>]       a temporary link to this group's
+/<handle> secret [name]                        a temporary link to this group's
                                                secrets page (see "Secrets page"
                                                below); with a name it opens on
-                                               that secret; confirm <code>
-                                               activates it from the page's code
+                                               that secret
 /<handle> secret node [name]                   operator only: the same page on
                                                the node's own secrets
 /<handle> browser [<profile> [new]] [keep]     this chat's browser, opened on its
@@ -604,7 +603,7 @@ opens on that secret). Where that address comes from, in this order:
   Open owns the session (cookie HttpOnly, Secure, SameSite=Strict) and sees the
   form at once; any other browser gets "not found" (ask for a new link if
   someone opened yours first; a link-preview bot's GET shows only the Open
-  button). `/<handle> secret confirm <code>` is no longer needed; it only says so.
+  button).
   The log channel gets a `secret_opened` line when the browser opens it.
   Wrong-token requests are logged and rate-limited (20 a minute).
 
