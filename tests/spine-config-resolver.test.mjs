@@ -243,6 +243,17 @@ describe('heartbeats/ — a being\'s own beats, one file each', () => {
     expect(logs).toEqual([`${e.ns}:prime: ${e.file('prime.yaml')} ignored — config/rooms.yaml declares that beat, and a file a being can write never overrides the operator's`]);
   });
 
+  it('a folder shared with splits is its base conversation\'s: its beats and settings, whatever the order of the entries', async () => {
+    const slug = 'hfm-2606201530', base = { slug, heartbeats: { news: { daily: '07:00', command: 'true' } }, warm: { max: 3 } };
+    const split = { slug, parent_chat: '1@s.whatsapp.net', transcript: 'hfm-split', warm: { max: 9 } };
+    for (const whatsapp of [{ '1@s.whatsapp.net': base, '2@g.us': split }, { '2@g.us': split, '1@s.whatsapp.net': base }]) {
+      const r = makeResolver({ registry: { contacts: { whatsapp } } });
+      const ent = (await r.collect()).entities.get(CONV_DIR);
+      expect(Object.keys(ent.heartbeats)).toEqual(['news']);
+      expect(ent.config.warm).toEqual({ max: 3 });
+    }
+  });
+
   it('with no reader wired (every caller but boot), an entity has no file beats and an empty beingWritten', async () => {
     const r = makeResolver({ registry: registryWith({}) });
     const set = await r.collect();

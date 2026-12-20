@@ -1,0 +1,248 @@
+// app-ui-search.test.mjs — message search in the web UI (app-ui/find.js, chats.js, chat.js), on a small fake DOM: the box still
+// filters titles at once; from 3 characters and after a pause it asks GET /app/search (one at a time, the last cancelled) and
+// shows a "Messages" group under the chats; More, the partial notice; an older node or a guest: titles alone; a tap opens the
+// chat at the message, or, when the chat's list does not hold it, shows it in full over the list.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+class El extends EventTarget {
+  constructor(tag) {
+    super();
+    Object.assign(this, { tagName: tag, kids: [], style: {}, value: '', hidden: false, className: '', textContent: '', innerHTML: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
+    this.classList = { contains: (c) => this.className.split(' ').includes(c), add: (c) => { if (!this.classList.contains(c)) this.className = `${this.className} ${c}`.trim(); }, remove() {}, toggle() {} };
+  }
+  setAttribute(k, v) { this[k] = k === 'hidden' ? true : v; }
+  focus() {}
+  append(...k) { for (const x of k) if (x instanceof El) { x.remove(); x.parentNode = this; } this.kids.push(...k); }
+  replaceChildren(...k) { for (const x of this.kids) if (x instanceof El) x.parentNode = null; this.kids = []; this.append(...k); }
+  remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); this.parentNode = null; }
+  getBoundingClientRect() { return { top: layout.get(this)?.() ?? 0 }; }
+  all(p, out = []) { for (const k of this.kids) if (k instanceof El) { if (p(k)) out.push(k); k.all(p, out); } return out; }
+  find(p) { return this.all(p)[0] ?? null; }
+  text() { return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
+}
+class FakeEventSource { static CLOSED = 2; constructor(url) { this.url = url; this.readyState = 0; } close() { this.readyState = 2; } }
+
+const T = Date.UTC(2026, 11, 2, 14, 0, 0);
+const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
+const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+const WA = 'whatsapp/fam@g.us';
+const hit = (o = {}) => ({ conversation: WA, chat: 'app:wren.bbbbbbbbbbbb', title: 'Familia', surface: 'whatsapp', who: 'Maria', ts: T, wid: 'm1', text: 'la página nueva de la casa', marks: [[3, 9]], ...o });
+let calls, searches, store, session, loc, role, found, layout = new WeakMap();
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  vi.setSystemTime(T);
+  calls = []; searches = []; store = new Map(); session = new Map(); role = 'operator';
+  found = { status: 200, body: { results: [hit()], more: false, partial: false, scanned: 1, total: 1 } };
+  const ids = { error: new El('div'), disconnected: new El('button') };
+  loc = { hash: '', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('location', loc);
+  vi.stubGlobal('EventSource', FakeEventSource);
+  vi.stubGlobal('requestAnimationFrame', (f) => f());
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) });
+  vi.stubGlobal('sessionStorage', { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => session.set(k, String(v)), removeItem: (k) => session.delete(k) });
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    calls.push({ url, init });
+    if (url.startsWith('/app/search')) { searches.push({ url, signal: init.signal }); return typeof found === 'function' ? found(url, init) : json(found.body, found.status); }
+    if (init.method === 'POST') return json({ id: 'app:e.dddddddddddd' });
+    if (url === '/app/status') return json({ you: { name: 'x', role } });
+    if (url === '/app/pending') return json([]);
+    if (url === '/app/chats') return json([{ id: 'app:wren.bbbbbbbbbbbb', title: 'Familia', being: 'wren', emoji: '🐦', conversation: WA, surface: 'whatsapp', last_ts: 6000 }]);
+    if (url === '/app/conversations') return json([
+      { conversation: WA, title: 'Familia', surface: 'whatsapp', beings: [{ handle: 'wren', emoji: '🐦' }], last_ts: 5000, chat: 'app:wren.bbbbbbbbbbbb' },
+      { conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: 3000, chat: null }]);
+    return json({ error: 'not found' }, 404);
+  }));
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+async function show() {
+  const { chatsView } = await import('../src/bridges/app-ui/chats.js');
+  const v = chatsView();
+  await flush();
+  const search = v.el.find((e) => e.tagName === 'input');
+  const type = (q) => { search.value = q; search.dispatchEvent(new Event('input')); };
+  const rows = () => v.el.all((e) => e.classList.contains('row') && !e.classList.contains('hit') && !e.classList.contains('more')).map((r) => r.find((k) => k.className === 'title').text());
+  const hits = () => v.el.all((e) => e.classList.contains('hit'));
+  const heads = () => v.el.all((e) => e.className === 'group').map((g) => g.text());
+  const pause = async (ms = 400) => { await vi.advanceTimersByTimeAsync(ms); await flush(); };
+  return { v, type, rows, hits, heads, pause, text: () => v.el.text() };
+}
+
+describe('the chats list: messages under the chats', () => {
+  it('the titles filter at once; under 3 characters nothing is asked; from 3, only after a pause in typing', async () => {
+    const s = await show();
+    s.type('ze');
+    expect(s.rows()).toEqual(['Zeta']);
+    await s.pause(2000);
+    expect(searches).toHaveLength(0);
+    s.type('zet');
+    expect(s.rows()).toEqual(['Zeta']);
+    await s.pause(399);
+    expect(searches).toHaveLength(0);
+    s.type('zeta');
+    await s.pause(399);
+    expect(searches).toHaveLength(0);
+    await s.pause(1);
+    expect(searches.map((x) => x.url)).toEqual(['/app/search?q=zeta&limit=20']);
+  });
+
+  it('a "Messages" group after the matching chats: chat name with its network icon, who, when, the excerpt with the match marked', async () => {
+    const s = await show();
+    s.type('pagina');
+    await s.pause();
+    expect(s.heads()).toEqual(['Messages']);
+    const [row] = s.hits();
+    expect(row.find((k) => k.className === 'title').text()).toBe('Familia');
+    expect(row.find((k) => k.className.startsWith('net '))?.className).toBe('net whatsapp');
+    expect(row.find((k) => k.className === 'sub').text()).toMatch(/^Maria · Today /);
+    expect(row.find((k) => k.className === 'excerpt').text()).toBe('la página nueva de la casa');
+    expect(row.all((e) => e.tagName === 'mark').map((m) => m.text())).toEqual(['página']);
+    expect(s.text()).not.toContain('Searching');
+    expect(s.text()).not.toContain('No chat matches');
+  });
+
+  it('a new keystroke cancels the search in flight; only the last query\'s results are shown, and leaving cancels too', async () => {
+    let release;
+    found = () => new Promise((r) => { release = () => r(json({ results: [hit()], more: false, partial: false, scanned: 1, total: 1 })); });
+    const s = await show();
+    s.type('pagina');
+    await s.pause();
+    expect(s.text()).toContain('Searching…');
+    s.type('paginas');
+    expect(searches[0].signal.aborted).toBe(true);
+    expect(s.hits()).toHaveLength(0);
+    await s.pause();
+    expect(searches).toHaveLength(2);
+    expect(searches[1].signal.aborted).toBe(false);
+    s.v.dispose();
+    expect(searches[1].signal.aborted).toBe(true);
+    release?.();
+  });
+
+  it('More asks for the next page; it shows only when the node says there are more', async () => {
+    found = { status: 200, body: { results: [hit()], more: true, partial: false, scanned: 1, total: 1 } };
+    const s = await show();
+    s.type('pagina');
+    await s.pause();
+    const more = s.v.el.find((e) => e.classList.contains('more'));
+    more.dispatchEvent(new Event('click'));
+    await flush();
+    expect(searches.map((x) => x.url)).toEqual(['/app/search?q=pagina&limit=20', '/app/search?q=pagina&limit=40']);
+  });
+
+  it('partial says how far it got; no result says so; a failure says why', async () => {
+    found = { status: 200, body: { results: [], more: false, partial: true, scanned: 12, total: 300 } };
+    const s = await show();
+    s.type('qqqxx');
+    await s.pause();
+    expect(s.text()).toContain('No message matches.');
+    expect(s.text()).toContain('Partial: stopped at its time limit, 12 of 300 chats searched.');
+    found = { status: 500, body: { error: 'boom' } };
+    s.type('qqqxxy');
+    await s.pause();
+    expect(s.text()).toMatch(/Search failed: HTTP 500/);
+  });
+
+  it('a node with no such route (404), or a guest\'s 403: titles alone, and no more tries', async () => {
+    found = { status: 404, body: { error: 'not found' } };
+    const s = await show();
+    s.type('zeta');
+    await s.pause();
+    expect(s.heads()).toEqual([]);
+    expect(s.rows()).toEqual(['Zeta']);
+    s.type('zetas');
+    await s.pause();
+    s.type('zeta');
+    await s.pause();
+    expect(searches).toHaveLength(1);
+    expect(s.text()).not.toContain('Search failed');
+  });
+
+  it('a guest asks nothing', async () => {
+    role = 'guest';
+    const s = await show();
+    s.type('pagina');
+    await s.pause(2000);
+    expect(searches).toHaveLength(0);
+  });
+
+  it('a tap on a result opens its chat, remembering the message for it; with no door yet, the door is made first', async () => {
+    found = { status: 200, body: { results: [hit(), hit({ chat: null, conversation: 'signal/z', title: 'Zeta', wid: undefined })], more: false, partial: false, scanned: 2, total: 2 } };
+    const s = await show();
+    s.type('pagina');
+    await s.pause();
+    s.hits()[0].dispatchEvent(new Event('click'));
+    await flush();
+    expect(loc.assign).toHaveBeenLastCalledWith('#/chat/app%3Awren.bbbbbbbbbbbb');
+    expect(JSON.parse(session.get('egpt-goto:app:wren.bbbbbbbbbbbb'))).toMatchObject({ wid: 'm1', ts: T, text: 'la página nueva de la casa', marks: [[3, 9]] });
+    s.hits()[1].dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls.find((c) => c.init.method === 'POST')?.init.body).toBe(JSON.stringify({ conversation: 'signal/z' }));
+    expect(loc.assign).toHaveBeenLastCalledWith('#/chat/app%3Ae.dddddddddddd');
+    expect(session.has('egpt-goto:app:e.dddddddddddd')).toBe(true);
+  });
+});
+
+describe('a chat opened from a result', () => {
+  const VIEW = 500;
+  const line = (seq, wid, text, ts = T + seq * 60_000) => ({ seq, id: `w${wid}`, wid, from: 'Maria', name: 'Maria', text, ts, edited: false, done: true });
+  async function open(messages, goto) {
+    if (goto) session.set('egpt-goto:app:egpt', JSON.stringify(goto));
+    found = { status: 404, body: {} };
+    const route = { '/app/chats': [{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶' }], '/app/chats/app%3Aegpt/messages?since=0': { seq: messages.length, messages }, '/app/node/work': [] };
+    vi.stubGlobal('fetch', vi.fn(async (url) => (url in route ? json(route[url]) : json({ error: 'not found' }, 404))));
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView('app:egpt');
+    const scroller = v.el.find((e) => e.className === 'scroll chat-scroll');
+    const list = v.el.find((e) => e.className === 'messages');
+    const rows = () => list.kids.filter((k) => /^msg/.test(k.className));
+    let top = 0;
+    const total = () => rows().length * 100;
+    Object.defineProperty(scroller, 'scrollHeight', { get: total });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => VIEW });
+    Object.defineProperty(scroller, 'scrollTop', { get: () => top, set: (x) => { top = Math.max(0, Math.min(x, total() - VIEW)); } });
+    const append = list.append.bind(list);
+    list.append = (...k) => { append(...k); k.forEach((x) => { if (/^msg/.test(x.className ?? '')) layout.set(x, () => rows().indexOf(x) * 100 - top); }); };
+    await flush();
+    return { v, scroller, rows, card: () => v.el.find((e) => e.className === 'foundbox') };
+  }
+  const many = () => Array.from({ length: 20 }, (_, i) => line(i + 1, `id${i}`, `mensaje ${i}`));
+  const goto = (o) => ({ wid: 'id3', ts: T, who: 'Maria', mine: false, text: 'mensaje 3', marks: [[0, 7]], trunc: false, ...o });
+
+  it('a message the list holds: the list is brought to it (about a third down the view) and it is marked; the key is used once', async () => {
+    const { scroller, rows, card } = await open(many(), goto());
+    expect(scroller.scrollTop).toBe(300 - VIEW / 3);
+    expect(rows()[3].classList.contains('found')).toBe(true);
+    expect(card().hidden).toBe(true);
+    expect(session.has('egpt-goto:app:egpt')).toBe(false);
+  });
+
+  it('with no id, by its time and text', async () => {
+    const msgs = many().map(({ wid, ...m }) => m);
+    const { scroller, rows } = await open(msgs, goto({ wid: null, ts: msgs[5].ts, text: 'mensaje 5' }));
+    expect(scroller.scrollTop).toBe(500 - VIEW / 3);
+    expect(rows()[5].classList.contains('found')).toBe(true);
+  });
+
+  it('a message older than the list: the chat opens at its end and the result is shown in full, marked, over the list; Close hides it', async () => {
+    const { scroller, card } = await open(many(), goto({ wid: 'old1', text: 'un mensaje viejo con la palabra', marks: [[24, 31]] }));
+    expect(scroller.scrollTop).toBe(20 * 100 - VIEW);
+    expect(card().hidden).toBe(false);
+    expect(card().text()).toContain('Older than this chat shows');
+    expect(card().text()).toContain('un mensaje viejo con la palabra');
+    expect(card().all((e) => e.tagName === 'mark').map((m) => m.text())).toEqual(['palabra']);
+    card().find((e) => e.tagName === 'button').dispatchEvent(new Event('click'));
+    expect(card().hidden).toBe(true);
+  });
+
+  it('opened as ever, with no result: at its end, no card', async () => {
+    const { scroller, card } = await open(many());
+    expect(scroller.scrollTop).toBe(20 * 100 - VIEW);
+    expect(card().hidden).toBe(true);
+  });
+});

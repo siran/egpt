@@ -92,7 +92,7 @@ function daemon({ agent } = {}) {
   const state = { conv: null };
   const exits = [];
   const lines = [];
-  const spine = async ({ previousBuild = false } = {}) => {
+  const spine = async ({ previousBuild = false, holdList = false } = {}) => {
     const pair = ipcPair();
     // A spine of the build before --strict-mcp-config: its spawns carry neither the flag nor the option.
     if (previousBuild) {
@@ -103,6 +103,13 @@ function daemon({ agent } = {}) {
         delete opened.strictMcpConfig;
         return send({ ...m, args: m.args.filter((a) => a !== '--strict-mcp-config'), meta: { ...m.meta, opened } });
       };
+    }
+    // The adoption listing (cli:list) leaves only when released: a turn can open its key before it.
+    let releaseList = () => {};
+    if (holdList) {
+      const send = pair.spineSide.send;
+      const released = new Promise((r) => { releaseList = r; });
+      pair.spineSide.send = (m) => (m?.t === 'cli:list' ? released.then(() => send(m)) : send(m));
     }
     host.attach(pair.daemonSide);
     const { start, built } = fakeTransport();
@@ -126,7 +133,7 @@ function daemon({ agent } = {}) {
       chatId, chatName: NAMES[chatId], network: 'whatsapp', userId: 'u-1', senderName: 'An', authorized: true,
       msgKey: `m-${Math.random()}`, ...(chatId === SELF_DM ? {} : { atEStart: true, atEAnywhere: true }),
     });
-    return { pair, app, spy: built[0], say };
+    return { pair, app, spy: built[0], say, releaseList };
   };
   let conv = emptyState();
   for (const chat of [CHAT, CHAT2]) {
@@ -204,6 +211,22 @@ describe('boot — the daemon holds the sessions across a spine restart', () => 
     await new Promise((r) => setTimeout(r, 100));
     expect(two.spy.streams.filter((s) => s.finals.some((f) => f.includes('the audit is done'))).map((s) => s.chatId)).toEqual([CHAT]);
     two.app.stop();
+  });
+
+  // The spine's own session is in the daemon's listing too: it was ended as a held one whose key is "already open".
+  it('a session the spine itself opened before its adoption listing came back is not ended', async () => {
+    const d = daemon();
+    const one = await d.spine({ holdList: true });
+    await one.say('e, hola');
+    await vi.waitFor(() => expect(finals(one.spy).some((f) => f.includes('echo:'))).toBe(true), { timeout: 5000 });
+    one.releaseList();
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));   // the listing, its reply, and any kill
+    await one.say('e, sigues ahí?');
+    await vi.waitFor(() => expect(finals(one.spy).some((f) => f.includes('sigues ahí?'))).toBe(true), { timeout: 5000 });
+    expect(d.spawns).toHaveLength(1);
+    expect(d.spawns[0].child.killed).toBe(false);
+    expect(d.lines.some((l) => l.includes('[cli-host] ending held'))).toBe(false);
+    one.app.stop();
   });
 
   // kg 2026-12-16: wren's task spawned in one chat reported in the chat the thread last ran (a split), after a restart.
