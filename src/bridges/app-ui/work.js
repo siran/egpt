@@ -226,6 +226,17 @@ export function heartbeatsView() {
     const line = `${key}: ${quote ? JSON.stringify(value) : value}`, re = new RegExp(`^${key}:.*$`, 'm');
     return re.test(text) ? text.replace(re, () => line) : `${text.replace(/\n*$/, '\n')}${line}\n`;
   };
+  // daily: is one time or a flow list of them; the field shows them comma-separated and writes a list only when there are several.
+  // A list over several lines (a block list) has no inline value: the field leaves it alone.
+  const dailyBlock = (text) => /^daily:[ \t]*(#.*)?$/m.test(text);
+  const whenOf = (text) => {
+    const d = yget(text, 'daily');
+    return /^\[.*\]$/.test(d) ? d.slice(1, -1).split(',').map((x) => x.trim().replace(/^(["'])(.*)\1$/, '$2')).filter(Boolean).join(', ') : d || yget(text, 'frequency');
+  };
+  const setDaily = (text, v) => {
+    const times = v.split(',').map((x) => x.trim()).filter(Boolean);
+    return times.length > 1 ? yset(text, 'daily', `[${times.map((x) => JSON.stringify(x)).join(', ')}]`) : yset(text, 'daily', times[0] ?? '', true);
+  };
   const ydrop = (text, key) => text.replace(new RegExp(`^${key}:.*\\n?`, 'm'), '');
   // The beings that can do a beat here: the picked chat's (a new beat) or the beat's own chat's (an edit).
   const beingsOf = () => editing.beings ?? editing.sugg?.chats.find((c) => c.ns === editing.ns)?.beings ?? [];
@@ -236,12 +247,14 @@ export function heartbeatsView() {
   };
   function editor() {
     const e = editing, ref = {};
-    const sync = () => { if (ref.kind) { ref.kind.value = yget(e.text, 'daily') ? 'daily' : 'frequency'; ref.when.value = yget(e.text, 'daily') || yget(e.text, 'frequency'); fillBeings(); ref.prompt.value = yget(e.text, 'prompt'); ref.yaml.value = e.text; } shown(); };
+    const kind = () => (yget(e.text, 'daily') || dailyBlock(e.text) ? 'daily' : 'frequency');
+    const whenProps = () => (dailyBlock(e.text) ? { disabled: true, title: 'a list over several lines: edit it in Advanced' } : { disabled: false, title: '' });
+    const sync = () => { if (ref.kind) { ref.kind.value = kind(); ref.when.value = dailyBlock(e.text) ? '' : whenOf(e.text); Object.assign(ref.kind, { disabled: dailyBlock(e.text) }); Object.assign(ref.when, whenProps()); fillBeings(); ref.prompt.value = yget(e.text, 'prompt'); ref.yaml.value = e.text; } shown(); };
     const edit = (fn) => (ev) => { fn(ev.target.value); sync(); };
-    const kind = () => (yget(e.text, 'daily') ? 'daily' : 'frequency');
-    const setWhen = (k, v) => { e.text = yset(ydrop(e.text, k === 'daily' ? 'frequency' : 'daily'), k, v, k === 'daily'); };
+    const setWhen = (k, v) => { const t = ydrop(e.text, k === 'daily' ? 'frequency' : 'daily'); e.text = k === 'daily' ? setDaily(t, v) : yset(t, k, v); };
     ref.kind = pick([['daily', 'Every day at'], ['frequency', 'Every']], kind(), (k) => { setWhen(k, ref.when.value || (k === 'daily' ? '09:00' : '1h')); ref.yaml.value = e.text; });
-    ref.when = h('input', { type: 'text', value: yget(e.text, 'daily') || yget(e.text, 'frequency'), 'aria-label': 'Schedule', placeholder: '09:00 or 2h', oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
+    ref.when = h('input', { type: 'text', value: dailyBlock(e.text) ? '' : whenOf(e.text), 'aria-label': 'Schedule', placeholder: '09:00 or 2h', ...(dailyBlock(e.text) ? whenProps() : {}), oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
+    ref.kind.disabled = dailyBlock(e.text);
     // Being: a select of the chat's beings (a free-text box only when it has none); both write the agent: line.
     const setAgent = (v) => { e.text = yset(e.text, 'agent', v); ref.yaml.value = e.text; };
     ref.agent = h('select', { 'aria-label': 'Being', onchange: (ev) => setAgent(ev.target.value) });

@@ -326,9 +326,12 @@ export const CONFIG_SCHEMA = {
       2-minute grace it fires late, once; later it is skipped (logged once per
       beat per process), never fired.
       Or  daily: "HH:MM"  (24-hour, operator 2026-09-16) — EVERY day at that
-      wall-clock time in  time_zone:  (IANA name or a default_time_zone alias;
-      absent → default_time_zone; invalid → entry skipped). At most once per
-      local day, within the same 2-minute grace as when: — a node down through
+      wall-clock time, or a list  daily: ["07:00", "10:00", "13:00"]  — one beat
+      with a slot at each time, each once a day (a restart late-runs only the
+      latest due slot; the ledger row is then "YYYY-MM-DD HH:MM"), in
+      time_zone:  (IANA name or a default_time_zone alias; absent →
+      default_time_zone; invalid → entry skipped). At most once per local day
+      (per slot), within the same 2-minute grace as when: — a node down through
       the window skips the day. DST follows the zone. The date each beat last
       fired lives in state/heartbeats-daily.json, so a restart or reload inside
       the window never re-fires. (frequency: 24h is anchored to registration: it

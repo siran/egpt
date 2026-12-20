@@ -1222,9 +1222,11 @@ room's own `config.yaml`.
 
 - **Trigger** — `frequency: <ms|"30s"|"5m"|"1.5h">` (recurring) OR `when: <one-shot
   wall-clock time>` (`7/2/2026 8:20a`, `2026-07-02T08:20`, ...; zone from
-  `default_time_zone`) OR `daily: "HH:MM"` (every day at that 24-hour time in
-  `time_zone:`, default `default_time_zone`; once per local day, a missed window
-  is skipped; last fire kept in `state/heartbeats-daily.json`). More than one set =
+  `default_time_zone`) OR `daily: "HH:MM"` or a list `daily: ["07:00", "10:00", "13:00"]`
+  (every day at that 24-hour time, or at each of them, in `time_zone:`, default
+  `default_time_zone`; each time once per local day, a missed window is skipped
+  and a restart late-runs only the latest due time; last fire kept in
+  `state/heartbeats-daily.json`). More than one set =
   invalid, skipped.
 - **Action** — `command: <shell line>` OR `script_path: <script.x.md>` (sugar that
   runs a textecutable). Both set = invalid, skipped. The path is relative to the
