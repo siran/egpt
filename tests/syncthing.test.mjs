@@ -213,13 +213,31 @@ describe('sync: the secrets folder', () => {
 });
 
 describe('sync: the .stignore at the conversations root', () => {
-  it('media false: every chat\'s media/ stays on its node, ahead of the shared chats; the default syncs it', () => {
-    const shared = stignoreOf(['whatsapp/x'], [], [], false).split('\n');
+  it('content text: every chat\'s media/ stays on its node, ahead of the shared chats; all (the default, or an unknown value) syncs it', () => {
+    const shared = stignoreOf(['whatsapp/x'], [], [], 'text').split('\n');
     expect(shared).toContain('/*/*/media');
     expect(shared.indexOf('/*/*/media')).toBeLessThan(shared.indexOf('!/whatsapp/x'));
-    expect(stignoreOf('all', [], [], false).split('\n')).toContain('/*/*/media');
+    expect(stignoreOf('all', [], [], 'text').split('\n')).toContain('/*/*/media');
+    for (const c of [undefined, 'all', 'nope']) expect(stignoreOf(['whatsapp/x'], [], [], c)).toBe(stignoreOf(['whatsapp/x']));
     expect(stignoreOf(['whatsapp/x'])).not.toContain('media');
-    expect(stignoreOf('all', [], [], true)).not.toContain('media');
+  });
+
+  it('content transcripts: only transcript.*.md of each shared chat (a chat, a surface, or every chat); no beat, outbox or node lines', () => {
+    const head = ['// egpt writes this file from sync.chats; edits are overwritten', '#escape=\\'];
+    expect(stignoreOf(['whatsapp/Clients'], [], [], 'transcripts')).toBe([...head,
+      '!/whatsapp/Clients/transcript.*.md', '/whatsapp/Clients/*', '!/whatsapp/Clients', '*', ''].join('\n'));
+    expect(stignoreOf(['telegram', 'whatsapp/a[1]'], ['kg'], ['kg', 'nu'], 'transcripts')).toBe([...head,
+      '!/telegram/*/transcript.*.md', '/telegram/*/*', '!/telegram/*',
+      '!/whatsapp/a\\[1\\]/transcript.*.md', '/whatsapp/a\\[1\\]/*', '!/whatsapp/a\\[1\\]', '*', ''].join('\n'));
+    expect(stignoreOf('all', [], [], 'transcripts')).toBe([...head, '!/*/*/transcript.*.md', '/*/*/*', '!/*/*', '*', ''].join('\n'));
+  });
+
+  it('an unknown sync.content is reported once and written as all', async () => {
+    const w = world();
+    const lines = [];
+    await createSyncthing({ ...w.opts, content: 'media', log: (l) => lines.push(l) }).start();
+    expect(lines.filter((l) => l.includes('sync.content')).length).toBe(1);
+    expect(readFileSync(join(w.root, '.stignore'), 'utf8')).toBe(stignoreOf(['whatsapp/eGPT Admin'], [], ['kg', 'nu', 'do']));
   });
 
   it('only a node-suffixed beat travels: the node globs come before the plain ones, both before the shared chats', () => {

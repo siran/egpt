@@ -2945,7 +2945,7 @@ ${more}`, 'utf8');
   if (syncMode.on && !syncShares && !syncKnowledge && !syncNotes) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
   const knowledgeRoot = join(EGPT_HOME, 'knowledge');
   const syncthing = syncMode.on && (syncShares || syncKnowledge || syncNotes) && createSyncthingFn
-    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, secrets: syncKnowledge ? join(EGPT_HOME, 'secrets') : null, notes: syncNotes ? join(EGPT_HOME, 'notes') : null, addressed: syncAddressed, media: cfg.sync?.media !== false, ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, secrets: syncKnowledge ? join(EGPT_HOME, 'secrets') : null, notes: syncNotes ? join(EGPT_HOME, 'notes') : null, addressed: syncAddressed, content: cfg.sync?.content ?? 'all', ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   const knowledgeMirror = syncKnowledge && createKnowledgeFn

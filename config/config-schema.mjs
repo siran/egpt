@@ -1796,7 +1796,7 @@ export const CONFIG_SCHEMA = {
         knowledge: true   # default true: share the beings' handoffs and memory; false keeps them on this node
         notes: true       # default true: the app's notes (EGPT_HOME/notes) are shared two-way between the nodes (see NOTES)
         addressed: false  # default false: outbox/<node>/ and ingest items addressed to a node or a handle sync (see ADDRESSED)
-        media: true       # default true: each chat's media/ syncs; false keeps it on its node (transcripts still sync, a peer's media links stay unresolved)
+        content: all      # default all: all, text (each chat's media/ stays on its node; transcripts still sync) or transcripts (only the shared chats' transcript.*.md travel)
         min_disk_free_gb: 5          # default 5: every Syncthing folder stop pulling below this much free disk
         knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes
         knowledge_max_file_mb: 1     # default 1: a published file over this is not copied.
