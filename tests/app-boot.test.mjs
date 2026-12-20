@@ -164,7 +164,7 @@ describe('limbs.app on a node with no Beeper', () => {
     const transcript = n.io.files.get(join(n.turns[0].cwd, 'transcript.kg.md')) ?? '';
     expect(transcript).toContain('hola');
     expect(transcript).toMatch(/respuesta a/);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a being\'s reply reaches the app as its core alone: no stamp, no node or agent signature, no frame', async () => {
@@ -179,7 +179,7 @@ describe('limbs.app on a node with no Beeper', () => {
     expect(more).toEqual([]);
     expect(reply.text).toMatch(/^pensando\n[\s\S]*\nrespuesta a [^\n]*: hola$/);
     expect(reply.text).not.toMatch(/🐦|🌉|🏰|✒️|[​-‏\u{E0000}-\u{E007F}]/u);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a note reaches the being as a note', async () => {
@@ -191,7 +191,7 @@ describe('limbs.app on a node with no Beeper', () => {
     expect(n.turns[0].m).toContain(`${APP_NOTE} comprar pan`);
     const own = (await n.messages('app:wren')).find((m) => m.from === 'operator');
     expect(own).toMatchObject({ text: 'comprar pan', note: true });
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('limbs.app.operator_name names the operator\'s lines in the transcript and the turn; the API still says from: operator', async () => {
@@ -206,7 +206,7 @@ describe('limbs.app on a node with no Beeper', () => {
     expect(transcript).not.toContain('operator@');
     expect(n.turns[0].m).toMatch(/An@\[E\]\.app \(\d\d:\d\d\) #\S+: hola/);
     expect((await n.messages('app:egpt'))[0]).toMatchObject({ from: 'operator', text: 'hola' });
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('/<handle> pair typed in the app is the operator\'s command: the code and the URL come back in the chat, and pair a second device', async () => {
@@ -222,7 +222,7 @@ describe('limbs.app on a node with no Beeper', () => {
     expect(n.turns).toHaveLength(0);
     expect((await n.pairWith(code)).status).toBe(200);
     expect(n.node.appDevices.list().map((d) => d.device)).toEqual(['pixel', 'tablet']);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('GET /app/status: node, version, head, uptime, the beings here, background work, health', async () => {
@@ -237,7 +237,7 @@ describe('limbs.app on a node with no Beeper', () => {
       health: { spine: 'ok' },
       you: { name: 'operator', role: 'operator' },
     });
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -277,7 +277,7 @@ describe('the node (v0.7) through a real boot', () => {
     ac.abort();
     const ev = JSON.parse(got.split('\n').find((l) => l.startsWith('data: ') && l.includes('node_work')).slice(6));
     expect(ev.node_work).toMatchObject({ kind: 'transcription', state: 'running', being: null, chat: { surface: 'whatsapp', id: '!fam:beeper.local', title: 'Familia' }, title: 'voice note #77 from Bea' });
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('GET /app/node/heartbeats: a room\'s beat with its chat; pause is kept in state/heartbeats-paused.json, rooms.yaml untouched', async () => {
@@ -297,7 +297,7 @@ describe('the node (v0.7) through a real boot', () => {
     expect(Object.keys(JSON.parse(await fs.readFile(join(_HOME, 'state', 'heartbeats-paused.json'), 'utf8')))).toEqual([`app/${slug}:saludo`]);
     expect(await fs.readFile(join(_HOME, 'config', 'rooms.yaml'), 'utf8')).toBe(rooms);
     expect(n.lines).toContain(`[heartbeat] app/${slug}:saludo: paused by pixel`);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a booted node: create a beat from a suggestion, edit it, delete it, through /app/node/heartbeats, the files on disk', async () => {
@@ -343,7 +343,7 @@ describe('the node (v0.7) through a real boot', () => {
     expect(kept[0]).toMatch(new RegExp(`^${files[0].replace(/\.yaml$/, '').replace(/\./g, '\\.')}\\.\\d{4}-.*\\.yaml$`));
     expect(await fs.readFile(join(folder, '.deleted', kept[0]), 'utf8')).toBe(edited);
     expect((await (await n.call('GET', 'node/heartbeats')).json()).map((b) => b.name)).not.toContain('resumen');
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -361,7 +361,7 @@ describe('limbs.app.front_door through a real boot', () => {
     expect(f.made).toHaveLength(1);
     expect(f.made[0].o).toMatchObject({ egptHome: process.env.EGPT_HOME, domain: 'nu.example.org', port: 443, email: null, bin: null, upstream: `127.0.0.1:${new URL(n.base).port}` });
     expect(f.made[0].started).toBe(1);
-    n.node.stop();
+    await n.node.stop();
     expect(f.made[0].stopped).toBe(1);
   });
 
@@ -370,10 +370,10 @@ describe('limbs.app.front_door through a real boot', () => {
     const n = await bootApp({ app: { front_door: { caddy: { domain: 'not a host' } } }, createFrontDoor: f.create });
     expect(f.made).toEqual([]);
     expect(n.lines).toContain('[caddy] limbs.app.front_door: domain "not a host" is not a host name — not started');
-    n.node.stop();
+    await n.node.stop();
     const m = await bootApp({ createFrontDoor: f.create });
     expect(f.made).toEqual([]);
-    m.node.stop();
+    await m.node.stop();
   });
 });
 
@@ -391,7 +391,7 @@ describe('an app chat on a node with two Beeper connections is the app limb\'s',
     const n = await bootApp({ state: st, startBridge, spawn: exits, cfg: { beeper: { primary: { account: 'a@example.com', token: 'T1' }, secondary: { account: 'b@example.com', token: 'T2' } } } });
     expect(n.lines.some((l) => l.includes(`[heartbeat] app/E:saludo: fire`))).toBe(true);
     expect(n.lines.filter((l) => l.includes('NO CONNECTION HOLDS') || l.includes('app:egpt is a chat on'))).toEqual([]);
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -420,7 +420,7 @@ describe('limbs.app files (v0.2) through a real boot', () => {
     const r = await n.call('GET', `files/${sent.file.id}`);
     expect(r.status).toBe(200);
     expect(await r.text()).toBe('hola desde el archivo');
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('an upload is saved under the conversation\'s media/ (media.save), the being\'s turn carries the caption and the media line', async () => {
@@ -443,7 +443,7 @@ describe('limbs.app files (v0.2) through a real boot', () => {
     expect(saved).toBeTruthy();
     expect(await fs.readFile(join(conv, saved))).toEqual(bytes);
     expect(Buffer.from(await (await n.call('GET', `files/${message.file.id}`)).arrayBuffer())).toEqual(bytes);
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -568,7 +568,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${OFF}` })).status).toBe(404);
     expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${SPLIT}` })).status).toBe(404);
     expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${NOT_E}` })).status).toBe(404);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('GET /app/conversations with no being: every conversation with a being on it, once, each with its beings (the default first), last_ts and the door open on it; none for an off one, one with no being, an app chat or a /split', async () => {
@@ -586,7 +586,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       ['Sin E', 'whatsapp', ['wren'], null],
     ]);
     expect(list[0]).toMatchObject({ conversation: `whatsapp/${GROUP}`, last_ts: Date.parse('2026-11-03'), beings: [{ handle: 'wren', emoji: '🐦' }, { handle: 'e', emoji: '🐶' }] });
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('POST /app/chats {conversation}: a new door with the conversation\'s default being, else its first; asked again, the door already open; no being on it is a 404; a door is titled by its conversation alone', async () => {
@@ -600,7 +600,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect((await (await n.call('POST', 'chats', { conversation: `whatsapp/${NOT_E}` })).json())).toMatchObject({ being: 'wren', title: 'Sin E' });
     expect((await n.call('POST', 'chats', { conversation: `whatsapp/${OFF}` })).status).toBe(404);
     expect((await n.call('POST', 'chats', { conversation: `whatsapp/${SPLIT}` })).status).toBe(404);
-    n.node.stop();
+    await n.node.stop();
   });
 
   // kg 2026-12-02: wren's picker lacked eGPT Admin. Pinned to one instance (scope: agent/wren), wren wakes by its handle
@@ -626,7 +626,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await idle(n);
     expect(n.turns).toEqual([]);
     expect([...n.spies.P.sent, ...n.spies.S.sent, ...n.spies.P.media]).toEqual([]);
-    n.node.stop();
+    await n.node.stop();
   });
 
   // The operator 2026-12-20, replacing 2026-12-04's "avoid the telegram bot" for these chats: a door into a Telegram bot chat
@@ -656,7 +656,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: hola');
       expect(n.turns).toEqual([]);
       expect((await n.shown()).filter(([, t]) => /hola desde la app/.test(t))).toEqual([['operator', 'hola desde la app']]);
-      n.node.stop();
+      await n.node.stop();
     });
 
     it('a line that names the being gets its turn, once', async () => {
@@ -670,7 +670,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(n.turns[0].m.match(/\(from the app, posted by the bot\)/g)).toHaveLength(1);
       expect(n.turns[0].m).toContain('(from the app, posted by the bot) ¿estás?');
       expect((await n.shown()).filter(([f, t]) => f === 'operator' && /estás/.test(t))).toEqual([['operator', '@e ¿estás?']]);
-      n.node.stop();
+      await n.node.stop();
     });
 
     it('a reply is a real Telegram reply to the message it answers, and reaches the spine as one', async () => {
@@ -682,7 +682,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(n.api.of('sendMessage')).toEqual([expect.objectContaining({ text: 'An: gracias', reply_parameters: expect.objectContaining({ message_id: 5 }) })]);
       await idle(n);
       expect(lineOf(n, /gracias/)).toEqual([expect.stringMatching(/#\d{4}-\d{6}: \[re #5\] \(from the app, posted by the bot\) gracias$/)]);
-      n.node.stop();
+      await n.node.stop();
     });
 
     it('a file goes with its caption as "<name>: <caption>", and is the operator\'s own file line, once', async () => {
@@ -695,7 +695,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(lineOf(n, /mira/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: \(from the app, posted by the bot\) mira/)]);
       expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: mira');
       expect((await n.messages(encodeURIComponent(n.door.id))).filter((m) => m.from === 'operator' && m.file)).toEqual([expect.objectContaining({ text: 'mira', file: expect.objectContaining({ name: 'nota.txt' }) })]);
-      n.node.stop();
+      await n.node.stop();
     });
 
     it('a failed post is a 502 and nothing enters the spine', async () => {
@@ -708,7 +708,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(n.turns).toEqual([]);
       expect(lineOf(n, /hola/)).toEqual([]);
       expect((await n.shown()).filter(([, t]) => /hola/.test(t))).toEqual([]);
-      n.node.stop();
+      await n.node.stop();
     });
 
     it('a reaction is refused: the bot holds one per message and the beings use it', async () => {
@@ -718,7 +718,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(r.status).toBe(502);
       expect((await r.json()).error).toMatch(/one reaction per message/);
       expect(n.api.of('setMessageReaction')).toEqual([]);
-      n.node.stop();
+      await n.node.stop();
     });
 
     it('a chatbox visitor\'s door stays read-only', async () => {
@@ -727,7 +727,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       const n = await bootDoors({ state: st, telegram: fakeBotApi() });
       const door = await (await n.call('POST', 'chats', { being: 'e', conversation: 'http/http:v1' })).json();
       expect(door.read_only).toMatch(/^a chatbox visitor/);
-      n.node.stop();
+      await n.node.stop();
     });
   });
 
@@ -743,7 +743,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(wa).not.toHaveProperty('read_only');
     expect((await n.call('POST', `chats/${encodeURIComponent(wa.id)}/messages`, { text: 'hola' })).status).toBe(200);
     expect(n.spies.P.sent).toEqual([{ text: 'hola', chatId: GROUP }]);
-    n.node.stop();
+    await n.node.stop();
   });
 
   // REPRODUCE (operator 2026-12-04, option B): a door showed only what was typed in the app and the being's answers to it.
@@ -790,7 +790,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.spies.P.onIncoming('en otro grupo', { chatId: NOT_E, chatName: 'Sin E', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'x1' });
     await idle(n);
     expect((await shown()).some(([, t]) => /otro grupo/.test(t))).toBe(false);
-    n.node.stop();
+    await n.node.stop();
   });
 
   // REPRODUCE (the stop rule, ruled 2026-12-04): beeper.mjs kept every send's confirmed id as its own, so the ear's copy of a
@@ -803,7 +803,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(n.spies.P.ids.has('P1')).toBe(false);
     await n.spies.P.onIncoming('hola desde la app', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1' });
     await until(() => expect(n.turns).toHaveLength(2));
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a door line is answered once: one turn per being on in the group; their replies coming back through the ear (this node\'s own posts) wake nobody, and the door shows each once', async () => {
@@ -823,7 +823,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([{ text: 'hola a todos', chatId: GROUP }]);
     const msgs = await n.messages(encodeURIComponent(door.id));
     expect(msgs.map((m) => m.from).sort()).toEqual(['e', 'operator', 'wren']);
-    n.node.stop();
+    await n.node.stop();
   });
 
   // REPRODUCE (kg 2026-12-04 22:45–22:56): the group "eGPT Rodz Lulu An" renamed "An" could not move its folder (EBUSY, a
@@ -851,7 +851,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(tried).toEqual([['Familia', 'Familia Grande']]);
     expect(n.lines.filter((l) => l.includes('re-slug rename'))).toHaveLength(1);
     expect(getContact(n.state(), 'whatsapp', GROUP).slug).toBe('Familia');
-    n.node.stop();
+    await n.node.stop();
   });
 
   // REPRODUCE (kg 2026-12-04 22:54, the operator: "the emoji thinking train is not being shown"): the train goes on the
@@ -881,7 +881,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([]);
     expect([...n.spies.P.streams, ...n.spies.S.streams].filter((s) => s.finals.length)).toHaveLength(1);
     events.close();
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a file in a door is posted in the group as the operator (its own name, the caption, unsigned) and kept nowhere; back through the ear, saved there as any media, the door shows it from the record; a being\'s /media in the group shows as its file', async () => {
@@ -921,7 +921,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(sent).toBeTruthy();
     expect(sent).toMatchObject({ text: 'la nota', file: { name: 'nota.txt' } });
     expect(await (await n.call('GET', `files/${sent.file.id}`)).text()).toBe('de la familia');
-    n.node.stop();
+    await n.node.stop();
   });
 
   // REPRODUCE (the operator, 2026-12-20): the platform's id (Beeper's number) and the display id the transcript carries are two;
@@ -968,7 +968,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(got[2]).toMatchObject({ text: 'hola' });
     expect(got[3]).toMatchObject({ file: { name: 'foto.png', ready: true } });
 
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a guest gets no door: 403 on POST /app/chats {being, conversation}, 404 on an operator\'s door', async () => {
@@ -980,7 +980,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect((await n.call('GET', `chats/${encodeURIComponent(id)}/messages`)).status).toBe(404);
     expect((await n.call('POST', `chats/${encodeURIComponent(id)}/messages`, { text: 'hola' })).status).toBe(404);
     expect(n.spies.P.sent).toEqual([]);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('GET /app/folder (v1.2): a door lists the conversation\'s own folder as kg.familia.e; the conversation by its id as kg.familia; an unknown one 404', async () => {
@@ -997,7 +997,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(await (await n.call('GET', `files/${own.entries[0].id}`)).text()).toBe('# tarea');
     expect((await list('whatsapp/!nadie:beeper.com')).status).toBe(404);
     expect((await list('../whatsapp/x')).status).toBe(404);
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -1046,7 +1046,7 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
       expect(own.reactions).toEqual([]);
       expect(own.edited).toBe(false);
       chat.close();
-      n.node.stop();
+      await n.node.stop();
     });
   }
 
@@ -1068,7 +1068,7 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
     expect(n.turns).toHaveLength(1);
     expect((await n.messages('app:egpt')).find((m) => m.id === more.id).reactions).toEqual([{ emoji: '👍', by: 'e' }]);
     chat.close();
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('REPRODUCE: /app/events says the settled reply once; the train on the line is no notification', async () => {
@@ -1089,7 +1089,7 @@ describe('reactions in an app chat through a real boot: the emoji train and the 
     expect(all.events[0].message.text).toMatch(/^respuesta a .*: hola$/);
     chat.close();
     all.close();
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -1131,7 +1131,7 @@ describe('guests and DMs (v1.0) through a real boot', () => {
     expect((await n.messages('app:g.maria.egpt')).some((m) => /pairing code/.test(m.text))).toBe(false);
     expect(n.node.appDevices.list().map((d) => d.device)).toEqual(['pixel', 'guest:maria']);
     expect((await (await n.asOp('GET', 'chats')).json())).toEqual([]);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a DM: conversations/app/dm.maria, An@ and Maria@[dm.maria].app in its transcript, each line on the other\'s /app/events; a being only when named at the start and admitted', async () => {
@@ -1170,7 +1170,7 @@ describe('guests and DMs (v1.0) through a real boot', () => {
     });
     toMaria.close();
     toOp.close();
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -1193,7 +1193,7 @@ describe('the phone (v1.1) through a real boot', () => {
     expect(n.turns).toEqual([]);
     expect(n.lines.join('\n')).not.toMatch(/vienes|Factura/);
     expect(await (await n.call('GET', 'chats')).json()).toEqual([]);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('limbs.app.phone.beings (by handle or key) may ask; another being is refused; each ask a line of state/phone-audit.jsonl', async () => {
@@ -1207,7 +1207,7 @@ describe('the phone (v1.1) through a real boot', () => {
     await n.node.appPhone.flush();
     const audit = (await fs.readFile(join(_HOME, 'state', 'phone-audit.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
     expect(audit.map(({ being, cap, ok, error }) => [being, cap, ok, error ?? null])).toEqual([['egpt', 'notifications', true, null], ['wren', 'battery', false, 'not-allowed'], ['egpt', 'battery', false, 'no-phone']]);
-    n.node.stop();
+    await n.node.stop();
   });
 });
 
@@ -1228,7 +1228,7 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     const at = FAR();
     const n = await bootAsks([TO({ expiresAt: at, ev: { chatName: 'Casa' } }), MSG({ expiresAt: Date.now() - 1000 })]);
     expect(await (await n.call('GET', 'pending')).json()).toEqual([{ chatId: 'app:egpt', id: 'p1', what: '/to', title: 'Casa', text: 'received "message", dispatch?\nline two', expiresAt: at }]);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('POST yes on a /msg ask is the owner\'s reply: approved, taken, and a second answer is 410', async () => {
@@ -1238,7 +1238,7 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     expect(await (await n.call('GET', 'pending')).json()).toEqual([]);
     expect((await post(n, 'app:egpt', 'm1', 'yes')).status).toBe(410);
     expect(taken(n, 'approved by')).toHaveLength(1);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('POST no drops it; a number picks one of the choices', async () => {
@@ -1249,14 +1249,14 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     expect((await post(n, 'app:egpt', 'm2', 'no')).status).toBe(200);
     expect(taken(n, 'dropped by')).toHaveLength(1);
     expect(taken(n, 'approved by')).toHaveLength(1);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('an answer that is neither yes, no nor a number is 400 and leaves the ask', async () => {
     const n = await bootAsks([MSG()]);
     expect((await post(n, 'app:egpt', 'm1', 'maybe')).status).toBe(400);
     expect(await (await n.call('GET', 'pending')).json()).toHaveLength(1);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a chat id with a slash (a Telegram topic) round-trips through the URL', async () => {
@@ -1265,7 +1265,7 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     expect((await post(n, 'tg:-100123/42', 'p1', 'yes')).status).toBe(200);
     expect(taken(n, 'dispatched by')).toHaveLength(1);
     expect(await (await n.call('GET', 'pending')).json()).toEqual([]);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('two answers at once: exactly one takes effect, the other is 410 and sends nothing', async () => {
@@ -1273,7 +1273,7 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     const rs = await Promise.all([post(n, 'app:egpt', 'm1', 'yes'), post(n, 'app:egpt', 'm1', 'yes')]);
     expect(rs.map((r) => r.status).sort()).toEqual([200, 410]);
     expect(taken(n, 'approved by')).toHaveLength(1);
-    n.node.stop();
+    await n.node.stop();
   });
 
   it('a guest gets 403 on both', async () => {
@@ -1282,6 +1282,6 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     expect((await n.call('GET', 'pending')).status).toBe(403);
     expect((await post(n, 'app:egpt', 'm1', 'yes')).status).toBe(403);
     expect(taken(n, 'approved by')).toHaveLength(0);
-    n.node.stop();
+    await n.node.stop();
   });
 });
