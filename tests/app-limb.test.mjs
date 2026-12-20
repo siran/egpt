@@ -759,6 +759,10 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
   function host() {
     const convs = { egpt: [{ conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' }, { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram' }] };
     const paths = { 'whatsapp/grp@g.us': FAM, 'telegram/tg:7': TRABAJO };
+    const everyone = [
+      { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp', beings: [{ handle: 'wren', emoji: '🐦' }, { handle: 'e', emoji: '🐶' }], last_ts: 5000 },
+      { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: 9000 },
+    ];
     const doors = new Map(), asked = [], sent = [], files = new Map();
     let recorded = () => {}, reacted = () => {};
     const now = (c) => ({ ...c, to: c.conversation.split('/')[1], transcript: paths[c.conversation], readOnly: c.surface === 'telegram' ? 'a Telegram bot chat' : null });
@@ -768,8 +772,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       react: (r) => reacted(r),
       onReacted: (fn) => { reacted = fn; },
       say: (path, entry) => { files.set(path, `${files.get(path) ?? ''}${entry}\n\n`); recorded({ path, entry }); },
-      conversations: async (being) => convs[being] ?? [],
-      onDoor: async (d) => { asked.push(d); const at = (convs[d.being] ?? []).find((c) => c.conversation === d.conversation); if (at) doors.set(d.chatId, at); return at ? now(at) : null; },
+      conversations: async (being) => (being == null ? everyone : convs[being] ?? []),
+      onDoor: async (d) => { asked.push(d); const at = (convs[d.being] ?? everyone).find((c) => c.conversation === d.conversation); if (at) doors.set(d.chatId, at); return at ? now(at) : null; },
       doorOf: async (chatId) => (doors.has(chatId) ? now(doors.get(chatId)) : null),
       transcripts: { read: async (path) => files.get(path) ?? null, onRecord: (fn) => { recorded = fn; } },
       doorSend: async (p) => { sent.push(p); return { id: `s${sent.length}` }; },
@@ -787,16 +791,47 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(await (await call('GET', 'conversations?being=e')).json()).toEqual(await h.conversations('egpt'));
     expect(await (await call('GET', 'conversations?being=wren')).json()).toEqual([]);
     expect((await call('GET', 'conversations?being=nobody')).status).toBe(404);
-    expect((await call('GET', 'conversations')).status).toBe(404);
     expect((await call('POST', 'conversations', {})).status).toBe(405);
   });
 
-  it('POST /app/chats {being, conversation}: app:<being key>.<12 hex>, named <handle>.<conversation>, the same when asked again; GET /app/chats says its conversation, and why one takes no line', async () => {
+  it('GET /app/conversations with no being: the host\'s list of every conversation with a being on it, each with the door already open on it (the most recently used), else null; an operator device\'s alone', async () => {
+    const h = host();
+    const { call, pair, pairGuest, setToken } = await limb(h);
+    await pair();
+    const get = async () => (await (await call('GET', 'conversations')).json()).map((c) => [c.title, c.chat]);
+    expect(await get()).toEqual([['Familia', null], ['Trabajo', null]]);
+    expect((await (await call('GET', 'conversations')).json())[0]).toMatchObject({ surface: 'whatsapp', beings: [{ handle: 'wren', emoji: '🐦' }, { handle: 'e', emoji: '🐶' }], last_ts: 5000 });
+    const e = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const wren = await (await call('POST', 'chats', { being: 'wren', conversation: 'whatsapp/grp@g.us' })).json();
+    expect(await get()).toEqual([['Familia', e.id], ['Trabajo', null]]);   // a tie: the first made
+    await call('POST', `chats/${encodeURIComponent(wren.id)}/messages`, { text: 'hola' });
+    expect(await get()).toEqual([['Familia', wren.id], ['Trabajo', null]]);
+    await pairGuest();
+    expect((await call('GET', 'conversations')).status).toBe(403);
+    setToken(null);
+  });
+
+  it('POST /app/chats {conversation}: the door already open on it (the most recently used), else a new one with the first being the host lists; unknown 404; an operator device\'s alone', async () => {
+    const h = host();
+    const { call, pair, pairGuest } = await limb(h);
+    await pair();
+    const first = await (await call('POST', 'chats', { conversation: 'whatsapp/grp@g.us' })).json();
+    expect(first).toMatchObject({ being: 'wren', title: 'Familia', conversation: 'whatsapp/grp@g.us' });
+    expect(await (await call('POST', 'chats', { conversation: 'whatsapp/grp@g.us' })).json()).toEqual(first);
+    const e = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    await call('POST', `chats/${encodeURIComponent(e.id)}/messages`, { text: 'hola' });
+    expect((await (await call('POST', 'chats', { conversation: 'whatsapp/grp@g.us' })).json()).id).toBe(e.id);
+    expect((await call('POST', 'chats', { conversation: 'whatsapp/otra@g.us' })).status).toBe(404);
+    await pairGuest();
+    expect((await call('POST', 'chats', { conversation: 'whatsapp/grp@g.us' })).status).toBe(403);
+  });
+
+  it('POST /app/chats {being, conversation}: app:<being key>.<12 hex>, named by its conversation, the same when asked again; GET /app/chats says its conversation, and why one takes no line', async () => {
     const h = host();
     const { call, pair, chats } = await limb(h);
     await pair();
     const door = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
-    expect(door).toEqual({ id: expect.stringMatching(DOOR), title: 'e.Familia', being: 'e', emoji: '🐶', conversation: 'whatsapp/grp@g.us' });
+    expect(door).toEqual({ id: expect.stringMatching(DOOR), title: 'Familia', being: 'e', emoji: '🐶', conversation: 'whatsapp/grp@g.us' });
     expect(await (await call('POST', 'chats', { being: 'egpt', conversation: 'whatsapp/grp@g.us' })).json()).toEqual(door);
     expect(h.asked).toEqual([{ chatId: door.id, being: 'egpt', conversation: 'whatsapp/grp@g.us' }, { chatId: door.id, being: 'egpt', conversation: 'whatsapp/grp@g.us' }]);
     const other = await (await call('POST', 'chats', { being: 'e', conversation: 'telegram/tg:7' })).json();
@@ -808,8 +843,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(await nope.json()).toEqual({ error: expect.any(String) });
     await call('POST', 'chats', { being: 'e' });
     expect(await (await call('GET', 'chats')).json()).toEqual([
-      { id: door.id, title: 'e.Familia', being: 'e', emoji: '🐶', last_ts: 0, conversation: 'whatsapp/grp@g.us' },
-      { id: other.id, title: 'e.Trabajo', being: 'e', emoji: '🐶', last_ts: 0, conversation: 'telegram/tg:7', read_only: 'a Telegram bot chat' },
+      { id: door.id, title: 'Familia', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: 0, conversation: 'whatsapp/grp@g.us' },
+      { id: other.id, title: 'Trabajo', being: 'e', emoji: '🐶', surface: 'telegram', last_ts: 0, conversation: 'telegram/tg:7', read_only: 'a Telegram bot chat' },
       { id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: 0, conversation: null },
     ]);
   });
@@ -939,7 +974,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       h.doors.set(id, { ...h.doors.get(id), title: 'Familia Pérez' });   // the group renamed meanwhile
       const two = await start();
       const listed = await (await fetch(`${two.url}chats`, { headers: auth })).json();
-      expect(listed).toEqual([{ id, title: 'e.Familia Pérez', being: 'e', emoji: '🐶', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us' }]);
+      expect(listed).toEqual([{ id, title: 'Familia Pérez', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us' }]);
       const msgs = (await (await fetch(`${two.url}chats/${encodeURIComponent(id)}/messages`, { headers: auth })).json()).messages;
       expect(msgs.map((m) => m.text)).toEqual(['antes', 'mientras tanto']);
       await two.b.stop();
@@ -1377,7 +1412,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'quote.js', 'reader.js', 'status.js', 'viewer.js', 'voice.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'net.js', 'quote.js', 'reader.js', 'status.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -1509,7 +1544,7 @@ describe('device events (v0.5)', () => {
     expect(stream.events[0]).toEqual({ cursor: file.seq, chat: E, message: file });
     expect(file.file).toEqual({ id: expect.any(String), name: 'nota.txt', size: 1, mime: 'text/plain', ready: true });
     expect(stream.events[1].chat).toEqual({ id: 'app:wren', title: 'Wren', being: 'wren', emoji: '🐦' });
-    expect(stream.events[2].chat).toEqual({ id: door.id, title: 'e.Familia', being: 'e', emoji: '🐶' });
+    expect(stream.events[2].chat).toEqual({ id: door.id, title: 'Familia', being: 'e', emoji: '🐶' });
     doors.clear();
     await L.b.send(door.id, 'nadie lo ve', { persona: 'egpt' });
     await L.b.send('app:egpt', 'fin', { persona: 'egpt' });
@@ -1675,7 +1710,7 @@ describe('background work (v0.6)', () => {
     await L.b.send(door.id, text(DONE), { persona: 'egpt', work: DONE });
     const all = await (await L.call('GET', 'work')).json();
     expect(all.map((x) => [x.chat.id, x.message.work.state])).toEqual([[door.id, 'done'], ['app:wren', 'running'], ['app:egpt', 'running']]);
-    expect(all[0].chat).toEqual({ id: door.id, title: 'e.Familia', being: 'e', emoji: '🐶' });
+    expect(all[0].chat).toEqual({ id: door.id, title: 'Familia', being: 'e', emoji: '🐶' });
     expect(all[1]).toEqual({ chat: { id: 'app:wren', title: 'Wren', being: 'wren', emoji: '🐦' }, message: expect.objectContaining({ from: 'wren', kind: 'work', work: PART }) });
     const since = all[1].message.seq;
     expect((await (await L.call('GET', `work?since=${since}`)).json()).map((x) => x.chat.id)).toEqual([door.id]);
