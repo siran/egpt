@@ -60,8 +60,12 @@ export function parseBody(body) {
   for (const l of lines.slice(Math.max(0, lines.findIndex((x) => x.startsWith('>'))))) { if (!l.startsWith('>')) break; quote.push(l.replace(/^> ?/, '')); }
   return { ref, text: quote.join('\n') };
 }
-// Hit-shaped (find.js): the one function that opens a search result opens it. No wid: the chat's lines are matched by time and text.
-export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.chat ? { chat: ref.chat } : {}), title: ref.title, surface: ref.surface, who: ref.who,
+// The text a message is saved under: its own, else a line for its file (a voice note or a file sent without text).
+export const textOf = (m) => m.text || (m.file ? (/^audio\//.test(m.file.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(m.file.name ?? '') ? '🎤 Voice note' : `📎 ${m.file.name ?? 'File'}`) : '');
+
+// Hit-shaped (find.js): the one function that opens a search result opens it. A door's line carries its wid (found even when edited);
+// an own chat's has none: its lines are matched by time and text.
+export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.conversation && ref.wid ? { wid: ref.wid } : {}), ...(ref.chat ? { chat: ref.chat } : {}), title: ref.title, surface: ref.surface, who: ref.who,
   mine: !!ref.mine, ts: ref.ts, text, marks: [], ...(ref.trunc ? { trunc: true } : {}) });
 
 // What this page knows of the saved notes: loaded from GET /app/notes, kept in step with what it writes.
@@ -69,11 +73,12 @@ export const saved = (() => {
   const known = new Map();   // id → { rev, deleted, updated, ref, text }
   const busy = new Map();    // id → the write in flight: a second tap is the same one
   const s = { can: false, node: null };
+  let since = 0;             // the node's `now` of the last load: the next one asks only for what changed after it
   const take = (n) => {
     const p = SAVED_RE.test(n.id) ? parseBody(n.body) : null;   // not a conflict copy (<id>-conflict-…): no second row
     if (p) known.set(n.id, { rev: n.rev, deleted: !!n.deleted, updated: n.updated, ...p });
   };
-  const idOf = (chat, m) => savedId(refOf(chat, m, { node: s.node }), m.text);
+  const idOf = (chat, m) => savedId(refOf(chat, m, { node: s.node }), textOf(m));
   Object.assign(s, {
     // Once per view: who this page is (a guest has no notes) and the notes. Anything but an operator's answer: none.
     async load() {
@@ -81,17 +86,19 @@ export const saved = (() => {
         const st = await api('status');
         s.node = st?.node ?? null;
         s.can = st?.you?.role === 'operator';
-        known.clear();
-        if (s.can) for (const n of (await api('notes?since=0')).notes) take(n);
-      } catch { s.can = false; known.clear(); }
+        if (!s.can) { known.clear(); since = 0; return; }
+        const r = await api(`notes?since=${since}`);
+        for (const n of r.notes) take(n);
+        if (Number.isFinite(r.now)) since = r.now;
+      } catch { s.can = false; known.clear(); since = 0; }
     },
     has: (chat, m) => known.get(idOf(chat, m))?.deleted === false,
     list: () => [...known].filter(([, x]) => !x.deleted).sort((a, b) => b[1].updated - a[1].updated).map(([id, x]) => ({ id, ...x })),
     count: () => s.list().length,
     // Save, or Unsave when saved: one write per note at a time.
     toggle(chat, m, mine) {
-      const ref = refOf(chat, m, { node: s.node, mine }), id = savedId(ref, m.text);
-      return s.write(id, ref, m.text);
+      const ref = refOf(chat, m, { node: s.node, mine }), text = textOf(m), id = savedId(ref, text);
+      return s.write(id, ref, text);
     },
     unsave: (id) => s.write(id),
     write(id, ref, text) {
@@ -118,16 +125,22 @@ export function savedView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, 'Loading…'));
   const el = h('section', { class: 'view' }, header('Saved', { back: '#/' }), h('div', { class: 'scroll' }, list));
   let gone = false, opening = false;
+  // An own chat of another node has the same id here and there (app:wren): opening it would open the wrong chat.
+  const elsewhere = (ref) => !ref.conversation && ref.node && ref.node !== saved.node;
   async function open(hit) {
     if (opening) return;
     opening = true;
     try { const id = await openAt(hit); if (!gone) location.assign(`#/chat/${encodeURIComponent(id)}`); } catch (e) { showError(e); } finally { opening = false; }
   }
   async function unsave(id) { await saved.unsave(id); if (!gone) draw(); }
+  const offNode = (x) => h('div', { class: 'row hit' }, h('span', { class: 'grow' },
+    h('span', { class: 'name' }, h('span', { class: 'title' }, x.ref.title)),
+    h('span', { class: 'sub' }, `On ${x.ref.node}`),
+    h('span', { class: 'excerpt' }, x.text)));
   function draw() {
     const rows = saved.list();
     list.replaceChildren(...(rows.length
-      ? rows.map((x) => h('div', { class: 'item' }, hitRow(asHit(x.ref, x.text), open),
+      ? rows.map((x) => h('div', { class: 'item' }, elsewhere(x.ref) ? offNode(x) : hitRow(asHit(x.ref, x.text), open),
         h('button', { type: 'button', class: 'pin unsave', 'aria-label': 'Unsave', title: 'Unsave', onclick: () => unsave(x.id) }, '★')))
       : [h('p', { class: 'muted pad' }, saved.can ? 'Nothing saved yet. Hold a message and choose Save.' : 'Saved messages are not available here.')]));
   }

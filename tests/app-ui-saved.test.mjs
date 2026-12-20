@@ -26,11 +26,11 @@ const T = Date.UTC(2026, 11, 2, 14, 0, 0);
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
 const WA = 'whatsapp/fam@g.us';
-let calls, notes, role, nodeName, loc, session, layout = new WeakMap();
+let nowVal, calls, notes, role, nodeName, loc, session, layout = new WeakMap();
 
 beforeEach(() => {
   vi.resetModules();
-  calls = []; notes = new Map(); role = 'operator'; nodeName = 'wren'; session = new Map();
+  nowVal = 1; calls = []; notes = new Map(); role = 'operator'; nodeName = 'wren'; session = new Map();
   const ids = { error: new El('div'), disconnected: new El('button') };
   loc = { hash: '', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   vi.stubGlobal('window', new EventTarget());
@@ -42,7 +42,10 @@ beforeEach(() => {
     calls.push({ url, method, body });
     if (url === '/app/status') return json({ node: nodeName, you: { name: 'x', role } });
     if (role === 'guest' && url.startsWith('/app/notes')) return json({ error: 'forbidden' }, 403);
-    if (url.startsWith('/app/notes?')) return json({ notes: [...notes.values()], now: 1 });
+    if (url.startsWith('/app/notes?')) {
+      const since = Number(new URL(url, 'http://x').searchParams.get('since'));
+      return json({ notes: [...notes.values()].filter((n) => (n.seen ?? Infinity) > since), now: nowVal });   // a note with no `seen` always travels
+    }
     const id = /^\/app\/notes\/([^/]+)$/.exec(url)?.[1];
     if (id && method === 'PUT') {
       const cur = notes.get(id);
@@ -139,12 +142,30 @@ describe('the body', () => {
     expect(parseBody('> q\n\negpt-saved: {not json')).toBeNull();
   });
 
-  it('as a hit for the search plumbing: title, who, time, text; no marks; no wid (the chat\'s lines are matched by time and text)', async () => {
+  it('as a hit for the search plumbing: title, who, time, text; no marks; a door line carries its wid, an own chat\'s none', async () => {
     const { refOf, asHit } = await lib();
     const h = asHit(refOf(chatWa, msg(), { node: 'wren', mine: true }), 'la casa nueva');
     expect(h).toMatchObject({ conversation: WA, title: 'Familia', surface: 'whatsapp', mine: true, ts: T, text: 'la casa nueva', marks: [] });
     expect(h.chat).toBeUndefined();
-    expect(h.wid).toBeUndefined();
+    expect(h.wid).toBe('m1');
+    const own = { id: 'app:wren.cccccccccccc', title: 'Wren' };
+    const o = asHit(refOf(own, { id: 'u7', from: 'operator', text: 'hola', ts: T }, { node: 'wren' }), 'hola');
+    expect(o.wid).toBeUndefined();
+    expect(o.chat).toBe(own.id);
+  });
+  it('findHit finds an edited door message by its wid, whatever its text now says', async () => {
+    const { refOf, asHit } = await lib();
+    const { findHit } = await import('../src/bridges/app-ui/find.js');
+    const h = asHit(refOf(chatWa, msg(), { node: 'wren' }), 'la casa nueva');
+    const edited = msg({ text: 'la casa nueva (editado)' });
+    expect(findHit([msg({ wid: 'm0', id: 'wm0', text: 'otra' }), edited], h)).toBe(edited);
+  });
+  it('a message with a file and no text is saved under a short line of its own', async () => {
+    const { textOf } = await lib();
+    expect(textOf({ text: 'hi', file: { name: 'a.pdf' } })).toBe('hi');
+    expect(textOf({ text: '', file: { name: 'a.pdf', mime: 'application/pdf' } })).toBe('📎 a.pdf');
+    expect(textOf({ text: '', file: { name: 'v.ogg', mime: 'audio/ogg' } })).toBe('🎤 Voice note');
+    expect(textOf({ text: '' })).toBe('');
   });
 });
 
@@ -229,6 +250,59 @@ describe('the Saved view', () => {
     expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ url: `/app/notes/${id}`, body: { base_rev: 1 } });
     expect(rows()).toHaveLength(0);
     expect(v.el.text()).toContain('Nothing saved');
+  });
+});
+
+describe('the Saved view, own chat of another node', () => {
+  it('is not opened: no door made, no navigation; it says where it is and Unsave still works', async () => {
+    const { saved, savedView } = await lib();
+    const own = { id: 'app:wren', title: 'Wren chat', surface: 'app' };
+    const ref = { conversation: null, chat: own.id, node: 'NU', wid: 'u1', ts: T, who: 'You', mine: true, title: own.title, surface: 'app' };
+    const { bodyOf, savedId } = await lib();
+    const id = savedId(ref, 'hola');
+    notes.set(id, { id, rev: 1, deleted: false, updated: T, body: bodyOf(ref, 'hola') });
+    nodeName = 'kg';
+    const v = savedView();
+    await flush();
+    const row = v.el.find((e) => e.classList.contains('hit'));
+    expect(row.text()).toContain('On NU');
+    row.dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/app/chats')).toBe(false);
+    expect(loc.assign).not.toHaveBeenCalled();
+    v.el.find((e) => e.classList.contains('unsave')).dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls.find((c) => c.method === 'DELETE').url).toBe(`/app/notes/${id}`);
+    expect(saved.count()).toBe(0);
+  });
+});
+
+describe('incremental load', () => {
+  it('asks since=<now of the last load>; a note deleted in between goes, a new one comes', async () => {
+    const { saved } = await lib();
+    const a = await savedNote(chatWa, msg({ wid: 'a', id: 'wa', text: 'primero' }));
+    notes.set(a, { ...notes.get(a), seen: 5 });
+    nowVal = 10;
+    await saved.load();
+    expect(calls.filter((c) => c.url.startsWith('/app/notes?')).map((c) => c.url)).toEqual(['/app/notes?since=0']);
+    expect(saved.count()).toBe(1);
+    notes.set(a, { ...notes.get(a), rev: 2, deleted: true, seen: 11 });
+    const b = await savedNote(chatWa, msg({ wid: 'b', id: 'wb', text: 'segundo' }));
+    notes.set(b, { ...notes.get(b), seen: 12 });
+    nowVal = 20;
+    await saved.load();
+    expect(calls.filter((c) => c.url.startsWith('/app/notes?')).at(-1).url).toBe('/app/notes?since=10');
+    expect(saved.list().map((x) => x.text)).toEqual(['segundo']);
+  });
+  it('a guest on a later load: can is false and nothing is kept', async () => {
+    const { saved } = await lib();
+    await savedNote();
+    await saved.load();
+    expect(saved.count()).toBe(1);
+    role = 'guest';
+    await saved.load();
+    expect(saved.can).toBe(false);
+    expect(saved.count()).toBe(0);
   });
 });
 
