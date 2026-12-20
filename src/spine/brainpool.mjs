@@ -39,7 +39,7 @@ import { renderConfigBlock, writeConfigCard } from './being-config-card.mjs';
 import { resolveMode } from './gating.mjs';
 // The chat line a compaction leaves behind, and the per-conversation override the service reads -
 // both owned by the compaction policy, never re-spelled here (operator 2026-09-24).
-import { compactedNotice, warnNotice } from './compaction.mjs';
+import { compactedNotice, warnNotice, noticeWhere } from './compaction.mjs';
 import { compactionOverrideOf } from '../tools/compact-being.mjs';
 // WHICH APPROVED TARGET a room's outbox/ is drained to, resolved by the ONE owner of that walk
 // (the boot sweep is the other reader) — see src/room-outbox.mjs. The conversation names a KEY;
@@ -729,7 +729,7 @@ export function createBrainPool({
   onAlert = () => {},
   boxAsOf = null,                    // (folder) -> A's launch parameters, THROWS when A is no boxed conversation (boot.mjs boxAsTargetFor); null: box_as is unwired and ignored
   onBoxAs = () => {},                // (line) the one audit line when a box launches as another conversation (box-as.mjs boxAsAudit): daemon log + log_to_group
-  // SAYS ONE LINE IN THE ADMIN CHANNEL, from the being's own mouth: (text, being) -> Promise. Boot
+  // SAYS ONE LINE IN THE LOG CHANNEL, or in chat `chatId` (compaction.notice), from the being's own mouth: (text, being, chatId|null) -> Promise. Boot
   // resolves config.yaml's admin_channel and says it through sayOnce - the ONE placement every node
   // line takes - so this module never holds a sender or a channel. Read by exactly one thing: the
   // compaction notice handed out on afterTurn below (operator 2026-09-24). null (every test that
@@ -790,6 +790,8 @@ export function createBrainPool({
   // Lets a caller (the spine's per-turn TIMEOUT, DEFECT 2) evict EXACTLY the entry a
   // hung turn is wedged on without re-deriving the engine/slug — a hung CLI must not
   // poison the next turn.
+  const warnedNotice = new Set();
+  const warnNoticeOnce = (m) => { if (!warnedNotice.has(m)) { warnedNotice.add(m); onLog(`brainpool: ${m}`); } };
   const lastKeyByConv = new Map();
   // The chats whose lines the RUNNING turns of a scope answer (a being's link is minted once per warm session, and a scoped being's
   // session serves several chats): "<being>|<scope surface>|<scope chat>" → one Set per running turn.
@@ -1046,6 +1048,8 @@ export function createBrainPool({
       // same rule allowed_users follows: a half-overridden compaction policy assembled from two
       // files is far harder to reason about than one that says what it means where it is written.
       compaction: compactionOverrideOf(b, getConfig(), being),
+      // The same walk over the chat this turn CAME FROM (b0): a pinned being states `notice` per group.
+      originCompaction: compactionOverrideOf(b0, getConfig(), being),
       // WHICH APPROVED TARGET THIS ROOM'S outbox/ GOES TO (operator 2026-09-22). The key itself
       // takes the SAME two-tier walk as `compaction` directly above, deliberately, because it is
       // the same rung: for a room the per-conversation block is its row in config/rooms.yaml.
@@ -1085,7 +1089,7 @@ export function createBrainPool({
       // derives from it and none from `ev`: thread, warm key, conv dir, run config, transcript
       // roll, thread stats. `ev` still owns what belongs to the MESSAGE — its line, its reply,
       // its own transcript (see resolveConv above).
-      const { scope, slug, fork, sessionId, identityRefreshArmed, identityFeedHash, compactionWelcome, mode, accessLevel, allowedUsers, sandboxed, sandboxedRung, verboseThinking, compaction: compactionOver, outboxTarget, configuration, allowedPaths, sandboxPin: pin, boxAs: boxAsRaw, sources } = await resolveConv(ev, being);
+      const { scope, slug, fork, sessionId, identityRefreshArmed, identityFeedHash, compactionWelcome, mode, accessLevel, allowedUsers, sandboxed, sandboxedRung, verboseThinking, compaction: compactionOver, originCompaction, outboxTarget, configuration, allowedPaths, sandboxPin: pin, boxAs: boxAsRaw, sources } = await resolveConv(ev, being);
       meter.scope = scope;
       meter.release = holdTurn(being, scope, ev);
       if (!slug) throw new Error(`brainpool: no slug for ${scope.surface}/${scope.chatId}`);
@@ -1628,8 +1632,9 @@ export function createBrainPool({
       // only compaction.mjs knows whether a compact succeeded, a cooling period from now, and only
       // this turn knows which conversation it came from and what the being is called. The line goes
       // to the ADMIN CHANNEL (operator: "make it's posted on admin channel, eGPT Admin"), never into
-      // the chat, so it names the conversation instead: the ROOM for a chat invited into one - the
+      // the chat (unless compaction.notice is `chat`), so it names the conversation: the ROOM for a chat invited into one - the
       // room's thread is the one compacted - else the chat's own name.
+      const noticeAt = () => (noticeWhere([originCompaction, compactionOver], getConfig(), warnNoticeOnce) === 'chat' ? ev.chatId : null);
       const noticeCompacted = typeof noticeTo === 'function'
         ? ({ tokens } = {}) => {
           const line = compactedNotice({
@@ -1640,7 +1645,7 @@ export function createBrainPool({
             config: getConfig(),
             transcript: historyFile(fork),
           });
-          return line ? noticeTo(line, being) : false;   // blank in system_messages: not posted
+          return line ? noticeTo(line, being, noticeAt()) : false;   // blank in system_messages: not posted
         }
         : null;
       // THE PRE-COMPACTION WARN NOTICE (operator 2026-10-08) — the PRIMARY compaction notice, said a
@@ -1657,7 +1662,7 @@ export function createBrainPool({
             text,
             config: getConfig(),
           });
-          return line ? noticeTo(line, being) : false;
+          return line ? noticeTo(line, being, noticeAt()) : false;
         }
         : null;
       try { afterTurn?.({ key, klass, sessionId: newSession ?? sessionId ?? null, model: def.model, cwd, allowedTools: baseOpts.allowedTools, compaction: compactionOver, outbox, armIdentityRefresh, noticeCompacted, noticeWarn, chat: scope.scoped ? slug : (ev.chatName || slug) }); } catch { /* non-fatal */ }

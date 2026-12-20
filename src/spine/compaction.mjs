@@ -63,6 +63,18 @@ const stampOf = (d) => `${two(d.getFullYear() % 100)}${two(d.getMonth() + 1)}${t
 // service applies), re-exported here so every existing importer keeps its import.
 export { compactionRatio, DEFAULT_RATIO } from '../tools/compact-being.mjs';
 
+// WHERE THE NOTICE IS SAID: `compaction.notice`, `log` (the log channel, default) or `chat` (the
+// conversation itself). Read like every other key here: the first override that states it (the
+// caller lists them most specific first), then the node's `compaction:` block. An unknown value
+// reads as `log` and is reported through `warn`.
+export function noticeWhere(overs, config, warn = () => {}) {
+  const raw = [...overs, config?.compaction].map((o) => o?.notice).find((v) => v != null);
+  if (raw === undefined || raw === 'log') return 'log';
+  if (raw === 'chat') return 'chat';
+  warn(`compaction.notice ${JSON.stringify(raw)} is not 'log' or 'chat' - read as 'log'`);
+  return 'log';
+}
+
 // THE LINE THE ADMIN CHANNEL GETS when the spine compacts a being (operator 2026-09-24: "can the
 // bridge emit notice of this when it happens?", then "make it's posted on admin channel, eGPT
 // Admin"). Every node posts into that one channel, so the line names the NODE and the CHAT as well

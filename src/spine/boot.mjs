@@ -3875,7 +3875,18 @@ ${more}`, 'utf8');
     if (r.reason === 'unresolvable') { log.line?.(`[${tag}] ${configKey} ${JSON.stringify(r.to)} could not be resolved - notice not sent: ${r.error}`); return false; }
     return sayOnce({ being, chatId: r.chatId, text, opts: { systemLine: true }, what });
   };
-  const noticeToAdmin = (text, being) => noticeToChannel({ configKey: logChannelKey(), text, being, what: 'compaction', tag: 'compact' });
+  // compaction.notice: chat — `chatId` says it in that conversation through the same sayOnce; one that has no poster
+  // (an app or mcp chat) or cannot be posted in falls back to the log channel, so the notice is never lost.
+  const noticeToAdmin = async (text, being, chatId = null) => {
+    const toLog = () => noticeToChannel({ configKey: logChannelKey(), text, being, what: 'compaction', tag: 'compact' });
+    if (!chatId) return toLog();
+    if (isAppChatId(chatId) || String(chatId).startsWith('mcp:')) { log.line?.(`[compact] ${chatId} has no poster - notice goes to the log channel`); return toLog(); }
+    let posted = false, why = 'not delivered';
+    try { posted = await sayOnce({ being, chatId, text, opts: { systemLine: true }, what: 'compaction' }); } catch (e) { why = e?.message ?? String(e); }
+    if (posted) return true;
+    log.line?.(`[compact] could not be said in ${chatId} (${why}) - notice goes to the log channel`);
+    return toLog();
+  };
   // THE PER-COMMAND AUDIT SINK (operator 2026-10-08): config.log_to_group, resolved + posted by the
   // SAME noticeToChannel as the compaction notice — never a second subsystem. Unset/empty → OFF,
   // silently (no post, no log line). Fail-closed and non-throwing, so a command's own reply is never

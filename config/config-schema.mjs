@@ -4937,6 +4937,12 @@ export const CONFIG_SCHEMA = {
         re-arms with the cooling timer, so one alert per armed timer. Not posted on
         the critical_ratio no-wait path, and never when alert_before >= cooling.
         e.g. compaction: { ratio: 400k, critical_ratio: 800k, cooling: 3h, alert_before: 10m }
+      notice
+        DEFAULT: log. Where the pre-compaction warning, the alert_before alert and
+        the "compacted" line are said: log = the log channel, chat = the
+        conversation itself (for a pinned being, the group the turn came from, read
+        from that group's own entry first). Unknown values read as log. A chat that
+        cannot be posted in (an app or mcp chat, a failed send) falls back to the log.
       idle_after
         DEFAULT: unset - off (migration 0061 sets 50m, with ratio and critical_ratio 0.80, on every node). A duration. A thread with no
         turn for this long gets the normal graceful compaction (handoff, /compact, re-feed),
