@@ -2686,9 +2686,12 @@ ${more}`, 'utf8');
       beings: on.sort((a, b) => (b === defaultBeingOf(r.entry)) - (a === defaultBeingOf(r.entry))).map((b) => { const { handle, emoji } = appBeingOf(b); return { handle, emoji }; }), last_ts: Math.round(r.recency),
       transcript: Room.forChat(r.surface, r.slug).transcriptPath }));
   let appHead = null;
-  const appStatus = () => {
+  const appHealth = () => {
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };
-    const health = { spine: 'ok', ...Object.fromEntries(Object.entries(limbs).filter(([, ps]) => ps.length).map(([k, ps]) => [k, ps.every((p) => p.isAlive?.() !== false) ? 'ok' : 'down'])) };
+    return { spine: 'ok', ...Object.fromEntries(Object.entries(limbs).filter(([, ps]) => ps.length).map(([k, ps]) => [k, ps.every((p) => p.isAlive?.() !== false) ? 'ok' : 'down'])) };
+  };
+  const appStatus = () => {
+    const health = appHealth();
     return {
       node: node_name, version: EGPT_VERSION, head: (appHead ??= shortSha()), uptime_s: Math.round(process.uptime()),
       beings: Object.entries(agents()).filter(([k, a]) => isLocalAgent(k, a)).map(([k]) => appBeingOf(k)).map(({ handle, emoji, name }) => ({ handle, emoji, name })),
@@ -2770,6 +2773,7 @@ ${more}`, 'utf8');
       bind: appBlock.bind, port: appBlock.port, devices: appDevices, now,
       node: () => ({ name: node_name, version: EGPT_VERSION }),
       status: appStatus,
+      health: appHealth,
       beingOf: appBeingOf,
       // Every being here; for a guest, those that take it (router.mayWake: its id or guest:* named, never '*'), asked as
       // its line in its own chat with that being would be.

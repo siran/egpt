@@ -98,6 +98,9 @@
 //   POST /app/phone/results {id, ok, data | error}   → 204; 404: no such request of this device waiting
 //                                                    /app/phone is an operator device's alone, else 403; /app/events?phone=1 gives
 //                                                    it {phone_request: {id, cap, args}}, no id, when a being asks its phone
+//                                                    /app/events?health=1 (an operator device's alone) gives it {health: {limb, state: down|ok, since, at}}, no id, once
+//                                                    when a network of the node (status.health: beeper, telegram, http, mcp) has been down 5 min, and once when it is back
+//                                                    (and at open, one per limb as it is now: down if said down, else ok; a down not yet 5 min is left out)
 //   GET  /app/folder?conversation=<id>&path=<rel>&sort=newest → {conversation, title, path, entries: [{name, type: dir|file,
 //                                                    size, mtime, id?, mime?}]} (v1.2): a folder of a conversation (an app chat,
 //                                                    a door, or one of /app/conversations), dirs first, then by name or newest
@@ -144,6 +147,7 @@ import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
 import { confinedFile } from '../spine/reply-actions.mjs';
 import { savedEntry, withMediaLines, startVoiceNote } from './limb-intake.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
+import { createHealthWatch } from './app-health.mjs';
 import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS } from './limb-panel.mjs';
 import { SESSION_MS, GUEST_PREFIX, guestKey } from './app-devices.mjs';
 import { HTTP_DEFAULTS } from './http.mjs';
@@ -311,6 +315,7 @@ export async function startAppBridge({
   plugins = null,             // limbs.app.plugins { <name>: { title, url, pending?, token: () → the token or null } } (app-plugins.mjs); null: none
   pluginFetch = fetch,        // seam: the plugins' HTTP
   pluginTimers = { set: setTimeout, clear: clearTimeout },   // seam: the plugins' poll
+  health = null,              // () → { limb: 'ok'|'down' }: the node's networks (status().health); told over ?health=1 (app-health.mjs)
   phone = null,               // createAppPhone (app-phone.mjs): the operator's phone (v1.1); null: /app/phone 404
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
@@ -478,6 +483,7 @@ export async function startAppBridge({
   // GET /app/events: a stream { res, last } takes only an event past its last cursor, and its backlog and the live
   // events go through one queue, so none repeats or comes out of order.
   const feeds = new Set();
+  const healthWatch = createHealthWatch({ now });
   let feeding = Promise.resolve();
   const inFeed = (fn) => { feeding = feeding.then(fn).catch((e) => log(`events: ${e?.message ?? e}`)); };
   // The chat as an event names it to `who`, or null: a door whose alias is gone.
@@ -1161,7 +1167,7 @@ export async function startAppBridge({
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
     const op = operatorOnly(device);
     const after = resume ? sinceOf(req, url) : top, opened = now();
-    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', plugins: op && pluginsApi.names().length > 0 && url.searchParams.get('plugins') === '1', pluginsSeen: false, phone: op && !!phone && url.searchParams.get('phone') === '1' };
+    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', plugins: op && pluginsApi.names().length > 0 && url.searchParams.get('plugins') === '1', pluginsSeen: false, phone: op && !!phone && url.searchParams.get('phone') === '1', health: op && !!health && url.searchParams.get('health') === '1' };
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
@@ -1183,6 +1189,8 @@ export async function startAppBridge({
       feeds.add(s);
       // A phone request (v1.1): in the one queue, with no id, like {node_work}.
       if (s.plugins) pluginsLook();
+      // A network said down or back: every limb as it is now, so a stream opening late, or after a restart, is not behind.
+      if (s.health) for (const h of healthWatch.snapshot(health())) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ health: h })}\n\n`); }
       if (s.phone) s.unphone = phone.connect(device, (r) => inFeed(() => { if (feeds.has(s)) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ phone_request: r })}\n\n`); } }));
     });
   }
@@ -1438,6 +1446,11 @@ export async function startAppBridge({
   // The keepalive comment on every open stream; the global feed's goes through its queue, behind any event already queued.
   const keepalive = () => {
     panels.ping(chats.values());
+    // A network down or back: looked at on this keepalive, only while a ?health=1 stream is open; no id, like {node_work}.
+    if (health && [...feeds].some((s) => s.health)) {
+      const said = healthWatch.observe(health());
+      if (said.length) inFeed(() => { for (const s of feeds) if (s.health) for (const h of said) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ health: h })}\n\n`); } });
+    }
     inFeed(() => { for (const s of feeds) panels.put(s.res, ': ping\n\n'); });
   };
   const ping = setInterval(() => {
