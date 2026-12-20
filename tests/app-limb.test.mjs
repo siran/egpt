@@ -1573,7 +1573,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'net.js', 'quote.js', 'reader.js', 'status.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'folder.js', 'markdown.js', 'net.js', 'quote.js', 'reader.js', 'status.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -3153,6 +3153,28 @@ describe('the plugins (v1.4): a loopback web passed through under a ticket, sand
     const req = request({ host: u.hostname, port: u.port, path, method: 'GET', headers }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
     req.on('error', reject);
     req.end();
+  });
+
+  it('GET /app/devices lists the operator and guest phones (name, role, person, times, this one), never a token; operator devices only; read only', async () => {
+    const L = await limb();
+    await L.pair('pixel');
+    const mine = L.devices.list().find((d) => d.device === 'pixel');
+    await L.pairGuest('Maria');
+    L.devices.enroll({ person: 'Visitor', connector: 'c', claim: 'k' });
+    L.setToken(L.devices.rotate((await (await L.call('POST', 'pair', { code: L.devices.issue('tablet').code, device: 'x' })).json()).token).token);
+    const r = await L.call('GET', 'devices');
+    const list = await r.json();
+    expect(r.status).toBe(200);
+    expect(list.map((d) => [d.device, d.role, d.person ?? null, d.this ?? false])).toEqual([['pixel', 'operator', null, false], ['guest:maria', 'guest', 'Maria', false], ['tablet', 'operator', null, true]]);
+    expect(list[0]).toEqual({ device: 'pixel', role: 'operator', created: mine.created, last_seen: expect.any(String) });
+    expect(JSON.stringify(list)).not.toMatch(/sha256|token|visitor/i);
+    expect((await L.call('POST', 'devices', {})).status).toBe(405);
+    expect((await L.call('DELETE', 'devices/pixel')).status).toBe(404);
+    await L.pairGuest('Maria');
+    const g = await L.call('GET', 'devices');
+    expect([g.status, await g.json()]).toEqual([403, { error: 'operator devices only' }]);
+    L.setToken(null);
+    expect((await L.call('GET', 'devices')).status).toBe(401);
   });
 
   it('GET /app/plugins lists name, title, pending, up; [] with none configured', async () => {
