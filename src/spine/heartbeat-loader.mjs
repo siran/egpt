@@ -256,13 +256,14 @@
 // command exit, a reload error — all log and carry on. A heartbeat is a deadman
 // switch; one broken entry must never take the boot (or its siblings) down.
 
-import { writeFile as fsWriteFile, mkdir as fsMkdir, readFile as fsReadFile } from 'node:fs/promises';
+import { writeFile as fsWriteFile, mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename, unlink as fsUnlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve as resolvePath } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { NODE_FILE } from './config-resolver.mjs';
+import { HEARTBEATS_DIR, nodeFile } from '../room-core.mjs';
 // The script_path PROMPT CONTRACT and the .x.md consent rule both belong to textecute.mjs —
 // the `agent:` turn path reuses them from there rather than owning a second copy (operator
 // 2026-08-22: an .x.md script must read identically whichever surface interprets it).
@@ -674,12 +675,17 @@ export function createHeartbeatLoader({
   egptHome = EGPT_HOME,
   procCwd = process.cwd(),
   io = {},
-  onLog = () => {},
+  skeletons = fileURLToPath(new URL('../../config/skeletons/', import.meta.url)),
+  onLog: onLogOut = () => {},
   onFailed,
 } = {}) {
+  let _tap = null;   // while set, every log line is also collected here (save/create: why a beat was not accepted)
+  const onLog = (m) => { _tap?.push(m); onLogOut(m); };
   const writeFile = io.writeFile ?? fsWriteFile;
   const mkdir = io.mkdir ?? fsMkdir;
   const readFile = io.readFile ?? fsReadFile;
+  const rename = io.rename ?? fsRename;
+  const unlink = io.unlink ?? fsUnlink;
   const aliveFallbackMs = aliveMs > 0 ? aliveMs : 60_000;
   // The default alive one-liner writes state/alive.txt RELATIVE to the profile,
   // so it must run with cwd = EGPT_HOME (not procCwd). Other node-level beats keep
@@ -1051,15 +1057,16 @@ export function createHeartbeatLoader({
   //    Change-driven: nothing the walk reads has moved (resolver.changed) → no walk, no writes.
   //    A caller arriving while one runs shares ONE follow-up check after it (its walk may have read before this arrival's edit):
   //    it walks again only when something moved, so a burst costs two walks at most.
-  function reload() {
+  //  force: walk even when the resolver's stamp says nothing moved (the app just wrote a beat file itself).
+  function reload(force = false) {
     if (!_activated) return Promise.resolve();  // before activate() there are no beats loaded yet — nothing to reload
-    if (_reloading) return _followUp ??= _reloading.then(() => { _followUp = null; return reload(); });
-    _reloading = _reload().finally(() => { _reloading = null; });
+    if (_reloading) return _followUp ??= _reloading.then(() => { _followUp = null; return reload(force); });
+    _reloading = _reload(force).finally(() => { _reloading = null; });
     return _reloading;
   }
-  async function _reload() {
+  async function _reload(force) {
     try {
-      if (resolver.changed && !(await resolver.changed())) return;
+      if (!force && resolver.changed && !(await resolver.changed())) return;
       const { entries, finestMs } = await collect();   // collect() re-runs the resolver's walk
       if (entries.some((e) => e.daily || e.whenMs != null)) await _ensureLedger();
       _registry.clear();   // drop the whole old set — the fresh collect() rebuilds it
@@ -1141,6 +1148,9 @@ export function createHeartbeatLoader({
   // ── the operator's app (API v0.7): every beat, its pause, a run now ──
   const _beatId = (name) => createHash('sha256').update(name).digest('base64url').slice(0, 16);
   const _byId = (id) => (_activated ? (_entries ?? []).find((e) => _beatId(e.name) === id) ?? null : null);
+  const _isFile = (e) => /(^|\/)heartbeats\/[^/]+\.yaml$/.test(e.source ?? '');   // a beat of its own heartbeats/<name>.yaml: the only kind the app edits or deletes
+  const _fileOf = (e) => join(egptHome, e.source);
+  const _refused = (m) => Object.assign(new Error(m), { refused: true });
   function _nextMs(e, t) {
     if (_isPaused(e.name)) return null;
     if (e.whenMs != null) return e.fired || t - e.whenMs > _WHEN_GRACE_MS || _ledger?.[e.name] === new Date(e.whenMs).toISOString() ? null : e.whenMs;
@@ -1152,6 +1162,7 @@ export function createHeartbeatLoader({
     const a = e.action;
     return {
       id: _beatId(e.name), name: e.shortName ?? e.name, ns: e.ns ?? null, being: a.kind === 'turn' ? a.being : null,
+      editable: _isFile(e), ...(_isFile(e) ? {} : { read_only: `declared in ${e.source}, not in a heartbeats/ file: edit it there` }),
       kind: a.kind !== 'turn' ? 'structural' : a.browser ? 'browser' : 'ai',
       schedule: e.whenMs != null ? `once at ${e.rawWhen}` : e.daily ? `daily at ${e.rawDaily} ${e.timeZone}` : `every ${typeof e.rawFrequency === 'string' ? e.rawFrequency.trim() : `${e.everyMs / 1000}s`}`,
       next_ts: _nextMs(e, now()), last: _last.get(e.name) ?? null, paused: _isPaused(e.name), silent: a.silent === true, running: _running.has(e.name),
@@ -1182,6 +1193,69 @@ export function createHeartbeatLoader({
     return _beatView(e);
   }
 
+  // Edit / delete / create a beat's own heartbeats/<name>.yaml (the app). All three end in reload(true), the loader's one
+  // validation: a file it does not accept is put back (save) or removed (create), and the lines it logged are the error.
+  // null: no such beat. Throws { refused } for a beat that is not a file of its own.
+  function _fileBeat(id) {
+    const e = _byId(id);
+    if (e && !_isFile(e)) throw _refused(`${e.shortName ?? e.name} is declared in ${e.source}, not in a heartbeats/ file: edit it there`);
+    return e;
+  }
+  async function _apply(name) {
+    const seen = [];
+    _tap = seen;
+    try { await reload(true); } finally { _tap = null; }
+    return (_entries ?? []).some((x) => x.name === name) ? null : `not accepted: ${seen.join('; ') || 'see the log'}`;
+  }
+  async function source(id) {
+    const e = _fileBeat(id);
+    return e && { yaml: await readFile(_fileOf(e), 'utf8') };
+  }
+  async function save(id, yaml, by = null) {
+    const e = _fileBeat(id);
+    if (!e) return null;
+    const file = _fileOf(e), before = await readFile(file, 'utf8');
+    await writeFile(file, yaml, 'utf8');
+    const bad = await _apply(e.name);
+    if (bad) { await writeFile(file, before, 'utf8'); await _apply(e.name); throw _refused(bad); }
+    onLog(`${e.name}: edited${by ? ` by ${by}` : ''}`);
+    return _beatView(_entries.find((x) => x.name === e.name));
+  }
+  // Never destroyed: the file moves to heartbeats/.deleted/ (the loader reads only heartbeats/*.yaml). Its pause row goes with it.
+  async function remove(id, by = null) {
+    const e = _fileBeat(id);
+    if (!e) return null;
+    const file = _fileOf(e), stamp = new Date(now()).toISOString().replace(/[:.]/g, '-');
+    const dest = join(dirname(file), '.deleted', `${basename(file, '.yaml')}.${stamp}.yaml`);
+    await mkdir(dirname(dest), { recursive: true });
+    await rename(file, dest);
+    if (_paused[e.name]) { delete _paused[e.name]; await _writeJson(pausedPath, _paused, 'paused beats'); }
+    await reload(true);
+    onLog(`${e.name}: deleted${by ? ` by ${by}` : ''} (kept as ${dest})`);
+    return { id, deleted: true };
+  }
+  // A new beat in conversation/room `ns`, PAUSED until the operator resumes it; null: no such conversation.
+  async function create({ ns, name, yaml }, by = null) {
+    const entity = _activated ? [...(resolver.snapshot?.()?.entities.values() ?? [])].find((x) => x.ns === ns) : null;
+    if (!entity) return null;
+    if (!/^[a-z0-9][a-z0-9_-]*$/i.test(String(name))) throw _refused('name: letters, digits, - and _');
+    const full = `${ns}:${name}`, file = join(entity.dir, HEARTBEATS_DIR, nodeFile(name, 'yaml'));
+    if ((_entries ?? []).some((x) => x.name === full)) throw _refused(`${name} already exists in ${ns}`);
+    _paused[full] = { at: new Date(now()).toISOString(), ...(by ? { by } : {}) };
+    await _writeJson(pausedPath, _paused, 'paused beats');
+    try { await mkdir(dirname(file), { recursive: true }); await writeFile(file, yaml, { encoding: 'utf8', flag: 'wx' }); }
+    catch (err) { delete _paused[full]; await _writeJson(pausedPath, _paused, 'paused beats'); throw err.code === 'EEXIST' ? _refused(`${nodeFile(name, 'yaml')} already exists in ${ns}`) : err; }
+    const bad = await _apply(full);
+    if (bad) { await unlink(file); delete _paused[full]; await _writeJson(pausedPath, _paused, 'paused beats'); await _apply(full); throw _refused(bad); }
+    onLog(`${full}: created paused${by ? ` by ${by}` : ''}`);
+    return _beatView(_entries.find((x) => x.name === full));
+  }
+  // The shipped starting points (config/skeletons/heartbeat-suggestions.yaml) and the conversations a beat can go in.
+  async function suggestions() {
+    const doc = YAML.parse(await fsReadFile(join(skeletons, 'heartbeat-suggestions.yaml'), 'utf8')) ?? {};
+    return { templates: Object.entries(doc).map(([key, v]) => ({ key, title: v.title, yaml: v.yaml })), namespaces: [...(resolver.snapshot?.()?.entities.values() ?? [])].map((x) => x.ns) };
+  }
+
   // A conversation folder renamed (contacts.resolve): its ledger and pause rows follow, in the copies that are the authority.
   async function rekey(fromNs, toNs) {
     _ledger ??= await _readJson(ledgerPath, 'daily ledger');
@@ -1192,5 +1266,5 @@ export function createHeartbeatLoader({
     return { ledger, paused };
   }
 
-  return { collect, wrapRegistry, activate, reload, beats, pause, runNow, rekey };
+  return { collect, wrapRegistry, activate, reload, beats, pause, runNow, source, save, remove, create, suggestions, rekey };
 }

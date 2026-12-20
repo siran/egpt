@@ -2,9 +2,9 @@
 // beats() lists every beat (kind, schedule, next fire, last result); pause() is kept in state/heartbeats-paused.json, so it
 // survives a re-created loader, and the scheduler skips a paused beat, its yaml untouched; runNow() fires one once.
 import { describe, it, expect } from 'vitest';
-import { join } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { createHeartbeatLoader } from '../src/spine/heartbeat-loader.mjs';
-import { createConfigResolver } from '../src/spine/config-resolver.mjs';
+import { createConfigResolver, readHeartbeatFiles } from '../src/spine/config-resolver.mjs';
 import { createHeartbeats } from '../src/spine/heartbeats.mjs';
 
 const T = Date.UTC(2026, 11, 2, 10, 0);
@@ -160,5 +160,103 @@ describe('run now', () => {
     h.loader.runNow(h.beat('dj').id);
     await flush();
     expect(h.turns).toEqual([expect.objectContaining({ being: 'pi', ns: 'room/dj', prompt: 'Pon tres temas.', silent: true })]);
+  });
+});
+
+// Beats that are files of their own: <room>/heartbeats/<name>.yaml, on an in-memory disk the resolver's walk reads too.
+describe('edit, delete, create: a beat\'s own heartbeats/<name>.yaml', () => {
+  const DIR = '/home/rooms/dj', FOLDER = join(DIR, 'heartbeats');
+  const GOOD = 'frequency: 30m\nagent: pi\nprompt: Pon tres temas.\n';
+  async function startFiles(files = { 'dj.yaml': GOOD }) {
+    const io = memIo();
+    for (const [n, c] of Object.entries(files)) io.files.set(join(FOLDER, n), c);
+    const under = (d) => [...io.files.keys()].filter((k) => dirname(k) === d).map((k) => basename(k));   // separator-agnostic: join() gives '\\' on Windows
+    io.readdir = async (d) => { const l = under(d); if (!l.length) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return l; };
+    io.rename = async (a, b) => { io.files.set(b, io.files.get(a)); io.files.delete(a); };
+    io.unlink = async (a) => { io.files.delete(a); };
+    const logs = [], spawned = [];
+    const resolver = createConfigResolver({
+      getConfig: () => ({ default_time_zone: 'UTC', agents: { pi: {} }, heartbeats: NODE }),
+      listEntityDirs: async () => [{ dir: DIR, ns: 'room/dj' }],
+      readEntityBeats: (dir, o) => readHeartbeatFiles(dir, { ...o, io }),
+      egptHome: '/home', io: { writeFile: async () => {}, mkdir: async () => {} },
+    });
+    const loader = createHeartbeatLoader({
+      resolver, aliveMs: 60_000, aliveCommand: 'echo beat', egptHome: '/home', procCwd: '/co', platform: 'linux',
+      spawn: (cmd) => { const child = fakeChild(); spawned.push(cmd); return child; },
+      dispatchTurn: async () => ({ text: 'ok' }), dispatchPost: async () => {},
+      now: () => T, io, onLog: (m) => logs.push(m),
+    });
+    loader.wrapRegistry(createHeartbeats());
+    await loader.collect();
+    await loader.activate({ stats: () => ({}) });
+    return { loader, io, logs, beat: (n) => loader.beats().find((b) => b.name === n) };
+  }
+
+  it('beats() says which beats are files: only those are editable; a config-declared one says where it is declared', async () => {
+    const h = await startFiles();
+    expect(h.beat('dj')).toMatchObject({ editable: true });
+    expect(h.beat('dj').read_only).toBeUndefined();
+    expect(h.beat('cleanup')).toMatchObject({ editable: false, read_only: expect.stringMatching(/config\/config\.yaml/) });
+    const err = await h.loader.save(h.beat('cleanup').id, GOOD).catch((e) => e);
+    expect(err).toMatchObject({ refused: true });
+    await expect(h.loader.remove(h.beat('alive').id)).rejects.toMatchObject({ refused: true });
+  });
+
+  it('source() gives the text; save() writes it, the loader takes it without a restart, pause is untouched', async () => {
+    const h = await startFiles();
+    const id = h.beat('dj').id;
+    expect(await h.loader.source(id)).toEqual({ yaml: GOOD });
+    await h.loader.pause(id, true);
+    const next = await h.loader.save(id, 'frequency: 10m\nagent: pi\nprompt: Otra.\n', 'pixel');
+    expect(next).toMatchObject({ name: 'dj', schedule: 'every 10m', paused: true });
+    expect(h.io.files.get(join(FOLDER, 'dj.yaml'))).toMatch(/Otra/);
+    expect(h.logs).toContain('room/dj:dj: edited by pixel');
+  });
+
+  it('save() of a text the loader does not accept: refused with the loader\'s own reason, the file and the beat as they were', async () => {
+    const h = await startFiles();
+    const id = h.beat('dj').id;
+    const err = await h.loader.save(id, 'frequency: 10m\ndaily: "09:00"\nagent: pi\nprompt: x\n').catch((e) => e);
+    expect(err).toMatchObject({ refused: true, message: expect.stringMatching(/^not accepted: room\/dj:dj/) });
+    expect(h.io.files.get(join(FOLDER, 'dj.yaml'))).toBe(GOOD);
+    expect(h.beat('dj')).toMatchObject({ schedule: 'every 30m' });
+    expect(await h.loader.save('nope', GOOD)).toBeNull();
+  });
+
+  it('remove() moves the file to heartbeats/.deleted/ (never destroyed), the beat is gone and its pause row too', async () => {
+    const h = await startFiles();
+    const id = h.beat('dj').id;
+    await h.loader.pause(id, true);
+    expect(await h.loader.remove(id, 'pixel')).toEqual({ id, deleted: true });
+    expect(h.beat('dj')).toBeUndefined();
+    expect(h.io.files.has(join(FOLDER, 'dj.yaml'))).toBe(false);
+    const kept = [...h.io.files.keys()].filter((k) => k.startsWith(join(FOLDER, '.deleted', 'dj.')));
+    expect(kept).toEqual([join(FOLDER, '.deleted', 'dj.2026-12-02T10-00-00-000Z.yaml')]);
+    expect(h.io.files.get(kept[0])).toBe(GOOD);
+    expect(JSON.parse(h.io.files.get(PAUSED))).toEqual({});
+  });
+
+  it('create() writes the file in that conversation, PAUSED before it can fire, and returns the beat', async () => {
+    const h = await startFiles();
+    const made = await h.loader.create({ ns: 'room/dj', name: 'resumen', yaml: 'daily: "09:00"\nagent: pi\nprompt: Resume.\n' }, 'pixel');
+    expect(made).toMatchObject({ name: 'resumen', ns: 'room/dj', paused: true, editable: true, schedule: 'daily at 09:00 UTC' });
+    expect(h.io.files.get(join(FOLDER, 'resumen.yaml'))).toMatch(/Resume/);
+    expect(Object.keys(JSON.parse(h.io.files.get(PAUSED)))).toEqual(['room/dj:resumen']);
+    expect(await h.loader.create({ ns: 'room/none', name: 'x', yaml: GOOD })).toBeNull();
+    for (const [name, yaml] of [['dj', GOOD], ['bad name', GOOD], ['nuevo', 'frequency: nonsense\nagent: pi\nprompt: x\n']]) {
+      await expect(h.loader.create({ ns: 'room/dj', name, yaml })).rejects.toMatchObject({ refused: true });
+    }
+    expect(h.io.files.has(join(FOLDER, 'nuevo.yaml'))).toBe(false);
+    expect(Object.keys(JSON.parse(h.io.files.get(PAUSED)))).toEqual(['room/dj:resumen']);
+  });
+
+  it('suggestions(): the shipped templates, each one a beat the loader accepts once HANDLE is replaced; and the conversations', async () => {
+    const h = await startFiles();
+    const { templates, namespaces } = await h.loader.suggestions();
+    expect(namespaces).toEqual(['room/dj']);
+    expect(templates.map((t) => t.key)).toEqual(['daily-summary', 'check-inbox']);
+    await expect(h.loader.create({ ns: 'room/dj', name: 'x', yaml: templates[0].yaml })).rejects.toMatchObject({ refused: true });
+    for (const t of templates) expect(await h.loader.create({ ns: 'room/dj', name: t.key, yaml: t.yaml.replace('HANDLE', 'pi') })).toMatchObject({ paused: true });
   });
 });

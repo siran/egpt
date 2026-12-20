@@ -2842,6 +2842,14 @@ ${more}`, 'utf8');
           const b = action === 'run' ? heartbeatLoader.runNow(id, device) : await heartbeatLoader.pause(id, action === 'pause', device);
           return b && appBeat(await _loadState(), b);
         },
+        source: (id) => heartbeatLoader.source(id),
+        save: async (id, yaml, device) => { const b = await heartbeatLoader.save(id, yaml, device); return b && appBeat(await _loadState(), b); },
+        remove: (id, device) => heartbeatLoader.remove(id, device),
+        suggestions: async () => {
+          const { templates, namespaces } = await heartbeatLoader.suggestions(), state = await _loadState();
+          return { templates, chats: namespaces.map((ns) => { const at = chatIdForEntity(state, ns), entry = at ? getContact(state, at.surface, at.chatId)?.entry : null; return { ns, ...appBeat(state, { ns }).chat, being: appHandle(defaultBeingOf(entry)), beings: [...new Set(residentsOf(entry).map(appHandle))] }; }) };
+        },
+        create: async (spec, device) => { const b = await heartbeatLoader.create(spec, device); return b && appBeat(await _loadState(), b); },
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),

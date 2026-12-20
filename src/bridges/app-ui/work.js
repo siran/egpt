@@ -1,6 +1,6 @@
 // work.js — background work. #/work: the node's (v0.7, GET /app/node/work), every task grouped by chat across surfaces,
 // running first, live over /app/events?node_work=1 ({node_work}); its Heartbeats tab, #/heartbeats (GET
-// /app/node/heartbeats): next run, last result, Pause/Resume, Run now. #/work/<chat id>: that chat's queue, what runs for
+// /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion. #/work/<chat id>: that chat's queue, what runs for
 // it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing } from './dom.js';
@@ -166,11 +166,13 @@ export function nodeWorkView() {
 }
 
 // Every heartbeat, grouped by chat (the node's own first): its being, kind, schedule, next run, last result; Pause or
-// Resume; Run now after a confirm.
+// Resume; Run now and Delete after a confirm; Edit (the beat's yaml in a box) and New (a suggested yaml, any chat, created
+// paused) for a beat that is a file of its own, the rest say where they are declared.
 export function heartbeatsView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const el = h('section', { class: 'view' }, header('Heartbeats', { back: '#/' }), tabs('heartbeats'), h('div', { class: 'scroll' }, body));
-  let beats = [], gone = false, busy = false;
+  const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, 'New');
+  const el = h('section', { class: 'view' }, header('Heartbeats', { back: '#/', actions: [newBtn] }), tabs('heartbeats'), h('div', { class: 'scroll' }, body));
+  let beats = [], gone = false, busy = false, editing = null;   // editing: { beat?, text, error, sugg?, ns?, name? } while the box is open (the refresh leaves the screen alone)
   const took = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 
   async function act(b, action) {
@@ -182,6 +184,98 @@ export function heartbeatsView() {
     } catch (e) { if (!gone) showError(e); }
     finally { busy = false; }
   }
+  const done = (next) => { editing = null; if (!gone) { if (next) beats = beats.some((x) => x.id === next.id) ? beats.map((x) => (x.id === next.id ? next : x)) : [...beats, next]; draw(); } };
+  async function openEdit(b) {
+    try {
+      const text = (await api(`node/heartbeats/${encodeURIComponent(b.id)}/yaml`)).yaml;
+      const chat = b.chat && (await api('node/heartbeats/suggestions')).chats.find((c) => c.surface === b.chat.surface && (b.chat.id ? c.id === b.chat.id : c.title === b.chat.title));
+      editing = { beat: b, text, beings: chat?.beings ?? [], error: null }; draw();
+    } catch (e) { showError(e); }
+  }
+  async function openNew() {
+    try { const sugg = await api('node/heartbeats/suggestions'); editing = { sugg, text: sugg.templates[0]?.yaml ?? '', ns: sugg.chats[0]?.ns, name: sugg.templates[0]?.key ?? '', error: null }; useChatBeing(); draw(); } catch (e) { showError(e); }
+  }
+  async function save() {
+    if (busy) return;
+    busy = true;
+    const e = editing;
+    try {
+      done(e.beat
+        ? await api(`node/heartbeats/${encodeURIComponent(e.beat.id)}/yaml`, { method: 'PUT', body: { yaml: e.text } })
+        : await api('node/heartbeats/new', { method: 'POST', body: { ns: e.ns, name: e.name, yaml: e.text } }));
+    } catch (err) { e.error = err.message; if (!gone) draw(); }
+    finally { busy = false; }
+  }
+  async function remove(b) {
+    if (busy || !window.confirm(`Delete ${b.name}? Its file is kept in heartbeats/.deleted/.`)) return;
+    busy = true;
+    try { await api(`node/heartbeats/${encodeURIComponent(b.id)}`, { method: 'DELETE' }); if (!gone) { beats = beats.filter((x) => x.id !== b.id); draw(); } } catch (e) { if (!gone) showError(e); }
+    finally { busy = false; }
+  }
+  const pick = (opts, value, onchange) => h('select', { onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, label]) => h('option', { value: v, ...(v === value ? { selected: true } : {}) }, label)));
+  // The fields and the yaml are one text (editing.text): a field rewrites its key's line, the yaml box is the text itself.
+  // A double-quoted value is what yset wrote (JSON.stringify): read it back with JSON.parse, so quotes and newlines round-trip.
+  const yget = (text, key) => {
+    const m = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(text), v = m ? m[1].trim() : '';
+    if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { /* not JSON: shown as written */ } }
+    return v.replace(/^'(.*)'$/, '$1');
+  };
+  const yset = (text, key, value, quote) => {
+    const line = `${key}: ${quote ? JSON.stringify(value) : value}`, re = new RegExp(`^${key}:.*$`, 'm');
+    return re.test(text) ? text.replace(re, () => line) : `${text.replace(/\n*$/, '\n')}${line}\n`;
+  };
+  const ydrop = (text, key) => text.replace(new RegExp(`^${key}:.*\\n?`, 'm'), '');
+  // The beings that can do a beat here: the picked chat's (a new beat) or the beat's own chat's (an edit).
+  const beingsOf = () => editing.beings ?? editing.sugg?.chats.find((c) => c.ns === editing.ns)?.beings ?? [];
+  // An agent that is not one of the chat's beings (HANDLE, or the previous chat's) becomes its default, else its first.
+  const useChatBeing = () => {
+    const list = beingsOf(), was = yget(editing.text, 'agent'), want = editing.sugg?.chats.find((c) => c.ns === editing.ns)?.being || list[0];
+    if (list.length && !list.includes(was)) editing.text = yset(editing.text, 'agent', want);
+  };
+  function editor() {
+    const e = editing, ref = {};
+    const sync = () => { if (ref.kind) { ref.kind.value = yget(e.text, 'daily') ? 'daily' : 'frequency'; ref.when.value = yget(e.text, 'daily') || yget(e.text, 'frequency'); fillBeings(); ref.prompt.value = yget(e.text, 'prompt'); ref.yaml.value = e.text; } shown(); };
+    const edit = (fn) => (ev) => { fn(ev.target.value); sync(); };
+    const kind = () => (yget(e.text, 'daily') ? 'daily' : 'frequency');
+    const setWhen = (k, v) => { e.text = yset(ydrop(e.text, k === 'daily' ? 'frequency' : 'daily'), k, v, k === 'daily'); };
+    ref.kind = pick([['daily', 'Every day at'], ['frequency', 'Every']], kind(), (k) => { setWhen(k, ref.when.value || (k === 'daily' ? '09:00' : '1h')); ref.yaml.value = e.text; });
+    ref.when = h('input', { type: 'text', value: yget(e.text, 'daily') || yget(e.text, 'frequency'), 'aria-label': 'Schedule', placeholder: '09:00 or 2h', oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
+    // Being: a select of the chat's beings (a free-text box only when it has none); both write the agent: line.
+    const setAgent = (v) => { e.text = yset(e.text, 'agent', v); ref.yaml.value = e.text; };
+    ref.agent = h('select', { 'aria-label': 'Being', onchange: (ev) => setAgent(ev.target.value) });
+    ref.agentText = h('input', { type: 'text', 'aria-label': 'Being', oninput: (ev) => setAgent(ev.target.value) });
+    function fillBeings() {
+      const list = beingsOf(), now = yget(e.text, 'agent'), opts = list.includes(now) || !now ? list : [...list, now];
+      ref.agent.replaceChildren(...opts.map((b) => h('option', { value: b, ...(b === now ? { selected: true } : {}) }, b)));
+      ref.agent.value = now; ref.agentText.value = now;
+      ref.agent.className = opts.length ? '' : 'hidden'; ref.agentText.className = opts.length ? 'hidden' : '';
+    }
+    const block = /^[|>]/.test(yget(e.text, 'prompt'));
+    ref.prompt = h('textarea', { rows: 4, 'aria-label': 'Prompt', ...(block ? { disabled: true, title: 'a multi-line prompt: edit it in Advanced' } : {}), oninput: (ev) => { e.text = yset(e.text, 'prompt', ev.target.value, true); ref.yaml.value = e.text; } }, block ? '' : yget(e.text, 'prompt'));
+    ref.yaml = h('textarea', { rows: 12, 'aria-label': 'Heartbeat yaml', class: e.advanced ? '' : 'hidden', oninput: edit((v) => { e.text = v; }) }, e.text);
+    const field = (label, ...input) => h('label', { class: 'field' }, h('span', { class: 'lab' }, label), input);
+    // A command: beat has no being and no prompt: those fields go.
+    const aiFields = [field('Being', ref.agent, ref.agentText), field('Prompt', ref.prompt)];
+    function shown() { for (const f of aiFields) f.className = /^command:/m.test(e.text) ? 'field hidden' : 'field'; }
+    fillBeings(); shown();
+    const card = h('div', { class: 'card editor' },
+      h('h2', {}, e.beat ? `Edit ${e.beat.name}` : 'New heartbeat (starts paused)'),
+      e.sugg ? [
+        field('Suggestion', pick(e.sugg.templates.map((t) => [t.key, t.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).yaml; useChatBeing(); draw(); })),
+        field('Chat', pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { e.ns = v; useChatBeing(); sync(); })),
+        field('Name', h('input', { type: 'text', value: e.name, 'aria-label': 'Name', oninput: (ev) => { e.name = ev.target.value; } })),
+      ] : null,
+      field('Schedule', h('div', { class: 'row2' }, ref.kind, ref.when)),
+      aiFields,
+      h('button', { type: 'button', class: 'btn', onclick: () => { e.advanced = !e.advanced; ref.yaml.className = e.advanced ? '' : 'hidden'; } }, 'Advanced'),
+      ref.yaml,
+      e.error ? h('p', { class: 'muted pad' }, e.error) : null,
+      h('div', { class: 'acts' },
+        h('button', { type: 'button', class: 'btn', onclick: save }, e.beat ? 'Save' : 'Create'),
+        h('button', { type: 'button', class: 'btn', onclick: () => done() }, 'Cancel')));
+    e.card = card;
+    return card;
+  }
   const row = (b) => h('div', { class: 'work beat' },
     h('div', { class: 'worktext' }, b.name, b.paused ? h('span', { class: 'tag' }, 'paused') : null, b.silent ? h('span', { class: 'tag' }, 'silent') : null, b.running ? h('span', { class: 'tag' }, 'running') : null),
     h('div', { class: 'meta' }, [b.being, b.kind, b.schedule].filter(Boolean).join(' · ')),
@@ -189,7 +283,9 @@ export function heartbeatsView() {
     h('div', { class: 'meta' }, b.last ? `last: ${b.last.ok ? '✓' : '✗'} ${when(b.last.ts)} · ${took(b.last.ms)}${b.last.summary ? ` · ${b.last.summary}` : ''}` : 'last: not run yet'),
     h('div', { class: 'acts' },
       h('button', { type: 'button', class: 'btn', onclick: () => act(b, b.paused ? 'resume' : 'pause') }, b.paused ? 'Resume' : 'Pause'),
-      h('button', { type: 'button', class: 'btn', onclick: () => act(b, 'run') }, 'Run now')));
+      h('button', { type: 'button', class: 'btn', onclick: () => act(b, 'run') }, 'Run now'),
+      b.editable ? [h('button', { type: 'button', class: 'btn', onclick: () => openEdit(b) }, 'Edit'), h('button', { type: 'button', class: 'btn', onclick: () => remove(b) }, 'Delete')] : null),
+    b.editable === false && b.read_only ? h('div', { class: 'meta' }, b.read_only) : null);
   function draw() {
     const groups = new Map([['node', { chat: null, list: [] }]]);
     for (const b of [...beats].sort((x, y) => x.name.localeCompare(y.name))) {
@@ -198,14 +294,15 @@ export function heartbeatsView() {
       groups.get(k).list.push(b);
     }
     const shown = [...groups.values()].filter((g) => g.list.length);
-    body.replaceChildren(...(shown.length
+    body.replaceChildren(...[editing ? editor() : null, ...(shown.length
       ? shown.map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chat ? chatTitle(chat) : 'Node'), list.map(row)))
-      : [h('p', { class: 'muted pad' }, 'No heartbeats.')]));
+      : [h('p', { class: 'muted pad' }, 'No heartbeats.')])].filter(Boolean));   // a null child would be written as the text "null"
+    editing?.card.scrollIntoView?.({ block: 'start' });
   }
   const stop = refreshing(15_000, async () => {
     try {
       const list = await api('node/heartbeats');
-      if (!gone) { beats = list; draw(); }
+      if (!gone) { beats = list; if (!editing) draw(); }
     } catch (e) { if (!gone) showError(e); }
   });
   return { el, dispose() { gone = true; stop(); } };
