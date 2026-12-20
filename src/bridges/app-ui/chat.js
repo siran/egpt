@@ -26,6 +26,7 @@ import { imageViewer } from './viewer.js';
 import { MARK, chatWork, minutesOf, settled } from './work.js';
 import { folderHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
+import { netIcon } from './net.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const PRESS_MS = 500;           // a hold this long, ended with nothing selected, opens the menu
@@ -43,6 +44,7 @@ export function chatView(chatId) {
   const live = h('span', { class: 'live', title: 'live' });
   const titleEl = h('span', { class: 'grow' }, '…');
   const avatarEl = h('span', { class: 'avatar sm' });
+  const netEl = h('span');
   const badge = h('a', { class: 'btn badge', href: `#/work/${encodeURIComponent(chatId)}` });
   const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': 'Folder', title: 'Folder', hidden: true }, '📁');
   const list = h('div', { class: 'messages' });
@@ -63,7 +65,7 @@ export function chatView(chatId) {
   const menu = h('div', { class: 'pressmenu', hidden: true });
   const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, '↓ new');
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, menu);
-  const el = h('section', { class: 'view chat' }, header([avatarEl, titleEl, live], { back: '#/', actions: [folder, badge] }), pane, box.el);
+  const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve();
@@ -436,6 +438,7 @@ export function chatView(chatId) {
       if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links = pathLinks(chatId); }
       titleEl.textContent = chat.title ?? chatId;
       avatarEl.textContent = chat.emoji || '•';
+      netEl.append(netIcon(chat.surface ?? 'app'));
       if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, `Read-only: ${chat.read_only}`));
       drawBadge();
       for (const m of first.messages) upsert(m);

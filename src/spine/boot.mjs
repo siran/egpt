@@ -2673,13 +2673,17 @@ ${more}`, 'utf8');
     return at && { ...at, transcript: await contacts.transcriptPathOf(at.surface, at.to), readOnly: appDoorReadOnly(at) };
   };
   let appRecorded = () => {}, appReacted = () => {};
-  // What a door may open for a being: the conversations it is resident in (any, for a being pinned to one instance by
-  // scope:, which its handle wakes anywhere) and not off, newest transcript first. Not the
+  // What a door may open: for a being, the conversations it is resident in (any, for a being pinned to one instance by
+  // scope:, which its handle wakes anywhere) and not off; with none, every conversation with a being of this node on it
+  // (resident, so a pinned one only where its entry names it), the default first. Newest transcript first. Not the
   // app's own chats, the console's rooms, a pinned being's own conversation, or a /split (another thread in its parent's folder).
-  const appConversations = (state, being) => recentContacts(state, { limit: Infinity, recencyOf: (surface, slug) => statSync(Room.forChat(surface, slug).transcriptPath, { throwIfNoEntry: false })?.mtimeMs ?? 0 })
-    .filter((r) => !['app', 'room', 'agent', 'mcp'].includes(r.surface) && !isForkEntry(r.entry) && (answersIn(r.entry, being) || !!scopePinOf(being, getConfig()))
-      && resolveMode(getBeing(state, r.surface, r.jid, being), being, getConfig()).mode !== 'off')
-    .map((r) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface }));
+  const appConversations = (state, being = null) => recentContacts(state, { limit: Infinity, recencyOf: (surface, slug) => statSync(Room.forChat(surface, slug).transcriptPath, { throwIfNoEntry: false })?.mtimeMs ?? 0 })
+    .filter((r) => !['app', 'room', 'agent', 'mcp'].includes(r.surface) && !isForkEntry(r.entry))
+    .map((r) => ({ r, on: (being ? [being] : residentsOf(r.entry)).filter((b) => appBeingOf(b) && (answersIn(r.entry, b) || !!scopePinOf(b, getConfig()))
+      && resolveMode(getBeing(state, r.surface, r.jid, b), b, getConfig()).mode !== 'off') }))
+    .filter(({ on }) => on.length)
+    .map(({ r, on }) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface,
+      beings: on.sort((a, b) => (b === defaultBeingOf(r.entry)) - (a === defaultBeingOf(r.entry))).map((b) => { const { handle, emoji } = appBeingOf(b); return { handle, emoji }; }), last_ts: Math.round(r.recency) }));
   let appHead = null;
   const appStatus = () => {
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };

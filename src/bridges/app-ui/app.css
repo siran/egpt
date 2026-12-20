@@ -104,6 +104,24 @@ button { font: inherit; color: inherit; }
 .empty { padding: 40px 16px; text-align: center; color: var(--muted); }
 .section { display: flex; flex-direction: column; gap: 8px; padding: 16px 16px 8px; color: var(--muted); font-size: 0.85rem; border-bottom: 1px solid var(--border); }
 .search { font: inherit; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
+.controls { display: flex; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.controls[hidden] { display: none; }
+.controls .search { flex: 1; min-width: 0; }
+.sort { flex: none; font: inherit; padding: 8px 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
+.name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.name .title { min-width: 0; }
+.net { flex: none; display: inline-flex; color: var(--muted); }
+.net.whatsapp { color: #1f9d55; }
+.net.telegram { color: #2a8fd0; }
+.net.app { color: var(--accent); }
+.net.matrix { color: var(--text); }
+.group { display: flex; align-items: center; gap: 6px; padding: 6px 16px; background: var(--bg); color: var(--muted); font-size: 0.8rem; font-weight: 600; border-bottom: 1px solid var(--border); }
+.item { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
+.item .row { flex: 1; min-width: 0; width: auto; border-bottom: 0; }
+.pin { flex: none; width: 44px; border: 0; background: none; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.pin svg { fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linejoin: round; }
+.item.pinned .pin { color: var(--accent); }
+.item.pinned .pin svg { fill: currentColor; }
 
 .cards { padding: 12px; display: grid; gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; }

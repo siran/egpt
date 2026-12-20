@@ -78,7 +78,7 @@ describe('a message\'s reactions in the chat', () => {
     expect(mine.find((e) => e.className === 'bubble').find((e) => e.className === 'reactions')).toBeTruthy();
     expect(chips(theirs)).toEqual([]);
     expect(theirs.classList.contains('reacted')).toBe(false);
-    expect(v.el.all((e) => e.innerHTML !== '' && e.className !== 'md')).toEqual([]);
+    expect(v.el.all((e) => e.innerHTML !== '' && e.className !== 'md' && !e.className.startsWith('net '))).toEqual([]);
     v.dispose();
   });
 
