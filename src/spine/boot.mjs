@@ -3535,10 +3535,14 @@ ${more}`, 'utf8');
   // Shell-owned chats: the shell-aware resolver, and route() refuses them before asking anything.
   // The bridges' 🎧 listening mark reacts through it too (`outboundFor`, bridgeForEndpoint above).
   const outbound = makeOutbound({ bridge: shellAwareBridge, bridgeOf: shellAwareBridgeOf, peerMouth, onLog: mouthLog });
-  const sayOnce = ({ being = null, chatId, text, opts, tag = {}, what }) => outbound(being, chatId).say(
-    async (on, room) => { const r = await on.send?.(room, text, opts); return !(r?.blocked || r == null); },
-    { text, tag, what },
-  );
+  // A chat nothing has arrived in since boot is placed first (placeChat: a no-op once known, on one connection, or for a bot id).
+  const sayOnce = async ({ being = null, chatId, text, opts, tag = {}, what }) => {
+    if (!isBotChat(chatId)) await placeChat(chatId, `[${what}]`);
+    return outbound(being, chatId).say(
+      async (on, room) => { const r = await on.send?.(room, text, opts); return !(r?.blocked || r == null); },
+      { text, tag, what },
+    );
+  };
 
   // --- lifecycle announce: "restarting…" to Self before exit, "back up! <commit>"
   //     on the next boot. The bounce is otherwise invisible to the operator. ---
@@ -3924,7 +3928,9 @@ ${more}`, 'utf8');
     if (r.reason === 'unset') { log.line?.(`[${tag}] ${configKey} is not set in config.yaml - the notice stays in this log`); return false; }
     if (r.reason === 'no-chat') { log.line?.(`[${tag}] ${configKey} ${JSON.stringify(r.to)} names no chat on this node - notice not sent`); return false; }
     if (r.reason === 'unresolvable') { log.line?.(`[${tag}] ${configKey} ${JSON.stringify(r.to)} could not be resolved - notice not sent: ${r.error}`); return false; }
-    return sayOnce({ being, chatId: r.chatId, text, opts: { systemLine: true }, what });
+    const said = await sayOnce({ being, chatId: r.chatId, text, opts: { systemLine: true }, what });
+    if (!said) log.line?.(`[${tag}] ${configKey} ${JSON.stringify(r.to)} - notice not delivered`);
+    return said;
   };
   // compaction.notice: chat — `chatId` says it in that conversation through the same sayOnce; one that has no poster
   // (an app or mcp chat) or cannot be posted in falls back to the log channel, so the notice is never lost.
@@ -5316,8 +5322,8 @@ ${more}`, 'utf8');
       frontDoor?.stop();
       syncthing?.stop();
       knowledgeMirror?.stop();
-      spine.stop();
-      return Promise.all([background?.flush(), statsSettled()]);   // the last state/background.json and state/stats writes: await them before removing the profile
+      const bridgesStopped = spine.stop();
+      return Promise.all([background?.flush(), statsSettled(), bridgesStopped]);   // the last state/background.json and state/stats writes: await them before removing the profile
     },
   };
 }

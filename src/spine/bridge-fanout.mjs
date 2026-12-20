@@ -146,7 +146,7 @@ export function fanoutInbound(primary, all = [], connectionNameOf = null) {
       // stop() must reach every connection too — the spine stops "the bridge", and a connection
       // it never stopped would keep its socket open past shutdown.
       if (key === 'stop') {
-        return (...args) => { for (const b of bridges) b?.stop?.(...args); };
+        return (...args) => Promise.all(bridges.map((b) => b?.stop?.(...args)));   // settles once each one has (the app's message logs)
       }
 
       return Reflect.get(target, key, receiver);
