@@ -11,6 +11,7 @@ import { readFile as fsReadFile, writeFile as fsWriteFile, rename as fsRename, m
 import { existsSync as fsExistsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
+import { sha256Hex } from '../tools/decode-once.mjs';
 import { transcribeVoiceNote, voiceTranscriptBody, voiceFailedBody } from '../incoming-media.mjs';
 import { elapsed } from './sender.mjs';
 import { mentionStatus } from '../auto-mode.mjs';
@@ -119,7 +120,8 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
         const meta = {};
         // A backlog note is never transcribed (operator 2026-11-05); an older spine may have left one here.
         const text = n.from.backlog ? null : await transcribeVoiceNote({ localPath: n.file, audioCfg, transcribe, onLog: (m) => onLog(`${where}: ${m}`), meta });
-        body = n.from.backlog ? voiceFailedBody('backlog') : text ? voiceTranscriptBody(text, { durationSec: meta.durationSec }) : voiceFailedBody(meta.error ?? 'no transcript');
+        const audioHash = text ? await fsReadFile(n.file).then(sha256Hex, () => null) : null;
+        body = n.from.backlog ? voiceFailedBody('backlog') : text ? voiceTranscriptBody(text, { durationSec: meta.durationSec, audioHash }) : voiceFailedBody(meta.error ?? 'no transcript');
         onLog(`${where}: resumed after the restart — ${n.from.backlog ? 'backlog, not transcribed' : text ? 'transcribed' : 'no transcript'}`);
         if (n.media && saveAudio) {
           try { await saveAudio({ ...n.media, caption: text || null }, n.from); }

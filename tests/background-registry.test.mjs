@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { createIdentity } from '../src/spine/identity.mjs';
 import { createSpine } from '../src/spine/spine.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
@@ -16,6 +17,7 @@ import { createCommands, AGENTS_USAGE } from '../src/spine/commands.mjs';
 import { createGating } from '../src/spine/gating.mjs';
 import { ensureContact, patchBeing } from '../src/conversations-state.mjs';
 import { voiceArrivalBody, voiceTranscriptBody } from '../src/incoming-media.mjs';
+const OGGS = createHash('sha256').update('OggS').digest('hex').slice(0, 8);   // the resumed note's audio, as its transcription line records it
 
 const T = (hh, mm) => Date.UTC(2026, 9, 18, hh, mm);
 const CHAT = 'Diego Pruéba';
@@ -125,7 +127,7 @@ describe('a voice note pending across a spine restart', () => {
     const { next } = await restart(dir, files, { transcribe: tx.transcribe });
     const after = transcriptText(files);
     expect(after.startsWith(before)).toBe(true);                       // append-only: byte prefix intact
-    expect(after.slice(before.length)).toContain('Diego Pruéba@[Diego Pruéba].wa (16:20): [re #31503] (voice transcription, 11s) Mira marico…');
+    expect(after.slice(before.length)).toContain(`Diego Pruéba@[Diego Pruéba].wa (16:20): [re #31503] (voice transcription, 11s, audio ${OGGS}) Mira marico…`);
     expect(tx.calls).toEqual([{ path: audio, cfg: { model: 'large-v3' } }]);   // THE transcription service, the same file
     expect(readReg(dir).transcriptions).toEqual([]);
   });
@@ -136,7 +138,7 @@ describe('a voice note pending across a spine restart', () => {
     writeFileSync(audio, 'OggS');
     const { files } = await arriveThenDie(dir, audio);
     const { next } = await restart(dir, files, { transcribe: fakeTranscriber('Mira marico…').transcribe });
-    expect(next.brain.calls.map((ev) => [ev.line, ev.backlog])).toEqual([['Diego Pruéba@[Diego Pruéba].wa (16:20): [re #31503] (voice transcription, 11s) Mira marico…', false]]);
+    expect(next.brain.calls.map((ev) => [ev.line, ev.backlog])).toEqual([[`Diego Pruéba@[Diego Pruéba].wa (16:20): [re #31503] (voice transcription, 11s, audio ${OGGS}) Mira marico…`, false]]);
   });
 
   it('a mention-gated (accum) chat: "e, …" prompts the being once; a note that names nobody is only recorded', async () => {
@@ -146,7 +148,7 @@ describe('a voice note pending across a spine restart', () => {
       writeFileSync(audio, 'OggS');
       const { files, before } = await arriveThenDie(dir, audio, { mode: 'accum' });
       const { next } = await restart(dir, files, { transcribe: fakeTranscriber(said).transcribe, mode: 'accum' });
-      expect(transcriptText(files).slice(before.length), said).toContain(`[re #31503] (voice transcription, 11s) ${said}`);
+      expect(transcriptText(files).slice(before.length), said).toContain(`[re #31503] (voice transcription, 11s, audio ${OGGS}) ${said}`);
       expect(next.brain.calls.length, said).toBe(prompted);
     }
   });
@@ -225,7 +227,7 @@ describe('a voice note pending across a spine restart', () => {
       await reg.load();
       const next = buildSpine({ files, background: reg, at: T(16, 20) });
       await reg.resume({ transcribe: fakeTranscriber('hola').transcribe, wake: WAKE, deliver: (body, from) => next.spine.handleInbound({ body, from }), unlisten });
-      await vi.waitFor(() => expect(transcriptText(files).slice(before.length)).toContain('[re #31503] (voice transcription, 11s) hola'));
+      await vi.waitFor(() => expect(transcriptText(files).slice(before.length)).toContain(`[re #31503] (voice transcription, 11s, audio ${OGGS}) hola`));
       await vi.waitFor(() => expect(readReg(dir).transcriptions).toEqual([]));
       if (lines.some((l) => /no such reaction/.test(l))) expect(lines.some((l) => /🎧.*no such reaction/.test(l))).toBe(true);
     }

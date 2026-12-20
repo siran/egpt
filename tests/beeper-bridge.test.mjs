@@ -850,7 +850,7 @@ describe('beeper bridge', () => {
     const att = fakeAttachment({ name: 'ptt.ogg', mimeType: 'audio/ogg', isVoiceNote: true });
     fake.emit({ type: 'message.upserted', entries: [liveMsg({ type: 'VOICE', text: null, attachments: [att] })] });
     await waitFor(() => media.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');   // dispatched as marked audio (no duration available)
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // dispatched as marked audio (no duration available)
     // onMedia is a host-facing (downstream) hook — it sees the SHORT chatID, not
     // the wire's full Matrix form (CHAT('chat-1') = '!chat-1:beeper.local').
     expect(media[0]).toMatchObject({ chatID: 'chat-1', kind: 'audio', isVoiceNote: true });
@@ -888,7 +888,7 @@ describe('beeper bridge', () => {
     expect(incoming.every((i) => i.from.atEStart)).toBe(true);   // …and they arrive able to wake E
     release();
     await waitFor(() => incoming.length === 3, 3000);            // the note lands when ITS transcription finishes
-    expect(incoming[2].text).toBe('(voice transcription) fake transcript');
+    expect(incoming[2].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
   });
 
   // The cap the old global chain gave for free must survive: whisper has ONE slot, so two notes
@@ -937,7 +937,7 @@ describe('beeper bridge', () => {
     const att = fakeAttachment({ name: 'dur.ogg', mimeType: 'audio/ogg', isVoiceNote: true });
     fake.emit({ type: 'message.upserted', entries: [liveMsg({ type: 'VOICE', text: null, attachments: [att] })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription, 8s) fake transcript');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, 8s, audio [0-9a-f]{8}\) fake\ transcript$/);
   });
 
   // A photo is saved AND announced to the model (operator 2026-06-16 regression):
@@ -1238,7 +1238,7 @@ describe('beeper bridge', () => {
     fake.emit({ type: 'message.upserted', entries: [liveMsg({ text: null, type: 'VOICE', attachments: [voiceAtt()] })] });
     await waitFor(() => incoming.length === 1);
     expect(incoming[0].from.backlog).toBe(false);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
     expect(arrivals).toHaveLength(1);
     expect(calls).toBe(1);
   });
@@ -1268,7 +1268,7 @@ describe('beeper bridge', () => {
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');   // HEARD (transcribed + logged)
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // HEARD (transcribed + logged)
     expect(fake.posts).toHaveLength(0);                                        // SPOKEN never — opt-out (no promotion either)
   });
 
@@ -1303,7 +1303,7 @@ describe('beeper bridge', () => {
     fake.emit({ type: 'message.upserted', entries: [voice('note-win', WIN)] });
     await waitFor(() => incoming.length === 2);
     // Both HEARD (transcribed + logged) …
-    expect(incoming.map((i) => i.text)).toEqual(['(voice transcription) fake transcript', '(voice transcription) fake transcript']);
+    expect(incoming.map((i) => i.text.replace(/, audio [0-9a-f]{8}/, ''))).toEqual(['(voice transcription) fake transcript', '(voice transcription) fake transcript']);
     // … but only the rank-1 note got the in-chat 👂 (as a reply to ITSELF).
     await waitFor(() => fake.posts.length === 1);
     expect(fake.posts).toHaveLength(1);
@@ -1428,7 +1428,7 @@ describe('beeper bridge', () => {
 
     expect(fake.posts).toHaveLength(0);                      // was 2 — one 👂 per node for ONE real note
     // HEARD on both: only the echo is refused.
-    expect(kg.incoming[0].text).toBe('(voice transcription) fake transcript');
+    expect(kg.incoming[0].text).toBe('(voice transcription) fake transcript');   // unreadable audio: no hash to write
     expect(dolly.incoming[0].text).toBe('(voice transcription) fake transcript');
     // …and each node SAYS it is not echoing this note, and why — not a routine downgrade.
     const refused = logs.filter((m) => m.includes('👂 NOT echoed'));
@@ -1454,7 +1454,7 @@ describe('beeper bridge', () => {
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');   // HEARD …
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // HEARD …
     expect(fake.posts).toHaveLength(0);                                        // … but held (rank-1 would post first)
     await clock.advance(20_000);                                              // rank-1 stayed silent → +T promote
     await waitFor(() => fake.posts.length === 1);
@@ -1499,7 +1499,7 @@ describe('beeper bridge', () => {
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');   // HEARD immediately …
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // HEARD immediately …
     expect(fake.posts).toHaveLength(0);                                        // … but the 👂 is HELD (per-chat 20s, not the port's 0)
     await clock.advance(20_000);                                              // window elapses → the held echo posts
     await waitFor(() => fake.posts.length === 1);
@@ -1518,7 +1518,7 @@ describe('beeper bridge', () => {
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => quiet.incoming.length === 1);
-    expect(quiet.incoming[0].text).toBe('(voice transcription) fake transcript');   // HEARD
+    expect(quiet.incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // HEARD
     expect(fake.posts).toHaveLength(0);                                             // … but never SPOKEN
 
     const loud = await startBridge({
@@ -1669,7 +1669,7 @@ describe('beeper bridge', () => {
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');   // still HEARD
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // still HEARD
     expect(fake.posts).toHaveLength(0);                                        // … but too old to SPEAK
   });
 
@@ -1686,7 +1686,7 @@ describe('beeper bridge', () => {
     const { incoming } = await startBridge({ ...UP_A_MONTH, resolveTranscriptionService: async () => ({ enabled: true, postsBack: true }) });
     fake.emit({ type: 'message.upserted', entries: [voiceNoteAt(12 * 24 * 60 * 60 * 1000)] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');   // HEARD (transcribed + logged)
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // HEARD (transcribed + logged)
     expect(fake.posts).toHaveLength(0);                                        // SPOKEN suppressed — too old
   });
 
@@ -1748,7 +1748,7 @@ describe('beeper bridge', () => {
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => incoming.some((i) => i.from.msgKey === 'note-cov'));
-    expect(incoming.find((i) => i.from.msgKey === 'note-cov').text).toBe('(voice transcription) fake transcript');   // HEARD
+    expect(incoming.find((i) => i.from.msgKey === 'note-cov').text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);   // HEARD
     await new Promise((r) => setTimeout(r, 30));
     expect(fake.posts).toHaveLength(0);                          // covered → this node does NOT echo
   });
@@ -1957,7 +1957,7 @@ describe('beeper bridge', () => {
     fake.emit({ type: 'message.upserted', entries: [voice(CHAT('chat-enrolled'))] });
     await waitFor(() => incoming.length === 2);
     // Both transcripts reach the engine (E hears everything — enabled), marked as audio…
-    expect(incoming.map((i) => i.text)).toEqual(['(voice transcription) fake transcript', '(voice transcription) fake transcript']);
+    expect(incoming.map((i) => i.text.replace(/, audio [0-9a-f]{8}/, ''))).toEqual(['(voice transcription) fake transcript', '(voice transcription) fake transcript']);
     expect(incoming.every((i) => i.from.isTranscriptFromVoice)).toBe(true);
     // …but only the posts_back chat got the in-chat 👂 reply.
     expect(fake.posts).toHaveLength(1);
@@ -2029,7 +2029,7 @@ describe('beeper bridge', () => {
     const { incoming } = await startBridge();
     fake.emit({ type: 'message.upserted', entries: [liveMsg({ text: null, type: 'VOICE', attachments: [voiceAtt()] })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');  // enabled by default → E still hears (marked audio)
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);  // enabled by default → E still hears (marked audio)
     expect(fake.posts).toHaveLength(0);                 // postsBack false by default → silent
   });
 
@@ -2971,7 +2971,7 @@ describe('beeper bridge — voice wake alias (voice_handles, at the start of the
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) oye perrito estás ahí');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) oye\ perrito\ estás\ ahí$/);
     expect(incoming[0].from.atEAnywhere).toBe(false);   // was true — a name buried in prose is not an address
     expect(incoming[0].from.atEStart).toBe(false);
   });
@@ -2987,7 +2987,7 @@ describe('beeper bridge — voice wake alias (voice_handles, at the start of the
       attachments: [voiceAtt()],
     })] });
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) perrito ven');   // the body the matcher sees, marker and all
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) perrito\ ven$/);   // the body the matcher sees, marker and all
     expect(incoming[0].from.atEAnywhere).toBe(true);
     expect(incoming[0].from.atEStart).toBe(true);      // was false — so a mention-direct chat can finally wake on it
   });
@@ -4919,7 +4919,7 @@ describe('beeper bridge — 🎧 listening mark: placed where the decode runs, t
       emitNote('note-quiet');
       await waitFor(() => incoming.length === 1, 3000);
       await new Promise((r) => setTimeout(r, 50));
-      expect(incoming[0].text).toBe('(voice transcription) fake transcript');
+      expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
       expect([fake.reactions, fake.unreactions, mouth.reactions, mouth.unreactions]).toEqual([[], [], [], []]);
       expect(arrivals[0].from.voiceListening).toBe(false);
     });
@@ -4946,7 +4946,7 @@ describe('beeper bridge — 🎧 listening mark: placed where the decode runs, t
     const { incoming } = await ear({ tx: chain({ profile: KG }), mouth });
     emitNote('note-kg');
     await waitFor(() => incoming.length === 1, 3000);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
     expect(fake.reactions).toEqual([]);
     expect(mouth.reactions).toEqual([]);
   });
@@ -5023,7 +5023,7 @@ describe('beeper bridge — 🎧 listening mark: placed where the decode runs, t
     const { incoming } = await ear({ tx: chain({ profile: DO, own: DO_OWN }), mouth, logs });
     emitNote('note-lost');
     await waitFor(() => incoming.length === 1, 3000);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
     expect(mouth.reactions).toEqual([]);
     expect(fake.reactions).toEqual([]);
     expect(logs.join('\n')).toMatch(/could not place the 🎧 \(no-match/);
@@ -5047,7 +5047,7 @@ describe('beeper bridge — 🎧 listening mark: placed where the decode runs, t
     const { incoming } = await ear({ tx: chain({ profile: DO, own: DO_OWN }), noMouth: true, logs });
     emitNote('note-solo');
     await waitFor(() => incoming.length === 1, 3000);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
     expect([fake.reactions, fake.unreactions]).toEqual([[], []]);
     expect(logs.join('\n')).toMatch(/no mouth account on this node — no 🎧 placed/);
   });
@@ -5080,7 +5080,7 @@ describe('beeper bridge — 🎧 listening mark: placed where the decode runs, t
     const { incoming } = await ear({ tx: chain({ profile: DO, own: DO_OWN }) });
     emitNote('note-403');
     await waitFor(() => incoming.length === 1, 3000);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
     expect(fake.reactions).toHaveLength(1);     // attempted …
     expect(fake.unreactions).toHaveLength(0);   // … refused, so there is nothing to take back off
   });
@@ -5091,7 +5091,7 @@ describe('beeper bridge — 🎧 listening mark: placed where the decode runs, t
     const { incoming } = await ear({ tx: chain({ profile: DO, own: DO_OWN }) });
     emitNote('note-500');
     await waitFor(() => incoming.length === 1, 3000);
-    expect(incoming[0].text).toBe('(voice transcription) fake transcript');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) fake\ transcript$/);
     await waitFor(() => fake.unreactions.length === 1, 3000);   // attempted, refused, swallowed
     expect(fake.reactions).toHaveLength(1);
   });
@@ -5355,7 +5355,7 @@ describe('a node that SLEPT is not a node that just started — the backlog cuto
     fake.emit({ type: 'message.upserted', entries: [liveMsg({ id: 'nap', text: null, type: 'VOICE', timestamp: resumed - 10 * 60_000, attachments: [voiceAtt()] })] });
     fake.emit({ type: 'message.upserted', entries: [liveMsg({ id: 'night', text: null, type: 'VOICE', timestamp: resumed - 20 * 60_000, attachments: [voiceAtt()] })] });
     await waitFor(() => incoming.length === 2);
-    expect(incoming.find((i) => i.from.msgKey === 'nap')).toMatchObject({ text: '(voice transcription) fake transcript', from: { backlog: false } });
+    expect(incoming.find((i) => i.from.msgKey === 'nap')).toMatchObject({ text: expect.stringMatching(/^\(voice transcription, audio [0-9a-f]{8}\) fake transcript$/), from: { backlog: false } });
     const night = incoming.find((i) => i.from.msgKey === 'night');
     expect(night.from.backlog).toBe(true);
     expect(night.text).toMatch(/^\(voice note not transcribed: backlog\)\n\(\w+\) \[saved: media\//);
@@ -5799,7 +5799,7 @@ describe('beeper bridge — a voice note is two lines: its arrival now, its tran
     expect(incoming).toHaveLength(0);                                   // whisper still running
     heard.resolve('Mira marico');
     await waitFor(() => incoming.length === 1);
-    expect(incoming[0].text).toBe('(voice transcription) Mira marico');
+    expect(incoming[0].text).toMatch(/^\(voice transcription, audio [0-9a-f]{8}\) Mira\ marico$/);
     expect(incoming[0].from).toMatchObject({ msgKey: '31503', voiceLine: 'outcome', isTranscriptFromVoice: true });
   });
 
@@ -5876,7 +5876,7 @@ describe('beeper bridge — a voice note is two lines: its arrival now, its tran
   }
   const ARRIVAL = 'Diego Pruéba@[Diego Pruéba].wa (16:12) #31503: (voice note, 11s — being transcribed…)';
   const CHATTER = 'Bea@[Diego Pruéba].wa (16:13) #31504: jaja';
-  const OUTCOME = 'Diego Pruéba@[Diego Pruéba].wa (16:15): [re #31503] (voice transcription) Mira marico';
+  const OUTCOME = 'Diego Pruéba@[Diego Pruéba].wa (16:15): [re #31503] (voice transcription, audio 7bcf3ed4) Mira marico';   // 7bcf3ed4: the fake note's audio bytes
 
   // contract 9.1
   it('end to end: the record gets the arrival at arrival time, then the chatter, then the transcription — appended, nothing rewritten, only the transcription prompts', async () => {
@@ -5913,7 +5913,7 @@ describe('beeper bridge — a voice note is two lines: its arrival now, its tran
       const n = await startBridge({ transcribe });
       fake.emit({ type: 'message.upserted', entries: [note({ id })] });
       await waitFor(() => n.incoming.length === 1, 3000);
-      lines[name] = [...n.arrivals, ...n.incoming].map((m) => identity.build({ body: m.text, from: m.from }).line.replace(`#${id}`, '#N'));
+      lines[name] = [...n.arrivals, ...n.incoming].map((m) => identity.build({ body: m.text, from: m.from }).line.replace(`#${id}`, '#N').replace(/audio [0-9a-f]{8}/, 'audio HASH'));
       n.bridge.stop();
       fake.dropSockets();
     };
@@ -5923,7 +5923,7 @@ describe('beeper bridge — a voice note is two lines: its arrival now, its tran
     expect(decoded).toEqual(['kg']);
     expect(lines.kg).toEqual([
       'Diego Pruéba@[Diego Pruéba].wa (16:12) #N: (voice note, 11s — being transcribed…)',
-      'Diego Pruéba@[Diego Pruéba].wa (16:12): [re #N] (voice transcription) Mira marico',
+      'Diego Pruéba@[Diego Pruéba].wa (16:12): [re #N] (voice transcription, audio HASH) Mira marico',
     ]);
     expect(lines.do).toEqual(lines.kg);
   });

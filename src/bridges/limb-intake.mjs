@@ -89,11 +89,12 @@ export function transcriptionForNoteId(doc, noteId) {
  * The limb supplies: svc (resolveTranscriptionService's verdict for this chat), echoPlan (audioHash →
  * { rank }), ownEcho(audioHash) (true = our own voice reply re-entered), reply (the 👂 send),
  * checkCovered, outboundFor (the one placement), serial (the whisper slot), and the note's facts.
+ * `roomDirOf(chatId, { chatName })`: the chat's conversation folder (the `synced` rung reads another node's transcript there); omit and that rung declines.
  * `backlog`: never transcribed (operator 2026-11-05) — one line saying so, nothing pending; the limb names the saved audio.
  */
 export async function startVoiceNote({
   path, chatId, title, msgId, tsMs, durationSec, author, muted = false, operatorSent = () => false, backlog = false,
-  svc, echoPlan, ownEcho = () => false, echoMaxAgeMs, echoTimeoutMs, postsBackDelayMs, audioCfg,
+  svc, echoPlan, ownEcho = () => false, echoMaxAgeMs, echoTimeoutMs, postsBackDelayMs, audioCfg, roomDirOf = null,
   transcribe, outboundFor, reply, checkCovered, scheduler, serial = (k, fn) => fn(), onLog = () => {},
 }) {
   if (backlog) { onLog(`backlog voice note [${title}] #${msgId ?? '?'} — saved, not transcribed`); return { text: voiceFailedBody('backlog'), pending: null, listening: false }; }
@@ -141,8 +142,10 @@ export async function startVoiceNote({
   // …only where transcription_service.listening_reaction allows it (operator 2026-10-18): true, or
   // `operator` for a note the operator sent. Off: nothing placed or removed.
   const listens = svc.listeningReaction === true || (svc.listeningReaction === 'operator' && !!operatorSent());
+  // The chat's folder rides with the note for the `synced` rung (the audio's cache path says nothing of it).
+  const syncedDir = roomDirOf ? await Promise.resolve(roomDirOf(chatId, { chatName: title })).catch(() => null) : null;
   const transcription = serial('whisper', () => transcribeVoiceNote({
-    localPath: path, audioCfg,
+    localPath: path, audioCfg: syncedDir ? { ...audioCfg, synced_dir: syncedDir } : audioCfg,
     transcribe: (p, c, l, m) => transcribe(p, c, l, m, listens ? listening : null),
     reply,
     enabled: svc.enabled,
@@ -171,7 +174,7 @@ export async function startVoiceNote({
     onLog(`voice transcribed [${chatId}] → ${JSON.stringify(transcript.slice(0, 80))}`);
     // The body is marked AS audio (GENOME §4 / C7.6); the bare transcript still feeds the 👂 ack
     // + the media sidecar caption.
-    return { body: voiceTranscriptBody(transcript, { durationSec: vmeta.durationSec }), caption: transcript };
+    return { body: voiceTranscriptBody(transcript, { durationSec: vmeta.durationSec, audioHash }), caption: transcript };
   });
   return { text: voiceArrivalBody({ durationSec }), pending, listening: listens };
 }

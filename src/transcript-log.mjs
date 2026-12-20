@@ -14,7 +14,7 @@
 // out of transcript.md keys on THAT definition rather than on a copy of it.
 import { renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
 import { formatDispatchLine, isDayBoundary, dayBoundary, hhmm, VIA_APP_MARK } from './dispatch-line.mjs';
-import { VOICE_MARK, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from './incoming-media.mjs';
+import { AUDIO_HASH_LEN, VOICE_MARK, VOICE_FACTS, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from './incoming-media.mjs';
 
 /**
  * Bytes to append for one transcript line. Prepends the YAML front matter when
@@ -465,6 +465,34 @@ export function bodyForMessageId(text, msgId) {
   // A voice note's arrival says "being transcribed" until its outcome is on the record.
   if (voiceBody != null && VOICE_ARRIVAL_MARK.test(entryBody ?? '')) return voiceBody;
   return editBody ?? entryBody;
+}
+
+/**
+ * The transcription a transcript records for the voice note whose audio hashes to `audioHash`: its
+ * outcome line `(voice transcription, Ns, audio <hash8>) <text>` (+ continuation lines). An arrival
+ * ("being transcribed…"), a failure, and a transcription written before the hash was recorded carry no
+ * such marker, so none of them can match. Returns { text, durationSec } or null.
+ * @param {string} text  a transcript.<node>.md, front matter included
+ * @param {string} audioHash  the audio's sha256 hex (the first AUDIO_HASH_LEN are compared)
+ */
+export function voiceTranscriptionForAudio(text, audioHash) {
+  const want = String(audioHash ?? '').slice(0, AUDIO_HASH_LEN).toLowerCase();
+  if (!text || want.length !== AUDIO_HASH_LEN) return null;
+  const lines = stripFrontMatter(String(text)).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!_ENTRY_HEAD.test(lines[i])) continue;
+    const tsm = _TS_RE.exec(lines[i]);
+    const sep = tsm ? lines[i].indexOf(':', tsm.index + tsm[0].length) : -1;
+    if (sep < 0) continue;
+    const first = _unmarked(lines[i].slice(sep + 1).replace(_REPLY_REF, '')).trimStart();
+    const m = VOICE_FACTS.exec(first);
+    if (!m || m[2] !== want) continue;
+    const parts = [first.slice(m[0].length)];
+    for (let j = i + 1; j < lines.length && !_ENTRY_HEAD.test(lines[j]) && !isDayBoundary(lines[j]); j++) parts.push(lines[j]);
+    const body = parts.join('\n').trim();
+    if (body) return { text: body, durationSec: m[1] ? Number(m[1]) : null };
+  }
+  return null;
 }
 
 // ── THE ENTRIES, READ BACK (operator 2026-12-04: an app door shows its chat as the transcript records it) ──────
