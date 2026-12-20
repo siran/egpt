@@ -341,7 +341,7 @@ export function scriptsView() {
     finally { busy = false; }
   }
   const pick = (opts, value, onchange) => h('select', { onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, label]) => h('option', { value: v, ...(v === value ? { selected: true } : {}) }, label)));
-  const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'meta' }, label), input);
+  const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'lab' }, label), input);
   function editor() {
     const e = editing;
     e.card = h('div', { class: 'card editor' },
