@@ -387,6 +387,15 @@ export const CONFIG_SCHEMA = {
                                      textecute itself)
       OVERLAP GUARD: unchanged — a still-running previous turn skips the tick and
       logs, so a slow being never stacks beats.
+      check: "<shell command>"  on an agent: + prompt: beat — code looks first, the
+      being is woken only for what is new. The command runs at the beat's time (after
+      the browser, with browser: true; 3 min timeout; in the box for a beat a being
+      wrote, as its commands do). Each non-empty stdout line is an item; items seen in
+      earlier runs are dropped (state/heartbeats-seen.json). Nothing new: no turn, no
+      post, one log line. Else the turn runs, its prompt followed by the new items as
+      data (20 shown, the rest counted). Exit non-zero, timeout, refused: the turn runs
+      anyway, its prompt saying why. Items count as seen only when the turn ended well.
+      Invalid: without agent: + prompt:, with command: or script_path:, or empty.
       browser: true  (2026-09-28) beside agent: — before the turn the spine
       starts its CDP browser through /chrome's own launch path (nothing launched
       when it already answers). If it will not come up the turn still runs, its
