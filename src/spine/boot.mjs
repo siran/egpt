@@ -2237,6 +2237,10 @@ export async function boot({
     if (!t) return null;
     return await (io.readFile ?? readFile)(t.path, 'utf8').catch(() => null);
   };
+  const roomDirOf = async (chatID, { chatName, network } = {}) => {
+    const t = await contacts.transcriptTarget(surfaceOf(network), chatID, { chatName });
+    return t ? dirname(t.path) : null;
+  };
   // …EXCEPT THE SI+ SIDE GROUP (operator 2026-11-20): it is the SAME conversation replying in another group
   // (reply_in_side_group), so mode:accum there and in its original reads both transcripts, joined in time
   // order (src/spine/accum.mjs). A /split (another thread) and a /join room keep the per-surface rule above:
@@ -2354,6 +2358,7 @@ export async function boot({
     echoPlan,                             // 👂 echo PLAN: (audioHash) => { rank, winner } — PER-NOTE HRW over the co-account peer set, keyed on the note's node-stable audio hash (operator 2026-07-24; revives HRW). rank 1 posts now; rank>1 arms a promotion at (rank-1)*echoTimeoutMs that re-checks coverage at fire; rank 0 (echo:false opt-out) never posts/promotes.
     echoTimeoutMs,                        // 👂 per-rank promotion step (ms); GENEROUS default so a SLOW rank-1 isn't mistaken for a DOWN one (double-👂 hazard).
     coverageThreshold,                    // 👂 word-token overlap fraction for the on-demand noteCovered query (operator 2026-07-12) — replaced the observed-set + arrival-lag/reconnect scaffold
+    roomDirOf,                            // chat → its conversation folder (the `synced` transcription rung)
     readTranscript,                       // the ONE transcript reader (hoisted above) — the readback's voice-note reuse here, mode:accum in the spine
     echoMaxAgeMs,                         // 👂 only echoes a note within this age of its own timestamp (operator 2026-07-09)
     resumedAt: () => spineLate?.resumedAt() ?? null,   // when this process last woke from a suspend — the backlog cutoff moves up to it (above)
@@ -2945,7 +2950,7 @@ ${more}`, 'utf8');
   if (syncMode.on && !syncShares && !syncKnowledge && !syncNotes) log.line?.('[sync] Syncthing not started: sync.chats lists no chat');
   const knowledgeRoot = join(EGPT_HOME, 'knowledge');
   const syncthing = syncMode.on && (syncShares || syncKnowledge || syncNotes) && createSyncthingFn
-    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, secrets: syncKnowledge ? join(EGPT_HOME, 'secrets') : null, notes: syncNotes ? join(EGPT_HOME, 'notes') : null, addressed: syncAddressed, ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
+    ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, secrets: syncKnowledge ? join(EGPT_HOME, 'secrets') : null, notes: syncNotes ? join(EGPT_HOME, 'notes') : null, addressed: syncAddressed, content: cfg.sync?.content ?? 'all', ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   const knowledgeMirror = syncKnowledge && createKnowledgeFn

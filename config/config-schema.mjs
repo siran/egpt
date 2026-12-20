@@ -1796,6 +1796,7 @@ export const CONFIG_SCHEMA = {
         knowledge: true   # default true: share the beings' handoffs and memory; false keeps them on this node
         notes: true       # default true: the app's notes (EGPT_HOME/notes) are shared two-way between the nodes (see NOTES)
         addressed: false  # default false: outbox/<node>/ and ingest items addressed to a node or a handle sync (see ADDRESSED)
+        content: all      # default all: all, text (each chat's media/ stays on its node; transcripts still sync) or transcripts (only the shared chats' transcript.*.md travel)
         min_disk_free_gb: 5          # default 5: every Syncthing folder stop pulling below this much free disk
         knowledge_interval_min: 15   # default 15: minutes between knowledge publish passes
         knowledge_max_file_mb: 1     # default 1: a published file over this is not copied.
@@ -2379,6 +2380,16 @@ export const CONFIG_SCHEMA = {
               timeout_ms          DECODE budget. DEFAULT: 120000
               language            wins over the cli's language on this rung
               audio_ctx           as on whisper-server-local
+          type: "synced"
+            ANOTHER node's transcription of the same note, read from the shared
+            conversation folder: its transcript.<from>.md, matched by the audio
+            hash on the (voice transcription, Ns, audio <hash>) line. No model,
+            no network. Declines when from is this node.
+              from      node name whose transcript to read (required)
+              wait_s    wait at most this long for the line, then the next
+                        engine. DEFAULT: 120
+              poll_ms   how often the file is checked (stat; read only when
+                        changed). DEFAULT: 2000
           type: "whisper-cli"
             command, model_path, language, ffmpeg_command, threads — the
             always-available floor.

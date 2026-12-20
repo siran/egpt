@@ -270,19 +270,24 @@ export async function transcribeVoiceNote({
   return transcript;
 }
 
+export const AUDIO_HASH_LEN = 8;   // hex chars of the audio's sha256 the marker (and the saved file's name) carries
 /**
  * Mark a voice/audio transcript AS audio for the dispatch body (GENOME §4 / C7.6):
- *   "(voice transcription, 8s) <transcript>"
- * — the duration is omitted when unknown (no transport carries it reliably):
- *   "(voice transcription) <transcript>"
+ *   "(voice transcription, 8s, audio 11bc8d49) <transcript>"
+ * — the duration is omitted when unknown (no transport carries it reliably), and so is the
+ * `audio <hash>` field when the bytes could not be hashed. `audioHash` is the sha256 of the audio
+ * bytes (any length; the first AUDIO_HASH_LEN hex are written, the same 8 the saved file's name
+ * carries): it is what lets a node that shares this folder find THIS note's transcription
+ * (transcription-pipeline `synced`).
  * Kept separate from `transcribeVoiceNote`'s return (the bare transcript) so the
  * 👂 ack and the media sidecar caption stay un-prefixed — only the body the model
  * reads carries the marker. Shared so every limb formats the marker identically.
  */
-export function voiceTranscriptBody(transcript, { durationSec } = {}) {
+export function voiceTranscriptBody(transcript, { durationSec, audioHash } = {}) {
   const t = String(transcript ?? '');
   const dur = (Number.isFinite(durationSec) && durationSec > 0) ? `, ${Math.round(durationSec)}s` : '';
-  return `(voice transcription${dur}) ${t}`;
+  const hash = /^[0-9a-f]{8,}$/i.test(String(audioHash ?? '')) ? `, audio ${String(audioHash).slice(0, AUDIO_HASH_LEN).toLowerCase()}` : '';
+  return `(voice transcription${dur}${hash}) ${t}`;
 }
 // THE READER of the marker above — one definition beside the writer, because three modules
 // already need to tell "this body IS a transcript" or to get at the transcript itself:
@@ -290,6 +295,8 @@ export function voiceTranscriptBody(transcript, { durationSec } = {}) {
 // bare-@e branch, and router.addressed (the spoken-wake scan, which must anchor to the start of
 // the TRANSCRIPT, not to the start of the marked body). Anchored, no /g — safe to share.
 export const VOICE_MARK = /^\(voice transcription(?:,[^)]*)?\)\s*/;
+// …and the two facts the marker may carry, read beside it: [1] the duration in seconds, [2] the audio hash.
+export const VOICE_FACTS = /^\(voice transcription(?:, (\d+)s)?(?:, audio ([0-9a-f]{8}))?\)\s*/;
 
 // A VOICE NOTE IS TWO LINES (operator 2026-10-16). Its ARRIVAL is recorded at once, under its own
 // #id; the transcription (or its failure) follows as a second line answering it (`[re #id]`).
