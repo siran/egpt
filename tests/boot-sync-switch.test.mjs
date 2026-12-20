@@ -340,9 +340,10 @@ describe('boot — sync limits come from config', () => {
     expect(knowledge).toMatchObject({ intervalMs: 120_000, maxFile: 3 * 1024 * 1024 });
   });
 
-  it('media: syncs unless sync.media is false', async () => {
-    expect((await run({ enabled: true, nodes: { kg: null } })).syncthing.media).toBe(true);
-    expect((await run({ enabled: true, nodes: { kg: null }, media: false })).syncthing.media).toBe(false);
+  it('content: all unless sync.content says text or transcripts', async () => {
+    expect((await run({ enabled: true, nodes: { kg: null } })).syncthing.content).toBe('all');
+    expect((await run({ enabled: true, nodes: { kg: null }, content: 'text' })).syncthing.content).toBe('text');
+    expect((await run({ enabled: true, nodes: { kg: null }, content: 'transcripts' })).syncthing.content).toBe('transcripts');
   });
 
   it('a value that is not a positive number is ignored', async () => {
