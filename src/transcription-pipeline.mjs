@@ -14,6 +14,12 @@
 //   whisper-server-ecs    — whisper-server in an on-demand ECS service: woken (desired 1) by a
 //                           note, slept (desired 0) after idle_stop_ms (src/tools/whisper-ecs.mjs);
 //                           decoded like whisper-server-local.
+//   synced                — ANOTHER node's transcription of this very note, read from the folder the two
+//                           nodes share: { from: <node>, wait_s: 120, poll_ms: 2000 }. Waits up to wait_s for
+//                           that node's transcript.<from>.md to hold a `(voice transcription, …, audio <hash>)`
+//                           line for these bytes, then yields it; none in time → the next rung. No model, no
+//                           network (stat every poll, read only when the file changed). It declines when the
+//                           caller gave no folder (cfg.synced_dir) or `from` is this node.
 //   whisper-cli           — per-note binary spawn; the floor — EXCEPT while a resident
 //                           whisper-server is serving on this node (see tryCli).
 //
@@ -27,7 +33,10 @@
 // function it returned when the walk ends, a throw included. At most once per walk, and the walk is
 // once per bytes (decode-once), so a caller that joins a decode never has its hook called. The
 // bridge's 🎧 listening mark hangs off it (src/bridges/beeper.mjs).
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as sleepMs } from 'node:timers/promises';
+import { voiceTranscriptionForAudio } from './transcript-log.mjs';
 import { residentWhisperServer } from './tools/whisper-server.mjs';
 import { createDecodeOnce, sha256Hex } from './tools/decode-once.mjs';
 
@@ -47,6 +56,10 @@ export function buildTranscriptionPipeline({
   // decodes those bytes again (operator 2026-09-29: "dolly should identify them by hash"). Injected; null
   // (tests, or a node with no worker rung) turns reconciliation off, exactly like `reachable`.
   publishTranscript = null,
+  ownNode = null,                 // this node's name: a `synced` rung never reads its own transcript
+  sleep = (ms) => sleepMs(ms),    // the `synced` rung's poll wait (tests drive it with the injected `now`)
+  statFile = (p) => stat(p),      // async (path) -> { mtimeMs, size } (throws when absent)
+  readText = (p) => readFile(p, 'utf8'),
   makeEcsWaker = null,            // (eng) -> { acquire, release, boot, stop } (src/tools/whisper-ecs.mjs); null skips the type
   now = () => Date.now(),
   onTransition = () => {},        // ({from, to, recovered}) -> void
@@ -216,6 +229,34 @@ export function buildTranscriptionPipeline({
   // model beside it, and the 15.9 GB box ran out of memory. While a resident server is serving
   // (this pipeline's own local engine, or any server this process started or adopted), the cli
   // rung DECLINES, loudly, instead. It still runs when none is serving.
+  // ANOTHER NODE'S TRANSCRIPTION of these bytes, from the shared folder: transcript.<from>.md only (never this
+  // node's own file, never a placeholder — voiceTranscriptionForAudio matches the hashed outcome line alone).
+  // The wait counts on the injected `now`; each poll is one stat, and the file is read only when it changed.
+  async function trySynced(eng, cfg, sha, meta) {
+    const fail = (why) => { failReason.set(eng.name, why); return null; };
+    if (!sha || !cfg?.synced_dir) return fail('no audio hash or conversation folder to look in');
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(eng.from ?? ''))) return fail(`"from" is not a node name: ${eng.from}`);
+    if (eng.from === ownNode) return fail('"from" is this node');
+    const file = join(cfg.synced_dir, `transcript.${eng.from}.md`);
+    const deadline = now() + (eng.wait_s ?? 120) * 1000, pollMs = eng.poll_ms ?? 2000;
+    let seen = null;
+    for (;;) {
+      const st = await statFile(file).catch(() => null);
+      const stamp = st ? `${st.mtimeMs}:${st.size}` : null;
+      if (stamp && stamp !== seen) {
+        seen = stamp;
+        const hit = voiceTranscriptionForAudio(await readText(file).catch(() => ''), sha);
+        if (hit) {
+          if (meta && hit.durationSec) meta.durationSec = hit.durationSec;
+          failReason.delete(eng.name);
+          return hit.text;
+        }
+      }
+      if (now() + pollMs > deadline) return fail(`no transcription from ${eng.from} within ${eng.wait_s ?? 120}s`);
+      await sleep(pollMs);
+    }
+  }
+
   async function tryCli(eng, audioPath, log, meta, decodingHere) {
     const own = [...local.values()].find((h) => h.server?.isAlive?.());
     const resident = own ? { url: own.server.url } : residentServing();
@@ -275,6 +316,12 @@ export function buildTranscriptionPipeline({
         }
         else if (eng.type === 'whisper-server-local') t = await tryLocal(eng, audioPath, cfg, log, meta, decodingHere, i < engines.length ? rungs : null);
         else if (eng.type === 'whisper-server-ecs') t = await tryEcs(eng, audioPath, cfg, log, meta, decodingHere);
+        else if (eng.type === 'synced') {
+          // Another node's work, not a winner of this chain: no reconcile, no transition notice.
+          const synced = await trySynced(eng, cfg, sha, meta);
+          if (synced) return synced;
+          continue;
+        }
         else if (eng.type === 'whisper-cli') t = await tryCli(eng, audioPath, log, meta, decodingHere);
         else { onLog(`pipeline: "${eng.name}" has unknown type "${eng.type}" — skipping`); continue; }
         if (t) {

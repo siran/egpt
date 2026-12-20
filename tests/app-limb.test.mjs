@@ -1318,7 +1318,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       await waitUntil(() => expect(L.got).toHaveLength(2));
       expect(L.got[0].text).toMatch(/^\(voice note.*being transcribed/);
       expect(L.got[0].from).toMatchObject({ chatId: 'app:wren', authorized: true, voiceLine: 'arrival', isTranscriptFromVoice: false, msgKey: message.id });
-      expect(L.got[1].text).toBe('(voice transcription, 4s) hola mundo');
+      expect(L.got[1].text).toMatch(/^\(voice transcription, 4s, audio [0-9a-f]{8}\) hola mundo$/);
       expect(L.got[1].from).toMatchObject({ voiceLine: 'outcome', isTranscriptFromVoice: true });
       expect(heard).toEqual(['opus-bytes']);
       expect(saves).toEqual([expect.objectContaining({ kind: 'audio', isVoiceNote: true, caption: 'hola mundo', fileName: 'voice-2.webm' })]);

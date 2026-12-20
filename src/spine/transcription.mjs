@@ -36,6 +36,7 @@ import { readState, CONV_YAML_PATH, getContact, slugDir } from '../conversations
 import { routesToOwnTranscriptor } from './transcriptor-worker.mjs';
 import { createEcsWaker } from '../tools/whisper-ecs.mjs';
 import { createEcsClient, readAwsKeyPair } from '../tools/aws-ecs.mjs';
+import { roomNode } from '../room-core.mjs';
 import { EGPT_HOME } from '../egpt-home.mjs';
 
 export function createTranscription({
@@ -71,6 +72,7 @@ export function createTranscription({
     cli: transcribeAudioFile,
     // Which remote rung is THIS node decoding (the 🎧 listening mark goes up only where the decode runs).
     ownTranscriptor: routesToOwnTranscriptor(cfg),
+    ownNode: roomNode(),   // a `synced` rung never reads this node's own transcript
     makeEcsWaker: (eng) => createEcsWaker({
       eng,
       api: createEcsClient({ region: eng.region, cluster: eng.cluster, service: eng.service, credentials: () => readAwsKeyPair(home, eng.credentials) }),

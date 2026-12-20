@@ -359,7 +359,7 @@ describe('telegram limb — inbound media (the shared intake)', () => {
       expect(incoming[0].body).toBe('(voice note, 3s — being transcribed…)');
       expect(incoming[0].from).toMatchObject({ voiceLine: 'arrival', isTranscriptFromVoice: false, voiceListening: true, msgKey: '7' });
       expect(incoming[0].from.voicePath).toContain(dir);
-      expect(incoming[1].body).toBe('(voice transcription, 3s) @ed hola');
+      expect(incoming[1].body).toMatch(/^\(voice transcription, 3s, audio [0-9a-f]{8}\) @ed hola$/);
       expect(incoming[1].from).toMatchObject({ voiceLine: 'outcome', isTranscriptFromVoice: true, atEAnywhere: true });
       const echo = api.of('sendMessage').find((c) => c.body.text.startsWith('👂'));
       expect(echo.body.text).toBe('👂 An R (3s): @ed hola');   // no invisible frame (nodeName is set)
