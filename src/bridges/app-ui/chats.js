@@ -21,7 +21,6 @@ const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
 const SORT_KEY = 'egpt-chats-sort', PINS_KEY = 'egpt-chats-pins';
-const PIN = '<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d="M9.5 1.5l5 5-1.3.8-1.7-.4-2.6 2.6.3 2.4-1.2 1.2-2.4-2.4-3.4 3.4-.7-.7 3.4-3.4-2.4-2.4 1.2-1.2 2.4.3 2.6-2.6-.4-1.7z"/></svg>';
 
 function stored(key, parse, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : parse(v); } catch (e) { showError(e); return fallback; }
@@ -150,7 +149,7 @@ export function chatsView() {
       return button;
     });
     return h('div', { class: `item${on ? ' pinned' : ''}` }, main, archived(i) || !on ? null : ordering ? moves
-      : h('button', { type: 'button', class: 'pin', 'aria-pressed': 'true', 'aria-label': t('Unpin {title}', { title: i.title }), title: t('Unpin'), onclick: () => toggle(i.key), html: PIN }),
+      : h('button', { type: 'button', class: 'pin', 'aria-pressed': 'true', 'aria-label': t('Unpin {title}', { title: i.title }), title: t('Unpin'), onclick: () => toggle(i.key) }, icon('pin')),
     ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': t('Options for {title}', { title: i.title }), title: t('Options'), onclick: (e) => options(i, e.currentTarget) }, icon('ellipsis')));
   };
   const byRecent = (a, b) => b.last_ts - a.last_ts;

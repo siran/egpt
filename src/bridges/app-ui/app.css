@@ -132,7 +132,6 @@ button { font: inherit; color: inherit; }
 .item { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
 .item .row { flex: 1; min-width: 0; width: auto; border-bottom: 0; }
 .pin { flex: none; width: 44px; border: 0; background: none; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
-.pin svg { fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linejoin: round; }
 .item.pinned .pin { color: var(--accent); }
 .item.pinned .pin svg { fill: currentColor; }
 .move { flex: none; width: 44px; border: 0; background: none; color: var(--accent); font-size: 1rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
