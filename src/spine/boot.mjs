@@ -284,7 +284,7 @@ export function redirectShellToRoom(msg, { currentRoomOf, claim } = {}) {
 // test's not-chat-keyed list.
 export const LIMB_ROUTED_METHODS = [
   'send', 'startStream', 'postStatus', 'editStatus', 'react', 'unreact', 'ownReactions', 'sendMedia',
-  'editOwn', 'editMessage', 'wasSentByUs', 'sendFailure', 'chatHasParticipant', 'getChatName',
+  'editOwn', 'editMessage', 'wasSentByUs', 'sendFailure', 'postAsOperator', 'chatHasParticipant', 'getChatName',
   'postVerbatim', 'startStreamVerbatim', 'chatRaw', 'listMessagesRaw', 'recentMessages', 'awaitMessage',
   'archiveChat', 'resolveChatId', 'createGroup', 'setChatInfo',
 ];
