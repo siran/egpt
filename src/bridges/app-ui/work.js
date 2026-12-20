@@ -393,14 +393,17 @@ export function pendingView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
   const el = h('section', { class: 'view' }, header('Pending', { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
   let list = [], gone = false, tick = null, note = null;
+  const sending = new Set();   // keys being answered: a second tap is not a second answer
   const key = (q) => `${q.chatId}\n${q.id}`;
   const clocks = new Map();   // key → the element that shows its time left
   async function answer(q, a) {
+    if (sending.has(key(q))) return;
+    sending.add(key(q));
     try { await api(`pending/${encodeURIComponent(q.chatId)}/${encodeURIComponent(q.id)}`, { method: 'POST', body: { answer: a } }); note = null; }
     catch (e) {
       if (e.status !== 410) return void (gone || showError(e));
       note = 'Already answered or expired.';
-    }
+    } finally { sending.delete(key(q)); }
     if (gone) return;
     list = list.filter((x) => key(x) !== key(q));
     draw();

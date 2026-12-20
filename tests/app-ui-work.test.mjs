@@ -728,6 +728,16 @@ describe('the Pending tab (#/pending): the open yes / no questions, answered by 
     v.dispose();
   });
 
+  it('a double tap answers once', async () => {
+    const { v, tap, rows } = await open([Q('7')]);
+    tap(0, 'Yes'); tap(0, 'Yes');
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(rows()).toHaveLength(0);
+    expect(v.el.text()).not.toContain('Already answered');
+    v.dispose();
+  });
+
   it('410: says it was answered or expired, and removes the item', async () => {
     const { v, tap, rows } = await open([Q('7')]);
     answerStatus = 410;
