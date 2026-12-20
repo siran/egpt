@@ -168,6 +168,23 @@ describe('telegram limb — inbound', () => {
     bridge.stop();
   });
 
+  it('postAsOperator: his line is the bare text with one viaApp flag (command, mention intact); a line typed there has none', async () => {
+    const api = fakeApi();
+    const { bridge, incoming } = start(api);
+    await bridge.startupReady;
+    await bridge.postAsOperator('tg:42', { text: '/status', name: 'An', userId: '42' });
+    await bridge.postAsOperator('tg:42', { text: '@ed hola', name: 'An', userId: '42' });
+    await until(() => expect(incoming).toHaveLength(2));
+    expect(api.of('sendMessage').map((c) => c.body.text)).toEqual(['An: /status', 'An: @ed hola']);
+    expect(incoming.map((i) => i.body)).toEqual(['/status', '@ed hola']);
+    expect(incoming.map((i) => i.from.viaApp)).toEqual([true, true]);
+    expect(incoming[1].from).toMatchObject({ authorized: true, atEAnywhere: true });
+    api.updates(privateMsg());
+    await until(() => expect(incoming).toHaveLength(3));
+    expect(incoming[2].from).not.toHaveProperty('viaApp');
+    bridge.stop();
+  });
+
   // contract 7.1
   it('authorization is networks.telegram.allowed_users by numeric id — anyone else is not authorized', async () => {
     const api = fakeApi();

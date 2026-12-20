@@ -13,7 +13,7 @@
 // transcript line is defined in this module, so the one function that reads lines back
 // out of transcript.md keys on THAT definition rather than on a copy of it.
 import { renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
-import { formatDispatchLine, isDayBoundary, dayBoundary, hhmm } from './dispatch-line.mjs';
+import { formatDispatchLine, isDayBoundary, dayBoundary, hhmm, VIA_APP_MARK } from './dispatch-line.mjs';
 import { VOICE_MARK, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from './incoming-media.mjs';
 
 /**
@@ -384,6 +384,8 @@ const _TS_RE = new RegExp(_TS);                            // the `(HH:MM)` alon
 // bytes it got when the reference lived before the colon. Anchored + `[^\]\s]+`, so an ordinary
 // body that merely starts with a bracket is untouched.
 const _REPLY_REF = /^\s*\[re #([^\]\s]+)\]\s*/;
+// …and the via-app mark after it (same head-in-body-clothes): dispatch-line.VIA_APP_MARK.
+const _unmarked = (body) => { const t = body.trimStart(); return t.startsWith(VIA_APP_MARK) ? t.slice(VIA_APP_MARK.length) : body; };
 // A voice note's OUTCOME line (operator 2026-10-16): no id of its own, `[re #<note>]`, then the
 // transcription or its failure. Read back as the note's body once its arrival line is found.
 const _isVoiceOutcome = (body) => VOICE_MARK.test(body) || VOICE_FAILED_MARK.test(body);
@@ -431,7 +433,7 @@ export function bodyForMessageId(text, msgId) {
     const idm = head.match(_ID_AFTER_TS);
     if (idm && wants.has(idm[1]) && entryBody === null) {               // the entry whose OWN id is msgId
       const colon = head.indexOf(':', idm.index + idm[0].length);     // the separator after `#<id>` (or, on pre-2026-09-01 lines, after `#<id> re #<rid>`)
-      if (colon >= 0) entryBody = bodyFrom(i, head.slice(colon + 1).replace(_REPLY_REF, ''));   // see _REPLY_REF: the reply reference is head, not body
+      if (colon >= 0) entryBody = bodyFrom(i, _unmarked(head.slice(colon + 1).replace(_REPLY_REF, '')));   // see _REPLY_REF: the reply reference is head, not body
       continue;
     }
     // An `edited #<id>` stage-direction for the SAME id. Its head body (after the `: ` separator,
@@ -498,6 +500,7 @@ export function transcriptEntries(text, { at = Date.now(), timeZone = null, last
     if (stage) body = body.replace(/\s*\]\s*$/, '');
     const ref = _REPLY_REF.exec(body);
     if (ref) body = body.slice(ref[0].length);
+    body = _unmarked(body);
     const tag = _TAGS.find(([t]) => body.startsWith(t));
     out.push({
       sender: h[2] ? h[3].replace(/\.[^.\s]+$/, '') : h[3].trim(), id: h[4] ?? null, replyTo: ref?.[1] ?? null, stage,

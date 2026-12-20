@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtempSync, existsSync, appendFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { transcriptAppend, replyLine, contextSinceLastTurn, bodyForMessageId } from '../src/transcript-log.mjs';
+import { transcriptAppend, replyLine, contextSinceLastTurn, bodyForMessageId, transcriptEntries } from '../src/transcript-log.mjs';
 
 describe('transcriptAppend', () => {
   // contract 5.3
@@ -183,6 +183,26 @@ describe('OLDER-shape reply lines already on disk stay readable', () => {
     );
     expect(bodyForMessageId(doc, '42')).toBe('hola\ncontinúa aquí');
     expect(bodyForMessageId(doc, '43')).toBe('la respuesta');
+  });
+});
+
+describe('the via-app mark comes off a recorded body', () => {
+  const head = 'An@[Trabajo].tg (09:51) #1220-095118:';
+  const mark = '(from the app, posted by the bot) ';
+  it('bodyForMessageId and transcriptEntries give the bare text, with or without a reply reference; an old line reads as before', () => {
+    const doc = `${head} ${mark}prueba\n\nAn@[Trabajo].tg (09:52) #1220-095200: [re #5] ${mark}otra\n\nAn@[Trabajo].tg (09:53) #1220-095300: sin marca\n\n`;
+    expect(bodyForMessageId(doc, '1220-095118')).toBe('prueba');
+    expect(bodyForMessageId(doc, '1220-095200')).toBe('otra');
+    expect(bodyForMessageId(doc, '1220-095300')).toBe('sin marca');
+    expect(transcriptEntries(doc).map((e) => [e.body, e.replyTo])).toEqual([['prueba', null], ['otra', '5'], ['sin marca', null]]);
+  });
+  it('a marked voice arrival still reads as an arrival, and its outcome replaces it', () => {
+    const doc = `${head} ${mark}(voice note, 3s — being transcribed…)\n\nAn@[Trabajo].tg (09:52): [re #1220-095118] (voice transcription, 3s) hola\n\n`;
+    expect(bodyForMessageId(doc, '1220-095118')).toBe('(voice transcription, 3s) hola');
+    expect(transcriptEntries(doc)[0].body).toBe('(voice note, 3s — being transcribed…)');
+  });
+  it('a body that merely mentions the mark later is untouched', () => {
+    expect(bodyForMessageId(`${head} dijo "${mark}x"\n\n`, '1220-095118')).toBe(`dijo "${mark}x"`);
   });
 });
 

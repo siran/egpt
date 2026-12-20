@@ -78,6 +78,15 @@ describe('formatDispatchLine — canonical shape', () => {
   });
 });
 
+describe('formatDispatchLine — viaApp', () => {
+  const a = { senderName: 'An', chatName: 'Trabajo', node: 'tg', ts: TS, msgId: '1220-095118', body: 'prueba' };
+  it('the mark opens the body, after a reply reference, once; absent without viaApp', () => {
+    expect(formatDispatchLine({ ...a, viaApp: true })).toBe('An@[Trabajo].tg (17:21) #1220-095118: (from the app, posted by the bot) prueba');
+    expect(formatDispatchLine({ ...a, viaApp: true, replyToId: '5' })).toBe('An@[Trabajo].tg (17:21) #1220-095118: [re #5] (from the app, posted by the bot) prueba');
+    expect(formatDispatchLine(a)).toBe('An@[Trabajo].tg (17:21) #1220-095118: prueba');
+  });
+});
+
 describe('formatDispatchLine — stage-direction (reactions etc.)', () => {
   // MESSAGES-FIRST-CLASS-PLAN Phase 2: a meta-event is wrapped in outer brackets
   // (theater-play model) so it reads as a stage-direction, not an utterance.

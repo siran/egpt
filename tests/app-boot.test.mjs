@@ -618,7 +618,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(r.status).toBe(200);
       expect(n.api.of('sendMessage').map((b) => b.text)).toEqual(['An: hola desde la app']);
       await heard(n, 1);
-      expect(lineOf(n, /hola desde la app/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: hola desde la app$/)]);
+      expect(lineOf(n, /hola desde la app/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: \(from the app, posted by the bot\) hola desde la app$/)]);
       expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: hola');
       expect(n.turns).toEqual([]);
       expect((await n.shown()).filter(([, t]) => /hola desde la app/.test(t))).toEqual([['operator', 'hola desde la app']]);
@@ -632,7 +632,10 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       await heard(n, 1);
       expect(n.turns).toHaveLength(1);
       expect(n.turns[0].m).toContain('¿estás?');
-      expect(lineOf(n, /#\S+: @e ¿estás\?$/)).toHaveLength(1);
+      expect(lineOf(n, /#\S+: \(from the app, posted by the bot\) @e ¿estás\?$/)).toHaveLength(1);
+      expect(n.turns[0].m.match(/\(from the app, posted by the bot\)/g)).toHaveLength(1);
+      expect(n.turns[0].m).toContain('(from the app, posted by the bot) ¿estás?');
+      expect((await n.shown()).filter(([f, t]) => f === 'operator' && /estás/.test(t))).toEqual([['operator', '@e ¿estás?']]);
       n.node.stop();
     });
 
@@ -644,7 +647,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       await heard(n, 1);
       expect(n.api.of('sendMessage')).toEqual([expect.objectContaining({ text: 'An: gracias', reply_parameters: expect.objectContaining({ message_id: 5 }) })]);
       await idle(n);
-      expect(lineOf(n, /gracias/)).toEqual([expect.stringMatching(/#\d{4}-\d{6}: \[re #5\] gracias$/)]);
+      expect(lineOf(n, /gracias/)).toEqual([expect.stringMatching(/#\d{4}-\d{6}: \[re #5\] \(from the app, posted by the bot\) gracias$/)]);
       n.node.stop();
     });
 
@@ -655,7 +658,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       await heard(n, 1);
       expect(n.api.of('sendDocument')).toEqual([expect.objectContaining({ caption: 'An: mira', document: { name: 'nota.txt' } })]);
       await idle(n);
-      expect(lineOf(n, /mira/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: mira/)]);
+      expect(lineOf(n, /mira/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: \(from the app, posted by the bot\) mira/)]);
       expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: mira');
       expect((await n.messages(encodeURIComponent(n.door.id))).filter((m) => m.from === 'operator' && m.file)).toEqual([expect.objectContaining({ text: 'mira', file: expect.objectContaining({ name: 'nota.txt' }) })]);
       n.node.stop();
