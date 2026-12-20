@@ -33,7 +33,7 @@ import { folderHref, fileHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
 import { markSeen } from './unread.js';
-import { takeGoto, isHit, foundCard } from './find.js';
+import { takeGoto, findHit, foundCard } from './find.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const PRESS_MS = 500;           // a hold this long, ended with nothing selected, opens the menu
@@ -539,7 +539,7 @@ export function chatView(chatId) {
       for (const m of first.messages) upsert(m);
       follow = null;
       seq = first.seq;
-      const back = scrolled(), goto = takeGoto(chatId), at = goto && [...shown.values()].find(({ m }) => isHit(m, goto));
+      const back = scrolled(), goto = takeGoto(chatId), at = goto && shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id);
       if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); at.el.classList.add('found'); }   // a search result: that message
       else if (back == null) toBottom();
       else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
