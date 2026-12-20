@@ -1805,9 +1805,7 @@ export const CONFIG_SCHEMA = {
     Every Syncthing folder carries minDiskFree (min_disk_free_gb, default 5 GB): below it a node stops pulling (a first sync cannot fill its disk).
     A node writes only its own knowledge/<node_name>/ and never loads another's as its own. A file over knowledge_max_file_mb (default 1) is not copied.
     All three knowledge limits are read at boot (restart key). The in-place conversations folder keeps local, .tools, outbox, directives and .ssh per node. On
-    Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. scripts/refresh.x.md is seeded into a
-    room that has handoffs (and agent/*): following it, a being reads what the other nodes wrote since its last refresh
-    (cursor in the room's local/). RESTART key.
+    Linux a synced private key under a <node>/.../ssh/ is set 0600 after each pass. RESTART key.
 
     NOTES (operator 2026-12-17: "las notas son por nodo, y entran naturalmente en syncthing"): with sync on and notes not false, a
     third folder egpt-notes shares EGPT_HOME/notes in place, two-way, with the sync.nodes (the same peers and minDiskFree). Each note
