@@ -611,6 +611,17 @@ describe('createReplyActions.execute — a lost limb is reported once', () => {
     expect(calls[0]).toMatchObject({ chatId: SIDE, what: '/media pic.png' });
   });
 
+  it('REPRODUCE (2026-12-20): /media of a file not in the conversation folder → reported once, not only logged', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'egpt-limb-lost-'));
+    const calls = [];
+    const a = createReplyActions({ bridge: fakeBridge(), peerMouth: MOUTH_HOLDS, resolveConvDir: async () => dir, onUndeliverable: async (o) => calls.push(o) });
+    const { ran } = await a.execute(a.parse('/media nope.patch', EV_SIDE).run, [], EV_SIDE, { being: 'e' });
+    expect(ran).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ being: 'e', chatId: SIDE, what: '/media nope.patch' });
+    expect(calls[0].reason).toMatch(/file not found "nope\.patch"/);
+  });
+
   it('a limb that lands reports nothing (regression lock)', async () => {
     const calls = [];
     const a = createReplyActions({ bridge: fakeBridge(), peerMouth: MOUTH_HOLDS, onUndeliverable: async (o) => calls.push(o) });
