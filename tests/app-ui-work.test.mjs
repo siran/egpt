@@ -416,7 +416,7 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     window.confirm = vi.fn(() => false);
     routes['/app/node/heartbeats'] = beats;
     routes['/app/node/heartbeats/b1/yaml'] = { yaml: 'frequency: 30m\n' };
-    routes['/app/node/heartbeats/suggestions'] = { templates: [{ key: 'daily-summary', title: 'Daily summary', yaml: 'daily: "09:00"\n' }], chats: [{ ns: 'room/dj', surface: 'room', id: null, title: 'dj' }] };
+    routes['/app/node/heartbeats/suggestions'] = { templates: [{ key: 'daily-summary', title: 'Daily summary', yaml: 'daily: "09:00"\nagent: HANDLE\nprompt: Resume.\n' }], chats: [{ ns: 'room/dj', surface: 'room', id: null, title: 'dj', being: 'pi' }] };
     vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
       if (init.method && init.method !== 'GET') { calls.push({ method: init.method, url, body: init.body && JSON.parse(init.body) }); return url.endsWith('/new') ? json(beat('n1', 'daily-summary', { paused: true })) : url.endsWith('/yaml') ? json(beat('b1', 'dj', { schedule: 'every 10m' })) : json({ id: 'b1', deleted: true }); }
       return url in routes ? json(routes[url]) : json({ error: 'not found' }, 404);
@@ -430,6 +430,7 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
 
   it('an editable beat has Edit and Delete; one declared elsewhere says where and has neither', async () => {
     const { v } = await open([beat('b1', 'dj'), beat('b2', 'alive', { editable: false, read_only: 'declared in config/config.yaml, not in a heartbeats/ file: edit it there' })]);
+    expect(v.el.text()).not.toContain('null');   // a null child is written as the text "null" by the real DOM
     const rows = v.el.all((e) => e.className === 'work beat').reverse();   // sorted by name: alive, dj
     expect(rows[0].all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Pause', 'Run now', 'Edit', 'Delete']);
     expect(rows[1].all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Pause', 'Run now']);
@@ -437,18 +438,28 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     v.dispose();
   });
 
-  it('Edit opens the yaml, Save PUTs the edited text and shows the beat back; a refusal stays in the box', async () => {
+  const named = (v, label) => v.el.find((e) => e['aria-label'] === label);
+  const type = (el, value) => { el.value = value; el.dispatchEvent(new Event('input')); };
+
+  it('Edit opens the beat as fields (schedule, being, prompt) over its yaml behind Advanced; fields and yaml stay one text; Save PUTs it', async () => {
     const { v, button } = await open([beat('b1', 'dj')]);
+    routes['/app/node/heartbeats/b1/yaml'] = { yaml: 'frequency: 30m\nagent: pi\nprompt: "Pon temas."\n' };
     button('Edit').dispatchEvent(new Event('click'));
     await flush();
-    const box = () => v.el.find((e) => e.tagName === 'textarea');
-    expect(box().text()).toBe('frequency: 30m\n');
-    box().value = 'frequency: 10m\n';
-    box().dispatchEvent(new Event('input'));
+    expect(v.el.text()).not.toContain('null');
+    expect([named(v, 'Schedule').value, named(v, 'Being').value, named(v, 'Prompt').text()]).toEqual(['30m', 'pi', 'Pon temas.']);
+    expect(named(v, 'Heartbeat yaml').className).toBe('hidden');
+    button('Advanced').dispatchEvent(new Event('click'));
+    expect(named(v, 'Heartbeat yaml').className).toBe('');
+    type(named(v, 'Schedule'), '10m');
+    type(named(v, 'Prompt'), 'Otra.');
+    expect(named(v, 'Heartbeat yaml').value).toBe('frequency: 10m\nagent: pi\nprompt: "Otra."\n');
+    type(named(v, 'Heartbeat yaml'), 'frequency: 5m\nagent: pi\nprompt: "Otra."\n');
+    expect(named(v, 'Schedule').value).toBe('5m');
     button('Save').dispatchEvent(new Event('click'));
     await flush();
-    expect(calls).toEqual([{ method: 'PUT', url: '/app/node/heartbeats/b1/yaml', body: { yaml: 'frequency: 10m\n' } }]);
-    expect(box()).toBeNull();
+    expect(calls).toEqual([{ method: 'PUT', url: '/app/node/heartbeats/b1/yaml', body: { yaml: 'frequency: 5m\nagent: pi\nprompt: "Otra."\n' } }]);
+    expect(named(v, 'Heartbeat yaml')).toBeNull();
     expect(v.el.text()).toContain('every 10m');
     v.dispose();
   });
@@ -467,14 +478,15 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     v.dispose();
   });
 
-  it('New offers the suggestion in a box, POSTs its chat, name and text; the new beat appears paused', async () => {
+  it('New prefills the picked chat\'s being for HANDLE, shows plain fields; Create POSTs chat, name and the text the fields made', async () => {
     const { v, button } = await open([beat('b1', 'dj')]);
     button('New').dispatchEvent(new Event('click'));
     await flush();
-    expect(v.el.find((e) => e.tagName === 'textarea').text()).toBe('daily: "09:00"\n');
+    expect([named(v, 'Schedule').value, named(v, 'Being').value, named(v, 'Prompt').text()]).toEqual(['09:00', 'pi', 'Resume.']);
+    type(named(v, 'Schedule'), '08:30');
     button('Create').dispatchEvent(new Event('click'));
     await flush();
-    expect(calls).toEqual([{ method: 'POST', url: '/app/node/heartbeats/new', body: { ns: 'room/dj', name: 'daily-summary', yaml: 'daily: "09:00"\n' } }]);
+    expect(calls).toEqual([{ method: 'POST', url: '/app/node/heartbeats/new', body: { ns: 'room/dj', name: 'daily-summary', yaml: 'daily: "08:30"\nagent: pi\nprompt: Resume.\n' } }]);
     expect(v.el.all((e) => e.className === 'work beat')).toHaveLength(2);
     expect(v.el.text()).toContain('paused');
     v.dispose();

@@ -189,7 +189,7 @@ export function heartbeatsView() {
     try { editing = { beat: b, text: (await api(`node/heartbeats/${encodeURIComponent(b.id)}/yaml`)).yaml, error: null }; draw(); } catch (e) { showError(e); }
   }
   async function openNew() {
-    try { const sugg = await api('node/heartbeats/suggestions'); editing = { sugg, text: sugg.templates[0]?.yaml ?? '', ns: sugg.chats[0]?.ns, name: sugg.templates[0]?.key ?? '', error: null }; draw(); } catch (e) { showError(e); }
+    try { const sugg = await api('node/heartbeats/suggestions'); editing = { sugg, text: sugg.templates[0]?.yaml ?? '', ns: sugg.chats[0]?.ns, name: sugg.templates[0]?.key ?? '', error: null }; useChatBeing(); draw(); } catch (e) { showError(e); }
   }
   async function save() {
     if (busy) return;
@@ -209,18 +209,48 @@ export function heartbeatsView() {
     finally { busy = false; }
   }
   const pick = (opts, value, onchange) => h('select', { onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, label]) => h('option', { value: v, ...(v === value ? { selected: true } : {}) }, label)));
-  const editor = () => h('div', { class: 'card' },
-    h('h2', {}, editing.beat ? `Edit ${editing.beat.name}` : 'New heartbeat (starts paused)'),
-    editing.sugg ? [
-      pick(editing.sugg.templates.map((t) => [t.key, t.title]), editing.name, (k) => { const t = editing.sugg.templates.find((x) => x.key === k); editing.name = k; editing.text = t.yaml; draw(); }),
-      pick(editing.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), editing.ns, (v) => { editing.ns = v; }),
-      h('input', { type: 'text', value: editing.name, 'aria-label': 'Name', oninput: (ev) => { editing.name = ev.target.value; } }),
-    ] : null,
-    h('textarea', { rows: 12, 'aria-label': 'Heartbeat yaml', oninput: (ev) => { editing.text = ev.target.value; } }, editing.text),
-    editing.error ? h('p', { class: 'muted pad' }, editing.error) : null,
-    h('div', { class: 'acts' },
-      h('button', { type: 'button', class: 'btn', onclick: save }, editing.beat ? 'Save' : 'Create'),
-      h('button', { type: 'button', class: 'btn', onclick: () => done() }, 'Cancel')));
+  // The fields and the yaml are one text (editing.text): a field rewrites its key's line, the yaml box is the text itself.
+  const yget = (text, key) => { const m = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(text); return m ? m[1].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1') : ''; };
+  const yset = (text, key, value, quote) => {
+    const line = `${key}: ${quote ? JSON.stringify(value) : value}`, re = new RegExp(`^${key}:.*$`, 'm');
+    return re.test(text) ? text.replace(re, () => line) : `${text.replace(/\n*$/, '\n')}${line}\n`;
+  };
+  const ydrop = (text, key) => text.replace(new RegExp(`^${key}:.*\\n?`, 'm'), '');
+  const chatBeing = () => editing.sugg?.chats.find((c) => c.ns === editing.ns)?.being ?? '';
+  // A template's agent: HANDLE (or the previous chat's being) becomes the picked chat's being, when it has one.
+  const useChatBeing = (prev) => { const was = yget(editing.text, 'agent'), now = chatBeing(); if (now && (!was || was === 'HANDLE' || was === prev)) editing.text = yset(editing.text, 'agent', now); };
+  function editor() {
+    const e = editing, ref = {};
+    const sync = () => { if (ref.kind) { ref.kind.value = yget(e.text, 'daily') ? 'daily' : 'frequency'; ref.when.value = yget(e.text, 'daily') || yget(e.text, 'frequency'); ref.agent.value = yget(e.text, 'agent'); ref.prompt.value = yget(e.text, 'prompt'); ref.yaml.value = e.text; } };
+    const edit = (fn) => (ev) => { fn(ev.target.value); sync(); };
+    const kind = () => (yget(e.text, 'daily') ? 'daily' : 'frequency');
+    const setWhen = (k, v) => { e.text = yset(ydrop(e.text, k === 'daily' ? 'frequency' : 'daily'), k, v, k === 'daily'); };
+    ref.kind = pick([['daily', 'Every day at'], ['frequency', 'Every']], kind(), (k) => { setWhen(k, ref.when.value || (k === 'daily' ? '09:00' : '1h')); ref.yaml.value = e.text; });
+    ref.when = h('input', { type: 'text', value: yget(e.text, 'daily') || yget(e.text, 'frequency'), 'aria-label': 'Schedule', placeholder: '09:00 or 2h', oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
+    ref.agent = h('input', { type: 'text', value: yget(e.text, 'agent'), 'aria-label': 'Being', oninput: (ev) => { e.text = yset(e.text, 'agent', ev.target.value); ref.yaml.value = e.text; } });
+    const block = /^[|>]/.test(yget(e.text, 'prompt'));
+    ref.prompt = h('textarea', { rows: 4, 'aria-label': 'Prompt', ...(block ? { disabled: true, title: 'a multi-line prompt: edit it in Advanced' } : {}), oninput: (ev) => { e.text = yset(e.text, 'prompt', ev.target.value, true); ref.yaml.value = e.text; } }, block ? '' : yget(e.text, 'prompt'));
+    ref.yaml = h('textarea', { rows: 12, 'aria-label': 'Heartbeat yaml', class: e.advanced ? '' : 'hidden', oninput: edit((v) => { e.text = v; }) }, e.text);
+    const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'meta' }, label), input);
+    const card = h('div', { class: 'card editor' },
+      h('h2', {}, e.beat ? `Edit ${e.beat.name}` : 'New heartbeat (starts paused)'),
+      e.sugg ? [
+        field('Suggestion', pick(e.sugg.templates.map((t) => [t.key, t.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).yaml; useChatBeing(); draw(); })),
+        field('Chat', pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { const prev = chatBeing(); e.ns = v; useChatBeing(prev); sync(); })),
+        field('Name', h('input', { type: 'text', value: e.name, 'aria-label': 'Name', oninput: (ev) => { e.name = ev.target.value; } })),
+      ] : null,
+      field('Schedule', h('div', { class: 'row2' }, ref.kind, ref.when)),
+      field('Being', ref.agent),
+      field('Prompt', ref.prompt),
+      h('button', { type: 'button', class: 'btn', onclick: () => { e.advanced = !e.advanced; ref.yaml.className = e.advanced ? '' : 'hidden'; } }, 'Advanced'),
+      ref.yaml,
+      e.error ? h('p', { class: 'muted pad' }, e.error) : null,
+      h('div', { class: 'acts' },
+        h('button', { type: 'button', class: 'btn', onclick: save }, e.beat ? 'Save' : 'Create'),
+        h('button', { type: 'button', class: 'btn', onclick: () => done() }, 'Cancel')));
+    e.card = card;
+    return card;
+  }
   const row = (b) => h('div', { class: 'work beat' },
     h('div', { class: 'worktext' }, b.name, b.paused ? h('span', { class: 'tag' }, 'paused') : null, b.silent ? h('span', { class: 'tag' }, 'silent') : null, b.running ? h('span', { class: 'tag' }, 'running') : null),
     h('div', { class: 'meta' }, [b.being, b.kind, b.schedule].filter(Boolean).join(' · ')),
@@ -239,9 +269,10 @@ export function heartbeatsView() {
       groups.get(k).list.push(b);
     }
     const shown = [...groups.values()].filter((g) => g.list.length);
-    body.replaceChildren(editing ? editor() : null, ...(shown.length
+    body.replaceChildren(...[editing ? editor() : null, ...(shown.length
       ? shown.map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chat ? chatTitle(chat) : 'Node'), list.map(row)))
-      : [h('p', { class: 'muted pad' }, 'No heartbeats.')]));
+      : [h('p', { class: 'muted pad' }, 'No heartbeats.')])].filter(Boolean));   // a null child would be written as the text "null"
+    editing?.card.scrollIntoView?.({ block: 'start' });
   }
   const stop = refreshing(15_000, async () => {
     try {

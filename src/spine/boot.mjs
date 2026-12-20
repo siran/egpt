@@ -2847,7 +2847,7 @@ ${more}`, 'utf8');
         remove: (id, device) => heartbeatLoader.remove(id, device),
         suggestions: async () => {
           const { templates, namespaces } = await heartbeatLoader.suggestions(), state = await _loadState();
-          return { templates, chats: namespaces.map((ns) => ({ ns, ...appBeat(state, { ns }).chat })) };
+          return { templates, chats: namespaces.map((ns) => { const at = chatIdForEntity(state, ns); return { ns, ...appBeat(state, { ns }).chat, being: appHandle(at ? defaultBeingOf(getContact(state, at.surface, at.chatId)?.entry) : null) }; }) };
         },
         create: async (spec, device) => { const b = await heartbeatLoader.create(spec, device); return b && appBeat(await _loadState(), b); },
       },

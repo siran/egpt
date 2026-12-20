@@ -74,6 +74,12 @@ button { font: inherit; color: inherit; }
 .surface { padding: 0 6px; border-radius: 6px; background: var(--code); font-size: 0.75rem; font-weight: 500; }
 .beat .tag { margin-left: 6px; font-size: 0.75rem; }
 .beat .acts { display: flex; gap: 6px; margin-top: 6px; }
+.editor .field { display: block; margin-bottom: 8px; }
+.editor input, .editor select, .editor textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; font: inherit; }
+.editor .row2 { display: flex; gap: 6px; }
+.editor .row2 select { width: auto; }
+.editor .acts { display: flex; gap: 6px; margin-top: 8px; }
+.editor .hidden { display: none; }
 
 .live { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .live.on { background: var(--ok); }

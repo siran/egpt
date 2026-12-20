@@ -1149,7 +1149,7 @@ export function createHeartbeatLoader({
   const _beatId = (name) => createHash('sha256').update(name).digest('base64url').slice(0, 16);
   const _byId = (id) => (_activated ? (_entries ?? []).find((e) => _beatId(e.name) === id) ?? null : null);
   const _isFile = (e) => /(^|\/)heartbeats\/[^/]+\.yaml$/.test(e.source ?? '');   // a beat of its own heartbeats/<name>.yaml: the only kind the app edits or deletes
-  const _fileOf = (e) => resolvePath(egptHome, e.source);
+  const _fileOf = (e) => join(egptHome, e.source);
   const _refused = (m) => Object.assign(new Error(m), { refused: true });
   function _nextMs(e, t) {
     if (_isPaused(e.name)) return null;

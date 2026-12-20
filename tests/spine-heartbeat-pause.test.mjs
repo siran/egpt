@@ -2,7 +2,7 @@
 // beats() lists every beat (kind, schedule, next fire, last result); pause() is kept in state/heartbeats-paused.json, so it
 // survives a re-created loader, and the scheduler skips a paused beat, its yaml untouched; runNow() fires one once.
 import { describe, it, expect } from 'vitest';
-import { join } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { createHeartbeatLoader } from '../src/spine/heartbeat-loader.mjs';
 import { createConfigResolver, readHeartbeatFiles } from '../src/spine/config-resolver.mjs';
 import { createHeartbeats } from '../src/spine/heartbeats.mjs';
@@ -170,7 +170,7 @@ describe('edit, delete, create: a beat\'s own heartbeats/<name>.yaml', () => {
   async function startFiles(files = { 'dj.yaml': GOOD }) {
     const io = memIo();
     for (const [n, c] of Object.entries(files)) io.files.set(join(FOLDER, n), c);
-    const under = (d) => [...io.files.keys()].filter((k) => k.startsWith(`${d}/`) && !k.slice(d.length + 1).includes('/')).map((k) => k.slice(d.length + 1));
+    const under = (d) => [...io.files.keys()].filter((k) => dirname(k) === d).map((k) => basename(k));   // separator-agnostic: join() gives '\\' on Windows
     io.readdir = async (d) => { const l = under(d); if (!l.length) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return l; };
     io.rename = async (a, b) => { io.files.set(b, io.files.get(a)); io.files.delete(a); };
     io.unlink = async (a) => { io.files.delete(a); };

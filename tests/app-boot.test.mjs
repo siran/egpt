@@ -293,6 +293,52 @@ describe('the node (v0.7) through a real boot', () => {
     expect(n.lines).toContain(`[heartbeat] app/${slug}:saludo: paused by pixel`);
     n.node.stop();
   });
+
+  it('a booted node: create a beat from a suggestion, edit it, delete it, through /app/node/heartbeats, the files on disk', async () => {
+    const st = ensureContact(emptyState(), 'app', 'app:egpt', { pushedName: 'E' }).state;
+    const slug = getContact(st, 'app', 'app:egpt').slug;
+    const folder = join(Room.forChat('app', slug).baseDir(), 'heartbeats');
+    await fs.mkdir(dirname(folder), { recursive: true });
+    const n = await bootApp({ state: st });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    const sugg = await (await n.call('GET', 'node/heartbeats/suggestions')).json();
+    const chat = sugg.chats.find((c) => c.ns === `app/${slug}`);
+    expect(chat).toMatchObject({ title: 'E', being: null });
+    const tmpl = sugg.templates.find((t) => t.key === 'daily-summary');
+    expect(sugg.templates.map((t) => t.key)).not.toContain('weekly-review');
+
+    // an unedited template still says HANDLE: refused, nothing left on disk
+    const bad = await n.call('POST', 'node/heartbeats/new', { ns: chat.ns, name: 'resumen', yaml: tmpl.yaml });
+    expect(bad.status).toBe(409);
+    expect(await fs.readdir(folder).catch(() => [])).toEqual([]);
+
+    const yaml = tmpl.yaml.replace('HANDLE', 'egpt');
+    const made = await (await n.call('POST', 'node/heartbeats/new', { ns: chat.ns, name: 'resumen', yaml })).json();
+    expect(made).toMatchObject({ name: 'resumen', paused: true, editable: true, schedule: expect.stringMatching(/^daily at 09:00 /), chat: { title: 'E' }, being: 'e' });
+    const files = await fs.readdir(folder);
+    expect(files).toHaveLength(1);
+    const file = join(folder, files[0]);
+    expect(await fs.readFile(file, 'utf8')).toBe(yaml);
+    expect(Object.keys(JSON.parse(await fs.readFile(join(_HOME, 'state', 'heartbeats-paused.json'), 'utf8')))).toEqual([`app/${slug}:resumen`]);
+
+    expect(await (await n.call('GET', `node/heartbeats/${made.id}/yaml`)).json()).toEqual({ yaml });
+    const edited = yaml.replace('09:00', '10:30');
+    const saved = await (await n.call('PUT', `node/heartbeats/${made.id}/yaml`, { yaml: edited })).json();
+    expect(saved).toMatchObject({ id: made.id, paused: true, schedule: expect.stringContaining('daily at 10:30') });
+    expect(await fs.readFile(file, 'utf8')).toBe(edited);
+    const refused = await n.call('PUT', `node/heartbeats/${made.id}/yaml`, { yaml: 'frequency: nonsense\n' });
+    expect(refused.status).toBe(409);
+    expect(await fs.readFile(file, 'utf8')).toBe(edited);
+
+    expect(await (await n.call('DELETE', `node/heartbeats/${made.id}`)).json()).toEqual({ id: made.id, deleted: true });
+    expect(await fs.readdir(folder)).toEqual(['.deleted']);
+    const kept = await fs.readdir(join(folder, '.deleted'));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatch(new RegExp(`^${files[0].replace(/\.yaml$/, '').replace(/\./g, '\\.')}\\.\\d{4}-.*\\.yaml$`));
+    expect(await fs.readFile(join(folder, '.deleted', kept[0]), 'utf8')).toBe(edited);
+    expect((await (await n.call('GET', 'node/heartbeats')).json()).map((b) => b.name)).not.toContain('resumen');
+    n.node.stop();
+  });
 });
 
 // limbs.app.front_door: boot makes the limb's Caddy (src/tools/front-door.mjs, tested there) and stops it with the node.
