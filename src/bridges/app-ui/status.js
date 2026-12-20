@@ -9,11 +9,14 @@ function appVersion() {
 }
 
 const card = (title, ...kids) => h('div', { class: 'card' }, h('h2', {}, title), ...kids);
+// In the Android app its own Settings decide language and theme (egptNative.lang / .theme win), so those rows only show in a plain browser.
+const native = (k) => { try { return typeof window.egptNative?.[k] === 'function'; } catch { return false; } };
+const langRow = () => [h('dt', {}, t('Language')), h('dd', { class: 'langs' }, [['es', 'Español'], ['en', 'English']].map(([l, name]) => h('button', { type: 'button', class: lang() === l ? 'btn primary' : 'btn', 'aria-pressed': String(lang() === l), onclick: () => setLang(l) }, name)))];
+const themeRow = () => [h('dt', { class: 'wide' }, t('Theme')), h('dd', { class: 'wide' }, themeBox())];
 const facts = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v != null && v !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]),
-  h('dt', {}, t('Language')), h('dd', { class: 'langs' }, [['es', 'Español'], ['en', 'English']].map(([l, name]) => h('button', { type: 'button', class: lang() === l ? 'btn primary' : 'btn', 'aria-pressed': String(lang() === l), onclick: () => setLang(l) }, name))),
-  h('dt', { class: 'wide' }, t('Theme')), h('dd', { class: 'wide' }, themeBox()));
+  native('lang') ? null : langRow(), native('theme') ? null : themeRow());
 
-// The theme row: the mode, the accent and the second accent. It draws itself again after each choice (setTheme applies it live).
+// Theme row: mode, accent, second accent; redraws after each choice.
 const SWATCHES = () => [['#2b67e8', t('Blue')], ['#4f46e5', t('Indigo')], ['#0b7a7d', t('Teal')], ['#23803f', t('Green')], ['#b36b00', t('Amber')], ['#d9611a', t('Orange')], ['#d6336c', t('Rose')], ['#7c3aed', t('Violet')]];
 function themeBox() {
   const box = h('div', { class: 'themebox' });

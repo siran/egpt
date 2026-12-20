@@ -334,9 +334,9 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .themebox { display: flex; flex-direction: column; gap: 6px; }
 .themebox .lab { color: var(--muted); font-size: 0.8rem; }
 .themebox .modes { display: flex; flex-wrap: wrap; gap: 6px; }
-.themebox .swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+.themebox .swatches { display: flex; flex-wrap: wrap; gap: 6px; }
 .themebox .btn { min-height: 36px; }
-.swatch { flex: none; width: 28px; height: 28px; padding: 0; border: 2px solid transparent; border-radius: 50%; background: var(--sw); box-shadow: inset 0 0 0 2px var(--panel); cursor: pointer; }
+.swatch { flex: none; width: 36px; height: 36px; padding: 0; border: 2px solid transparent; border-radius: 50%; background: var(--sw); box-shadow: inset 0 0 0 2px var(--panel); cursor: pointer; }
 .swatch[aria-pressed="true"] { border-color: var(--text); }
 .swatch.auto { width: auto; padding: 0 12px; border-radius: 999px; border-color: var(--border); background: var(--panel); box-shadow: none; font-size: 0.85rem; color: var(--text); }
 .swatch.auto[aria-pressed="true"] { border-color: var(--text); }

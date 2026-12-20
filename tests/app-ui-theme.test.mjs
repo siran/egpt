@@ -214,4 +214,35 @@ describe('the Status row', () => {
     expect(modes(w).map((b) => b.text())).toEqual(['Sistema', 'Claro', 'Oscuro']);
     w.dispose();
   });
+
+  const rowsOf = (v) => v.el.all((e) => e.tagName === 'dt').map((e) => e.text());
+
+  it('in a plain browser both rows are there', async () => {
+    const v = await open();
+    expect(rowsOf(v)).toEqual(expect.arrayContaining(['Language', 'Theme']));
+    v.dispose();
+  });
+
+  it('inside the app, egptNative.theme / .lang hide their own row', async () => {
+    native = { theme: () => '', lang: () => 'en' };
+    const v = await open();
+    expect(rowsOf(v)).not.toContain('Language');
+    expect(rowsOf(v)).not.toContain('Theme');
+    expect(modes(v)).toHaveLength(0);
+    v.dispose();
+  });
+
+  it('each row hides on its own function only', async () => {
+    native = { theme: () => '' };
+    const v = await open();
+    expect(rowsOf(v)).toContain('Language');
+    expect(rowsOf(v)).not.toContain('Theme');
+    v.dispose();
+    vi.resetModules();
+    native = { lang: () => 'en' };
+    const w = await open();
+    expect(rowsOf(w)).not.toContain('Language');
+    expect(rowsOf(w)).toContain('Theme');
+    w.dispose();
+  });
 });
