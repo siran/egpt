@@ -1595,7 +1595,7 @@ describe('createHeartbeatLoader — heartbeats/ files: a being\'s own beats run 
     const entries = await h.start();
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
-      name: `${h.ns}:call-julio`, source: h.file('call-julio.yaml'), daily: { hour: 9, minute: 0 }, timeZone: 'Atlantic/Canary',
+      name: `${h.ns}:call-julio`, source: h.file('call-julio.yaml'), daily: [{ hour: 9, minute: 0 }], timeZone: 'Atlantic/Canary',
       action: { kind: 'turn', being: 'egpt', prompt: 'Remind An to call Julio.', cwd: h.dir, ns: h.ns, beingWritten: true },
     });
   });

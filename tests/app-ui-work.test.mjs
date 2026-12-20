@@ -499,6 +499,53 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     v.dispose();
   });
 
+  describe('the Schedule field with several daily times', () => {
+    const edit = async (yaml) => {
+      const o = await open([beat('b1', 'dj')]);
+      routes['/app/node/heartbeats/b1/yaml'] = { yaml };
+      o.button('Edit').dispatchEvent(new Event('click'));
+      await flush();
+      return o;
+    };
+    const yamlOf = (v) => named(v, 'Heartbeat yaml').value;
+
+    it('shows a list as comma-separated times and a single time as it was', async () => {
+      const a = await edit('daily: ["07:00", "10:00", "13:00"]\ncommand: echo hola\n');
+      expect(named(a.v, 'Schedule').value).toBe('07:00, 10:00, 13:00');
+      a.v.dispose();
+      const b = await edit('daily: "07:00"\ncommand: echo hola\n');
+      expect(named(b.v, 'Schedule').value).toBe('07:00');
+      b.v.dispose();
+    });
+
+    it('writes a list for several times and the quoted string for one; editing twice and saving is stable', async () => {
+      const { v, button } = await edit('daily: "07:00"\ncommand: echo hola\n');
+      type(named(v, 'Schedule'), '07:00, 10:00,13:00');
+      expect(yamlOf(v)).toBe('daily: ["07:00", "10:00", "13:00"]\ncommand: echo hola\n');
+      type(named(v, 'Schedule'), '07:00, 10:00');
+      expect(yamlOf(v)).toBe('daily: ["07:00", "10:00"]\ncommand: echo hola\n');
+      type(named(v, 'Heartbeat yaml'), yamlOf(v));   // the yaml box re-reads the fields from the text
+      expect(named(v, 'Schedule').value).toBe('07:00, 10:00');
+      type(named(v, 'Schedule'), '09:30');
+      expect(yamlOf(v)).toBe('daily: "09:30"\ncommand: echo hola\n');
+      type(named(v, 'Schedule'), '09:30, 18:00');
+      button('Save').dispatchEvent(new Event('click'));
+      await flush();
+      expect(calls).toEqual([{ method: 'PUT', url: '/app/node/heartbeats/b1/yaml', body: { yaml: 'daily: ["09:30", "18:00"]\ncommand: echo hola\n' } }]);
+    });
+
+    it('a block list is left alone: the field is disabled, pointing to Advanced, and nothing is damaged', async () => {
+      const text = 'daily:\n  - "07:00"\n  - "10:00"\ncommand: echo hola\n';
+      const { v, button } = await edit(text);
+      expect(named(v, 'Schedule').disabled).not.toBe(false);   // set as the disabled attribute, like the prompt's
+      expect(named(v, 'Schedule').title).toBe('a list over several lines: edit it in Advanced');
+      expect(named(v, 'Schedule').value).toBe('');
+      button('Save').dispatchEvent(new Event('click'));
+      await flush();
+      expect(calls).toEqual([{ method: 'PUT', url: '/app/node/heartbeats/b1/yaml', body: { yaml: text } }]);
+    });
+  });
+
   it('Delete asks first, then DELETEs and the row goes', async () => {
     const { v, button } = await open([beat('b1', 'dj')]);
     button('Delete').dispatchEvent(new Event('click'));

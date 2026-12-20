@@ -50,7 +50,14 @@
 // restart or reload: the local date each beat last fired for is kept in a small ledger,
 // state/heartbeats-daily.json (`{ "<entity ns>:<name>": "YYYY-MM-DD" }`, keyed by the full
 // beat name, so two chats both declaring `prime-of-the-day` never share a row), read through
-// the io seam before any daily beat registers and written BEFORE the beat fires. A when: beat's
+// the io seam before any daily beat registers and written BEFORE the beat fires.
+// SEVERAL TIMES: `daily: ["07:00", "10:00", "13:00"]` is ONE beat with a slot at each time (each
+// once a day, in the same zone; duplicates count once, order is free; an empty list or any bad
+// entry invalidates the beat, the log naming it). After a restart only the LATEST due slot can
+// fire late (inside the grace): never one run per missed slot. Its row is "YYYY-MM-DD HH:MM" (the
+// slot that ran; that slot and earlier ones of the day are done). A one-time beat keeps the bare
+// date, and a bare date read for a list means the whole day is done. Pause, run now, the overlap
+// guard and time_zone: act on the beat as a whole. A when: beat's
 // row in the same ledger holds the ISO instant it fired for (2026-09-28, see TRIGGERS above).
 // `time_zone:` on an entry with no `daily:` is invalid (when: has no per-entry zone — it
 // would be silently ignored).
@@ -435,13 +442,23 @@ export function parseWhen(str, { timeZone } = {}) {
 }
 
 // ── daily parser + slot math (pure) ─────────────────────────────────────────
-// `daily:` is a 24-hour "HH:MM" (or "H:MM") string; anything else → null (skipped + logged).
+// `daily:` is a 24-hour "HH:MM" (or "H:MM") string, or a non-empty list of them. → { slots } (sorted, each
+// time once) or { bad } (the value to name in the log; skipped).
+const _hhmm = (v) => {
+  const m = typeof v === 'string' ? v.trim().match(/^(\d{1,2}):(\d{2})$/) : null;
+  return m && +m[1] <= 23 && +m[2] <= 59 ? { hour: +m[1], minute: +m[2] } : null;
+};
 function _parseDaily(v) {
-  if (typeof v !== 'string') return null;
-  const m = v.trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!m || +m[1] > 23 || +m[2] > 59) return null;
-  return { hour: +m[1], minute: +m[2] };
+  const list = Array.isArray(v) ? v : [v];
+  const slots = new Map();
+  for (const x of list) {
+    const t = _hhmm(x);
+    if (!t) return { bad: Array.isArray(v) && v.length ? x : v };
+    slots.set(t.hour * 60 + t.minute, t);
+  }
+  return slots.size ? { slots: [...slots].sort((a, b) => a[0] - b[0]).map(([, t]) => t) } : { bad: v };
 }
+const _hhmmText = ({ hour, minute }) => `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 
 // HH:MM on local calendar day {year, month, day} in the zone. The day is normalized through
 // Date.UTC first, so day ± 1 rolls over months/years (calendar arithmetic, never an offset).
@@ -453,11 +470,28 @@ function _dailySlotOn({ year, month, day }, { hour, minute }, timeZone) {
   return { ymd, date, at: zonedWallClockToEpoch({ ...ymd, hour, minute }, timeZone) };
 }
 
-// The most recent slot at/before nowMs: today's (local date in the zone), or yesterday's when
-// today's has not come yet — so a window that crosses local midnight still belongs to its day.
-function _lastDailySlot(daily, timeZone, nowMs) {
-  const today = _dailySlotOn(_zonedParts(nowMs, timeZone), daily, timeZone);
-  return nowMs >= today.at ? today : _dailySlotOn({ ...today.ymd, day: today.ymd.day - 1 }, daily, timeZone);
+// Every slot of yesterday, today and tomorrow (local dates in the zone), by instant. `time` is the slot's
+// HH:MM, what a multi-slot ledger row records after the date.
+function _dailySlots(slots, timeZone, nowMs) {
+  const today = _zonedParts(nowMs, timeZone);
+  return [-1, 0, 1].flatMap((d) => slots.map((t) => ({ ..._dailySlotOn({ ...today, day: today.day + d }, t, timeZone), time: _hhmmText(t) })))
+    .sort((a, b) => a.at - b.at);
+}
+
+// The most recent slot at/before nowMs: today's, or yesterday's when none of today's has come yet — so a
+// window that crosses local midnight still belongs to its day.
+function _lastDailySlot(slots, timeZone, nowMs) {
+  return _dailySlots(slots, timeZone, nowMs).filter((s) => s.at <= nowMs).at(-1);
+}
+
+// The ledger row of a fired slot: the bare date for a one-time beat (as ever), "date HH:MM" for a list.
+const _slotRow = (entry, slot) => (entry.daily.length > 1 ? `${slot.date} ${slot.time}` : slot.date);
+// Has that slot run? A bare date (an older row, or a one-time beat's) is the whole day; "date HH:MM" is
+// that slot and any earlier one of the day.
+function _slotDone(row, slot) {
+  if (typeof row !== 'string') return false;
+  const [date, time] = row.split(' ');
+  return date === slot.date && (time == null || time >= slot.time);
 }
 
 // (parseHeartbeatsBlock lived here — a config.yaml TEXT → its heartbeats: map. The
@@ -584,8 +618,8 @@ function _normalizeEntry({ name, source, cwd, raw, isAlive, aliveFallbackMs, ali
   // ── daily: every day at a wall-clock time in a zone (see the header) ──
   if (hasDaily) {
     if (!action) { onLog(`${name}: no command or script_path — skipped`); return null; }
-    const daily = _parseDaily(raw.daily);
-    if (!daily) { onLog(`${name}: invalid daily ${JSON.stringify(raw.daily)} — skipped (24-hour "HH:MM")`); return null; }
+    const { slots: daily, bad } = _parseDaily(raw.daily);
+    if (!daily) { onLog(`${name}: invalid daily ${JSON.stringify(bad)} — skipped (24-hour "HH:MM", or a list of them)`); return null; }
     let zone = timeZone;
     if (raw.time_zone != null) {
       // resolveTimeZone's only log is its invalid-zone fallback to machine local — here that is
@@ -1000,24 +1034,24 @@ export function createHeartbeatLoader({
   const _writeLedger = () => _writeJson(ledgerPath, _ledger, 'daily ledger');
 
   // The next instant a daily entry fires, from nowMs: the most recent slot while its window is
-  // still open and unfired, else the following day's.
+  // still open and unfired, else the earliest slot still to come.
   function _nextDailyMs(entry, nowMs) {
     const slot = _lastDailySlot(entry.daily, entry.timeZone, nowMs);
-    if (nowMs - slot.at <= _WHEN_GRACE_MS && _ledger?.[entry.name] !== slot.date) return slot.at;
-    return _dailySlotOn({ ...slot.ymd, day: slot.ymd.day + 1 }, entry.daily, entry.timeZone).at;
+    if (nowMs - slot.at <= _WHEN_GRACE_MS && !_slotDone(_ledger?.[entry.name], slot)) return slot.at;
+    return _dailySlots(entry.daily, entry.timeZone, nowMs).find((s) => s.at > nowMs).at;
   }
 
   // A daily action: on the tick at/after today's HH:MM (in the entry's zone), within the grace
-  // window, once per local date. The ledger row is set BEFORE the fire (a re-entrant tick can
+  // window, once per slot (a list's latest due slot only: a restart never runs one per missed slot). The ledger row is set BEFORE the fire (a re-entrant tick can
   // never double-fire it, as with when:'s `fired`) and written before the fire starts, so a
   // restart right after it still sees today as done. A stale slot is skipped silently.
   function _makeDailyBeat(entry, stats) {
     return async (nowTick) => {
       const slot = _lastDailySlot(entry.daily, entry.timeZone, nowTick);
       if (nowTick - slot.at > _WHEN_GRACE_MS) return;
-      if (_ledger[entry.name] === slot.date) return;
+      if (_slotDone(_ledger[entry.name], slot)) return;
       if (_isPaused(entry.name)) return;
-      _ledger[entry.name] = slot.date;
+      _ledger[entry.name] = _slotRow(entry, slot);
       await _writeLedger();
       _fire(entry, stats);
     };
@@ -1164,7 +1198,7 @@ export function createHeartbeatLoader({
       id: _beatId(e.name), name: e.shortName ?? e.name, ns: e.ns ?? null, being: a.kind === 'turn' ? a.being : null,
       editable: _isFile(e), ...(_isFile(e) ? {} : { read_only: `declared in ${e.source}, not in a heartbeats/ file: edit it there` }),
       kind: a.kind !== 'turn' ? 'structural' : a.browser ? 'browser' : 'ai',
-      schedule: e.whenMs != null ? `once at ${e.rawWhen}` : e.daily ? `daily at ${e.rawDaily} ${e.timeZone}` : `every ${typeof e.rawFrequency === 'string' ? e.rawFrequency.trim() : `${e.everyMs / 1000}s`}`,
+      schedule: e.whenMs != null ? `once at ${e.rawWhen}` : e.daily ? `daily at ${Array.isArray(e.rawDaily) ? e.daily.map(_hhmmText).join(', ') : e.rawDaily} ${e.timeZone}` : `every ${typeof e.rawFrequency === 'string' ? e.rawFrequency.trim() : `${e.everyMs / 1000}s`}`,
       next_ts: _nextMs(e, now()), last: _last.get(e.name) ?? null, paused: _isPaused(e.name), silent: a.silent === true, running: _running.has(e.name),
     };
   }

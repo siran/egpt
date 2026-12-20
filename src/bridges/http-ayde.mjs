@@ -394,7 +394,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     let b;
     try { b = parseYaml(text); } catch { return 'unreadable'; }
     if (!b || typeof b !== 'object') return 'unreadable';
-    const when = b.daily ? `daily ${b.daily}${b.time_zone ? ` ${b.time_zone}` : ''}` : b.frequency ? `every ${b.frequency}` : b.when ? `once ${b.when}` : null;
+    const when = b.daily ? `daily ${[b.daily].flat().join(', ')}${b.time_zone ? ` ${b.time_zone}` : ''}` : b.frequency ? `every ${b.frequency}` : b.when ? `once ${b.when}` : null;
     const does = b.agent ? `agent ${b.agent}` : b.script_path ? 'script' : b.command ? 'command' : null;
     return [when, does, last && `last fired ${last}`, paused && 'paused'].filter(Boolean).map((x) => oneLine(x)).join(' · ');
   }
