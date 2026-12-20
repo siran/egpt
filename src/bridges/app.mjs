@@ -53,6 +53,16 @@
 //                                                    as a rev bump; GET /app/notes/<id>/files/<name> serves it; 404 no such note
 //                                                    /app/notes is an operator device's alone, else 403; /app/events?notes=1 gives
 //                                                    it {notes_changed: now} on each change
+//   GET  /app/plugins                                → [{name, title, pending: n|null, up}] (v1.4, app-plugins.mjs): the plugins of
+//                                                    limbs.app.plugins, each a web of its own on this machine; [] with none
+//   POST /app/plugins/<name>/open                    → {url}: /app/p/<name>/<ticket>/, a path the WebView loads; the ticket is good for that
+//                                                    plugin alone, 8 h, until the device is revoked; ask for a new one at any time; 404 no such plugin
+//   ANY  /app/p/<name>/<ticket>/<path>[?query]       → the plugin's own answer (GET HEAD POST PUT DELETE), passed through; no device
+//                                                    auth: the ticket is the credential, cookie and bearer are neither needed nor passed;
+//                                                    the page is sandboxed (opaque origin, so relative URLs only, no cookies or storage);
+//                                                    404 bad ticket, 401 expired, 502 the plugin is down
+//                                                    /app/plugins is an operator device's alone, else 403; with /app/events?plugins=1 an
+//                                                    operator gets {plugins_changed: now, name, pending} at open and when a number changes
 //   GET  /app/contacts                               → [{kind: being|person, id, name, emoji?, node}] (v1.0): an operator's: every
 //                                                    being, then every paired guest (id guest:<key>); a guest's: the operator
 //                                                    (id <name>@<node>), then the beings that take it
@@ -106,6 +116,7 @@ import { makeSerialByKey } from '../serial-by-key.mjs';
 import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS } from './limb-panel.mjs';
 import { SESSION_MS, GUEST_PREFIX, guestKey } from './app-devices.mjs';
 import { HTTP_DEFAULTS } from './http.mjs';
+import { createAppPlugins, PLUGIN_NAME_RE, PLUGIN_PREFIX } from './app-plugins.mjs';
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf, filesDirOf } from './app-notes.mjs';
 import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID } from './app-phone.mjs';
 import { createDoorMirror } from './app-door.mjs';
@@ -118,6 +129,7 @@ export const APP_NOTE = '(a note, sent from the app\'s notes screen)';
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const EVENTS_MAX = 200;
 export const BATCH_IDLE_MS = 15_000;
+export const PLUGINS_POLL_MS = 20_000;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const REPLY_CLIP = 120;   // a quoted message's first line, as the panel shows it
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
@@ -246,6 +258,9 @@ export async function startAppBridge({
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused } }
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   notesDir = null,            // EGPT_HOME/notes: the operator's notes (app-notes.mjs); null: /app/notes 404
+  plugins = null,             // limbs.app.plugins { <name>: { title, url, pending?, token: () → the token or null } } (app-plugins.mjs); null: none
+  pluginFetch = fetch,        // seam: the plugins' HTTP
+  pluginTimers = { set: setTimeout, clear: clearTimeout },   // seam: the plugins' poll
   phone = null,               // createAppPhone (app-phone.mjs): the operator's phone (v1.1); null: /app/phone 404
   operatorName = OPERATOR,    // limbs.app.operator_name: the sender name the operator's lines enter under
   rate = null,                // limbs.app.rate: a guest's, as a chatbox's { messages, minutes, turns_per_identity_per_hour }
@@ -359,7 +374,7 @@ export async function startAppBridge({
   const operatorOnly = (device) => devices.roleOf(device) === 'operator';
   const posted = createRetries();
   const streams = new Map();   // device → its open SSE responses: a revoke ends them
-  devices.onRevoke((device) => { for (const res of streams.get(device) ?? []) res.end(); streams.delete(device); });
+  devices.onRevoke((device) => { for (const res of streams.get(device) ?? []) res.end(); streams.delete(device); pluginsApi.revoke(device); });
   const hold = (device, res) => {
     const own = streams.get(device) ?? new Set();
     streams.set(device, own.add(res));
@@ -393,6 +408,32 @@ export async function startAppBridge({
     onChange: (n) => inFeed(() => { for (const s of feeds) if (s.notes) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ notes_changed: n })}\n\n`); } }),
   }) : null;
   await notes?.load().catch((e) => log(`notes: not loaded — ${e?.message ?? e}`));
+  // The plugins (v1.4): their pending numbers are polled, one look for all the streams opened with ?plugins=1, only while one is open.
+  const pluginsApi = createAppPlugins({ plugins: plugins ?? {}, isOperator: operatorOnly, fetch: pluginFetch, now, log: (m) => log(`plugins: ${m}`) });
+  const pluginsWatching = () => [...feeds].some((s) => s.plugins);
+  let pluginsLast = new Map(), pluginsTimer = null, pluginsBusy = Promise.resolve();
+  const pluginsStopTimer = () => { pluginTimers.clear(pluginsTimer); pluginsTimer = null; };
+  const pluginsLook = () => {
+    pluginsBusy = pluginsBusy.then(async () => {
+      if (!pluginsWatching()) { pluginsLast = new Map(); return; }
+      const now_ = await pluginsApi.pendings();
+      inFeed(() => {
+        for (const s of feeds) {
+          if (!s.plugins) continue;
+          const first = !s.pluginsSeen;
+          s.pluginsSeen = true;
+          for (const [name, n] of now_) {
+            if (n === null || (!first && pluginsLast.get(name) === n)) continue;
+            s.sent++;
+            panels.put(s.res, `data: ${JSON.stringify({ plugins_changed: now(), name, pending: n })}\n\n`);
+          }
+        }
+        for (const [name, n] of now_) if (n !== null) pluginsLast.set(name, n);
+      });
+      if (!pluginsTimer && pluginsWatching() && !stopped) pluginsTimer = pluginTimers.set(() => { pluginsTimer = null; pluginsLook(); }, PLUGINS_POLL_MS);
+    }).catch((e) => log(`plugins: ${e?.message ?? e}`));
+    return pluginsBusy;
+  };
   const stopNotesWatch = notes?.watch() ?? (() => {});   // a replica another node's Syncthing wrote reaches the devices
   // To every stream whose device sees the chat, but its own person's line.
   function settled(chat, m) {
@@ -975,7 +1016,7 @@ export async function startAppBridge({
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
     const op = operatorOnly(device);
     const after = resume ? sinceOf(req, url) : top, opened = now();
-    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', phone: op && !!phone && url.searchParams.get('phone') === '1' };
+    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', plugins: op && pluginsApi.names().length > 0 && url.searchParams.get('plugins') === '1', pluginsSeen: false, phone: op && !!phone && url.searchParams.get('phone') === '1' };
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
@@ -984,6 +1025,7 @@ export async function startAppBridge({
       open = false;
       feeds.delete(s);
       s.unphone?.();
+      if (s.plugins && !pluginsWatching()) { pluginsStopTimer(); pluginsLast = new Map(); }
       log(`events: ${device} closed after ${Math.round((now() - opened) / 1000)}s, ${s.sent} sent`);
     });
     inFeed(async () => {
@@ -995,6 +1037,7 @@ export async function startAppBridge({
       if (!open || res.writableEnded) return;
       feeds.add(s);
       // A phone request (v1.1): in the one queue, with no id, like {node_work}.
+      if (s.plugins) pluginsLook();
       if (s.phone) s.unphone = phone.connect(device, (r) => inFeed(() => { if (feeds.has(s)) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ phone_request: r })}\n\n`); } }));
     });
   }
@@ -1077,6 +1120,15 @@ export async function startAppBridge({
     return json(res, 200, await notes.put(id, { body: body.body, base, outbox: body.outbox === undefined ? undefined : outboxOf(body.outbox) }, device));
   }
 
+  // /app/plugins (v1.4): the list and a ticket to open one. serve() lets only an operator device in.
+  async function pluginsCall(req, res, device, name, action, more) {
+    if (name == null) return req.method === 'GET' ? json(res, 200, await pluginsApi.list()) : json(res, 405, { error: 'method not allowed' });
+    if (action !== 'open' || more.length) return json(res, 404, { error: 'not found' });
+    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+    const path = PLUGIN_NAME_RE.test(name) ? pluginsApi.open(name, device) : null;
+    return path ? json(res, 200, { url: path }) : json(res, 404, { error: 'no such plugin' });
+  }
+
   // /app/phone (v1.1): the phone's notifications, entered in app:phone in the order they came; its answers to requests.
   // serve() lets only an operator device in. A notification's text reaches the transcript alone, never the log.
   const phoneChat = { chatId: PHONE_CHAT_ID };
@@ -1125,6 +1177,7 @@ export async function startAppBridge({
       if (screenPage.enabled?.() !== false) return screenPage.serve(req, res, url, url.pathname.slice('/screen/'.length).split('/'));
       return json(res, 404, { error: 'not found' });
     }
+    if (req.url.startsWith(PLUGIN_PREFIX)) return pluginsApi.serve(req, res);   // BEFORE the device auth, on purpose: its ticket is its credential
     if (!url.pathname.startsWith('/app/')) return json(res, 404, { error: 'not found' });
     const [what, id, action, ...more] = url.pathname.slice(5).split('/');
     const route = `${req.method} ${what}`;
@@ -1139,6 +1192,7 @@ export async function startAppBridge({
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await statusOf(who)) : json(res, 405, { error: 'method not allowed' });
@@ -1217,6 +1271,7 @@ export async function startAppBridge({
       stopped = true;
       clearInterval(ping);
       stopNotesWatch();
+      pluginsStopTimer();
       for (const b of batches.values()) b.stop();
       for (const chat of chats.values()) { for (const res of chat.subs) res.end(); chat.subs.clear(); }
       for (const s of feeds) s.res.end();
