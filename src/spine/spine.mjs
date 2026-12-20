@@ -1510,7 +1510,7 @@ export function createSpine({
   function markOf(to, d, ev) {
     if (d.replyChatId != null || ev.kind === 'reaction') return [];
     const m = !d.emoji ? (d.unaddressed ? turns.receipt?.(to, ev) : null)
-      : humanTurn(ev) && ev.msgId != null ? turns.train?.(to, ev) : null;
+      : (humanTurn(ev) || ev.relay?.kind === 'friend') && ev.msgId != null ? turns.train?.(to, ev) : null;
     return m ? [m] : [];
   }
 

@@ -901,3 +901,71 @@ describe('canMark — can this chat carry a temporary mark', () => {
   });
 });
 // The copy that lands late, and the handover to the mouth: tests/emoji-train-handover.test.mjs.
+
+// A FRIEND's being waking one of ours (limbs.telegram.<c>.friends, ev.relay.kind 'friend'; operator 2026-12-19): its line gets the
+// train a person's line gets, on the post the line is (the settled EDIT of a streamed post carries that post's id). Else a bot's line.
+describe('a friend\'s line wakes a being: the train rides its post', () => {
+  const FRIEND = { relay: { kind: 'friend', node: 'HER', wake: ['egpt'], by: 'her' }, fromNode: 'HER' };
+  const edit = (id, over = {}) => ({ ...CHAT, surface: 'telegram', kind: 'edit', body: '- 🌿 her: ⏳\n+ 🌿 her: listo, @egpt mira', msgId: id, ts: 1, senderId: 'u-9', senderName: 'Her', mention: { ...mentionStatus('@egpt mira', ['e', 'egpt']), replyToBot: false }, ...FRIEND, ...over });
+  const run = async (m, work, opts = {}) => {
+    const b = build({ mode: 'mention', work, ...opts });
+    await b.bridge.emit(m); await b.spine.idle?.(); await flush();
+    return b;
+  };
+
+  it('REPRODUCE: the settled edit of her streamed post: 👾 → 🤔 on that post, taken off after the whole reply; no bubble', async () => {
+    const b = await run(edit('650'), answers('Visto.'));
+    expect(b.brain.calls).toHaveLength(1);
+    expect(b.marks('650')).toEqual(TRAIN);
+    expect(b.posts()).toEqual([['!g', 'Visto.']]);
+    expect(b.bubbles()).toEqual([]);
+  });
+  it('a fresh post of hers (not an edit) gets it too', async () => {
+    const b = await run(edit('651', { kind: 'text', body: '🌿 her: @egpt mira' }), answers('Visto.'));
+    expect(b.marks('651')).toEqual(TRAIN);
+  });
+  it('no Telegram id (the Beeper copy): no train, no error, the reply still goes out', async () => {
+    const b = await run(edit(null), answers('Visto.'));
+    expect(b.reactions()).toEqual([]);
+    expect(b.posts()).toEqual([['!g', 'Visto.']]);
+  });
+  it('silence ("…"): nothing posted, nothing left on her post', async () => {
+    const b = await run(edit('652'), answers('…'));
+    expect(b.posts()).toEqual([]);
+    expect(left(b.marks('652'))).toBeNull();
+  });
+  it('a failed turn: the mark comes off', async () => {
+    const b = await run(edit('653'), async () => { throw new Error('boom'); });
+    expect(left(b.marks('653'))).toBeNull();
+    expect(b.marks('653')[0]).toBe('+👾');
+  });
+  it('queued behind another turn: its mark comes off when it has run', async () => {
+    const g = gate();
+    const b = build({ mode: 'mention', work: async (p, ev) => { if (ev.body === 'hola @e') await g.p; return { text: 'ok' }; } });
+    const first = b.bridge.emit(msg('hola @e'));
+    await until(() => b.brain.calls.length);
+    const second = b.bridge.emit(edit('670'));
+    await flush(); await flush();
+    expect(b.marks('670')[0]).toBe('+👾');
+    g.open(); await first; await second; await b.spine.idle?.(); await flush();
+    expect(b.brain.calls).toHaveLength(2);
+    expect(left(b.marks('670'))).toBeNull();
+  });
+  it('steered into a live turn: nothing is left on her post', async () => {
+    const g = gate();
+    const b = build({ mode: 'mention', steers: true, work: async () => { await g.p; return { text: 'ok' }; } });
+    const first = b.bridge.emit(msg('hola @e'));
+    await until(() => b.brain.calls.length);
+    const second = b.bridge.emit(edit('671'));
+    await flush(); await flush();
+    g.open(); await first; await second; await b.spine.idle?.(); await flush();
+    expect(b.brain.steered.length + b.brain.calls.length).toBe(2);   // steered, or (a whole turn is not steered) run after it
+    expect(left(b.marks('671'))).toBeNull();
+  });
+  for (const [who, over] of [['another being\'s', { ...BEING, relay: null, fromNode: null }], ['a node-signed line', { fromNode: 'do', relay: null }], ['a peer operator line', { relay: { kind: 'operator', node: 'HER', wake: ['egpt'], words: 'x' } }], ['a peer being\'s relay', { relay: { kind: 'being', node: 'HER', wake: ['egpt'], words: 'x', by: 'her' } }], ['an invoked line', { relay: { kind: 'invoked', node: 'HER', wake: ['egpt'] } }]]) {
+    it(`${who} line gets no train, as before`, async () => {
+      const b = await run(edit('660', over), answers('Visto.'));
+      expect(b.reactions()).toEqual([]);
+    });
+  }
+});

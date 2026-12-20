@@ -572,7 +572,7 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
   // posting into another chat sends ITS OWN files). Absent = ev's own, as ever.
   async function runMedia(a, ev, being, confineEv = null) {
     const f = confinedFile(await resolveConvDir(confineEv ?? ev), a.path);
-    if (!f.ok) { onLog(`media: ${f.reason} (${ev.surface}/${ev.chatId})`); return false; }
+    if (!f.ok) { onLog(`media: ${f.reason} (${ev.surface}/${ev.chatId})`); await lost(outbound(being, ev.chatId), ev, being, `/media ${a.path}`, f.reason); return false; }
     // No target, so nothing to key: whoever says this being's lines in this chat posts it (sender.mjs makeOutbound `say`).
     const out = outbound(being, ev.chatId);
     const ogg = ev.surface === 'whatsapp' && extname(f.path).toLowerCase() === '.wav' ? await asOgg(f.path) : null;
