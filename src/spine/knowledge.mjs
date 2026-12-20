@@ -9,7 +9,6 @@
 // interval, copying only files whose size or mtime changed; no watcher.
 import { readdir, stat, copyFile, rename, rm, rmdir, mkdir, utimes, writeFile, readFile, lstat } from 'node:fs/promises';
 import { join, extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chmod as fsChmod } from 'node:fs/promises';
 import { threadFolders, slugDir, claudeProjects } from '../conversations-state.mjs';
 import { jsonlStoreDirOf } from '../sandbox-cli-session.mjs';
@@ -17,11 +16,9 @@ import { createHash } from 'node:crypto';
 import { secretsDir, secretsNode } from '../secrets.mjs';
 
 export const KNOWLEDGE_FOLDER_ID = 'egpt-knowledge';
-export const REFRESH_SCRIPT = 'refresh.x.md';
 export const PASS_MS = 15 * 60_000;
 const MAX_FILE = 1024 * 1024;      // a file over it is not copied (browser profiles, caches)
 const TMP = '.egpt-tmp-';
-const SKELETON = fileURLToPath(new URL(`../../config/skeletons/${REFRESH_SCRIPT}`, import.meta.url));
 
 // The knowledge root's .stignore: only the mirror's half-written temp files stay out; everything else syncs, node-named.
 export const KNOWLEDGE_IGNORE = [`${TMP}*`];
@@ -139,15 +136,6 @@ export async function fixKeyModes(root, node, { chmod = fsChmod, platform = proc
   return n;
 }
 
-// The refresh script, put in the folder of a room that writes handoffs (or is an agent); never over a file already there.
-async function seedRefresh(dir) {
-  const at = join(dir, 'scripts', REFRESH_SCRIPT);
-  if (await lstat(at).catch(() => null)) return false;
-  await mkdir(join(dir, 'scripts'), { recursive: true });
-  await writeFile(at, await readFile(SKELETON, 'utf8'), 'utf8');
-  return true;
-}
-
 // Syncthing's cert.pem, key.pem and a redacted config.xml, into `to`. Nothing else in its home.
 async function publishSyncthing(from, to, maxFile) {
   let changed = 0;
@@ -213,7 +201,7 @@ export function createKnowledge({
 
   async function pass() {
     const state = await loadState();
-    let changed = 0, rooms = 0, seeded = 0;
+    let changed = 0, rooms = 0;
     for (const s of await sourcesOf(state, { storeRoot, claudeRoot, roomDir })) {
       const to = join(root, node, ...s.room.split('/'));
       try {
@@ -223,7 +211,6 @@ export function createKnowledge({
           changed += await mirrorDir(join(s.project, 'memory'), join(to, `memory.${s.being}`), { keep: isKnowledgeFile, maxFile });
         }
         for (const [name, as] of Object.entries(ROOM_DIRS)) changed += await mirrorDir(join(s.dir, name), join(to, as), { deep: true, maxFile });
-        if ((hasHandoffs || s.room.startsWith('agent/')) && await seedRefresh(s.dir)) seeded++;
       } catch (e) { log(`${s.room}#${s.being}: ${e?.message ?? e}`); }
     }
     if (egptHome) {
@@ -236,8 +223,8 @@ export function createKnowledge({
     if (egptHome) changed += await dropOldSecrets(join(root, node, 'node', 'secrets'), secretsNode(egptHome) ? secretsDir(egptHome) : null);
     await fixKeyModes(root, node, { platform });
     if (egptHome) await fixKeyModes(join(egptHome, 'secrets'), null, { platform, all: true });
-    if (changed || seeded) log(`${changed} file(s) published into ${join(root, node)}${seeded ? `, ${REFRESH_SCRIPT} seeded in ${seeded} room(s)` : ''}`);
-    return { changed, rooms, seeded };
+    if (changed) log(`${changed} file(s) published into ${join(root, node)}`);
+    return { changed, rooms };
   }
 
   const tick = () => {

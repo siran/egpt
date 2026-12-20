@@ -4,7 +4,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, utimesSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { createKnowledge, sourcesOf, isKnowledgeFile, fixKeyModes, KNOWLEDGE_IGNORE, knowledgeStignore, REFRESH_SCRIPT } from '../src/spine/knowledge.mjs';
+import { createKnowledge, sourcesOf, isKnowledgeFile, fixKeyModes, KNOWLEDGE_IGNORE, knowledgeStignore } from '../src/spine/knowledge.mjs';
 import { emptyState } from '../src/conversations-state.mjs';
 
 const homes = [];
@@ -109,15 +109,10 @@ describe('knowledge: the mirror', () => {
     expect(ls(w.root)).toEqual(['kg', 'nu']);
   });
 
-  it('seeds scripts/refresh.x.md into a room with handoffs, never over an existing one', async () => {
+  it('puts nothing in the rooms themselves', async () => {
     const w = world();
     await w.k.pass();
-    const at = join(w.roomDir('agent', 'wren'), 'scripts', REFRESH_SCRIPT);
-    expect(readFileSync(at, 'utf8')).toContain('refresh.cursor.json');
-    expect(existsSync(join(w.roomDir('whatsapp', 'Group One'), 'scripts', REFRESH_SCRIPT))).toBe(false);
-    writeFileSync(at, 'mine');
-    await w.k.pass();
-    expect(readFileSync(at, 'utf8')).toBe('mine');
+    expect(existsSync(join(w.roomDir('agent', 'wren'), 'scripts'))).toBe(false);
   });
 
   it('runs a pass on start and again after the interval, once; stop() ends it', async () => {
