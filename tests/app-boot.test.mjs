@@ -589,6 +589,25 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     n.node.stop();
   });
 
+  it('GET /app/conversations: `in`, the times of the lines from others at the end of its real transcript file (the operator\'s own not), none for a file with none; the file\'s path never shown; read again only when it grew', async () => {
+    const n = await bootDoors();
+    const st = n.state();
+    const fam = Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPath;
+    await fs.mkdir(dirname(fam), { recursive: true });
+    await fs.writeFile(fam, 'Maria@[Familia].whatsapp (09:00) #m1: buenos días\n\nAn@[Familia].whatsapp (09:01) #a1: hola\n\nMaria@[Familia].whatsapp (09:02) #m2: ¿ñandú?\n\n');
+    await transcriptAt(Room.forChat('telegram', getContact(st, 'telegram', TG).slug).transcriptPath, new Date('2026-11-02'));
+    const list = async () => (await (await n.call('GET', 'conversations')).json());
+    const fams = async () => (await list()).find((c) => c.conversation === `whatsapp/${GROUP}`);
+    const first = await fams();
+    expect(first.in).toHaveLength(2);
+    expect(first.in[1] - first.in[0]).toBe(120_000);
+    expect(first).not.toHaveProperty('transcript');
+    expect((await list()).find((c) => c.conversation === `telegram/${TG}`)).not.toHaveProperty('in');
+    await fs.appendFile(fam, 'Maria@[Familia].whatsapp (09:03) #m3: otra\n\n');
+    expect((await fams()).in).toHaveLength(3);
+    n.node.stop();
+  });
+
   it('POST /app/chats {conversation}: a new door with the conversation\'s default being, else its first; asked again, the door already open; no being on it is a 404; a door is titled by its conversation alone', async () => {
     const n = await bootDoors();
     const conv = `whatsapp/${GROUP}`;

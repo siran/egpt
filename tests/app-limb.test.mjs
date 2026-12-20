@@ -757,14 +757,16 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
   // conversation's transcript (transcripts.read) and its records as they land (say: appended, then onRecord), and the
   // posts a door makes in its chat (doorSend). A Telegram bot's chat takes no line.
   const FAM = '/t/familia.md', TRABAJO = '/t/trabajo.md';
+  const FILE_AT = Date.UTC(2026, 11, 4, 12, 0);   // a transcript's mtime: its lines say HH:MM, the day is worked out from it
+  const at = (hh, mm) => Date.UTC(2026, 11, 4, hh, mm);
   function host() {
     const convs = { egpt: [{ conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp' }, { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram' }] };
     const paths = { 'whatsapp/grp@g.us': FAM, 'telegram/tg:7': TRABAJO };
     const everyone = [
-      { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp', beings: [{ handle: 'wren', emoji: '🐦' }, { handle: 'e', emoji: '🐶' }], last_ts: 5000 },
-      { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: 9000 },
+      { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp', beings: [{ handle: 'wren', emoji: '🐦' }, { handle: 'e', emoji: '🐶' }], last_ts: 5000, transcript: FAM },
+      { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: 9000, transcript: TRABAJO },
     ];
-    const doors = new Map(), asked = [], sent = [], files = new Map();
+    const doors = new Map(), asked = [], sent = [], files = new Map(), reads = [], mtimes = new Map();
     let recorded = () => {}, reacted = () => {};
     const now = (c) => ({ ...c, to: c.conversation.split('/')[1], transcript: paths[c.conversation], readOnly: c.surface === 'telegram' ? 'a Telegram bot chat' : null });
     return {
@@ -772,11 +774,16 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       record: (r) => recorded(r),
       react: (r) => reacted(r),
       onReacted: (fn) => { reacted = fn; },
-      say: (path, entry) => { files.set(path, `${files.get(path) ?? ''}${entry}\n\n`); recorded({ path, entry }); },
+      reads, set: (path, text) => { files.set(path, text); mtimes.set(path, (mtimes.get(path) ?? FILE_AT) + 1); },
+      say: (path, entry) => { files.set(path, `${files.get(path) ?? ''}${entry}\n\n`); mtimes.set(path, (mtimes.get(path) ?? FILE_AT) + 1); recorded({ path, entry }); },
       conversations: async (being) => (being == null ? everyone : convs[being] ?? []),
       onDoor: async (d) => { asked.push(d); const at = (convs[d.being] ?? everyone).find((c) => c.conversation === d.conversation); if (at) doors.set(d.chatId, at); return at ? now(at) : null; },
       doorOf: async (chatId) => (doors.has(chatId) ? now(doors.get(chatId)) : null),
-      transcripts: { read: async (path) => files.get(path) ?? null, onRecord: (fn) => { recorded = fn; } },
+      transcripts: {
+        read: async (path) => files.get(path) ?? null, onRecord: (fn) => { recorded = fn; },
+        stat: async (path) => (files.has(path) ? { size: Buffer.byteLength(files.get(path)), mtimeMs: mtimes.get(path) ?? FILE_AT } : null),
+        bytes: async (path, from) => { reads.push({ path, from }); return files.has(path) ? Buffer.from(files.get(path)).subarray(from) : null; },
+      },
       doorSend: async (p) => { sent.push(p); return { id: `s${sent.length}` }; },
       operatorName: 'An',
     };
@@ -810,6 +817,82 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     await pairGuest();
     expect((await call('GET', 'conversations')).status).toBe(403);
     setToken(null);
+  });
+
+  // The lines from others, by their time, as a transcript says them: what a door would show as not the operator's.
+  const SAID = [
+    'Maria@[Familia].wa (09:00) #m1: buenos días',
+    'E@[Familia].wa (09:01): hola Maria',
+    'An@[Familia].wa (09:02) #a1: qué tal',
+    'Rodz@[Familia].wa (09:03) #m2: 🐶 E: hola<kg>',
+    'E@[Familia].wa (09:04): (streaming) pensa',
+    'E@[Familia].wa (09:04): (not surfaced) nada',
+    '[ Maria@[Familia].wa (09:05): reacted 👍 to #m1 "buenos días" ]',
+    '[ Maria@[Familia].wa (09:06): edited #m1\n    - buenos días\n    + buenos días a todos ]',
+    'E@[Familia].wa (09:07): /react #m1 ☀️',
+    'Roger@[Familia].wa (09:08) #v1: (voice note, 35s — being transcribed…)',
+    'Roger@[Familia].wa (09:09): [re #v1] (voice transcription, 35s) Claro, eso fue lo que hizo.',
+  ];
+  const inOf = async (call, conversation = 'whatsapp/grp@g.us') => (await (await call('GET', 'conversations')).json()).find((c) => c.conversation === conversation);
+
+  it('GET /app/conversations: `in`, the times of its transcript\'s lines from others — people and beings; not the operator\'s, this node\'s own frame, a stream, a withheld reply, a reaction, an edit, a reply that is only an action, a voice note\'s transcription; no key with none; the host\'s transcript path never shown', async () => {
+    const h = host();
+    h.files.set(FAM, `${SAID.join('\n\n')}\n\n`);
+    const { call, pair } = await limb(h);
+    await pair();
+    const rows = await (await call('GET', 'conversations')).json();
+    expect(rows[0]).toMatchObject({ conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1), at(9, 8)] });
+    expect(rows[0]).not.toHaveProperty('transcript');
+    expect(rows[1]).not.toHaveProperty('in');   // no transcript yet
+    expect(rows[1]).not.toHaveProperty('transcript');
+    expect(await (await call('GET', 'conversations?being=e')).json()).toEqual(await h.conversations('egpt'));
+  });
+
+  it('`in` is the newest ten, and a door open on the conversation has it on its card, from the same transcript', async () => {
+    const h = host();
+    h.files.set(FAM, `${Array.from({ length: 12 }, (_, i) => `Maria@[Familia].wa (10:${String(i).padStart(2, '0')}) #m${i}: n${i}`).join('\n\n')}\n\n`);
+    const { call, pair } = await limb(h);
+    await pair();
+    const door = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const want = Array.from({ length: 10 }, (_, i) => at(10, i + 2));
+    expect((await inOf(call)).in).toEqual(want);
+    expect((await (await call('GET', 'chats')).json()).find((c) => c.id === door.id).in).toEqual(want);
+  });
+
+  it('`in` reads what changed and no more: the transcript\'s tail at first sight, nothing while it is as it was, only the new bytes when it grows, a half-written line when it is whole; a shorter file anew', async () => {
+    const h = host();
+    const old = Array.from({ length: 3000 }, (_, i) => `Maria@[Familia].wa (08:00) #o${i}: ${'x'.repeat(30)}`).join('\n\n') + '\n\n';
+    h.files.set(FAM, old);
+    const { call, pair } = await limb(h);
+    await pair();
+    const size = Buffer.byteLength(old);
+    expect((await inOf(call)).in).toEqual(Array(10).fill(at(8, 0)));
+    expect(h.reads).toHaveLength(1);
+    expect(h.reads[0].from).toBeGreaterThan(0);
+    expect(size - h.reads[0].from).toBeLessThanOrEqual(64 * 1024);
+    await inOf(call); await inOf(call);
+    expect(h.reads).toHaveLength(1);   // as it was: not read
+    h.say(FAM, 'Maria@[Familia].wa (10:00) #n1: nuevo');
+    expect((await inOf(call)).in).toEqual([...Array(9).fill(at(8, 0)), at(10, 0)]);
+    expect(h.reads.at(-1).from).toBe(size);   // only what was added
+    const whole = h.files.get(FAM);
+    h.set(FAM, `${whole}Maria@[Familia].wa (10:05) #n2: a medias`);
+    expect((await inOf(call)).in.at(-1)).toBe(at(10, 0));   // not whole yet
+    h.set(FAM, `${whole}Maria@[Familia].wa (10:05) #n2: a medias\n\n`);
+    expect((await inOf(call)).in.slice(-2)).toEqual([at(10, 0), at(10, 5)]);
+    expect(h.reads.at(-1).from).toBe(Buffer.byteLength(whole));
+    h.set(FAM, 'Maria@[Familia].wa (11:00) #z: de nuevo\n\n');   // rolled
+    expect((await inOf(call)).in).toEqual([at(11, 0)]);
+  });
+
+  it('`in` of a transcript the host cannot stat or read: none, and the list still comes', async () => {
+    const h = host();
+    h.transcripts.bytes = async () => { throw new Error('disk gone'); };
+    h.files.set(FAM, 'Maria@[Familia].wa (09:00) #m1: hola\n\n');
+    const { call, pair, lines } = await limb(h);
+    await pair();
+    expect(await inOf(call)).not.toHaveProperty('in');
+    expect(lines.some((l) => /disk gone/.test(l))).toBe(true);
   });
 
   it('POST /app/chats {conversation}: the door already open on it (the most recently used), else a new one with the first being the host lists; unknown 404; an operator device\'s alone', async () => {
@@ -975,7 +1058,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       h.doors.set(id, { ...h.doors.get(id), title: 'Familia Pérez' });   // the group renamed meanwhile
       const two = await start();
       const listed = await (await fetch(`${two.url}chats`, { headers: auth })).json();
-      expect(listed).toEqual([{ id, title: 'Familia Pérez', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us' }]);
+      expect(listed).toEqual([{ id, title: 'Familia Pérez', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1)] }]);
       const msgs = (await (await fetch(`${two.url}chats/${encodeURIComponent(id)}/messages`, { headers: auth })).json()).messages;
       expect(msgs.map((m) => m.text)).toEqual(['antes', 'mientras tanto']);
       await two.b.stop();
@@ -1471,7 +1554,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'net.js', 'quote.js', 'reader.js', 'status.js', 'viewer.js', 'voice.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'net.js', 'quote.js', 'reader.js', 'status.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -2414,6 +2497,33 @@ describe('guests and people (v1.0)', () => {
     await barrier(resumed, P.b);
     expect(resumed.events.map((e) => e.message.text)).toEqual(['hola Maria']);
     for (const s of [ours, theirs, resumed]) await s.close();
+  });
+
+  it('a chat\'s `in`: the times of the lines from others in its log, the newest ten: a being\'s, in a DM the other person\'s; not the device\'s own, a stream\'s updates, an edit or work; a guest\'s list has it for its own chats', async () => {
+    let t = 1000;
+    const P = await people({ now: () => (t += 1000) });
+    await P.asOp('POST', 'chats', { being: 'e' });
+    await P.asMaria('POST', 'chats', { being: 'e' });
+    await P.asOp('POST', 'chats', { person: 'guest:maria' });
+    const ins = async (as) => Object.fromEntries((await (await as('GET', 'chats')).json()).map((c) => [c.id, c.in]));
+    const tsOf = async (as, id) => (await (await as('GET', `chats/${encodeURIComponent(id)}/messages`)).json()).messages.map((m) => m.ts);
+    await P.asOp('POST', 'chats/app%3Aegpt/messages', { text: 'hola' });
+    await P.asOp('POST', 'chats/app%3Adm.maria/messages', { text: 'hola Maria' });
+    expect(await ins(P.asOp)).toEqual({ 'app:egpt': undefined, 'app:dm.maria': undefined });
+    expect(await ins(P.asMaria)).toEqual({ 'app:g.maria.egpt': undefined, 'app:dm.maria': [(await tsOf(P.asMaria, 'app:dm.maria'))[0]] });
+    const h = P.b.startStreamMessage('⏳', { chatId: 'app:egpt', persona: 'egpt' });
+    h.update('respuesta parcial');
+    await h.finish('respuesta');
+    await P.b.send('trabajando', { chatId: 'app:egpt', work: { state: 'running', items: [] } });
+    await P.asMaria('POST', 'chats/app%3Adm.maria/messages', { text: 'hola An' });
+    const [, said] = await tsOf(P.asOp, 'app:egpt');
+    const maria = (await tsOf(P.asOp, 'app:dm.maria'))[1];
+    expect(await ins(P.asOp)).toEqual({ 'app:egpt': [said], 'app:dm.maria': [maria] });
+    await P.b.send('para Maria', { chatId: 'app:g.maria.egpt' });
+    expect((await ins(P.asMaria))['app:g.maria.egpt']).toEqual([expect.any(Number)]);
+    for (let i = 0; i < 12; i++) await P.b.send(`n${i}`, { chatId: 'app:egpt' });
+    const all = (await tsOf(P.asOp, 'app:egpt')).slice(-10);
+    expect((await ins(P.asOp))['app:egpt']).toEqual(all);
   });
 
   it('a DM with no such person: 404 — an id no paired guest has, the operator naming itself, a guest naming another guest', async () => {

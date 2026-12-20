@@ -1,12 +1,15 @@
 // chats.js — the chats list and the New-chat picker. The list: the app's own chats and DMs (GET /app/chats) and, for an
 // operator, every conversation with a being on it (GET /app/conversations), each once, named by its own name with its
-// network's icon; searched, sorted (recent, A–Z, network) and pinned (localStorage). A conversation opens its door, made
+// network's icon; searched, sorted (recent, A–Z, network) and pinned (localStorage; the pinned stay on top in the order the
+// operator gave them, moved ▲ ▼ in a reorder mode). A chat with lines from others since it was last opened on this phone is
+// marked: its title bold, a dot or the number (unread.js; the node's `in`). A conversation opens its door, made
 // by POST /app/chats {conversation} when it has none. New chat: a being (GET /app/status), then its own chat or a door
 // into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person (GET /app/contacts,
 // v1.0), a DM. A guest's being is its own chat at once: a guest has no doors.
 import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { netIcon, netLabel } from './net.js';
+import { countOn, loadSeen, firstUse, freshCount } from './unread.js';
 
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -26,11 +29,11 @@ function itemsOf(chats, convs) {
   for (const c of chats) if (c.conversation && !((doors.get(c.conversation)?.last_ts ?? -1) >= (c.last_ts ?? 0))) doors.set(c.conversation, c);
   const listed = new Set((convs ?? []).map((c) => c.conversation));
   return [
-    ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? '👤' : '•'), chat: c.id, last_ts: c.last_ts ?? 0,
+    ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? '👤' : '•'), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in,
       sub: c.kind === 'dm' ? 'direct message' : `${c.being} · own chat` })),
-    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation,
+    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in,
       last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0), sub: c.beings.map((b) => `${b.emoji} ${b.handle}`.trim()).join(' · ') })),
-    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || '•', chat: c.id, last_ts: c.last_ts ?? 0, sub: c.being })),
+    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || '•', chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, sub: c.being })),
   ];
 }
 
@@ -51,7 +54,8 @@ export function chatsView() {
   const work = h('a', { class: 'btn', href: '#/work' }, 'Work');
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats' });
   const sorter = h('select', { class: 'sort', 'aria-label': 'Sort chats' }, SORTS.map(([k, l]) => h('option', { value: k }, l)));
-  const controls = h('div', { class: 'controls', hidden: true }, search, sorter);
+  const reorder = h('button', { type: 'button', class: 'reorder', 'aria-label': 'Reorder pinned chats', 'aria-pressed': 'false', title: 'Reorder pinned chats', hidden: true, onclick: () => { ordering = !ordering; draw(); } }, '⇅');
+  const controls = h('div', { class: 'controls', hidden: true }, search, sorter, reorder);
   const node = nodeTitle();
   const el = h('section', { class: 'view' },
     header(node ?? 'Chats', { actions: [work, h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
@@ -59,7 +63,9 @@ export function chatsView() {
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
   sorter.value = sort;
-  let guest = false, items = [], last = null, gone = false, busy = false;
+  const marks = loadSeen();
+  let guest = false, items = [], last = null, gone = false, busy = false, ordering = false, shown = [];   // shown: the pinned keys on screen, in order
+  const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   const seen = api('status').then((s) => {
     guest = s?.you?.role === 'guest';
     if (guest) work.remove(); else controls.hidden = false;   // the node's work, and the controls, are no guest's
@@ -74,15 +80,37 @@ export function chatsView() {
     } catch (e) { showError(e); } finally { busy = false; }
   }
   const toggle = (key) => { if (!pins.delete(key)) pins.add(key); keep(PINS_KEY, JSON.stringify([...pins])); draw(); };
-  const row = (i) => {
+  // Place a pinned chat one step, past the pinned chat shown next to it; the others keep their places.
+  function move(key, dir) {
+    const nb = shown[shown.indexOf(key) + (dir === 'up' ? -1 : 1)];
+    if (nb == null) return;
+    const order = [...pins].filter((k) => k !== key);
+    order.splice(order.indexOf(nb) + (dir === 'up' ? 0 : 1), 0, key);
+    pins.clear();
+    order.forEach((k) => pins.add(k));
+    keep(PINS_KEY, JSON.stringify(order));
+    draw();
+    const [here, other] = dir === 'up' ? ['up', 'down'] : ['down', 'up'];
+    [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
+  }
+  const row = (i, { up = false, down = false } = {}) => {
+    const n = freshCount(marks, i.key, i.in), count = countOn(), said = n > 9 ? '9+' : String(n);
     const body = [h('span', { class: 'avatar' }, i.emoji),
       h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title)), h('span', { class: 'sub' }, i.sub)),
+      n ? h('span', { class: count ? 'unread n' : 'unread', role: 'img', 'aria-label': count ? `${said} new` : 'New' }, count ? said : null) : null,
       h('span', { class: 'time' }, whenShort(i.last_ts))];
-    const main = i.chat ? h('a', { class: 'row', href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', class: 'row', onclick: () => open(i) }, ...body);
+    const cls = `row${n ? ' new' : ''}`;
+    const main = i.chat ? h('a', { class: cls, href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', class: cls, onclick: () => open(i) }, ...body);
     if (guest) return main;
     const on = pins.has(i.key);
-    return h('div', { class: `item${on ? ' pinned' : ''}` }, main,
-      h('button', { type: 'button', class: 'pin', 'aria-pressed': String(on), 'aria-label': `${on ? 'Unpin' : 'Pin'} ${i.title}`, title: on ? 'Unpin' : 'Pin', onclick: () => toggle(i.key), html: PIN }));
+    const moves = ['up', 'down'].map((dir) => {
+      const off = !(dir === 'up' ? up : down);
+      const button = h('button', { type: 'button', class: 'move', 'aria-label': `Move ${i.title} ${dir}`, title: `Move ${dir}`, disabled: off, onclick: () => move(i.key, dir) }, dir === 'up' ? '▲' : '▼');
+      movers.set(`${i.key} ${dir}`, { button, off });
+      return button;
+    });
+    return h('div', { class: `item${on ? ' pinned' : ''}` }, main, on && ordering ? moves
+      : h('button', { type: 'button', class: 'pin', 'aria-pressed': String(on), 'aria-label': `${on ? 'Unpin' : 'Pin'} ${i.title}`, title: on ? 'Unpin' : 'Pin', onclick: () => toggle(i.key), html: PIN }));
   };
   const byRecent = (a, b) => b.last_ts - a.last_ts;
   const ORDER = {
@@ -93,11 +121,17 @@ export function chatsView() {
   function draw() {
     const q = fold(search.value.trim());
     const hits = items.filter((i) => !q || fold(i.title).includes(q)).sort(ORDER[sort]);
-    const top = hits.filter((i) => pins.has(i.key)), rest = hits.filter((i) => !pins.has(i.key));
+    const byKey = new Map(hits.map((i) => [i.key, i]));
+    const top = [...pins].flatMap((k) => byKey.get(k) ?? []), rest = hits.filter((i) => !pins.has(i.key));
     const head = (...kids) => h('div', { class: 'group' }, ...kids);
     let label = null;
+    movers.clear();
+    shown = top.map((i) => i.key);
+    ordering &&= items.filter((i) => pins.has(i.key)).length > 1;
+    reorder.hidden = guest || items.filter((i) => pins.has(i.key)).length < 2;
+    reorder.setAttribute('aria-pressed', String(ordering));
     const nodes = [
-      ...(sort === 'network' && top.length ? [head('Pinned')] : []), ...top.map(row),
+      ...(sort === 'network' && top.length ? [head('Pinned')] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
       ...rest.flatMap((i) => {
         const heading = sort === 'network' && netLabel(i.surface) !== label ? [head(netIcon(i.surface), netLabel(i.surface))] : [];
         label = netLabel(i.surface);
@@ -119,6 +153,7 @@ export function chatsView() {
       if (now === last) return;
       last = now;
       items = itemsOf(chats, convs);
+      firstUse(marks, items);
       draw();
     } catch (e) { if (!gone) showError(e); }
   });

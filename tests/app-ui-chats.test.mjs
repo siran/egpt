@@ -1,7 +1,7 @@
 // app-ui-chats.test.mjs — the chats list of the web UI (src/bridges/app-ui/chats.js), on a small fake DOM: every conversation
 // with a being on it, once, by its own name with its network's icon; the three sorts (recent, A–Z, network), the search
-// (accents folded), the pins (on top, kept in localStorage); a tap on a conversation with no door makes it; a guest sees
-// its own chats alone, with none of those controls.
+// (accents folded), the pins (on top, in the operator's own order, kept in localStorage); a tap on a conversation with no door makes it;
+// a chat with something new since it was last opened on this phone is marked; a guest sees its own chats alone, with none of those controls.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -12,6 +12,7 @@ class El extends EventTarget {
     this.classList = { contains: (c) => cls().has(c), add() {}, remove() {}, toggle() {} };
   }
   setAttribute(k, v) { this[k] = k === 'hidden' ? true : v; }
+  focus() { focused = this; }
   append(...k) { for (const x of k) if (x instanceof El) x.parentNode = this; this.kids.push(...k); }
   replaceChildren(...k) { this.kids = []; this.append(...k); }
   remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((k) => k !== this); }
@@ -41,7 +42,7 @@ const CONVS = () => [
   { conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: beings('e'), last_ts: 3000, chat: null },
   { conversation: 'whatsapp/alfa', title: 'Alfa', surface: 'whatsapp', beings: beings('e'), last_ts: 7000, chat: null },
 ];
-let pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc;
+let pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc, focused;
 const node = vi.fn(async (url, init = {}) => {
   fetched.push(url);
   if (init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ id: 'app:e.dddddddddddd' }); }
@@ -56,7 +57,7 @@ beforeEach(() => {
   vi.resetModules();
   node.mockClear();
   store = new Map();
-  pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
+  focused = null; pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
   err = new El('div');
   const ids = { error: err, disconnected: new El('button') };
   doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), getElementById: (id) => ids[id] });
@@ -82,7 +83,10 @@ async function show() {
   const type = async (q) => { search.value = q; search.dispatchEvent(new Event('input')); };
   const sortBy = (k) => { sorter.value = k; sorter.dispatchEvent(new Event('change')); };
   const pin = (label) => v.el.find((e) => e['aria-label'] === label);
-  return { v, rows, names, groups, search, sorter, type, sortBy, pin, net };
+  const click = (label) => pin(label).dispatchEvent(new Event('click'));
+  const marked = () => rows().filter((r) => r.classList.contains('new')).map((r) => r.find((k) => k.className === 'title').text());
+  const badge = (title) => rows().find((r) => r.find((k) => k.className === 'title').text() === title).find((k) => k.className.startsWith('unread'));
+  return { v, rows, names, groups, search, sorter, type, sortBy, pin, net, click, marked, badge };
 }
 
 describe('the chats list', () => {
@@ -218,6 +222,208 @@ describe('the chats list', () => {
     expect(search.parentNode.hidden).toBe(true);
     expect(v.el.all((e) => e.className === 'pin')).toEqual([]);
     expect(v.el.all((e) => e.className.startsWith('net '))).toEqual([]);
+    v.dispose();
+  });
+});
+
+describe('the pins, in the operator\'s own order', () => {
+  const PINS = 'egpt-chats-pins';
+  const topOf = (names, n) => names().slice(0, n).map((x) => x.split(':')[1]);
+
+  it('pinned chats stay on top in the stored order whatever the sort; an older stored list is that order', async () => {
+    store.set(PINS, JSON.stringify(['whatsapp/gone', 'signal/z', 'whatsapp/alfa']));
+    const { v, names, sortBy } = await show();
+    expect(topOf(names, 4)).toEqual(['Vieja', 'Zeta', 'Alfa', 'Familia']);
+    sortBy('name');
+    expect(topOf(names, 4)).toEqual(['Vieja', 'Zeta', 'Alfa', 'E']);
+    sortBy('network');
+    expect(topOf(names, 4)).toEqual(['Vieja', 'Zeta', 'Alfa', 'Maria']);
+    v.dispose();
+  });
+
+  it('the reorder button shows with two pins or more, and is a pressed/unpressed toggle; moves ▲ ▼ are on the pinned rows then, each named by its chat; the first has no up, the last no down', async () => {
+    const { v, pin, click, rows } = await show();
+    expect(pin('Reorder pinned chats')?.hidden).toBe(true);
+    click('Pin Zeta');
+    expect(pin('Reorder pinned chats')?.hidden).toBe(true);
+    click('Pin Vieja'); click('Pin Alfa');
+    const toggle = pin('Reorder pinned chats');
+    expect([toggle.hidden, toggle['aria-pressed']]).toEqual([false, 'false']);
+    expect(pin('Move Zeta up')).toBeNull();
+    click('Reorder pinned chats');
+    expect(pin('Reorder pinned chats')['aria-pressed']).toBe('true');
+    expect(pin('Move Zeta up').disabled).toBeDefined();
+    expect(pin('Move Zeta down').disabled).toBeUndefined();
+    expect(pin('Move Alfa down').disabled).toBeDefined();
+    expect(pin('Move Vieja up').disabled).toBeUndefined();
+    expect(pin('Move Familia up')).toBeNull();   // not a pinned one
+    expect(v.el.all((e) => e.className === 'move')).toHaveLength(6);
+    expect(rows()[0].find((e) => e['aria-label'])?.['aria-label']).toBe('Signal');   // still no part of the row's link
+    click('Reorder pinned chats');
+    expect(pin('Move Zeta down')).toBeNull();
+    v.dispose();
+  });
+
+  it('a move: the chat goes one place, kept in the stored list, the sort not changing it; the focus stays on that chat\'s move that is still there', async () => {
+    const { v, names, click, sortBy, pin } = await show();
+    click('Pin Zeta'); click('Pin Vieja'); click('Pin Alfa');
+    click('Reorder pinned chats');
+    click('Move Alfa up');
+    expect(topOf(names, 3)).toEqual(['Zeta', 'Alfa', 'Vieja']);
+    expect(JSON.parse(store.get(PINS))).toEqual(['signal/z', 'whatsapp/alfa', 'whatsapp/gone']);
+    expect(focused['aria-label']).toBe('Move Alfa up');
+    click('Move Alfa up');
+    expect(topOf(names, 3)).toEqual(['Alfa', 'Zeta', 'Vieja']);
+    expect(focused['aria-label']).toBe('Move Alfa down');   // it is first: no up to stay on
+    sortBy('name');
+    expect(topOf(names, 3)).toEqual(['Alfa', 'Zeta', 'Vieja']);
+    expect(pin('Reorder pinned chats')['aria-pressed']).toBe('true');
+    v.dispose();
+    const again = await show();
+    expect(topOf(again.names, 3)).toEqual(['Alfa', 'Zeta', 'Vieja']);
+    again.v.dispose();
+  });
+
+  it('with a search, a move goes past the pinned chat shown next to it, the hidden ones keep their places', async () => {
+    store.set(PINS, JSON.stringify(['signal/z', 'whatsapp/alfa', 'whatsapp/gone']));
+    const { v, names, click, type } = await show();
+    await type('e');   // Zeta and Vieja; Alfa has no e
+    click('Reorder pinned chats');
+    click('Move Vieja up');
+    expect(topOf(names, 2)).toEqual(['Vieja', 'Zeta']);
+    expect(JSON.parse(store.get(PINS))).toEqual(['whatsapp/gone', 'signal/z', 'whatsapp/alfa']);
+    v.dispose();
+  });
+
+  it('a pinned chat the node stops listing leaves one: the reorder mode ends and its button goes', async () => {
+    const { v, click, pin } = await show();
+    click('Pin Zeta'); click('Pin Alfa');
+    click('Reorder pinned chats');
+    convs = convs.filter((c) => c.title !== 'Alfa');
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(pin('Reorder pinned chats').hidden).toBe(true);
+    expect(pin('Move Zeta down')).toBeNull();
+    convs = CONVS();
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(pin('Reorder pinned chats')['aria-pressed']).toBe('false');
+    v.dispose();
+  });
+
+  it('a guest has no reorder', async () => {
+    role = 'guest';
+    chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000 }];
+    const { v, pin } = await show();
+    expect(pin('Reorder pinned chats')?.hidden ?? true).toBe(true);
+    v.dispose();
+  });
+});
+
+describe('what is new since a chat was last opened on this phone', () => {
+  const SEEN = 'egpt-chats-seen', COUNT = 'egpt-chats-count';
+  const seen = (o) => store.set(SEEN, JSON.stringify({ init: true, seen: o }));
+  const withIn = (key, ins) => { const c = convs.find((x) => x.conversation === key); c.in = ins; };
+  beforeEach(() => { convs.find((c) => c.conversation === TG).title = 'Trabajo'; });   // two Familias would be told apart by position
+
+  it('first use: nothing is marked, whatever the node says; everything counts as seen from then on', async () => {
+    withIn(WA, [4000, 5000]); withIn(TG, [8000, 9000]);
+    chats.find((c) => c.id === 'app:egpt').in = [1500];
+    const { v, marked } = await show();
+    expect(marked()).toEqual([]);
+    expect(JSON.parse(store.get(SEEN))).toEqual({ init: true, seen: { [WA]: [5000, 1], [TG]: [9000, 1], 'app:egpt': [1500, 1] } });
+    withIn(TG, [8000, 9000, 9500]);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(marked()).toEqual(['Trabajo']);
+    v.dispose();
+  });
+
+  it('a chat is marked when lines from others came after the last one seen: its title bold (class new) and a badge with the number, "9+" above nine; nothing for the ones seen', async () => {
+    seen({ [WA]: [5000, 1], [TG]: [9000, 1], 'whatsapp/alfa': [0, 0], 'app:egpt': [1000, 1] });
+    withIn(WA, [4000, 5000, 6000, 7000]);
+    withIn(TG, [9000]);
+    withIn('whatsapp/alfa', Array.from({ length: 10 }, (_, i) => 100 + i));
+    chats.find((c) => c.id === 'app:egpt').in = [1000, 1500];
+    const { v, marked, badge } = await show();
+    expect(marked().sort()).toEqual(['Alfa', 'E', 'Familia']);
+    expect([badge('Alfa').text(), badge('Alfa')['aria-label']]).toEqual(['9+', '9+ new']);
+    expect([badge('E').text(), badge('E')['aria-label']]).toEqual(['1', '1 new']);
+    expect(badge('Familia').text()).toBe('2');
+    expect(badge('Maria')).toBeNull();
+    v.dispose();
+  });
+
+  it('the time says its minute, so a second line in the minute last seen counts: seen [t, 1] and two at t is one new', async () => {
+    seen({ [TG]: [9000, 1] });
+    withIn(TG, [8000, 9000, 9000]);
+    const { v, badge } = await show();
+    expect(badge('Trabajo').text()).toBe('1');
+    v.dispose();
+  });
+
+  it('the counter off (egpt-chats-count: off): the dot alone, still told to a screen reader; any other value, or none: the number', async () => {
+    seen({ [TG]: [9000, 1] });
+    withIn(TG, [9500, 9600, 9700]);
+    store.set(COUNT, 'off');
+    let r = await show();
+    expect([r.badge('Trabajo').text(), r.badge('Trabajo')['aria-label']]).toEqual(['', 'New']);
+    r.v.dispose();
+    store.set(COUNT, 'on');
+    r = await show();
+    expect(r.badge('Trabajo').text()).toBe('3');
+    r.v.dispose();
+  });
+
+  it('a refresh with new lines marks the row without redrawing the rest; the badge goes when the chat is seen', async () => {
+    seen({ [TG]: [9000, 1] });
+    withIn(TG, [9000]);
+    const { v, marked, badge } = await show();
+    expect(marked()).toEqual([]);
+    withIn(TG, [9000, 9100]);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(badge('Trabajo').text()).toBe('1');
+    v.dispose();
+    seen({ [TG]: [9100, 1] });
+    const again = await show();
+    expect(again.marked()).toEqual([]);
+    again.v.dispose();
+  });
+
+  it('a door the node no longer lists is marked by its own `in`, under the conversation', async () => {
+    seen({ 'whatsapp/gone': [0, 0] });
+    chats.find((c) => c.conversation === 'whatsapp/gone').in = [60, 70];
+    const { v, marked, badge } = await show();
+    expect(marked()).toEqual(['Vieja']);
+    expect(badge('Vieja').text()).toBe('2');
+    v.dispose();
+  });
+
+  it('a guest has the mark on its own chats (the node says it for them alone) and nothing else changes', async () => {
+    role = 'guest';
+    chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000, in: [1500] }];
+    seen({ 'app:g.maria.egpt': [1000, 1] });
+    const { v, marked, names } = await show();
+    expect(marked()).toEqual(['E']);
+    expect(names()).toEqual(['null:E']);
+    v.dispose();
+  });
+
+  it('an older node (no `in`): no mark, no error', async () => {
+    const { v, marked } = await show();
+    expect(marked()).toEqual([]);
+    expect(err.textContent).toBeUndefined();
+    v.dispose();
+  });
+
+  it('a broken or blocked store: the list still works, nothing is marked, the error is shown', async () => {
+    store.set(SEEN, 'not json');
+    withIn(TG, [9000]);
+    const { v, names, marked } = await show();
+    expect(names()).toHaveLength(8);
+    expect(marked()).toEqual([]);
+    expect(err.textContent).toMatch(/JSON|Unexpected/);
     v.dispose();
   });
 });

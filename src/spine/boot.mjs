@@ -10,7 +10,7 @@
 // the transport + process boundary (tests/spine-boot.test.mjs).
 import { createTaskChats } from './task-chats.mjs';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { readFile, writeFile, mkdir, unlink, readdir, rename, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, unlink, readdir, rename, stat, open } from 'node:fs/promises';
 import { join, basename, extname, isAbsolute } from 'node:path';
 import { spawnSync, spawn, execFile } from 'node:child_process';
 
@@ -2683,7 +2683,8 @@ ${more}`, 'utf8');
       && resolveMode(getBeing(state, r.surface, r.jid, b), b, getConfig()).mode !== 'off') }))
     .filter(({ on }) => on.length)
     .map(({ r, on }) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface,
-      beings: on.sort((a, b) => (b === defaultBeingOf(r.entry)) - (a === defaultBeingOf(r.entry))).map((b) => { const { handle, emoji } = appBeingOf(b); return { handle, emoji }; }), last_ts: Math.round(r.recency) }));
+      beings: on.sort((a, b) => (b === defaultBeingOf(r.entry)) - (a === defaultBeingOf(r.entry))).map((b) => { const { handle, emoji } = appBeingOf(b); return { handle, emoji }; }), last_ts: Math.round(r.recency),
+      transcript: Room.forChat(r.surface, r.slug).transcriptPath }));
   let appHead = null;
   const appStatus = () => {
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };
@@ -2801,7 +2802,15 @@ ${more}`, 'utf8');
         return appDoorNow(chatId);
       },
       doorOf: appDoorNow,
-      transcripts: { read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; } },
+      transcripts: {
+        read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; },
+        stat: (path) => stat(path).then((s) => ({ size: s.size, mtimeMs: s.mtimeMs }), () => null),
+        bytes: async (path, from) => {   // the file's end from a byte: the app's `in` reads what was added, not the whole
+          const f = await open(path, 'r').catch(() => null);
+          if (!f) return null;
+          try { const buf = Buffer.alloc(Math.max(0, (await f.stat()).size - from)); await f.read(buf, 0, buf.length, from); return buf; } finally { await f.close(); }
+        },
+      },
       onReacted: (fn) => { appReacted = fn; },   // the spine's marks and acks (turns, /react), on a door's lines
       // A door's line or file: posted in its chat as the operator — /send's own path (commands sendToOriginal: the primary
       // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
