@@ -27,7 +27,7 @@
 
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, unlink, writeFile, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -98,9 +98,82 @@ export async function synthesizeWithPiper(text, { pythonPath, modelPath, ffmpegC
   }
 }
 
-// Kokoro render (kokoro-onnx via kokoro-render.py) → same transcode as Piper. Same
-// conventions as synthesizeWithPiper: UTF-8 temp text file, exit code AND output-file check.
-export async function synthesizeWithKokoro(text, { pythonPath, modelPath, voicesPath, voice = 'ef_dora', lang = 'es', ffmpegCommand = 'ffmpeg', setPriority }) {
+// One warm kokoro-render.py per host: model loaded once, one JSON request per line on
+// stdin, one JSON reply per line on stdout. Requests are serialized. A death or timeout
+// kills that child, rejects the request, and the next request starts a fresh child.
+// A changed python/model/voices path is a new process. Seams (spawn, timers) are injectable.
+export function createKokoroHost({ spawn = nodeSpawn, setTimer = setTimeout, clearTimer = clearTimeout, timeoutMs = 60_000, setPriority } = {}) {
+  let proc = null;   // { child, key, pending, buf }
+  let tail = Promise.resolve();
+
+  const stop = () => {
+    const p = proc;
+    proc = null;
+    if (!p) return;
+    p.child.removeAllListeners?.('exit');
+    try { p.child.kill(); } catch { /* already gone */ }
+    p.pending?.fail(new Error('kokoro host stopped'));
+  };
+
+  const start = (key, pythonPath, modelPath, voicesPath) => {
+    const child = spawn(pythonPath, [KOKORO_SCRIPT, modelPath, voicesPath], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    lowerChild(child.pid, { setPriority });
+    const p = { child, key, pending: null, buf: '' };
+    const die = (err) => {
+      if (proc === p) proc = null;
+      try { child.kill(); } catch { /* already gone */ }
+      p.pending?.fail(err);
+    };
+    child.stdout.on('data', (d) => {
+      p.buf += d.toString('utf8');
+      let i;
+      while ((i = p.buf.indexOf('\n')) >= 0) {
+        const line = p.buf.slice(0, i);
+        p.buf = p.buf.slice(i + 1);
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        p.pending?.done(msg);
+      }
+    });
+    child.stdin.on?.('error', (e) => die(e));
+    child.on('error', (e) => die(e));
+    child.on('exit', (code) => die(new Error(`kokoro process exited (${code})`)));
+    return p;
+  };
+
+  const run = ({ pythonPath, modelPath, voicesPath }, req) => new Promise((resolve, reject) => {
+    const key = JSON.stringify([pythonPath, modelPath, voicesPath]);
+    if (proc && proc.key !== key) stop();
+    try { proc ??= start(key, pythonPath, modelPath, voicesPath); } catch (e) { return reject(e); }
+    const p = proc;
+    const settle = (fn, v) => { clearTimer(timer); p.pending = null; fn(v); };
+    const timer = setTimer(() => {
+      if (proc === p) proc = null;
+      try { p.child.kill(); } catch { /* already gone */ }
+      settle(reject, new Error(`kokoro timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    p.pending = {
+      done: (msg) => (msg?.ok ? settle(resolve) : settle(reject, new Error(msg?.error ?? 'kokoro render failed'))),
+      fail: (err) => settle(reject, err),
+    };
+    try { p.child.stdin.write(JSON.stringify(req) + '\n'); } catch (e) { p.pending.fail(e); }
+  });
+
+  return {
+    render: (cfg, req) => {
+      const r = tail.then(() => run(cfg, req));
+      tail = r.catch(() => {});
+      return r;
+    },
+    stop,
+  };
+}
+
+let sharedKokoroHost = null;
+
+// Kokoro render (kokoro-onnx via the warm kokoro-render.py host) → same transcode as Piper.
+// Same conventions as synthesizeWithPiper: UTF-8 temp text file, reply AND output-file check.
+export async function synthesizeWithKokoro(text, { pythonPath, modelPath, voicesPath, voice = 'ef_dora', lang = 'es', ffmpegCommand = 'ffmpeg', setPriority, host = (sharedKokoroHost ??= createKokoroHost({ setPriority })) }) {
   const run = (cmd, args) => { const p = execFileAsync(cmd, args); lowerChild(p.child?.pid, { setPriority }); return p; };
   const id = randomBytes(8).toString('hex');
   const txtPath = join(tmpdir(), `egpt-synthesizer-${id}.txt`);
@@ -108,7 +181,7 @@ export async function synthesizeWithKokoro(text, { pythonPath, modelPath, voices
   const oggPath = join(tmpdir(), `egpt-synthesizer-${id}.ogg`);
   try {
     await writeFile(txtPath, text, 'utf8');
-    await run(pythonPath, [KOKORO_SCRIPT, modelPath, voicesPath, voice, lang, txtPath, wavPath]);
+    await host.render({ pythonPath, modelPath, voicesPath }, { text_path: txtPath, wav_path: wavPath, voice, lang });
     if (!(await fileExists(wavPath))) throw new Error('kokoro produced no output file');
     await transcodeToOpus(ffmpegCommand, wavPath, oggPath, { bitrate: '24k', voip: true, run });
     return await readFile(oggPath);
@@ -137,6 +210,7 @@ export async function startSynthesizerServer({
   engine = 'piper',
   kokoro = {},
   synthesizeKokoro = synthesizeWithKokoro,
+  kokoroHost = engine === 'kokoro' ? createKokoroHost() : null,
   onLog = () => {},
 } = {}) {
   if (!keyB64) throw new Error('startSynthesizerServer: keyB64 (bus.key) is required');
@@ -203,7 +277,7 @@ export async function startSynthesizerServer({
         let audio, used = engine === 'kokoro' ? 'kokoro' : voice;
         if (engine === 'kokoro') {
           try {
-            audio = await synthesizeKokoro(text, { ffmpegCommand, ...kokoro, pythonPath: kokoro.pythonPath ?? pythonPath });
+            audio = await synthesizeKokoro(text, { ffmpegCommand, ...kokoro, pythonPath: kokoro.pythonPath ?? pythonPath, ...(kokoroHost && { host: kokoroHost }) });
           } catch (e) {
             if (!piperConfigured) throw e;
             onLog(`synthesizer: kokoro failed (${e?.message ?? e}) — falling back to piper`);
@@ -234,7 +308,7 @@ export async function startSynthesizerServer({
   onLog(`synthesizer: listening on ${bind}:${actualPort}`);
   return {
     port: actualPort,
-    close: () => { try { server.closeAllConnections?.(); } catch { /* node <18.2 */ } server.close(); },
+    close: () => { kokoroHost?.stop(); try { server.closeAllConnections?.(); } catch { /* node <18.2 */ } server.close(); },
   };
 }
 
