@@ -1433,6 +1433,11 @@ export const CONFIG_SCHEMA = {
                     resolve here and reach port as the internet's 443, and this user must be allowed
                     to listen on it (Linux below 1024: CAP_NET_BIND_SERVICE or
                     net.ipv4.ip_unprivileged_port_start). email: the ACME account's, optional.
+                    dns: { route53: { hosted_zone_id } } optional: certificates by DNS-01 in Route 53
+                    instead, so port need not be the internet's 443 (HTTP and TLS-ALPN challenges off).
+                    Needs bin, a Caddy built with the route53 module (the official one has none). The
+                    AWS keys are secrets/<node_name>/route53-acme.credentials (AWS shared-credentials
+                    format), given to that Caddy alone; without the file it does not start (logged).
                     A change applies at restart (limbs).
       mcp
         { <connector>: { being, copy_to } }: the Claude app's voice mode (src/bridges/mcp.mjs), one entry per

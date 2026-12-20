@@ -50,21 +50,21 @@ const sha512 = (b) => createHash('sha512').update(b).digest('hex');
 const CADDY = Buffer.from('not really caddy');
 
 // system: what `/usr/local/bin/caddy version` says (null: there is none).
-function world({ platform = 'linux', arch = 'x64', archive = null, installed = true, port = 443, email = null, bin = null, system = null } = {}) {
+function world({ platform = 'linux', arch = 'x64', archive = null, installed = true, port = 443, email = null, bin = null, system = null, dns = undefined } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'egpt-front-door-'));
   homes.push(home);
   const urls = [], spawns = [], kills = [], logs = [], timers = [], exits = [], asked = [];
   const procs = new Map();
   let pid = 700;
   const door = createFrontDoor({
-    egptHome: home, domain: 'nu.example.org', port, email, bin, upstream: '127.0.0.1:8710', platform, arch,
+    egptHome: home, domain: 'nu.example.org', port, email, bin, dns, upstream: '127.0.0.1:8710', platform, arch,
     log: (m) => logs.push(m),
     versionOf: async (exe) => { asked.push(exe); return exe === SYSTEM_CADDY ? system : null; },
     fetch: async (u) => { urls.push(u); return { ok: true, status: 200, arrayBuffer: async () => archive.buffer.slice(archive.byteOffset, archive.byteOffset + archive.byteLength) }; },
-    spawn: (bin, args) => {
+    spawn: (bin, args, opts) => {
       const c = Object.assign(new EventEmitter(), { pid: ++pid, stdout: new EventEmitter(), stderr: new EventEmitter() });
       procs.set(c.pid, [bin, ...args]);
-      spawns.push({ bin, args, c });
+      spawns.push({ bin, args, c, env: opts?.env });
       return c;
     },
     argvOf: (p) => procs.get(p) ?? [],
@@ -294,5 +294,54 @@ describe('limbs.app.front_door: the process', () => {
       'this user may not listen on port 443: on Linux allow it (CAP_NET_BIND_SERVICE, or sysctl net.ipv4.ip_unprivileged_port_start=443)',
       'listen tcp :443: bind: permission denied',
     ]);
+  });
+});
+
+const ROUTE53 = { route53: { hosted_zone_id: 'ZEXAMPLE0000000000000' } };
+describe('limbs.app.front_door: DNS-01 through Route 53', () => {
+  const cfg = (c) => frontDoorOf({ front_door: { caddy: { domain: 'her.example.org', ...c } } });
+  it('frontDoorOf: dns route53 with a hosted zone and a bin is parsed', () => {
+    expect(cfg({ port: 9443, bin: '/opt/caddy-route53', dns: ROUTE53 })).toEqual({ domain: 'her.example.org', port: 9443, email: null, bin: '/opt/caddy-route53', dns: ROUTE53 });
+  });
+  it('frontDoorOf: dns without bin, another provider, a bad hosted zone are errors', () => {
+    expect(cfg({ dns: ROUTE53 }).error).toMatch(/dns needs bin.*Caddy built with the route53 module/);
+    expect(cfg({ bin: '/opt/c', dns: { cloudflare: { api_token: 'x' } } }).error).toMatch(/dns provider "cloudflare" is not supported \(route53\)/);
+    expect(cfg({ bin: '/opt/c', dns: {} }).error).toMatch(/dns/);
+    for (const id of [undefined, '', 'z1', 'Z1 2', 'Z'.repeat(33), 5]) {
+      expect(cfg({ bin: '/opt/c', dns: { route53: { hosted_zone_id: id } } }).error).toMatch(/hosted_zone_id/);
+    }
+  });
+  it('caddyfileOf: dns adds the route53 block and disables both challenges; without dns it is the same bytes as before', () => {
+    const f = caddyfileOf({ domain: 'her.example.org', port: 9443, upstream: 'u', storage: '/s', dns: ROUTE53 });
+    expect(f).toContain('\t\tissuer acme {\n\t\t\tdisable_http_challenge\n\t\t\tdisable_tlsalpn_challenge\n\t\t\tdns route53 {\n\t\t\t\thosted_zone_id ZEXAMPLE0000000000000\n\t\t\t}\n\t\t}\n');
+    expect(caddyfileOf({ domain: 'her.example.org', port: 9443, upstream: 'u', storage: '/s' })).toBe([
+      '{', '\tadmin off', '\tpersist_config off', '\tauto_https disable_redirects', '\thttps_port 9443', '\tgrace_period 5s',
+      '\tstorage file_system "/s"', '\tlog {', '\t\tformat console', '\t}', '}', '',
+      'her.example.org {', '\ttls {', '\t\tissuer acme {', '\t\t\tdisable_http_challenge', '\t\t}', '\t}', '\treverse_proxy u', '}', '',
+    ].join('\n'));
+  });
+  it('the AWS key file goes to the Caddy child only when dns is set; never into the Caddyfile or the log', async () => {
+    const w = world({ bin: '/opt/caddy-route53', dns: ROUTE53 });
+    const creds = join(w.home, 'secrets', 'route53-acme.credentials');
+    mkdirSync(join(w.home, 'secrets'), { recursive: true }); writeFileSync(creds, '[default]\naws_secret_access_key = SECRETVALUE\n');
+    const before = process.env.AWS_ACCESS_KEY_ID;
+    process.env.AWS_ACCESS_KEY_ID = 'THESPINES';
+    try { await w.door.start(); } finally { if (before === undefined) delete process.env.AWS_ACCESS_KEY_ID; else process.env.AWS_ACCESS_KEY_ID = before; }
+    expect(w.spawns[0].env.AWS_ACCESS_KEY_ID).toBeUndefined();   // the spine's own AWS variables would win over the file
+    expect(w.spawns[0].env.PATH ?? w.spawns[0].env.Path).toBeTruthy();
+    expect(w.spawns[0].env.AWS_SHARED_CREDENTIALS_FILE).toBe(creds);
+    expect(w.spawns[0].env.AWS_EC2_METADATA_DISABLED).toBe('true');   // the key alone, never the server's role
+    expect(w.spawns[0].env.AWS_REGION).toBe('us-east-1');
+    expect(readFileSync(w.door.caddyfile, 'utf8')).not.toContain(creds);
+    expect(w.logs.join('\n')).not.toMatch(/SECRETVALUE|route53-acme/);
+    const plain = world();
+    await plain.door.start();
+    expect(plain.spawns[0].env?.AWS_SHARED_CREDENTIALS_FILE).toBeUndefined();
+  });
+  it('a missing credentials file: no spawn, one line naming the expected path', async () => {
+    const w = world({ bin: '/opt/caddy-route53', dns: ROUTE53 });
+    await w.door.start();
+    expect(w.spawns).toEqual([]);
+    expect(w.logs.some((l) => l.includes(join(w.home, 'secrets', 'route53-acme.credentials')))).toBe(true);
   });
 });
