@@ -53,7 +53,7 @@ export async function undoFolderMove(entry, { dryRun = true, loadState = () => r
 
   const beatFiles = beatStateFiles(egptHome);
   const beats = {};
-  for (const kind of ['ledger', 'paused']) {
+  for (const kind of ['ledger', 'paused', 'seen']) {
     const rows = entry.heartbeats?.[kind];
     if (!rows || !Object.keys(rows.after).length) continue;
     beats[kind] = await readJson(beatFiles[kind]);

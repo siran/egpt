@@ -1235,6 +1235,16 @@ room's own `config.yaml`.
   until 2026-08-22; an entry still carrying it is invalid, skipped + logged.)
   With `agent: <handle>`, a `script_path:` or a one-line `prompt:` runs as that
   being's turn, and its reply is posted into the chat (empty or "…" posts nothing).
+- **`check: <shell command>`** (on an `agent:` + `prompt:` beat) — code looks first, the being
+  is woken only when there is something new. At the beat's time (after the browser starts, with
+  `browser: true`) the command runs; each non-empty line of its output is an item, and items seen
+  in earlier runs are dropped. Nothing new: no turn, nothing posted, one log line. Otherwise the
+  turn runs with its prompt followed by the new items (20 shown, 300 characters each, the rest
+  counted), as data. A check that fails, times out (3 min) or is refused still runs the turn, its
+  prompt saying why; exit 0 with no output means nothing. Items are recorded (as hashes, in
+  `state/heartbeats-seen.json`, 1000 per beat) only when the turn ended well, so a failed turn
+  gets them again. A beat a being wrote runs its check in the box or not at all. The app shows
+  `checked: nothing new` / `checked: N new` as the last result.
 - **`to: <chat>`** (on a `post:` or `agent:` beat, e.g. `to: "App Movil"` or
   `to: General`) — everything the beat posts goes to that chat instead of its own.
   The name is resolved like `/msg`'s, when the beat fires. An `agent:` beat may post
