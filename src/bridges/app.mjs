@@ -798,7 +798,8 @@ export async function startAppBridge({
 
   // A file in a door: kept under its own name until it is posted, one message each (a batch's too), then dropped. The
   // chat's record of it (its media saved by the limb that hears it) gives the message its file.
-  // A voice note (X-Voice: 1) is posted as an Opus/ogg audio file when the node can convert it (toOgg), else as it came.
+  // A voice note (X-Voice: 1) is posted as an Opus/ogg audio file when the node can convert it (toOgg), an ogg too (a phone's
+  // own may start at a page WhatsApp refuses), else as it came.
   async function throughDoor(chat, req, name, caption, voice = false) {
     const dir = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
     let path = join(dir, name.replace(/[<>:"|?*\x00-\x1f]/g, '_'));
@@ -807,9 +808,9 @@ export async function startAppBridge({
       let size = await bodyToFile(req, path, MAX_FILE_BYTES);
       if (size == null) throw refusal(413, 'file too large', { max_bytes: MAX_FILE_BYTES });
       let mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() || mimeOf(name);
-      if (voice && toOgg && !/\.(ogg|opus|oga)$/i.test(name)) {
-        const ogg = join(dir, `${basename(path, extname(path))}.ogg`);
-        try { await toOgg(path, ogg); path = ogg; name = basename(ogg); mime = 'audio/ogg'; size = (await stat(ogg)).size; }
+      if (voice && toOgg) {
+        const ogg = join(dir, 'ogg', `${basename(path, extname(path))}.ogg`);   // its own folder: the input may have the same name
+        try { await mkdir(join(dir, 'ogg')); await toOgg(path, ogg); path = ogg; name = basename(ogg); mime = 'audio/ogg'; size = (await stat(ogg)).size; }
         catch (e) { log(`${chat.chatId}: voice note not converted to ogg (${e?.message ?? e}) — posted as it came`); }
       }
       return await viaDoor(chat, { text: caption, file: { path, name, size, mime } });

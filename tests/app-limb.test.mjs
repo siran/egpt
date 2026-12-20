@@ -1175,6 +1175,25 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       expect(await readdir(join(root, 'uploads'))).toEqual([]);
     });
 
+    it('in a door: one that is already ogg is converted too, into another file, and keeps its name', async () => {
+      const h = host();
+      const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-ogg-'));
+      live.push(() => rm(root, { recursive: true, force: true }));
+      const posted = [], converted = [];
+      const doorSend = async (p) => { posted.push({ ...p, name: p.file.split(/[\\/]/).pop(), bytes: await readFile(p.file, 'utf8') }); return h.doorSend(p); };
+      const toOgg = async (input, output) => { expect(output).not.toBe(input); converted.push(input.split(/[\\/]/).pop()); await writeFile(output, 'OggS-again'); };
+      const L = await limb({ ...h, doorSend, toOgg, mediaDir: join(root, 'uploads') });
+      const token = await L.pair();
+      const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      const r = await fetch(`${L.base}chats/${encodeURIComponent(id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/ogg', 'X-Filename': 'voice-1.ogg', 'X-Caption': '', 'X-Voice': '1' }, body: 'ogg-bytes' });
+      expect(r.status).toBe(200);
+      expect((await r.json()).message).toMatchObject({ from: 'operator', file: { name: 'voice-1.ogg', mime: 'audio/ogg' } });
+      expect(converted).toEqual(['voice-1.ogg']);
+      expect(posted).toEqual([{ chatId: id, text: '', file: expect.any(String), name: 'voice-1.ogg', bytes: 'OggS-again' }]);
+      expect(L.got).toEqual([]);
+      expect(await readdir(join(root, 'uploads'))).toEqual([]);
+    });
+
     it('in a being\'s chat: its arrival line now, then its transcription through the node\'s transcriber as the outcome line; the audio saved with the transcript as its caption; the panel message carries the transcript', async () => {
       const root = await mkdtemp(join(tmpdir(), 'egpt-app-voice-'));
       live.push(() => rm(root, { recursive: true, force: true }));
