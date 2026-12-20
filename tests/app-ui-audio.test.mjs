@@ -87,20 +87,20 @@ describe('audio in the chat', () => {
     v.dispose();
   });
 
-  it('a voice note transcript is collapsed, opens on a tap, and both it and the player survive a redraw', async () => {
+  it('a voice note transcript is open by default, folds on a tap, and both it and the player survive a redraw', async () => {
     const { v, rows, audio, md, toggle } = await open([voice(1, { text: 'hola mundo', transcript: true })]);
     const a = audio(rows()[0]);
+    expect(md(rows()[0])).toContain('hola mundo');
+    expect(toggle(rows()[0]).text()).toBe('transcript ▾');
+    toggle(rows()[0]).dispatchEvent(new Event('click'));
     expect(md(rows()[0])).toBeNull();
     expect(toggle(rows()[0]).text()).toBe('transcript ▸');
+    streams[0].onmessage({ data: JSON.stringify(voice(1, { seq: 2, text: 'hola mundo', transcript: true, reactions: [{ emoji: '👀', by: 'e' }] })) });
+    expect(audio(rows()[0])).toBe(a);
+    expect(md(rows()[0])).toBeNull();
     toggle(rows()[0]).dispatchEvent(new Event('click'));
     expect(md(rows()[0])).toContain('hola mundo');
     expect(toggle(rows()[0]).text()).toBe('transcript ▾');
-    streams[0].onmessage({ data: JSON.stringify(voice(1, { seq: 2, text: 'hola mundo', transcript: true, reactions: [{ emoji: '👀', by: 'e' }] })) });
-    expect(audio(rows()[0])).toBe(a);
-    expect(md(rows()[0])).toContain('hola mundo');
-    toggle(rows()[0]).dispatchEvent(new Event('click'));
-    expect(md(rows()[0])).toBeNull();
-    expect(toggle(rows()[0]).text()).toBe('transcript ▸');
     v.dispose();
   });
 
@@ -130,5 +130,65 @@ describe('audio in the chat', () => {
     a2.play();
     expect([a1.paused, a2.paused]).toEqual([true, false]);
     v.dispose();
+  });
+
+  describe('read aloud', () => {
+    const readAloud = (v, row) => {
+      row.find((e) => e.className === 'more').dispatchEvent(new Event('click'));
+      return v.el.find((e) => e.className === 'pressmenu').all((e) => e.tagName === 'button').find((b) => b.text() === 'Read aloud');
+    };
+    const native = () => { const speak = vi.fn(), stopSpeaking = vi.fn(); window.egptNative = { speak, stopSpeaking }; return { speak, stopSpeaking }; };
+
+    it('speaks the plain text through egptNative; its end plays the next audio; audio ending speaks the next text', async () => {
+      const { speak, stopSpeaking } = native();
+      const { v, rows, audio } = await open([line(1, 'e', '**Hello** [site](http://x.y) there'), voice(2), line(3, 'e', 'after')]);
+      readAloud(v, rows()[0]).dispatchEvent(new Event('click'));
+      expect(speak).toHaveBeenCalledTimes(1);
+      const [words, token] = speak.mock.calls[0];
+      expect(words).toBe('Hello site there');
+      window.egptSpoken('stale');
+      expect(audio(rows()[1]).plays).toBeUndefined();
+      window.egptSpoken(token);
+      expect(audio(rows()[1]).plays).toBe(1);
+      expect(stopSpeaking).not.toHaveBeenCalled();
+      audio(rows()[1]).dispatchEvent(new Event('ended'));
+      expect(speak).toHaveBeenCalledTimes(2);
+      expect(speak.mock.calls[1][0]).toBe('after');
+      window.egptSpoken(speak.mock.calls[1][1]);
+      expect(speak).toHaveBeenCalledTimes(2);   // the last: it stops
+      v.dispose();
+    });
+
+    it('playing audio stops the speech, and a voice note transcript is not offered', async () => {
+      const { speak, stopSpeaking } = native();
+      const { v, rows, audio } = await open([line(1, 'e', 'hi'), voice(2, { text: 'spoken words', transcript: true })]);
+      expect(readAloud(v, rows()[1])).toBeUndefined();
+      readAloud(v, rows()[0]).dispatchEvent(new Event('click'));
+      audio(rows()[1]).play();
+      expect(stopSpeaking).toHaveBeenCalledTimes(1);
+      window.egptSpoken(speak.mock.calls[0][1]);
+      expect(audio(rows()[1]).plays).toBe(1);   // the stale end did not chain
+      v.dispose();
+    });
+
+    it('falls back to speechSynthesis, and leaving the chat stops it', async () => {
+      const spoken = [];
+      window.speechSynthesis = { speak: vi.fn((u) => spoken.push(u)), cancel: vi.fn() };
+      vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(t) { this.text = t; } });
+      const { v, rows, audio } = await open([line(1, 'e', 'one'), voice(2)]);
+      readAloud(v, rows()[0]).dispatchEvent(new Event('click'));
+      expect(spoken[0].text).toBe('one');
+      spoken[0].onend();
+      expect(audio(rows()[1]).plays).toBe(1);
+      readAloud(v, rows()[0]).dispatchEvent(new Event('click'));
+      v.dispose();
+      expect(window.speechSynthesis.cancel).toHaveBeenCalled();
+    });
+
+    it('no menu item with neither engine', async () => {
+      const { v, rows } = await open([line(1, 'e', 'one')]);
+      expect(readAloud(v, rows()[0])).toBeUndefined();
+      v.dispose();
+    });
   });
 });
