@@ -3,8 +3,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const UI = new URL('../src/bridges/app-ui/', import.meta.url).pathname;
+const UI = fileURLToPath(new URL('../src/bridges/app-ui/', import.meta.url));
 
 class El {
   constructor(ns, tag) { Object.assign(this, { ns, tagName: tag, attrs: {}, kids: [] }); }
