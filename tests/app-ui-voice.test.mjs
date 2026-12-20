@@ -1,8 +1,10 @@
 // app-ui-voice.test.mjs — the composer's voice recorder (src/bridges/app-ui/voice.js): stopping leaves a preview; only ➤ sends.
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
   constructor(tag) { super(); Object.assign(this, { tagName: tag, kids: [], hidden: false, className: '', textContent: '' }); }
+  classList = { toggle: (c, on) => { const s = new Set(this.className.split(' ').filter(Boolean)); if (on) s.add(c); else s.delete(c); this.className = [...s].join(' '); } };
   setAttribute(k, v) { this[k] = v; }
   removeAttribute(k) { delete this[k]; }
   append(...k) { this.kids.push(...k); }
@@ -62,5 +64,23 @@ describe('voice recorder', () => {
     btn('Discard recording').dispatchEvent(new Event('click'));
     expect(onVoice).not.toHaveBeenCalled();
     expect(btn('Send the voice note').hidden).toBe(true);
+  });
+
+  it('while previewing the recorder is marked, and app.css hides the rest of the composer row for that mark', async () => {
+    const again = async () => { btn('Record a voice note').dispatchEvent(new Event('pointerdown')); await flush(); stopTap(); };
+    const previewing = () => v.el.className.split(' ').includes('previewing');
+    expect(previewing()).toBe(false);
+    stopTap();
+    expect(previewing()).toBe(true);
+    btn('Discard recording').dispatchEvent(new Event('click'));
+    expect(previewing()).toBe(false);
+    await again();
+    btn('Send the voice note').dispatchEvent(new Event('click'));
+    expect(previewing()).toBe(false);
+    await again();
+    v.dispose();
+    expect(previewing()).toBe(false);
+    expect(readFileSync(new URL('../src/bridges/app-ui/app.css', import.meta.url), 'utf8'))
+      .toContain('.compose-row:has(.recorder.previewing) > :not(.recorder) { display: none; }');
   });
 });

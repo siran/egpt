@@ -235,4 +235,8 @@ button { font: inherit; color: inherit; }
 .more { padding: 0 4px; border: 0; background: none; color: var(--muted); font-size: 0.9rem; line-height: 1; cursor: pointer; }
 .replystrip[hidden] { display: none; }
 .recorder { display: inline-flex; align-items: center; }
+.recorder audio { flex: 1; min-width: 0; height: 36px; }
+/* a voice note waiting to be sent: only its player, ✕ and ➤ in the row (no attach, text box or text Send) */
+.compose-row:has(.recorder.previewing) > :not(.recorder) { display: none; }
+.recorder.previewing { flex: 1; }
 .reclabel { font-variant-numeric: tabular-nums; font-size: 0.85rem; color: var(--muted, inherit); }

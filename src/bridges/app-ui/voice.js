@@ -23,6 +23,7 @@ export function recorder({ onVoice }) {
     button.textContent = rec ? '⏹' : '🎤';
     button.setAttribute('aria-label', rec ? 'Stop recording' : 'Record a voice note');
     button.hidden = !!ready;
+    el.classList.toggle('previewing', !!ready);   // app.css hides the rest of the composer row meanwhile
     cancel.hidden = !rec && !ready;
     player.hidden = send.hidden = !ready;
   };
