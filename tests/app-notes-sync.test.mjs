@@ -91,3 +91,17 @@ describe('notes shared between nodes', () => {
     expect(existsSync(join(n.dir, `${ID}.md`))).toBe(true);
   });
 });
+
+describe('a deleted note saved again (the app\'s Saved messages: unsave = DELETE, save again = PUT)', () => {
+  it('a PUT over the tombstone with base = its rev revives it, same id, rev + 1, no conflict copy', async () => {
+    const n = node();
+    const a = await n.store.put('saved-abc123', { body: 'uno', base: 0 }, 'phone');
+    const gone = await n.store.remove('saved-abc123', a.note.rev, 'phone');
+    expect(gone.note).toMatchObject({ deleted: true, rev: 2 });
+    const back = await n.store.put('saved-abc123', { body: 'uno', base: gone.note.rev }, 'phone');
+    expect(back.conflict).toBeUndefined();
+    expect(back.note).toMatchObject({ id: 'saved-abc123', deleted: false, rev: 3, body: 'uno' });
+    const all = (await n.store.list(0)).notes;
+    expect(all.map((x) => [x.id, x.deleted])).toEqual([['saved-abc123', false]]);
+  });
+});

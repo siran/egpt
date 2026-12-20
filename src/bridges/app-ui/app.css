@@ -309,3 +309,6 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .archtag { flex: none; padding: 0 6px; border-radius: 6px; background: var(--code); color: var(--muted); font-size: 0.72rem; font-weight: 400; }
 .chatmenu { position: fixed; bottom: 16px; z-index: 5; }
 .chatmenu button { min-height: 44px; min-width: 44px; }
+/* Saved messages (saved.js): the row at the top of the chats list; the star that unsaves, beside a saved row */
+.row.saved .avatar { color: var(--accent); }
+.item .pin.unsave { color: var(--accent); font-size: 1.2rem; }

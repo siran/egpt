@@ -10,7 +10,8 @@ import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { netIcon, netLabel } from './net.js';
 import { loadSeen, firstUse, freshCount, unreadMark } from './unread.js';
-import { searcher, hitRow, keepGoto, MIN_CHARS } from './find.js';
+import { searcher, hitRow, openAt, MIN_CHARS } from './find.js';
+import { saved, savedRow } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
 
@@ -78,6 +79,7 @@ export function chatsView() {
     if (guest) work.remove(); else controls.hidden = false;   // the node's work, and the controls, are no guest's
   }).catch(() => { controls.hidden = false; });
 
+  saved.load().then(() => { if (!gone && last) draw(); });
   async function open(i) {
     if (busy) return;
     busy = true;
@@ -90,8 +92,7 @@ export function chatsView() {
     if (busy) return;
     busy = true;
     try {
-      const id = hit.chat ?? (await api('chats', { method: 'POST', body: { conversation: hit.conversation } })).id;
-      keepGoto(id, hit);
+      const id = await openAt(hit);
       if (!gone) location.assign(chatHref(id));
     } catch (e) { showError(e); } finally { busy = false; }
   }
@@ -172,6 +173,7 @@ export function chatsView() {
     reorder.setAttribute('aria-pressed', String(ordering));
     const nodes = [
       ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, '‹ Chats')))] : []),
+      ...(!q && !guest && !viewing && saved.count() ? [savedRow(saved.count())] : []),
       ...(sort === 'network' && top.length ? [head('Pinned')] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
       ...rest.flatMap((i) => {
         const heading = sort === 'network' && netLabel(i.surface) !== label ? [head(netIcon(i.surface), netLabel(i.surface))] : [];
