@@ -10,15 +10,18 @@
 // port adapter (beeper-port.mjs), as http.mjs is, so replies leave through the one sender path.
 //   POST /app/pair {code, device}                    → {token, node: {name, version}}; every other call: Authorization: Bearer <token>
 //   GET  /app/status                                 → status()
-//   GET  /app/chats                                  → [{id, title, being, emoji, last_ts, conversation, surface?, read_only?}]; conversation: null but
-//                                                    in a door (surface: its network; title: the conversation's own name); read_only: why a door takes no line
+//   GET  /app/chats                                  → [{id, title, being, emoji, last_ts, conversation, surface?, read_only?, in?}]; conversation: null but
+//                                                    in a door (surface: its network; title: the conversation's own name); read_only: why a door takes no line;
+//                                                    in: the times (epoch ms, oldest first, at most 10) of the newest lines from others, people or beings (not
+//                                                    the device's own, an edit, a stream's update, a reaction, work); none, no key. A transcript's time is its
+//                                                    minute: a client tells what is new by the time and by how many lines share it
 //   POST /app/chats {being}                          → {id, title, being, emoji}: get-or-create
 //   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation, read_only?}: get-or-create that door
 //   POST /app/chats {conversation}                   → as {being, conversation}, no being: the door already open on it (the most recently
 //                                                    used), else a new one with the conversation's default being, else its first; 404 none on it
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface, beings, last_ts}]: where the being is resident, newest first
 //   GET  /app/conversations                          → the same for every conversation with a being on it (beings: [{handle, emoji}], the default
-//                                                    first; last_ts: its transcript's mtime) + chat: the id of the door open on it, or null
+//                                                    first; last_ts: its transcript's mtime) + chat: the id of the door open on it, or null; + in, as /app/chats
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?, transcript?}]}
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled, reacted to
 //   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
@@ -165,6 +168,7 @@ const BEAT_ACTIONS = ['pause', 'resume', 'run'];
 const CHANNELS = ['stable', 'candidate'];
 const MAX_CHARS = 20_000;
 const MIRROR_BYTES = 1024 * 1024;
+const IN_MAX = 10, IN_TAIL_BYTES = 32 * 1024;   // a list's `in`: the newest lines from others it names, and how much of a transcript's end is read for them
 const RESULT_BYTES = 64 * 1024;
 const MESSAGES_DIR = 'app-messages';
 const OPERATOR = 'operator';
@@ -276,10 +280,11 @@ export async function startAppBridge({
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
   beingsFor = async () => [], // (guest id | null) → [{ key, handle, name, emoji }]: the beings that take that guest; null: every one
   onChat = async () => {},    // ({ chatId, chatName, being }), awaited by POST /app/chats: the conversation, that being resident
-  conversations = async () => [],   // (being key, or null: every being) → [{ conversation, title, surface, beings, last_ts }] a door may open, newest first
+  conversations = async () => [],   // (being key, or null: every being) → [{ conversation, title, surface, beings, last_ts, transcript (its path) }] a door may open, newest first
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title, transcript (its path), readOnly (why it takes no line, or null) } now, or null: its alias is gone
-  transcripts = null,         // { read: async (path) → its text or null, onRecord: (fn({ path, entry } | { path, being, streaming })) }: the transcript service's
+  transcripts = null,         // { read: async (path) → its text or null, onRecord: (fn({ path, entry } | { path, being, streaming })),
+                              //   stat: async (path) → { size, mtimeMs } or null, bytes: async (path, from) → its bytes from there (a Buffer) or null }: the transcript service's
   onReacted = null,           // (fn({ chatId, msgId, being, emoji, remove, account })): each reaction the spine places or takes off (sender.mjs makeOutbound)
   doorSend = null,            // async ({ chatId, text, file, replyTo }) → { id }: a door's line (file: a path, text its caption; replyTo: the chat's id of the message it answers) posted in its chat as the operator; throws
   doorReact = null,           // async ({ chatId, msgId, emoji, on }): the operator's reaction on a door's message, in its chat (msgId: the chat's own id of it); throws
@@ -405,6 +410,33 @@ export async function startAppBridge({
     chat.seeded = true;
   });
   for (const chat of chats.values()) if (chat.door) openDoor(chat);
+  // `in` of a conversation: its transcript's lines from others. Read once at its end, then only what was added, kept by
+  // size and mtime; a half-written line waits for its end.
+  const heard = new Map();     // transcript path → { size, mtimeMs, read: bytes taken in, ts: the newest IN_MAX }
+  const hearing = new Map();   // transcript path → the read now under way
+  async function heardIn(path) {
+    const st = await transcripts?.stat?.(path);
+    if (!st) return [];
+    const was = heard.get(path);
+    if (was && was.size === st.size && was.mtimeMs === st.mtimeMs) return was.ts;
+    const more = was && st.size > was.size && st.size - was.read <= IN_TAIL_BYTES;
+    const from = more ? was.read : Math.max(0, st.size - IN_TAIL_BYTES);
+    const buf = await transcripts.bytes(path, from);
+    if (!buf) return was?.ts ?? [];
+    const skip = more || !from ? 0 : (buf.indexOf('\n\n') + 2 || buf.length);   // the half line the tail starts in
+    const end = buf.subarray(skip).lastIndexOf('\n\n');
+    const whole = end < 0 ? Buffer.alloc(0) : buf.subarray(skip, skip + end + 2);
+    const ts = [...(more ? was.ts : []), ...mirror.incoming(whole.toString('utf8'), st.mtimeMs)].slice(-IN_MAX);
+    heard.set(path, { size: st.size, mtimeMs: st.mtimeMs, read: from + skip + whole.length, ts });
+    return ts;
+  }
+  const inOf = (path) => {
+    if (!path) return [];
+    let p = hearing.get(path);
+    if (!p) hearing.set(path, p = heardIn(path).catch((e) => { log(`in ${path}: ${e?.message ?? e}`); return heard.get(path)?.ts ?? []; }).finally(() => hearing.delete(path)));
+    return p;
+  };
+  const withIn = (ts) => (ts.length ? { in: ts } : {});
   transcripts?.onRecord((r) => {
     for (const chat of chats.values()) {
       if (chat.door) inMirror(chat, () => (chat.path !== r.path ? null : r.entry != null ? mirror.entry(chat, r.entry) : mirror.stream(chat, r.being, r.streaming)));
@@ -623,7 +655,8 @@ export async function startAppBridge({
       if (!sees(who, c)) continue;
       const door = await doorNow(c);
       if (c.door && !door) continue;
-      out.push({ ...cardFor(c, door, who), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null, ...(door ? { surface: door.surface } : {}) });
+      const ins = door ? await inOf(door.transcript) : c.log.filter((m) => m.from !== who.id && m.kind !== 'work').map((m) => m.ts).slice(-IN_MAX);
+      out.push({ ...cardFor(c, door, who), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null, ...(door ? { surface: door.surface } : {}), ...withIn(ins) });
     }
     return json(res, 200, out);
   }
@@ -1328,9 +1361,12 @@ export async function startAppBridge({
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });
       if (who.role !== 'operator') return json(res, 403, { error: 'operator devices only' });
-      if (!url.searchParams.has('being')) { const open = await openDoors(); return json(res, 200, (await conversations(null)).map((c) => ({ ...c, chat: open.get(c.conversation)?.chat.chatId ?? null }))); }
+      if (!url.searchParams.has('being')) {
+        const open = await openDoors();
+        return json(res, 200, await Promise.all((await conversations(null)).map(async ({ transcript, ...c }) => ({ ...c, chat: open.get(c.conversation)?.chat.chatId ?? null, ...withIn(await inOf(transcript)) }))));
+      }
       const b = beingOf(String(url.searchParams.get('being') ?? '').trim());
-      return b ? json(res, 200, await conversations(b.key)) : json(res, 404, { error: 'no such being on this node' });
+      return b ? json(res, 200, (await conversations(b.key)).map(({ transcript, ...c }) => c)) : json(res, 404, { error: 'no such being on this node' });
     }
     const reacting = action === 'messages' && more.length === 2 && more[1] === 'reactions';
     if (what !== 'chats' || (more.length && !reacting)) return json(res, 404, { error: 'not found' });

@@ -61,11 +61,19 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
   // The message's file, once saved: the saved one under the id the page already knows its upload by.
   const saved = (was, file) => (was?.file && was.file.path == null ? { ...file, id: was.file.id } : file);
 
+  // A line's text without this node's own frame, or null: this node's own output coming back.
+  const bodyOf = (e) => {
+    const frame = FRAME.exec(e.body);
+    if (!frame) return e.body;
+    return frame[1].toLowerCase() === String(node().name ?? '').toLowerCase() ? null : e.body.slice(0, frame.index);
+  };
+  // A voice note's second line: its transcription, or why there is none, answering the note's line.
+  const outcome = (e) => !e.id && !!e.replyTo && (VOICE_MARK.test(e.body) || VOICE_FAILED_MARK.test(e.body));
+
   // A line as the messages it shows: [] for none.
   async function messagesOf(chat, e) {
-    const frame = FRAME.exec(e.body);
-    if (frame && frame[1].toLowerCase() === String(node().name ?? '').toLowerCase()) return [];
-    const body = frame ? e.body.slice(0, frame.index) : e.body;
+    const body = bodyOf(e);
+    if (body == null) return [];
     const at = { ts: e.ts, ...(e.id ? { wid: e.id } : {}) };
     const being = keyOf(e.sender);
     if (being) {
@@ -91,8 +99,8 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
   // A voice note's second line (its transcription, or why there is none) on the note's message, find(#<id>), with its
   // audio: { m, fresh: true } when the note is not shown (m is new). null: not such a line.
   async function heard(chat, find, e) {
+    if (!outcome(e)) return null;
     const said = VOICE_MARK.exec(e.body);
-    if (e.id || !e.replyTo || (!said && !VOICE_FAILED_MARK.test(e.body))) return null;
     const was = find(e.replyTo);
     const m = was ?? { ...personOf(e), ts: e.ts, wid: e.replyTo };
     m.text = stripInvisible(said ? e.body.slice(said[0].length) : e.body).trim();
@@ -139,6 +147,19 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
   };
 
   return {
+    // The times of a transcript's lines that are a message from someone else, a person or a being (not the operator's,
+    // this node's own, a stage direction, a stream or withheld block, a voice note's second line, a reply of actions alone).
+    incoming(text, at) {
+      const out = [];
+      for (const e of transcriptEntries(text, { at, timeZone })) {
+        const body = e.stage || e.tag || outcome(e) || isOperator(e.sender) ? null : bodyOf(e);
+        if (body == null) continue;
+        if (!keyOf(e.sender)) { if (body.trim()) out.push(e.ts); continue; }
+        const { prose, run } = parseReplyActions(body, { chatId: null });
+        if (prose.trim() || run.some((a) => a.type === 'media')) out.push(e.ts);
+      }
+      return out;
+    },
     // The panel anew from the transcript's text: no notification for what it holds.
     async seed(chat, text) {
       const list = [];

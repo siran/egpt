@@ -19,6 +19,8 @@
 // message; the phone's voice, egptNative.speak, else the browser's, speechSynthesis; neither: no item). The row read is marked and
 // ⏹ stops it; a message neither playable nor readable is passed over; a failed voice (egptSpoken(token, false)) stops the chain.
 // A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
+// Opened, and with each line from another while it is shown, the chat is seen (unread.js): up to the newest line its card, in the chats
+// list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, upload, sendText, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -30,6 +32,7 @@ import { MARK, chatWork, minutesOf, settled } from './work.js';
 import { folderHref, fileHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
+import { markSeen } from './unread.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const PRESS_MS = 500;           // a hold this long, ended with nothing selected, opens the menu
@@ -72,7 +75,10 @@ export function chatView(chatId) {
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
-  let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve();
+  let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve(), ready = false;
+  // Seen, in the list's own key, up to what the node's card of this chat says now (read again: its `in` is the node's word).
+  const seeing = (card) => { if (!document.hidden && !gone) markSeen(card?.conversation ?? chatId, card?.in); };
+  const seeAgain = () => api('chats').then((cs) => seeing(cs.find((c) => c.id === chatId))).catch(showError);
   let work = null, tick = null;   // what the badge says (chatWork's now()); its redraw while shown
   const foot = h('div', { class: 'workfoot', hidden: true });
   let footAt = null, footOpen = false;   // the being's last row; the items listed
@@ -352,7 +358,9 @@ export function chatView(chatId) {
     const had = shown.get(m.id);
     if (had && m.seq < had.m.seq) return;   // an older copy (a POST's answer after its edit came)
     if (had) {
+      const settled = ready && m.done && !had.m.done && !mine(m) && !document.hidden;   // a stream's line is in a door's transcript when it settles
       had.m = m; fill(had.el, m);
+      if (settled) seeAgain();
       if (follow) followStep();
       else if (stick) toBottom();
       else pill.hidden = false;
@@ -362,7 +370,7 @@ export function chatView(chatId) {
     if (!last || dayKey(last.ts) !== dayKey(m.ts)) list.append(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))));
     else cont = last.from === m.from && m.ts - last.ts < GROUP_MS;
     const row = h('div', { class: `msg ${mine(m) ? 'mine' : 'theirs'}${cont ? ' cont' : ''}` });
-    if (!mine(m)) footAt = row;
+    if (!mine(m)) { footAt = row; if (ready && !document.hidden) seeAgain(); }
     fill(row, m);
     list.append(row);
     shown.set(m.id, { m, el: row });
@@ -400,7 +408,10 @@ export function chatView(chatId) {
       if (e.status !== 401 && e.status !== 404) later();
     }
   }
-  const onShow = () => { if (!document.hidden && !es && !gone) { clearTimeout(retry); catchUp(); } };
+  const onShow = () => {
+    if (!document.hidden && ready) seeAgain();
+    if (!document.hidden && !es && !gone) { clearTimeout(retry); catchUp(); }
+  };
   document.addEventListener('visibilitychange', onShow);
 
   // An image's chip: its thumbnail, a tap previews it.
@@ -529,6 +540,8 @@ export function chatView(chatId) {
       const back = scrolled();
       if (back == null) toBottom();
       else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
+      ready = true;
+      seeing(chat);
       connect();
     } catch (e) { showError(e); titleEl.textContent = chatId; }
   })();
