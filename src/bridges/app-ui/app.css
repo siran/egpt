@@ -301,3 +301,6 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .foundbox p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.found .bubble { outline: 2px solid var(--accent); animation: found 3s forwards; }
 @keyframes found { to { outline-color: transparent; } }
+/* Saved messages (saved.js): the row at the top of the chats list; the star that unsaves, beside a saved row */
+.row.saved .avatar { color: var(--accent); }
+.item .pin.unsave { color: var(--accent); font-size: 1.2rem; }

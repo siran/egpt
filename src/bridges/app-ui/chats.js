@@ -10,7 +10,8 @@ import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { netIcon, netLabel } from './net.js';
 import { countOn, loadSeen, firstUse, freshCount } from './unread.js';
-import { searcher, hitRow, keepGoto, MIN_CHARS } from './find.js';
+import { searcher, hitRow, openAt, MIN_CHARS } from './find.js';
+import { saved, savedRow } from './saved.js';
 
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -73,6 +74,7 @@ export function chatsView() {
     if (guest) work.remove(); else controls.hidden = false;   // the node's work, and the controls, are no guest's
   }).catch(() => { controls.hidden = false; });
 
+  saved.load().then(() => { if (!gone && last) draw(); });
   async function open(i) {
     if (busy) return;
     busy = true;
@@ -85,8 +87,7 @@ export function chatsView() {
     if (busy) return;
     busy = true;
     try {
-      const id = hit.chat ?? (await api('chats', { method: 'POST', body: { conversation: hit.conversation } })).id;
-      keepGoto(id, hit);
+      const id = await openAt(hit);
       if (!gone) location.assign(chatHref(id));
     } catch (e) { showError(e); } finally { busy = false; }
   }
@@ -153,6 +154,7 @@ export function chatsView() {
     reorder.hidden = guest || items.filter((i) => pins.has(i.key)).length < 2;
     reorder.setAttribute('aria-pressed', String(ordering));
     const nodes = [
+      ...(!q && !guest && saved.count() ? [savedRow(saved.count())] : []),
       ...(sort === 'network' && top.length ? [head('Pinned')] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
       ...rest.flatMap((i) => {
         const heading = sort === 'network' && netLabel(i.surface) !== label ? [head(netIcon(i.surface), netLabel(i.surface))] : [];

@@ -34,6 +34,7 @@ import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
 import { markSeen } from './unread.js';
 import { takeGoto, findHit, foundCard } from './find.js';
+import { saved } from './saved.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const PRESS_MS = 500;           // a hold this long, ended with nothing selected, opens the menu
@@ -256,7 +257,8 @@ export function chatView(chatId) {
       h('button', { type: 'button', onclick: act(() => reply(m)) }, 'Reply'),
       ...(speakable(m) ? [h('button', { type: 'button', onclick: act(() => speak(m)) }, 'Read aloud')] : []),
       ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
-        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, 'Copy'), ...(hit ? [] : [select])] : []));
+        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, 'Copy'), ...(hit ? [] : [select]),
+        ...(saved.can ? [h('button', { type: 'button', onclick: act(() => saved.toggle(chat, m, mine(m))) }, saved.has(chat, m) ? 'Unsave' : 'Save')] : [])] : []));
     menu.scrollTop = 0;
     menu.hidden = false;
     document.addEventListener('pointerdown', outside);
@@ -526,6 +528,7 @@ export function chatView(chatId) {
 
   (async () => {
     try {
+      saved.load();   // Save / Unsave in the menu, once it knows
       const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
       if (gone) return;
       chat = chats.find((c) => c.id === chatId) ?? chat;
