@@ -30,7 +30,7 @@ import { startMcpBridge, isMcpChatId, isOpenConnector, isSignedInConnector, conn
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { createAppPhone } from '../bridges/app-phone.mjs';
 import { shellTokenFrom } from '../shell/auth.mjs';
-import { readSecret, SHELL_TOKEN_FILE } from '../secrets.mjs';
+import { readSecret, SHELL_TOKEN_FILE, appPluginTokenFile } from '../secrets.mjs';
 // THE MOUTH LINK (operator 2026-09-05): the peer spine holding the OTHER Beeper account, the
 // receiving half this node offers on its own console, and the speaking half the reply path uses.
 import { peerSpineFrom, createMouthReceiver, speakThroughPeer, startPeerStream, reactThroughPeer, findChatByKey, findChatByLastMessage, findMessageByKey } from '../shell/peer-mouth.mjs';
@@ -2844,6 +2844,7 @@ ${more}`, 'utf8');
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),
+      plugins: Object.fromEntries(Object.entries(appBlock.plugins ?? {}).map(([name, p]) => [name, { ...p, token: () => readSecret(EGPT_HOME, appPluginTokenFile(name)).token }])),
       phone: appPhone,
       operatorName: appBlock.operator_name,
       secretsPage: secretOnApp,

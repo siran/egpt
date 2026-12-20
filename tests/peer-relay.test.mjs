@@ -6,6 +6,9 @@
 //   3. the router + the real spine: who wakes, who does not, no loop
 //   4. the peer's side: the reply link (room-relay), names without ':' (mcp), a continuation never starts a post
 import { describe, it, expect, vi } from 'vitest';
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { peerOf, friendOf, relayEvidence } from '../src/bridges/peer-relay.mjs';
 import { startTelegramBridge } from '../src/bridges/telegram.mjs';
 import { createSpine } from '../src/spine/spine.mjs';
@@ -706,6 +709,143 @@ describe('friends: the Beeper copy of a friend\'s post', () => {
     await bridge.idle();
     expect(got[0].from.absent).toBe(true);
     bridge.stop();
+  });
+  // A friend's file in the Beeper copy: `files` are lazy descriptors (beeper.mjs), fetched only once the limb has said the post is a friend's.
+  describe('a file of the friend\'s post', () => {
+    const withFiles = async (run) => {
+      const dir = mkdtempSync(join(tmpdir(), 'egpt-friend-'));
+      try { await run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+    };
+    const file = (dir, name, over = {}) => {
+      const f = { type: 'FILE', fileName: name, mimeType: 'application/octet-stream', fileSize: 12, fetched: 0, ...over };
+      f.path = join(dir, `cache-${name}`);
+      writeFileSync(f.path, 'bytes');
+      f.fetch = async () => { f.fetched++; return f.path; };
+      return f;
+    };
+    const rig = (extra = {}) => {
+      const got = [], saved = [];
+      const api = fakeApi();
+      const { bridge } = start(api, {
+        friends: () => [FRIEND_B], peers: () => [], wakeWords: WREN_WORDS, onIncoming: (body, from) => { got.push({ body, from }); },
+        onMedia: async (m) => { saved.push(m); return `/conv/media/${m.kind}-${m.fileName}`; }, ...extra,
+      });
+      return { got, saved, api, bridge };
+    };
+    it('a captionless file is saved through onMedia and announced; it is on the record and wakes nobody; the cache file stays', async () => {
+      await withFiles(async (dir) => {
+        const { got, saved, bridge } = rig({ mediaDir: dir });
+        const f = file(dir, 'fix.patch');
+        expect(bridge.hearFriend(bpost({ text: '', files: [f] }))).toBe(true);
+        await bridge.idle();
+        expect(saved).toHaveLength(1);
+        expect(saved[0]).toMatchObject({ chatID: CHAT, network: 'telegram', kind: 'document', fileName: 'fix.patch', localPath: f.path, caption: null });
+        expect(got).toHaveLength(1);
+        expect(got[0].body).toBe('(document fix.patch) [saved: media/document-fix.patch]');
+        expect(got[0].from).toMatchObject({ userId: HERBOT, atEAnywhere: false });
+        expect(got[0].from.relay).toBeUndefined();
+        expect(existsSync(f.path)).toBe(true);
+        bridge.stop();
+      });
+    });
+    it('a caption that names a being wakes it as a captioned post does; the file is announced after it', async () => {
+      await withFiles(async (dir) => {
+        const { got, saved, bridge } = rig({ mediaDir: dir });
+        expect(bridge.hearFriend(bpost({ text: '🌿 her: @wren mira esto 女', files: [file(dir, 'a.txt')] }))).toBe(true);
+        await bridge.idle();
+        expect(saved[0].caption).toBe('🌿 her: @wren mira esto 女');
+        expect(got[0].body).toMatch(/^🌿 her: @wren mira esto 女\n/);
+        expect(got[0].from.relay).toMatchObject({ kind: 'friend', by: 'her', wake: ['wren'] });
+        bridge.stop();
+      });
+    });
+    it('two files in one second, and an unstamped chunk of the same second, are each kept once; the same message again is ignored', async () => {
+      await withFiles(async (dir) => {
+        const { got, saved, bridge } = rig({ mediaDir: dir });
+        const a = file(dir, 'a.patch'), b = file(dir, 'b.patch');
+        expect(bridge.hearFriend(bpost({ id: '1', text: '', files: [a] }))).toBe(true);
+        expect(bridge.hearFriend(bpost({ id: '2', text: '', files: [b] }))).toBe(true);
+        expect(bridge.hearFriend(bpost({ id: '3', text: 'segunda parte' }))).toBe(true);
+        expect(bridge.hearFriend(bpost({ id: '1', text: '', files: [a] }))).toBe(false);   // the re-upsert
+        await bridge.idle();
+        expect(saved.map((m) => m.fileName).sort()).toEqual(['a.patch', 'b.patch']);
+        expect(got).toHaveLength(3);
+        expect([a.fetched, b.fetched]).toEqual([1, 1]);
+        bridge.stop();
+      });
+    });
+    it('several attachments of one message are all kept', async () => {
+      await withFiles(async (dir) => {
+        const { saved, bridge } = rig({ mediaDir: dir });
+        expect(bridge.hearFriend(bpost({ text: '', files: [file(dir, 'a.patch'), file(dir, 'b.patch')] }))).toBe(true);
+        await bridge.idle();
+        expect(saved.map((m) => m.fileName).sort()).toEqual(['a.patch', 'b.patch']);
+        bridge.stop();
+      });
+    });
+    it('both copies, either order: one owns the file; the other is dropped, and a dropped Beeper copy is never fetched', async () => {
+      await withFiles(async (dir) => {
+        const doc = { file_id: 'd1', file_unique_id: 'u1', file_name: 'fix.patch', file_size: 12, mime_type: 'application/octet-stream' };
+        {
+          const { saved, api, bridge } = rig({ mediaDir: dir });
+          const f = file(dir, 'fix.patch');
+          expect(bridge.hearFriend(bpost({ text: '', files: [f] }))).toBe(true);
+          api.raw({ message: hpost({ document: doc }) });
+          await settle(api, bridge);
+          expect(saved).toHaveLength(1);
+          expect(api.calls.map((c) => c.method)).not.toContain('getFile');
+          bridge.stop();
+        }
+        {
+          const { saved, api, bridge } = rig({ mediaDir: dir });
+          const f = file(dir, 'fix.patch');
+          api.raw({ message: hpost({ document: doc }) });
+          await settle(api, bridge);
+          expect(bridge.hearFriend(bpost({ text: '', files: [f] }))).toBe(false);
+          await bridge.idle();
+          expect(f.fetched).toBe(0);
+          expect(api.calls.map((c) => c.method)).toContain('getFile');   // the Bot API's copy owned it
+          bridge.stop();
+        }
+      });
+    });
+    it('nothing is fetched for another bot, another chat, an unlisted entry, whatsapp.media.download off, or a file over the limb\'s limit', async () => {
+      await withFiles(async (dir) => {
+        const { saved, bridge } = rig({ mediaDir: dir });
+        const f = file(dir, 'x.bin');
+        expect(bridge.hearFriend(bpost({ botId: '100000999', files: [f] }))).toBe(false);
+        expect(bridge.hearFriend(bpost({ chat: '!zzzzzzzzzz0123456789:beeper.local', files: [f] }))).toBe(false);
+        expect(bridge.hearFriend(bpost({ id: '9', text: '', files: [file(dir, 'big.bin', { fileSize: 21 * 1048576 })] }))).toBe(true);
+        await bridge.idle();
+        expect(f.fetched).toBe(0);
+        expect(saved).toEqual([]);
+        bridge.stop();
+        const off = rig({ mediaDir: dir, media: { download: 'off' } });
+        const g = file(dir, 'y.bin');
+        expect(off.bridge.hearFriend(bpost({ id: '10', text: '', files: [g] }))).toBe(true);
+        await off.bridge.idle();
+        expect(g.fetched).toBe(0);
+        expect(off.saved).toEqual([]);
+        off.bridge.stop();
+      });
+    });
+    it('a voice note is the limb\'s own voice note: its audio is transcribed', async () => {
+      await withFiles(async (dir) => {
+        const heard = [];
+        const { got, saved, bridge } = rig({
+          mediaDir: dir, postsBackDelayMs: 0,
+          transcribe: async (p) => { heard.push(p); return 'hola desde la nota'; },
+          resolveTranscriptionService: async () => ({ enabled: true, postsBack: false, listeningReaction: false }),
+        });
+        const f = file(dir, 'nota.ogg', { type: 'VOICE', mimeType: 'audio/ogg', isVoiceNote: true });
+        expect(bridge.hearFriend(bpost({ text: '', files: [f] }))).toBe(true);
+        await bridge.idle();
+        expect(heard).toEqual([f.path]);
+        expect(got.map((g) => g.body).join('\n')).toContain('hola desde la nota');
+        expect(saved[0]).toMatchObject({ kind: 'audio', isVoiceNote: true });
+        bridge.stop();
+      });
+    });
   });
   it('the reply has no Telegram id to use: no quote, and a reaction on it is skipped without a call', async () => {
     const api = fakeApi();

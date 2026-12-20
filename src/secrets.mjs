@@ -18,6 +18,8 @@ export const SYNTH_TOKEN_FILE = 'synthesizer.token';
 export const CLAUDE_OAUTH_TOKEN_FILE = 'claude-oauth.token';
 // The console / being-link HMAC key when config.yaml has no shell.token.
 export const SHELL_TOKEN_FILE = 'shell.token';
+// The token in the URL of an app plugin's web (limbs.app.plugins.<name>, app-plugins.mjs).
+export const appPluginTokenFile = (name) => `app-plugin-${name}.token`;
 
 // A value locked with a password in the browser (http-secrets.mjs): enc:v1:<b64 salt>:<b64 iv>:<b64 ciphertext>.
 export const ENCRYPTED_PREFIX = 'enc:v1:';

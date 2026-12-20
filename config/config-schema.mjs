@@ -1027,7 +1027,8 @@ export const CONFIG_SCHEMA = {
           beeper_chat: Telegram does not deliver one bot's posts to another bot, but this node's Beeper account hears every bot in the group.
           With it, a settled post of that bot there (this node's bot is a member, so Beeper's copies are otherwise dropped) is handed to the
           Telegram limb as that bot's own, once, whichever copy arrives first; it has no Telegram message id, so a reply to it goes out
-          unquoted and no reaction is placed on it. Without it, nothing is heard through Beeper.
+          unquoted and no reaction is placed on it. Its files (photo, document, audio, video, voice note) are saved and announced as any bot's
+          file in that chat, downloaded by the limb's own rules (media download policy, 20 MB). Without it, nothing is heard through Beeper.
       http
         A website chatbox (src/bridges/http.mjs, 2026-10-26). Each visitor session
         is its own conversation: chat id http:<client>-<sid>, folder
@@ -1402,6 +1403,15 @@ export const CONFIG_SCHEMA = {
                     (transcripts, the being's prompt, accumulated context), as on WhatsApp ("An").
                     Display only: the API's from stays "operator", and so does the identity
                     (userId) the operator is authorized by.
+        plugins     optional (API v1.4): { <name>: { title, url, pending } } — a web of its own on this machine, one tab in the app.
+                    name: letters, digits, - and _. url: loopback only (127.0.0.1, localhost, ::1), origin only, e.g.
+                    http://127.0.0.1:8790. Its token, if it has one (the first path segment of its URL), is the file
+                    <EGPT_HOME>/secrets/<node>/app-plugin-<name>.token, never sent to a device. pending, optional: a path
+                    under its base answering {"pending": <n>} or a bare number, the count the tab shows. An operator
+                    device's POST /app/plugins/<name>/open gives a path /app/p/<name>/<ticket>/ the WebView loads, that
+                    passes through to the plugin, sandboxed (opaque origin: relative URLs only, no cookies or storage);
+                    GET /app/plugins lists them; /app/events?plugins=1 gives {plugins_changed, name, pending} (polled
+                    every 20 s while one such stream is open). Unset: GET /app/plugins is [] and the app shows no tab.
         phone       optional: { beings: [] } (API v1.1, the phone as a limb, phase 1). An operator device's
                     POST /app/phone/notifications enters each new notification (by key and ts) in the
                     conversation app:phone (conversations/app/phone/, no being on until conversations.yaml

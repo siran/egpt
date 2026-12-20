@@ -310,9 +310,9 @@ export function startTelegramBridge({
   // A PEER'S POST THAT IS THE OPERATOR'S TURN (peer-relay.mjs): signed with the peer's node, carrying the evidence for the router
   // (mayWake's relay clause). Once per post: the stream's later edits of it prove nothing more. null for every other line.
   const relayDone = new Set();
-  const relayOf = (chatId, msgKey, userId, text, quoted, dateS) => {
+  const relayOf = (chatId, msgKey, userId, text, quoted, dateS, file = null) => {
     const peer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId) ?? friendOf(friendList(), userId, chatId);
-    const key = msgKey != null ? `${chatId}#${msgKey}` : peer?.friend ? friendPostKey(chatId, userId, dateS, text) : null;   // a post heard through Beeper has no Telegram id
+    const key = msgKey != null ? `${chatId}#${msgKey}` : peer?.friend ? friendPostKey(chatId, userId, dateS, text, file) : null;   // a post heard through Beeper has no Telegram id
     if (!peer || key == null || relayDone.has(key)) return null;
     const rel = relayEvidence(peer, text, quoted ? { fromId: String(quoted.from?.id ?? ''), text: String(quoted.text ?? quoted.caption ?? '') } : null);
     if (!rel) return null;
@@ -326,9 +326,9 @@ export function startTelegramBridge({
   // (beeper.mjs hands it over). The first to arrive owns the post (friendPostKey); the other is dropped, so it is recorded and wakes once.
   const friendList = () => (typeof friends === 'function' ? friends() : friends);
   const postOwner = new Map();
-  const claim = (by, chatId, userId, dateS, text) => {
+  const claim = (by, chatId, userId, dateS, text, file = null) => {
     if (!friendOf(friendList(), userId, chatId)?.beeper_chat) return true;
-    const k = friendPostKey(chatId, userId, dateS, text);
+    const k = friendPostKey(chatId, userId, dateS, text, file);
     const own = postOwner.get(k);
     if (own && own !== by) return false;
     postOwner.set(k, by);
@@ -338,15 +338,22 @@ export function startTelegramBridge({
   // The settled post of a friend's bot, heard by the Beeper account in the group the entry's beeper_chat names (beeper.mjs, where it
   // drops this node's bot's own groups): handed on as that bot's own message, without a Telegram message id (nothing quotes or reacts to it).
   const viaBeeper = new Set();
-  function hearFriend({ botId, chat, id, name, title, dateS, text }) {
+  // `files`: the post's attachments as lazy descriptors { type, fileName, mimeType, fileSize, isVoiceNote, fetch }: each is handled as a
+  // file of that bot's own (the caption on the first), and fetch() runs only when handle() decides to download it.
+  const fileOf = (x) => ({ file_name: x.fileName, file_size: x.fileSize, mime_type: x.mimeType, fetch: x.fetch });
+  const attachmentOf = (x) => x.type === 'VOICE' || x.isVoiceNote ? { voice: fileOf(x) } : x.type === 'AUDIO' ? { audio: fileOf(x) } : x.type === 'VIDEO' ? { video: fileOf(x) } : { document: fileOf(x) };
+  function hearFriend({ botId, chat, id, name, title, dateS, text, files }) {
     const e = friendList()?.find?.((x) => x && String(x.bot) === String(botId) && x.beeper_chat && shortChatId(x.beeper_chat) === shortChatId(chat));
     const f = e && friendOf([e], botId, e.chat);
     const done = `${chat}#${id}`;
-    if (!f || !text || isLiveStreamFrame(text) || viaBeeper.has(done) || !claim('beeper', f.chat, String(botId), dateS, text)) return false;
+    const parts = files?.length ? files : [null];
+    if (!f || (!text && !files?.length) || (text && isLiveStreamFrame(text)) || viaBeeper.has(done)) return false;
+    const heard = parts.filter((x) => claim('beeper', f.chat, String(botId), dateS, text, x && { name: x.fileName, size: x.fileSize }));
+    if (!heard.length) return false;
     viaBeeper.add(done);
     if (viaBeeper.size > SENT_MAX) viaBeeper.delete(viaBeeper.values().next().value);
-    track(handle({ message: { via: 'beeper', date: dateS, text, from: { id: Number(botId), is_bot: true, first_name: name }, chat: { id: apiChatId(f.chat), type: 'supergroup', title } } })
-      .catch((e) => log(`a friend's post heard through Beeper could not be handled — ${e?.message ?? e}`)));
+    heard.forEach((x, i) => track(handle({ message: { via: 'beeper', date: dateS, ...(x ? { caption: i ? '' : text, ...attachmentOf(x) } : { text }), from: { id: Number(botId), is_bot: true, first_name: name }, chat: { id: apiChatId(f.chat), type: 'supergroup', title } } })
+      .catch((e) => log(`a friend's post heard through Beeper could not be handled — ${e?.message ?? e}`))));
     return true;
   }
 
@@ -484,6 +491,7 @@ export function startTelegramBridge({
     const size = Number(md.file?.file_size) || 0;
     if (size > DOWNLOAD_MAX) { log(`[${title}] ${md.kind} of ${Math.round(size / 1048576)} MB not downloaded — over the Bot API's 20 MB`); return null; }
     try {
+      if (md.file.fetch) return await md.file.fetch() ?? Promise.reject(new Error('no local file'));   // a friend's file heard through Beeper: its local copy
       const f = await call('getFile', { file_id: md.file.file_id });
       if (!f?.file_path) throw new Error('getFile returned no file_path');
       const res = await fetchFn(`${API_BASE}/file/bot${token}/${f.file_path}`);
@@ -507,7 +515,8 @@ export function startTelegramBridge({
     const group = chatType === 'group';
     const md = pickMedia(m);
     let text = String(m.text ?? m.caption ?? '');
-    if (!claim(m.via ?? 'bot', chatId, String(m.from?.id ?? ''), m.date, text)) return;
+    const fileKey = md && { name: md.fileName, size: md.file?.file_size };
+    if (!claim(m.via ?? 'bot', chatId, String(m.from?.id ?? ''), m.date, text, fileKey)) return;
     remember(chatId, m.message_id, text);
     // A group turned supergroup (Topics on) says so on both sides, before any later update.
     const moved = m.migrate_to_chat_id != null ? [chat.id, m.migrate_to_chat_id] : m.migrate_from_chat_id != null ? [m.migrate_from_chat_id, chat.id] : null;
@@ -567,7 +576,7 @@ export function startTelegramBridge({
       catch (e) { log(`onMedia threw — ${e?.message ?? e}`); }
       return withMediaLines(body, saved);
     };
-    const done = () => { if (path) unlink(path).catch(() => {}); };
+    const done = () => { if (path && !md.file.fetch) unlink(path).catch(() => {}); };
     if (!pending && md) { text = await withMedia(text, null); done(); }
     if (!text) return;
 
@@ -598,7 +607,7 @@ export function startTelegramBridge({
       msgTs: tsMs,
       ...(absent ? { absent } : {}),
     };
-    const rel = relayOf(chatId, msgKey, userId, text, quoted, m.date);
+    const rel = relayOf(chatId, msgKey, userId, text, quoted, m.date, fileKey);
     if (rel) Object.assign(from, { fromNode: rel.node, relay: rel });
     log(`incoming [${title}] ${senderName}: ${JSON.stringify(text.slice(0, 60))} (atE=${st.atEAnywhere}${replyToBot ? ' replyToBot' : ''}${replyToId ? ` ↩${replyToId}` : ''}${backlog ? ' backlog' : ''}${isVoice ? ' voice' : ''}${absent ? ' no owner here' : ''})`);
     // Not awaited: the spine owns per-chat ordering (enqueue), as with Beeper.
