@@ -373,6 +373,7 @@ export function promptWithRecentContext(line, { blocks = [], truncated = false }
 // `[^@\n]+` still demands a real speaker name before the `@[`, so an @mention inside a body
 // line stays a continuation.)
 const _ENTRY_HEAD = new RegExp(String.raw`^(?:\[\s*)?@?[^@\n]+@\[[^\]]*\]\.\S+\s+${_TS}|^\[@\S+\s+${_TS}\]:`);
+export const isEntryHead = (block) => _ENTRY_HEAD.test(block);   // a block that starts an entry (the app's search cuts chunks there)
 const _ID_AFTER_TS = new RegExp(`${_TS}\\s+#([^\\s:]+)`);   // the message-id tag directly after the time
 const _TS_RE = new RegExp(_TS);                            // the `(HH:MM)` alone — used to find a stage-direction's `: ` separator, which carries no `#<id>` after the time (edit-awareness below)
 // The `[re #<id>] ` prefix formatDispatchLine puts at the FRONT OF THE BODY since 2026-09-01

@@ -68,7 +68,7 @@ import { writeFile as fsWriteFile, mkdir as fsMkdir, readdir as fsReaddir, readF
 import { join, dirname, relative, sep } from 'node:path';
 import * as YAML from 'yaml';
 import { EGPT_HOME } from '../egpt-home.mjs';
-import { CONTACT_BOOKKEEPING_KEYS, residentsOf, defaultBeingOf, folderChatIds, getContact } from '../conversations-state.mjs';
+import { CONTACT_BOOKKEEPING_KEYS, residentsOf, defaultBeingOf, folderChatIds, getContact, isForkEntry } from '../conversations-state.mjs';
 import { HEARTBEATS_DIR, splitNodeSuffix, isSyncArtifact } from '../room-core.mjs';
 
 // The two top rungs, named the way they are written into `source:` — profile-relative.
@@ -233,7 +233,8 @@ export function createConfigResolver({
     for (const [surface, bucket] of Object.entries(state?.contacts ?? {})) {
       for (const entry of Object.values(bucket ?? {})) {
         if (!entry || entry.aliasOf || !entry.slug) continue;
-        index.set(`${surface}/${entry.slug}`, entry);
+        const ns = `${surface}/${entry.slug}`;
+        if (!isForkEntry(entry) || !index.has(ns)) index.set(ns, entry);   // a split shares its parent's folder, which is the parent's
       }
     }
     return index;

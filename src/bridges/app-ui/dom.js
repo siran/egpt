@@ -12,9 +12,13 @@ export function h(tag, props = {}, ...kids) {
   return el;
 }
 
+// The app's Settings opened this page (egptNative.inSettings): its Back is the app's (closePage), not a hash.
+export const inSettings = () => { try { return window.egptNative?.inSettings?.() === true; } catch { return false; } };
+const toSettings = (e) => { if (inSettings()) { e.preventDefault(); window.egptNative.closePage(); } };
+
 // A view's top bar: back link (a hash), title, actions on the right, then a reload (the shell has no pull-to-refresh).
 export const header = (title, { back = null, actions = [] } = {}) => h('header', { class: 'bar' },
-  back ? h('a', { class: 'icon back', href: back, 'aria-label': 'Back' }, '‹') : null,
+  back ? h('a', { class: 'icon back', href: back, 'aria-label': 'Back', onclick: toSettings }, '‹') : null,
   h('h1', {}, title),
   h('div', { class: 'actions' }, actions,
     h('button', { type: 'button', class: 'icon reload', 'aria-label': 'Reload', onclick: () => location.reload() }, '↻')));

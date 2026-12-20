@@ -766,11 +766,11 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       { conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp', beings: [{ handle: 'wren', emoji: '🐦' }, { handle: 'e', emoji: '🐶' }], last_ts: 5000, transcript: FAM },
       { conversation: 'telegram/tg:7', title: 'Trabajo', surface: 'telegram', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: 9000, transcript: TRABAJO },
     ];
-    const doors = new Map(), asked = [], sent = [], files = new Map(), reads = [], mtimes = new Map();
+    const doors = new Map(), asked = [], sent = [], files = new Map(), reads = [], mtimes = new Map(), archived = {};
     let recorded = () => {}, reacted = () => {};
     const now = (c) => ({ ...c, to: c.conversation.split('/')[1], transcript: paths[c.conversation], readOnly: c.surface === 'telegram' ? 'a Telegram bot chat' : null });
     return {
-      doors, asked, sent, files,
+      doors, asked, sent, files, archived,
       record: (r) => recorded(r),
       react: (r) => reacted(r),
       onReacted: (fn) => { reacted = fn; },
@@ -783,6 +783,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
         read: async (path) => files.get(path) ?? null, onRecord: (fn) => { recorded = fn; },
         stat: async (path) => (files.has(path) ? { size: Buffer.byteLength(files.get(path)), mtimeMs: mtimes.get(path) ?? FILE_AT } : null),
         bytes: async (path, from) => { reads.push({ path, from }); return files.has(path) ? Buffer.from(files.get(path)).subarray(from) : null; },
+        archives: async (path) => archived[path] ?? [],
       },
       doorSend: async (p) => { sent.push(p); return { id: `s${sent.length}` }; },
       operatorName: 'An',
@@ -1092,6 +1093,95 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(await (await L.call('GET', `files/${m.file.id}`)).text()).toBe('pan');
   });
 
+
+  describe('GET /app/search?q=&limit=: the words in the messages of the conversations GET /app/conversations lists', () => {
+    const find = async (call, q, more = '') => (await call('GET', `search?q=${encodeURIComponent(q)}${more}`));
+    const hits = async (call, q, more) => (await (await find(call, q, more)).json()).results.map((r) => [r.who, r.text]);
+    async function searchable() {
+      const h = host();
+      h.files.set(FAM, `${SAID.join('\n\n')}\n\n`);
+      h.files.set(TRABAJO, 'Ana@[Trabajo].tg (08:00) #t1: la reunión de PAGINA nueva\n\n');
+      const L = await limb(h);
+      await L.pair();
+      return { h, ...L };
+    }
+
+    it('a hit: its conversation (title, surface, the door already open or null), who, when, its id, the text with the marks; no path', async () => {
+      const { call } = await searchable();
+      const door = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      const r = await (await find(call, 'DIAS', '')).json();
+      expect(r).toMatchObject({ more: false, partial: false, total: 2 });
+      expect(r.results).toEqual([{ conversation: 'whatsapp/grp@g.us', title: 'Familia', surface: 'whatsapp', chat: door.id, who: 'Maria', ts: at(9, 0), wid: 'm1', text: 'buenos días', marks: [[7, 11]] }]);
+      const t = (await (await find(call, 'página')).json()).results[0];
+      expect(t).toMatchObject({ conversation: 'telegram/tg:7', chat: null, who: 'Ana', text: 'la reunión de PAGINA nueva', marks: [[14, 20]] });
+      expect(JSON.stringify(r)).not.toContain('/t/');
+    });
+
+    it('the operator\'s own line is found and says so; a voice note\'s transcription is on the note', async () => {
+      const { call } = await searchable();
+      expect((await (await find(call, '"que tal"')).json()).results[0]).toMatchObject({ who: 'An', mine: true, wid: 'a1' });
+      expect((await (await find(call, 'eso fue lo que')).json()).results[0]).toMatchObject({ who: 'Roger', wid: 'v1', text: 'Claro, eso fue lo que hizo.' });
+    });
+
+    it('what the chat view does not show is not found: stage directions (a reaction, an edit), a stream, a withheld reply, this node\'s own output coming back', async () => {
+      const { call } = await searchable();
+      expect(await hits(call, 'todos')).toEqual([]);     // the edit\'s new text
+      expect(await hits(call, 'pensa')).toEqual([]);     // streaming
+      expect(await hits(call, 'nada')).toEqual([]);      // not surfaced
+      expect(await hits(call, 'react')).toEqual([]);     // a reaction and /react
+      expect(await hits(call, 'hola')).toEqual([['E', 'hola Maria']]);   // not Rodz's "🐶 E: hola<kg>"
+    });
+
+    it('the archives of a conversation are searched too, after its live transcript', async () => {
+      const { call, h } = await searchable();
+      h.files.set('/t/old.md', 'Maria@[Familia].wa (07:00) #o1: buenos días de antes\n\n');
+      h.archived[FAM] = ['/t/old.md'];
+      expect(await hits(call, 'buenos')).toEqual([['Maria', 'buenos días'], ['Maria', 'buenos días de antes']]);
+    });
+
+    it('limit and more; a bad limit is the default', async () => {
+      const { call } = await searchable();
+      const r = await (await find(call, 'buenos', '&limit=1')).json();
+      expect(r.results).toHaveLength(1);
+      expect(r.more).toBe(false);
+      const two = await (await find(call, 'a', '')).status;
+      expect(two).toBe(400);
+      expect((await (await find(call, 'mar', '&limit=zzz')).json()).results.length).toBeGreaterThan(0);
+    });
+
+    it('under 3 characters, or no q: 400; not a GET: 405; a guest: 403, as /app/conversations', async () => {
+      const { call, pairGuest, setToken } = await searchable();
+      expect((await find(call, 'ab')).status).toBe(400);
+      expect((await call('GET', 'search')).status).toBe(400);
+      expect((await call('POST', 'search', {})).status).toBe(405);
+      await pairGuest();
+      expect((await find(call, 'buenos')).status).toBe(403);
+      setToken(null);
+    });
+
+    it('the text searched is not logged', async () => {
+      const { call, lines } = await searchable();
+      await find(call, 'zzquerysecret');
+      await find(call, 'buenos');
+      expect(lines.join('\n')).not.toMatch(/zzquerysecret|buenos/);
+    });
+
+    it('a new search from the device ends its previous one, which answers cancelled', async () => {
+      const { call, h } = await searchable();
+      const read = h.transcripts.bytes;
+      let open, entered = 0;
+      const gate = new Promise((r) => { open = r; });
+      h.transcripts.bytes = async (...a) => { entered++; emit(); await gate; return read(...a); };
+      const first = find(call, 'buenos');
+      await waitUntil(() => expect(entered).toBe(1));
+      const second = find(call, 'hola');
+      await waitUntil(() => expect(entered).toBe(2));
+      open();
+      expect(await (await first).json()).toEqual({ cancelled: true });
+      expect((await (await second).json()).results).toHaveLength(1);
+    });
+  });
+
   describe('reactions and replies in a door: made on its real chat as the operator\'s own', () => {
     const open = async (h, extra = {}) => {
       h.files.set(FAM, 'Maria@[Familia].wa (09:00) #m1: buenos días\n\n');
@@ -1171,6 +1261,25 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       expect((await r.json()).message).toMatchObject({ from: 'operator', file: { name: 'voice-1.ogg', mime: 'audio/ogg' } });
       expect(converted).toEqual(['voice-1.webm']);
       expect(posted).toEqual([{ chatId: id, text: '', file: expect.any(String), name: 'voice-1.ogg', bytes: 'OggS-from-webm' }]);
+      expect(L.got).toEqual([]);
+      expect(await readdir(join(root, 'uploads'))).toEqual([]);
+    });
+
+    it('in a door: one that is already ogg is converted too, into another file, and keeps its name', async () => {
+      const h = host();
+      const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-ogg-'));
+      live.push(() => rm(root, { recursive: true, force: true }));
+      const posted = [], converted = [];
+      const doorSend = async (p) => { posted.push({ ...p, name: p.file.split(/[\\/]/).pop(), bytes: await readFile(p.file, 'utf8') }); return h.doorSend(p); };
+      const toOgg = async (input, output) => { expect(output).not.toBe(input); converted.push(input.split(/[\\/]/).pop()); await writeFile(output, 'OggS-again'); };
+      const L = await limb({ ...h, doorSend, toOgg, mediaDir: join(root, 'uploads') });
+      const token = await L.pair();
+      const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      const r = await fetch(`${L.base}chats/${encodeURIComponent(id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/ogg', 'X-Filename': 'voice-1.ogg', 'X-Caption': '', 'X-Voice': '1' }, body: 'ogg-bytes' });
+      expect(r.status).toBe(200);
+      expect((await r.json()).message).toMatchObject({ from: 'operator', file: { name: 'voice-1.ogg', mime: 'audio/ogg' } });
+      expect(converted).toEqual(['voice-1.ogg']);
+      expect(posted).toEqual([{ chatId: id, text: '', file: expect.any(String), name: 'voice-1.ogg', bytes: 'OggS-again' }]);
       expect(L.got).toEqual([]);
       expect(await readdir(join(root, 'uploads'))).toEqual([]);
     });
@@ -1554,7 +1663,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'dom.js', 'folder.js', 'markdown.js', 'net.js', 'quote.js', 'reader.js', 'status.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'find.js', 'folder.js', 'markdown.js', 'net.js', 'quote.js', 'reader.js', 'status.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -3134,6 +3243,28 @@ describe('the plugins (v1.4): a loopback web passed through under a ticket, sand
     const req = request({ host: u.hostname, port: u.port, path, method: 'GET', headers }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
     req.on('error', reject);
     req.end();
+  });
+
+  it('GET /app/devices lists the operator and guest phones (name, role, person, times, this one), never a token; operator devices only; read only', async () => {
+    const L = await limb();
+    await L.pair('pixel');
+    const mine = L.devices.list().find((d) => d.device === 'pixel');
+    await L.pairGuest('Maria');
+    L.devices.enroll({ person: 'Visitor', connector: 'c', claim: 'k' });
+    L.setToken(L.devices.rotate((await (await L.call('POST', 'pair', { code: L.devices.issue('tablet').code, device: 'x' })).json()).token).token);
+    const r = await L.call('GET', 'devices');
+    const list = await r.json();
+    expect(r.status).toBe(200);
+    expect(list.map((d) => [d.device, d.role, d.person ?? null, d.this ?? false])).toEqual([['pixel', 'operator', null, false], ['guest:maria', 'guest', 'Maria', false], ['tablet', 'operator', null, true]]);
+    expect(list[0]).toEqual({ device: 'pixel', role: 'operator', created: mine.created, last_seen: expect.any(String) });
+    expect(JSON.stringify(list)).not.toMatch(/sha256|token|visitor/i);
+    expect((await L.call('POST', 'devices', {})).status).toBe(405);
+    expect((await L.call('DELETE', 'devices/pixel')).status).toBe(404);
+    await L.pairGuest('Maria');
+    const g = await L.call('GET', 'devices');
+    expect([g.status, await g.json()]).toEqual([403, { error: 'operator devices only' }]);
+    L.setToken(null);
+    expect((await L.call('GET', 'devices')).status).toBe(401);
   });
 
   it('GET /app/plugins lists name, title, pending, up; [] with none configured', async () => {
