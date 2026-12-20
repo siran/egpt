@@ -75,7 +75,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor, io: ioOf = (io) => io, telegram = null } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor, io: ioOf = (io) => io, telegram = null, exit } = {}) {
   const port = await freeSafeHttpPort();
   const io = ioOf(memIo());
   const turns = [], lines = [];
@@ -101,6 +101,7 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
     loadState: async () => convState,
     writeState: async (s) => { convState = s; },
     io, ingest: false, tickMs: 0,
+    ...(exit ? { exit } : {}),
     ...(spawn ? { spawn } : {}),
     ...(backgroundFile ? { backgroundFile } : {}),
     ...(createFrontDoor ? { createFrontDoor } : {}),
@@ -235,8 +236,24 @@ describe('limbs.app on a node with no Beeper', () => {
       beings: [{ handle: 'e', emoji: '🐶', name: 'E' }, { handle: 'wren', emoji: '🐦', name: 'Wren' }],
       background: [],
       health: { spine: 'ok' },
+      server: expect.objectContaining({ memory: { free_bytes: expect.any(Number), total_bytes: expect.any(Number) }, process: { rss_bytes: expect.any(Number), heap_used_bytes: expect.any(Number) } }),
       you: { name: 'operator', role: 'operator' },
     });
+    await n.node.stop();
+  });
+
+  it('POST /app/node/restart leaves through the one lifecycle exit: 43, after the drain, never in this test; a guest is refused', async () => {
+    const exits = [];
+    const n = await bootApp({ exit: (code) => { exits.push(code); emit(); } });
+    const guest = n.node.appDevices.issue(null, { guest: 'Maria' }).code;
+    await n.pairWith(guest);
+    expect((await n.call('POST', 'node/restart', { confirm: true })).status).toBe(403);
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    expect((await n.call('POST', 'node/restart', {})).status).toBe(400);
+    expect(exits).toEqual([]);
+    const r = await n.call('POST', 'node/restart', { confirm: true });
+    expect([r.status, await r.json()]).toEqual([202, { restarting: true }]);
+    await until(() => expect(exits).toEqual([43]));
     await n.node.stop();
   });
 });

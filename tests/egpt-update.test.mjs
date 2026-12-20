@@ -545,3 +545,24 @@ describe('the spine ticks it beside the Beeper check', () => {
     expect(() => createSpine(base).tick()).not.toThrow();
   });
 });
+
+describe('pending() — what the last look found, for the app\'s server panel', () => {
+  it('null before any look; the newest upstream sha and how far behind after one; a failed look keeps the last answer', async () => {
+    const n = node({ cfg: manual });
+    expect(n.u.pending()).toBeNull();
+    await n.u.check();
+    expect(n.u.pending()).toEqual({ behind: 3, to: TO });
+    n.g.s.fetchFails = 'offline';
+    await n.u.check();
+    expect(n.u.pending()).toEqual({ behind: 3, to: TO });
+    n.g.s.fetchFails = null; n.g.s.behind = 0;
+    await n.u.check();
+    expect(n.u.pending()).toEqual({ behind: 0, to: TO });
+  });
+
+  it('method none looks at nothing, so nothing is pending', async () => {
+    const n = node({ cfg: none });
+    await n.u.check();
+    expect(n.u.pending()).toBeNull();
+  });
+});

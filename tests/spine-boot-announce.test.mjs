@@ -158,6 +158,22 @@ describe('boot.mjs — restart-announce read-back', () => {
     app.stop();
   });
 
+  it('an /upgrade that landed on a new commit is recorded for the app\'s server panel; a /restart is not', async () => {
+    const LAST = join(tmpHome, 'state', 'last-upgrade.json');
+    await fs.rm(LAST, { force: true });
+    await clearSidecar();
+    await fs.writeFile(SIDECAR, JSON.stringify({ chatId: SELF_CHAT, kind: '/restart', preSha: 'abc123', pid: 999 }), 'utf8');
+    let { app, spy } = await bootNode();
+    await waitFor(() => spy.sent.some((s) => /egpt back up!/.test(s.text)), { timeoutMs: 10000 });
+    expect(existsSync(LAST)).toBe(false);
+    app.stop();
+    await fs.writeFile(SIDECAR, JSON.stringify({ chatId: SELF_CHAT, kind: '/upgrade full', preSha: 'abc123', pid: 999 }), 'utf8');
+    ({ app, spy } = await bootNode());
+    await waitFor(() => spy.sent.some((s) => /egpt back up!/.test(s.text)), { timeoutMs: 10000 });
+    expect(JSON.parse(await fs.readFile(LAST, 'utf8'))).toEqual({ at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), from: 'abc123', to: expect.any(String), kind: '/upgrade full' });
+    app.stop();
+  });
+
   it('a sidecar without an origin (ingest, crash) posts no result line elsewhere', async () => {
     await clearSidecar();
     await fs.writeFile(SIDECAR, JSON.stringify({ chatId: SELF_CHAT, kind: '/restart', preSha: 'abc123', pid: 999 }), 'utf8');
