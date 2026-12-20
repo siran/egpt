@@ -2820,7 +2820,8 @@ ${more}`, 'utf8');
         const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
         const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
         if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
-        return { id: (await r.confirmedId) ?? null };
+        const platformId = (await r.confirmedId) ?? null;   // the display id its record will carry, as the Telegram branch answers
+        return { id: platformId == null ? null : msgIds.assign(at.to, platformId, Date.now()) };
       },
       // A door's reaction: the operator's own on the real chat, through the same connection and guard as doorSend; heard back as his (own: false).
       doorReact: async ({ chatId, msgId, emoji, on }) => {

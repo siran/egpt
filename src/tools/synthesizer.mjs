@@ -61,6 +61,7 @@ export function transcodeToOpus(ffmpegCommand, input, output, { bitrate = '64k',
   return run(ffmpegCommand, [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-i', input,
+    '-af', 'asetpts=N/SR/TB',   // first page's granule = its samples (RFC 7845 §4.5); a webm's first timestamp is not 0
     '-c:a', 'libopus', '-b:a', bitrate, ...(voip ? ['-application', 'voip'] : []),
     output,
   ]);

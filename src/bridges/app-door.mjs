@@ -34,8 +34,9 @@ const hash = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 
 const bare = (g) => String(g).replaceAll(String.fromCharCode(0xfe0f), '');   // U+FE0F: an emoji with or without it is one reaction
 
 // beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder;
-// mediaNames(chat): the names in its folder's media/; mediaIndex(chat): this node's media index there, '' when none.
-export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt, mediaNames = async () => [], mediaIndex = async () => '', timeZone = null, now = () => Date.now() }) {
+// mediaNames(chat): the names in its folder's media/; mediaIndex(chat): this node's media index there, '' when none;
+// platformIdOf(chat, id): the platform's id of a message shown by its display id (msg-id.mjs), or null.
+export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt, mediaNames = async () => [], mediaIndex = async () => '', platformIdOf = () => null, timeZone = null, now = () => Date.now() }) {
   const keyOf = (label) => { const b = beingOf(label) ?? beingOf(label.toLowerCase()); return b && b.name === label ? b.key : null; };
   const isOperator = (name) => name.toLowerCase() === operator.toLowerCase();
   const unique = (chat, base) => { let id = base; for (let k = 2; chat.log.some((m) => m.id === id); k++) id = `${base}.${k}`; return id; };
@@ -44,12 +45,21 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     return f.why ? null : { id: hash(`${chat.key}\n${f.rel}`), name: name || basename(f.abs), size: f.size, mime: mimeOf(f.abs), path: f.rel };
   };
   // A voice note's saved audio (media-save.mjs mediaFileName), or null: not saved yet. With sync on the name carries the
-  // bytes' fingerprint, so it is found by its message id in this node's media index.
+  // bytes' fingerprint, so it is found by its message id in this node's media index. The transcript names a message by its
+  // display id, the index and the file names by the platform's (older ones too): both are looked up.
   const voiceOf = async (chat, id) => {
-    const end = new RegExp(`-(?:audio|voice)-${slugPart(id, 'x')}\\.\\w+$`);
-    const name = roomSync() ? mediaIndexName(await mediaIndex(chat), id, ['audio', 'voice']) : (await mediaNames(chat)).find((n) => end.test(n));
+    const ids = [...new Set([String(id), platformIdOf(chat, id)].filter((x) => x != null))];
+    const index = roomSync() ? await mediaIndex(chat) : null, names = index == null ? await mediaNames(chat) : [];
+    let name = null;
+    for (const i of ids) {
+      const end = new RegExp(`-(?:audio|voice)-${slugPart(i, 'x')}\\.\\w+$`);
+      name = index != null ? mediaIndexName(index, i, ['audio', 'voice']) : names.find((n) => end.test(n));
+      if (name) break;
+    }
     return name ? fileOf(chat, `media/${name}`) : null;
   };
+  // The message's file, once saved: the saved one under the id the page already knows its upload by.
+  const saved = (was, file) => (was?.file && was.file.path == null ? { ...file, id: was.file.id } : file);
 
   // A line as the messages it shows: [] for none.
   async function messagesOf(chat, e) {
@@ -87,8 +97,7 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     const m = was ?? { ...personOf(e), ts: e.ts, wid: e.replyTo };
     m.text = stripInvisible(said ? e.body.slice(said[0].length) : e.body).trim();
     if (said) m.transcript = true; else delete m.transcript;
-    const file = m.file ?? await voiceOf(chat, e.replyTo);
-    if (file) m.file = file;
+    if (!m.file?.path) { const file = await voiceOf(chat, e.replyTo); if (file) m.file = saved(m, file); }
     return { m, fresh: !was };
   }
 
@@ -157,7 +166,7 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
           const was = already(chat, m);
           if (!was) { early(chat, m); add(chat, m); continue; }
           if (m.from === 'being') chat.streams.delete(m.being);
-          Object.assign(was, { text: m.text, done: true, ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: m.file } : {}) });
+          Object.assign(was, { text: m.text, done: true, ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: saved(was, m.file) } : {}) });
           early(chat, was);
           panels.changed(chat, was);
         }

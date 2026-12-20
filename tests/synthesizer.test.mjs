@@ -135,7 +135,7 @@ describe('transcodeToOpus — the one ffmpeg → Opus/ogg call', () => {
     const run = async (cmd, args) => { calls.push([cmd, args]); };
     await transcodeToOpus('/opt/ffmpeg', 'in.wav', 'out.ogg', { run });
     await transcodeToOpus('/opt/ffmpeg', 'in.wav', 'out.ogg', { bitrate: '24k', voip: true, run });
-    const head = ['-hide_banner', '-loglevel', 'error', '-y', '-i', 'in.wav', '-c:a', 'libopus', '-b:a'];
+    const head = ['-hide_banner', '-loglevel', 'error', '-y', '-i', 'in.wav', '-af', 'asetpts=N/SR/TB', '-c:a', 'libopus', '-b:a'];
     expect(calls).toEqual([
       ['/opt/ffmpeg', [...head, '64k', 'out.ogg']],
       ['/opt/ffmpeg', [...head, '24k', '-application', 'voip', 'out.ogg']],
