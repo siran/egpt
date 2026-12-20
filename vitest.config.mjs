@@ -11,6 +11,7 @@ export default defineConfig({
     // ~/.egpt, never the live one) for the suite so no test can write into the live
     // profile. See tests/setup-egpt-home.mjs.
     setupFiles: ['./tests/setup-egpt-home.mjs'],
+    globalSetup: ['./tests/setup-own-temp.mjs'],
     // 2026-10-01 — under-load determinism (see the flake hunt). Two backstops, NOT the primary fix
     // (the real waitFor sync bugs are fixed in the tests themselves):
     //  · testTimeout/hookTimeout: the suite's own waitFor helpers budget up to 10s (beeper-bridge),
