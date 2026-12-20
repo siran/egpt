@@ -5,7 +5,8 @@
 // bucket by the host (onDoor, doorOf): the app as a client of that chat (v1.3, operator 2026-12-04). It shows the chat as
 // its transcript records it, everyone's lines (app-door.mjs: the newest at start, then each record, transcripts.onRecord);
 // what the operator writes or uploads there is posted in the chat as the operator (doorSend), and comes back as any line
-// of the chat does. A door that cannot post (doorOf's readOnly: why) says so and takes no line. The real bridge behind the
+// of the chat does (a Telegram bot chat's: posted by the bot as "<name>: <text>", which the limb takes as his own line). A door that
+// cannot post (doorOf's readOnly: why) says so and takes no line. The real bridge behind the
 // port adapter (beeper-port.mjs), as http.mjs is, so replies leave through the one sender path.
 //   POST /app/pair {code, device}                    → {token, node: {name, version}}; every other call: Authorization: Bearer <token>
 //   GET  /app/status                                 → status()
@@ -34,7 +35,8 @@
 //                                                    when it is a being's; 404 no such message; in a door it is posted as a real reply
 //                                                    to that message in its chat (409: the message has no id there yet)
 //   POST /app/chats/<id>/messages/<msgId>/reactions {emoji, on?} → {message}: the person's reaction (on: false takes it off; 400 in
-//                                                    a door); a new one is a human reaction to the spine, as on Beeper
+//                                                    a door); a new one is a human reaction to the spine, as on Beeper; in a door, made
+//                                                    on its chat as his (502 not reacted: in a Telegram bot chat the bot's one reaction is the beings')
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
 //                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK

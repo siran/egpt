@@ -2653,10 +2653,15 @@ ${more}`, 'utf8');
     return null;
   };
   // Why a door takes no line, or null. The operator posts through his own Beeper account (/send's path), so not into a chat
-  // a limb holds — a Telegram bot's chat (operator 2026-12-04: "telegram over beeper, avoid the telegram bot"; a Beeper
-  // Telegram chat carries no Telegram chat id to find it by), a chatbox's — nor where the ear does not hear what it posts.
+  // a limb holds — a chatbox's: no account of his is in it — nor where the ear does not hear what it posts. A Telegram bot's
+  // chat is posted through the bot (doorSend), if this node has one and an owner id for it (operator 2026-12-20, replacing
+  // 2026-12-04's "avoid the telegram bot": Beeper's Telegram chats carry no Telegram chat id to match by).
+  const tgOperator = () => ({ name: String(getConfig().limbs?.app?.operator_name ?? '').trim() || 'operator', userId: ownersOf(getConfig(), 'telegram')[0] ?? null });
   const appDoorReadOnly = ({ surface, to }) => {
-    if (isTelegramChatId(to)) return 'a Telegram bot chat: Beeper\'s Telegram chats carry no Telegram chat id to match it by, so the app cannot post here as you';
+    if (isTelegramChatId(to)) {
+      if (!telegramPort) return 'a Telegram bot chat: this node has no Telegram bot wired, so the app cannot post here';
+      return tgOperator().userId ? null : 'a Telegram bot chat: no Telegram owner id is configured (allowed_users), so the app cannot say who you are there';
+    }
     if (isHttpChatId(to)) return 'a chatbox visitor\'s chat: no account of yours is in it';
     const heard = endpointFor(inboundConnections[0] ?? null).networks;
     if (heard && !heard.some((n) => surface.startsWith(n.toLowerCase()))) return `this node's Beeper does not listen to ${surface} (its connection's networks:), so what you post here would not come back`;
@@ -2790,15 +2795,20 @@ ${more}`, 'utf8');
       onReacted: (fn) => { appReacted = fn; },   // the spine's marks and acks (turns, /react), on a door's lines
       // A door's line or file: posted in its chat as the operator — /send's own path (commands sendToOriginal: the primary
       // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
-      // typed it there (operator 2026-12-04).
+      // typed it there (operator 2026-12-04). A Telegram bot chat: through the bot, which the limb then takes as his line (2026-12-20).
       // replyTo: the chat's id of the message it answers (a display id or the platform's), as /react and /send name one.
       doorSend: async ({ chatId, text, file, replyTo }) => {
         const at = appDoorOf(await _loadState(), chatId);
         const why = at ? appDoorReadOnly(at) : 'no such door';
         if (why) throw new Error(why);
-        const on = postBridgeFor('primary');
         const answers = replyTo != null ? msgIds.resolve(at.to, replyTo) : null;
         if (replyTo != null && !answers) throw new Error('that message is not known in this chat');
+        if (isTelegramChatId(at.to)) {   // the bot posts it ("<name>: <text>") and the limb takes it as his own line; nothing comes back
+          const r = await telegramPort.postAsOperator(at.to, { text: text || '', file: file || null, replyTo: answers, ...tgOperator() });
+          if (!r) throw new Error(telegramPort.sendFailure?.(at.to) ?? 'the send failed');
+          return { id: r.displayId ?? r.confirmedId ?? null };
+        }
+        const on = postBridgeFor('primary');
         const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
         const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
         if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
@@ -2809,6 +2819,7 @@ ${more}`, 'utf8');
         const at = appDoorOf(await _loadState(), chatId);
         const why = at ? appDoorReadOnly(at) : 'no such door';
         if (why) throw new Error(why);
+        if (isTelegramChatId(at.to)) throw new Error('a bot holds one reaction per message and the beings use it, so the app cannot react in a Telegram bot chat');
         const id = msgIds.resolve(at.to, msgId);
         if (!id) throw new Error('that message is not known in this chat');
         const bridge = postBridgeFor('primary');

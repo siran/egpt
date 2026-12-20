@@ -10,7 +10,8 @@
 // No invisible characters go out (visibleOnly; Telegram reads hidden text as spam, 2026-10-24): the
 // port's wrap adds no structural frame, and send/edit/caption strip what is left. So the bot's own
 // message is known by its sender, and the being who wrote it by its visible stamp (stampedBeing).
-// A bot never receives its own posts: a being's settled line that names a handle is handed in as the
+// A bot never receives its own posts: the operator's line from an app door is posted as "<name>: <text>" and taken as his own
+// message (postAsOperator); a being's settled line that names a handle is handed in as the
 // echo Beeper would deliver (echo, below), so the spine wakes the being it addresses.
 // A being's Markdown goes out as Telegram HTML (md-to-tg-html.mjs); text Telegram cannot parse goes
 // once more as plain text.
@@ -689,7 +690,7 @@ export function startTelegramBridge({
     if (chat == null) { log(`send refused — ${chatId} is not a telegram chat`); return null; }
     text = stripInvisible(text);
     if (!text.trim()) return null;
-    let first = null;
+    let first = null, firstMsg = null;
     try {
       for (const [i, part] of chunks(text).entries()) {
         const to = i === 0 ? replyToMessageID : first;   // a continuation answers its own head: it is never a post that starts like one (peer-relay.mjs)
@@ -698,13 +699,14 @@ export function startTelegramBridge({
         noteSent(chatId, m.message_id);
         remember(chatId, m.message_id, part);
         first ??= String(m.message_id);
+        firstMsg ??= m;
       }
       failures.delete(chatId);
-      return { messageId: first, confirmedId: first };
+      return { messageId: first, confirmedId: first, message: firstMsg };
     } catch (e) {
       failures.set(chatId, e.message);
       log(`send to ${chatId} failed — ${e.message}`);
-      return first ? { messageId: first, confirmedId: first } : null;
+      return first ? { messageId: first, confirmedId: first, message: firstMsg } : null;
     }
   }
 
@@ -826,12 +828,27 @@ export function startTelegramBridge({
       failures.delete(chatId);
       log(`media sent to ${chatId}: ${basename(String(filePath))} (${method})`);
       if (long) await send(caption, { chatId, replyToMessageID: id });
-      return { ok: true, chatId, messageId: id, confirmedId: id };
+      return { ok: true, chatId, messageId: id, confirmedId: id, message: m };
     } catch (e) {
       failures.set(chatId, e.message);
       log(`media to ${chatId} failed (${method}) — ${scrub(e.message)}`);
       return false;
     }
+  }
+
+  // A line the operator wrote in the app (a door), posted by the bot as "<name>: <text>" (Telegram shows the bot as sender), then
+  // taken through handle() as his own message, as if he had typed it there: a bot is never sent its own posts. The text is his
+  // alone (no prefix); the message is the posted one (real id, reply, file). Not awaited: a voice note's transcription follows.
+  async function postAsOperator(chatId, { text = '', file = null, replyTo = null, name, userId }) {
+    chatId = current(chatId);
+    const said = text.trim() ? `${name}: ${text}` : String(name);
+    const r = file ? await sendMedia(chatId, file, { caption: said, replyTo }) : await send(said, { chatId, replyToMessageID: replyTo });
+    if (!r?.message) return null;
+    sent.delete(`${chatId}#${r.messageId}`);   // not this node's output: his line, which the spine must not take for an echo
+    const { text: _t, caption: _c, ...rest } = r.message;
+    const own = { ...rest, from: { id: userId, first_name: name }, ...(r.message.text !== undefined ? { text } : text.trim() ? { caption: text } : {}) };
+    track(handle({ message: own }).catch((e) => log(`operator's line threw — ${e?.message ?? e}`)));
+    return { messageId: r.messageId, confirmedId: r.confirmedId, displayId: shownId(chatId, r.messageId, (Number(r.message.date) || 0) * 1000 || now()) };   // the id its record will carry
   }
 
   // Placeholder now, in-place edits (at most one a second), the final text in the same message.
@@ -894,6 +911,7 @@ export function startTelegramBridge({
     sendReaction: (chatId, msgId, emoji) => setReaction(chatId, msgId, [{ type: 'emoji', emoji: String(emoji ?? '').replace(/\uFE0F/g, '') }]),
     removeReaction: (chatId, msgId) => setReaction(chatId, msgId, []),
     sendMedia,
+    postAsOperator,
     startStreamMessage,
     createGroup,
     archiveChat,

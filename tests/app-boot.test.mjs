@@ -20,6 +20,7 @@ import { APP_NOTE } from '../src/bridges/app.mjs';
 import { withMediaLines, savedEntry } from '../src/bridges/limb-intake.mjs';
 import { hasNodeSignature } from '../src/node-signature.mjs';
 import { crossAccountMsgKey } from '../src/bridges/beeper.mjs';
+import { startTelegramBridge } from '../src/bridges/telegram.mjs';
 import { createSignal } from './event-signal.mjs';
 
 // What each fake below records calls emit(); until() re-checks after every emit (no clock).
@@ -74,7 +75,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor, io: ioOf = (io) => io } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor, io: ioOf = (io) => io, telegram = null } = {}) {
   const port = await freeSafeHttpPort();
   const io = ioOf(memIo());
   const turns = [], lines = [];
@@ -82,14 +83,19 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
   const cfg = {
     node_name: 'kg', user_name: 'John',
     conversation_defaults: { allowed_users: ['owner-1'] },
-    limbs: { app: { port, public_url: 'https://kg.example/app', ...appCfg } },
+    limbs: { app: { port, public_url: 'https://kg.example/app', ...appCfg }, ...(telegram ? { telegram: { main: {} } } : {}) },
     agents: AGENTS,
     ...more,
   };
+  if (telegram) {   // the real limb over a fake Bot API
+    await fs.mkdir(join(_HOME, 'secrets'), { recursive: true });
+    await fs.writeFile(join(_HOME, 'secrets', 'telegram-main.token'), '123456:FAKE-bot-token\n');
+  }
   let convState = state ?? emptyState();
   const node = await boot({
     readConfig: () => cfg,
     startBridge,
+    ...(telegram ? { startTelegram: (opts) => startTelegramBridge({ ...opts, fetch: telegram.fetch }) } : {}),
     makeSession: session(turns),
     probeEndpoint: async () => ({ ok: false, status: 0 }),
     loadState: async () => convState,
@@ -395,6 +401,33 @@ describe('limbs.app files (v0.2) through a real boot', () => {
   });
 });
 
+// A fake Bot API for the real Telegram limb: the bot's posts come back as the messages Telegram makes of them (the bot as sender).
+function fakeBotApi() {
+  const calls = [], me = { id: 99, is_bot: true, username: 'edw_bot', can_read_all_group_messages: true };
+  const chat = { id: -100, type: 'supergroup', title: 'Trabajo' };
+  const ok = (result) => ({ status: 200, json: async () => ({ ok: true, result }) });
+  let next = 600;
+  const api = { calls, failing: false, of: (m) => calls.filter((c) => c.method === m).map((c) => c.body) };
+  const fields = (form) => Object.fromEntries([...form.entries()].map(([k, v]) => [k, typeof v === 'string' ? v : { name: v.name }]));
+  const date = () => Math.floor(Date.now() / 1000);
+  const answers = {
+    getMe: () => ok(me),
+    sendMessage: (b) => ok({ message_id: next++, date: date(), chat, from: me, text: b.text, ...(b.reply_parameters ? { reply_to_message: { message_id: b.reply_parameters.message_id, chat, from: { id: 77, first_name: 'Pedro' }, text: 'buen día' } } : {}) }),
+    sendDocument: (b) => ok({ message_id: next++, date: date(), chat, from: me, ...(b.caption ? { caption: b.caption } : {}), document: { file_id: 'F1', file_name: b.document.name, mime_type: 'text/plain' } }),
+    getFile: (b) => ok({ file_id: b.file_id, file_path: `docs/${b.file_id}` }),
+  };
+  api.fetch = async (url, init) => {
+    if (url.includes('/file/bot')) return { ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode('contenido').buffer };
+    const method = url.split('/').pop();
+    const body = init.body instanceof FormData ? fields(init.body) : JSON.parse(init.body);
+    calls.push({ method, body });
+    if (method === 'getUpdates') return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    if (api.failing && method.startsWith('send')) return { status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }) };
+    return answers[method](body);
+  };
+  return api;
+}
+
 describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boot: an app chat that is an alias of a conversation on another surface', () => {
   const GROUP = '!familia:beeper.com', TG = 'tg:-100', OFF = '!apagado:beeper.com', NOT_E = '!sin-e:beeper.com', SPLIT = '!viaje:beeper.com';
   // A WhatsApp group with e and wren on (each its own thread), a Telegram chat e is in, one where e is off, one without
@@ -459,9 +492,9 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     };
     return { spies, start };
   }
-  async function bootDoors({ agents = AGENTS, networks = null, state = seeded(), io, session = threadBrain, mouth = false, cfg = {} } = {}) {
+  async function bootDoors({ agents = AGENTS, networks = null, state = seeded(), io, session = threadBrain, mouth = false, cfg = {}, telegram = null } = {}) {
     const { spies, start } = beepers({ mouth });
-    const n = await bootApp({ state, session, startBridge: start, app: { operator_name: 'An' }, io,
+    const n = await bootApp({ state, session, startBridge: start, telegram, app: { operator_name: 'An' }, io,
       cfg: { agents, beeper: { primary: { account: 'you@example.com', token: 'P', ...(networks ? { networks } : {}) }, secondary: { account: 'rodz@example.com', token: 'S' } }, ...cfg } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
     return { ...n, spies };
@@ -492,9 +525,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
 
   // kg 2026-12-02: wren's picker lacked eGPT Admin. Pinned to one instance (scope: agent/wren), wren wakes by its handle
   // where it is no resident, so its list is every conversation it is not off in. E's stays its residents'.
-  // A Telegram bot's chat (tg:) is a door that shows its chat and takes no line (operator 2026-12-04: "telegram over beeper,
-  // avoid the telegram bot"; a Beeper Telegram chat carries no Telegram chat id to match it by).
-  it('GET /app/conversations for a being pinned to one instance (scope:): every conversation it is not off in; a door into a Telegram bot chat shows it and takes no line', async () => {
+  // A Telegram bot's chat (tg:) with no bot wired on this node is a door that shows its chat and takes no line.
+  it('GET /app/conversations for a being pinned to one instance (scope:): every conversation it is not off in; a door into a Telegram bot chat with no bot wired shows it and takes no line', async () => {
     const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren' } } });
     n.state().contacts.whatsapp[NOT_E].agents.wren.mode = 'off';
     const titles = async (being) => (await (await n.call('GET', `conversations?being=${being}`)).json()).map((c) => c.title).sort();
@@ -503,7 +535,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
 
     n.io.files.set(transcriptOf(n, 'telegram', TG), 'Pedro@[Trabajo].telegram (09:00) #5: buen día\n\n');
     const door = await (await n.call('POST', 'chats', { being: 'wren', conversation: `telegram/${TG}` })).json();
-    expect(door).toMatchObject({ being: 'wren', conversation: `telegram/${TG}`, read_only: expect.stringMatching(/^a Telegram bot chat/) });
+    expect(door).toMatchObject({ being: 'wren', conversation: `telegram/${TG}`, read_only: 'a Telegram bot chat: this node has no Telegram bot wired, so the app cannot post here' });
     expect((await (await n.call('GET', 'chats')).json()).map((c) => c.read_only)).toEqual([door.read_only]);
     expect((await n.messages(encodeURIComponent(door.id))).map((m) => [m.from, m.name, m.text])).toEqual([['Pedro', 'Pedro', 'buen día']]);
     const r = await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola' });
@@ -515,6 +547,105 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect(n.turns).toEqual([]);
     expect([...n.spies.P.sent, ...n.spies.S.sent, ...n.spies.P.media]).toEqual([]);
     n.node.stop();
+  });
+
+  // The operator 2026-12-20, replacing 2026-12-04's "avoid the telegram bot" for these chats: a door into a Telegram bot chat
+  // posts through the bot ("<name>: <text>"; Telegram shows the bot as sender), and the limb takes that line as the operator's own
+  // (a bot is never sent its own posts), authorized as when he types in Telegram.
+  describe('a door into a Telegram bot chat posts through the bot', () => {
+    const lineOf = (n, re) => (n.io.files.get(transcriptOf(n, 'telegram', TG)) ?? '').split('\n').filter((l) => re.test(l));
+    // The limb has taken n of the lines the door posted (it handles them after the post answers), and the spine has settled them.
+    const heard = async (n, count) => { await until(() => expect(n.lines.filter((l) => /^\[telegram\] incoming \[Trabajo\]/.test(l))).toHaveLength(count)); await idle(n); };
+    async function telegramDoor(over = {}) {
+      const api = fakeBotApi();
+      const n = await bootDoors({ telegram: api, ...over });
+      n.io.files.set(transcriptOf(n, 'telegram', TG), 'Pedro@[Trabajo].telegram (09:00) #5: buen día\n\n');
+      const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `telegram/${TG}` })).json();
+      const post = (body) => n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, body);
+      return { ...n, api, door, post, shown: async () => (await n.messages(encodeURIComponent(door.id))).map((m) => [m.from, m.text]) };
+    }
+
+    it('is not read-only; a line is posted once as "<name>: <text>", recorded once as his own without the prefix under the real id, and shown once; an unaddressed line wakes nobody in mention mode', async () => {
+      const n = await telegramDoor();
+      expect(n.door).not.toHaveProperty('read_only');
+      const r = await n.post({ text: 'hola desde la app' });
+      expect(r.status).toBe(200);
+      expect(n.api.of('sendMessage').map((b) => b.text)).toEqual(['An: hola desde la app']);
+      await heard(n, 1);
+      expect(lineOf(n, /hola desde la app/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: hola desde la app$/)]);
+      expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: hola');
+      expect(n.turns).toEqual([]);
+      expect((await n.shown()).filter(([, t]) => /hola desde la app/.test(t))).toEqual([['operator', 'hola desde la app']]);
+      n.node.stop();
+    });
+
+    it('a line that names the being gets its turn, once', async () => {
+      const n = await telegramDoor();
+      await n.post({ text: '@e ¿estás?' });
+      await heard(n, 1);
+      await heard(n, 1);
+      expect(n.turns).toHaveLength(1);
+      expect(n.turns[0].m).toContain('¿estás?');
+      expect(lineOf(n, /#\S+: @e ¿estás\?$/)).toHaveLength(1);
+      n.node.stop();
+    });
+
+    it('a reply is a real Telegram reply to the message it answers, and reaches the spine as one', async () => {
+      const n = await telegramDoor();
+      const target = (await n.messages(encodeURIComponent(n.door.id))).find((m) => m.text === 'buen día');
+      const r = await n.post({ text: 'gracias', reply_to: target.id });
+      expect(r.status).toBe(200);
+      await heard(n, 1);
+      expect(n.api.of('sendMessage')).toEqual([expect.objectContaining({ text: 'An: gracias', reply_parameters: expect.objectContaining({ message_id: 5 }) })]);
+      await idle(n);
+      expect(lineOf(n, /gracias/)).toEqual([expect.stringMatching(/#\d{4}-\d{6}: \[re #5\] gracias$/)]);
+      n.node.stop();
+    });
+
+    it('a file goes with its caption as "<name>: <caption>", and is the operator\'s own file line, once', async () => {
+      const n = await telegramDoor();
+      const up = await fetch(`${n.base}chats/${encodeURIComponent(n.door.id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${n.token()}`, 'X-Filename': 'nota.txt', 'X-Caption': encodeURIComponent('mira') }, body: 'contenido' });
+      expect(up.status).toBe(200);
+      await heard(n, 1);
+      expect(n.api.of('sendDocument')).toEqual([expect.objectContaining({ caption: 'An: mira', document: { name: 'nota.txt' } })]);
+      await idle(n);
+      expect(lineOf(n, /mira/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: mira/)]);
+      expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: mira');
+      expect((await n.messages(encodeURIComponent(n.door.id))).filter((m) => m.from === 'operator' && m.file)).toEqual([expect.objectContaining({ text: 'mira', file: expect.objectContaining({ name: 'nota.txt' }) })]);
+      n.node.stop();
+    });
+
+    it('a failed post is a 502 and nothing enters the spine', async () => {
+      const n = await telegramDoor();
+      n.api.failing = true;
+      const r = await n.post({ text: '@e hola' });
+      expect(r.status).toBe(502);
+      expect((await r.json()).error).toMatch(/^not posted: .*chat not found/);
+      await idle(n);
+      expect(n.turns).toEqual([]);
+      expect(lineOf(n, /hola/)).toEqual([]);
+      expect((await n.shown()).filter(([, t]) => /hola/.test(t))).toEqual([]);
+      n.node.stop();
+    });
+
+    it('a reaction is refused: the bot holds one per message and the beings use it', async () => {
+      const n = await telegramDoor();
+      const target = (await n.messages(encodeURIComponent(n.door.id))).find((m) => m.text === 'buen día');
+      const r = await n.call('POST', `chats/${encodeURIComponent(n.door.id)}/messages/${target.id}/reactions`, { emoji: '👍' });
+      expect(r.status).toBe(502);
+      expect((await r.json()).error).toMatch(/one reaction per message/);
+      expect(n.api.of('setMessageReaction')).toEqual([]);
+      n.node.stop();
+    });
+
+    it('a chatbox visitor\'s door stays read-only', async () => {
+      const st = ensureContact(seeded(), 'http', 'http:v1', { pushedName: 'Visita' }).state;
+      st.contacts.http['http:v1'].agents = { egpt: { mode: 'on' } };
+      const n = await bootDoors({ state: st, telegram: fakeBotApi() });
+      const door = await (await n.call('POST', 'chats', { being: 'e', conversation: 'http/http:v1' })).json();
+      expect(door.read_only).toMatch(/^a chatbox visitor/);
+      n.node.stop();
+    });
   });
 
   it('a door into a Beeper chat the ear of this node does not listen to (its networks:) shows it and takes no line; one it listens to takes it', async () => {
