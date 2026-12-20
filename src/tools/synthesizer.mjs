@@ -31,11 +31,13 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, unlink, writeFile, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { signAudio } from './transcriptor.mjs';
 import { lowerChild } from '../process-priority.mjs';
 
 const execFileAsync = promisify(execFile);
+const KOKORO_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'kokoro-render.py');
 
 export const SYNTHESIZER_DEFAULT_PORT = 23391;
 const MAX_BODY_BYTES = 256 * 1024;   // text requests are tiny JSON; generous ceiling
@@ -96,12 +98,34 @@ export async function synthesizeWithPiper(text, { pythonPath, modelPath, ffmpegC
   }
 }
 
+// Kokoro render (kokoro-onnx via kokoro-render.py) → same transcode as Piper. Same
+// conventions as synthesizeWithPiper: UTF-8 temp text file, exit code AND output-file check.
+export async function synthesizeWithKokoro(text, { pythonPath, modelPath, voicesPath, voice = 'ef_dora', lang = 'es', ffmpegCommand = 'ffmpeg', setPriority }) {
+  const run = (cmd, args) => { const p = execFileAsync(cmd, args); lowerChild(p.child?.pid, { setPriority }); return p; };
+  const id = randomBytes(8).toString('hex');
+  const txtPath = join(tmpdir(), `egpt-synthesizer-${id}.txt`);
+  const wavPath = join(tmpdir(), `egpt-synthesizer-${id}.wav`);
+  const oggPath = join(tmpdir(), `egpt-synthesizer-${id}.ogg`);
+  try {
+    await writeFile(txtPath, text, 'utf8');
+    await run(pythonPath, [KOKORO_SCRIPT, modelPath, voicesPath, voice, lang, txtPath, wavPath]);
+    if (!(await fileExists(wavPath))) throw new Error('kokoro produced no output file');
+    await transcodeToOpus(ffmpegCommand, wavPath, oggPath, { bitrate: '24k', voip: true, run });
+    return await readFile(oggPath);
+  } finally {
+    for (const p of [txtPath, wavPath, oggPath]) { try { await unlink(p); } catch { /* tmp cleanup is best-effort */ } }
+  }
+}
+
 // ── worker side ───────────────────────────────────────────────────────
 // Starts the synthesizer HTTP server. `pythonPath` is the piper venv's python.exe;
 // `voicesDir` holds the whitelisted `<voice>.onnx` model files. `synthesize` is the
 // injected piper+ffmpeg pipeline (mirrors transcriptor.mjs's `transcribe` seam) —
 // defaults to the real synthesizeWithPiper; tests inject a fake so no real process
-// spawns. Returns { port, close }.
+// spawns. `engine` 'piper' (default) | 'kokoro'; kokoro = { voice, lang, modelPath,
+// voicesPath, pythonPath? }. A failed Kokoro render falls back to Piper for that request
+// only when Piper is configured (pythonPath + voicesDir); otherwise it is a 500.
+// Returns { port, close }.
 export async function startSynthesizerServer({
   port = SYNTHESIZER_DEFAULT_PORT,
   bind = '127.0.0.1',
@@ -110,11 +134,16 @@ export async function startSynthesizerServer({
   voicesDir,
   ffmpegCommand = 'ffmpeg',
   synthesize = synthesizeWithPiper,
+  engine = 'piper',
+  kokoro = {},
+  synthesizeKokoro = synthesizeWithKokoro,
   onLog = () => {},
 } = {}) {
   if (!keyB64) throw new Error('startSynthesizerServer: keyB64 (bus.key) is required');
-  if (!pythonPath) throw new Error('startSynthesizerServer: pythonPath is required');
-  if (!voicesDir) throw new Error('startSynthesizerServer: voicesDir is required');
+  if (engine !== 'piper' && engine !== 'kokoro') throw new Error(`startSynthesizerServer: unknown engine "${engine}"`);
+  const piperConfigured = Boolean(pythonPath && voicesDir);   // kokoro-only hosts (no Piper) leave both unset
+  if (engine === 'piper' && !piperConfigured) throw new Error('startSynthesizerServer: pythonPath and voicesDir are required for engine piper');
+  if (engine === 'kokoro' && !(kokoro.pythonPath ?? pythonPath)) throw new Error('startSynthesizerServer: kokoro.pythonPath is required');
 
   const server = createServer((req, res) => {
     const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
@@ -150,27 +179,44 @@ export async function startSynthesizerServer({
       if (!text || typeof text !== 'string') return json(400, { ok: false, error: 'text is required' });
       if (!voice || typeof voice !== 'string') return json(400, { ok: false, error: 'voice is required' });
 
-      // Whitelist `voice` against the ACTUAL .onnx files present, AT REQUEST TIME — this
-      // is what closes the path-traversal hole (voice becomes a filesystem path below).
-      let entries;
-      try {
-        entries = await readdir(voicesDir);
-      } catch (e) {
-        onLog(`synthesizer: ERROR reading voicesDir — ${e?.message ?? e}`);
-        return json(500, { ok: false, error: 'voices directory unavailable' });
-      }
-      const known = new Set(entries.filter((f) => f.endsWith('.onnx')).map((f) => f.slice(0, -'.onnx'.length)));
-      if (!known.has(voice)) {
-        onLog(`synthesizer: REJECTED unknown voice "${voice}" from ${req.socket.remoteAddress}`);
-        return json(400, { ok: false, error: 'unknown voice' });
-      }
+      // Piper voice whitelist: ACTUAL .onnx files in voicesDir, AT REQUEST TIME — closes the
+      // path-traversal hole (voice becomes a filesystem path). Returns the model path, or
+      // { code, error } on rejection.
+      const piperModel = async () => {
+        let entries;
+        try {
+          entries = await readdir(voicesDir);
+        } catch (e) {
+          onLog(`synthesizer: ERROR reading voicesDir — ${e?.message ?? e}`);
+          return { code: 500, error: 'voices directory unavailable' };
+        }
+        const known = new Set(entries.filter((f) => f.endsWith('.onnx')).map((f) => f.slice(0, -'.onnx'.length)));
+        if (!known.has(voice)) {
+          onLog(`synthesizer: REJECTED unknown voice "${voice}" from ${req.socket.remoteAddress}`);
+          return { code: 400, error: 'unknown voice' };
+        }
+        return { modelPath: join(voicesDir, `${voice}.onnx`) };
+      };
 
       const t0 = Date.now();
       try {
-        const modelPath = join(voicesDir, `${voice}.onnx`);
-        const audio = await synthesize(text, { pythonPath, modelPath, ffmpegCommand });
+        let audio, used = engine === 'kokoro' ? 'kokoro' : voice;
+        if (engine === 'kokoro') {
+          try {
+            audio = await synthesizeKokoro(text, { ffmpegCommand, ...kokoro, pythonPath: kokoro.pythonPath ?? pythonPath });
+          } catch (e) {
+            if (!piperConfigured) throw e;
+            onLog(`synthesizer: kokoro failed (${e?.message ?? e}) — falling back to piper`);
+          }
+        }
+        if (audio === undefined) {
+          const m = await piperModel();
+          if (m.error) return json(m.code, { ok: false, error: m.error });
+          used = voice;
+          audio = await synthesize(text, { pythonPath, modelPath: m.modelPath, ffmpegCommand });
+        }
         const ms = Date.now() - t0;
-        onLog(`synthesizer: ${text.length}ch (${voice}) → ${audio.length}b in ${ms}ms for ${req.socket.remoteAddress}`);
+        onLog(`synthesizer: ${text.length}ch (${used}) → ${audio.length}b in ${ms}ms for ${req.socket.remoteAddress}`);
         res.writeHead(200, { 'Content-Type': 'audio/ogg' });
         res.end(audio);
       } catch (e) {

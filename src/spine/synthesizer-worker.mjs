@@ -61,8 +61,10 @@ export function createSynthesizerWorker({
     // this path in config.yaml (station-engineer requirement: it's machine-local layout,
     // not a portable config value).
     const radioPiper = process.env.RADIO_PIPER;
-    if (!radioPiper) {
-      onLog('!! synthesizer enabled but RADIO_PIPER env var unset — refusing to start. Set RADIO_PIPER to the piper install root on this machine (contains venv/ and voices/).');
+    const engine = scfg.engine ?? 'piper';
+    const kcfg = scfg.kokoro ?? {};
+    if (!radioPiper && !(engine === 'kokoro' && kcfg.python && kcfg.dir)) {
+      onLog('!! synthesizer enabled but RADIO_PIPER env var unset — refusing to start. Set RADIO_PIPER to the piper install root on this machine (contains venv/ and voices/), or for a Piper-less kokoro host set synthesizer.kokoro.python and synthesizer.kokoro.dir.');
       return;
     }
 
@@ -73,13 +75,20 @@ export function createSynthesizerWorker({
     }
 
     const { join } = platform === 'win32' ? win32 : posix;
-    const pythonPath = platform === 'win32' ? join(radioPiper, 'venv', 'Scripts', 'python.exe') : join(radioPiper, 'venv', 'bin', 'python');
-    const voicesDir = join(radioPiper, 'voices');
+    const venvPython = (root) => (platform === 'win32' ? join(root, 'venv', 'Scripts', 'python.exe') : join(root, 'venv', 'bin', 'python'));
+    const pythonPath = radioPiper ? venvPython(radioPiper) : undefined;   // unset = Piper not installed
+    const voicesDir = radioPiper ? join(radioPiper, 'voices') : undefined;
     const ffmpegCommand = resolveFfmpegCommand(cfg);
+    const kdir = kcfg.dir ?? join(radioPiper, 'kokoro');
+    const kokoro = {
+      voice: kcfg.voice ?? 'ef_dora', lang: kcfg.lang ?? 'es',
+      pythonPath: kcfg.python ?? pythonPath,
+      modelPath: join(kdir, 'kokoro-v1.0.int8.onnx'), voicesPath: join(kdir, 'voices-v1.0.bin'),
+    };
     const bind = scfg.bind || '127.0.0.1';   // default 127.0.0.1 — set synthesizer.bind to the LAN ip to expose
     const port = Number(scfg.port) > 0 ? Number(scfg.port) : SYNTHESIZER_DEFAULT_PORT;
     try {
-      const s = await listenRetrying(() => startSynthesizerServer({ port, bind, keyB64, pythonPath, voicesDir, ffmpegCommand, onLog }), {
+      const s = await listenRetrying(() => startSynthesizerServer({ port, bind, keyB64, pythonPath, voicesDir, ffmpegCommand, engine, kokoro, onLog }), {
         signal: stopping.signal, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn,
         onRetry: (attempt, delay) => onLog(`synthesizer: could not bind ${bind}:${port} — EADDRINUSE (attempt ${attempt}); retrying in ${Math.round(delay / 1000)}s. Text sent to this endpoint falls past it until it binds.`),
       });

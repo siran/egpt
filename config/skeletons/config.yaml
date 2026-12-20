@@ -514,6 +514,9 @@ networks:
 #   bind: "0.0.0.0"               # LAN ip / 0.0.0.0 to accept a remote spine; NEVER the internet
 #   port: 23391                   # what a client's voice_service endpoint points at
 #   server: { token: "SHARED_SECRET" }   # HMAC auth; SAME value on the worker and its clients
+#   engine: piper                 # piper (default) | kokoro (falls back to piper per request on failure)
+#   kokoro: { voice: ef_dora, lang: es }   # model files in $RADIO_PIPER/kokoro/
+#   # Piper-less host (e.g. a Mac): engine: kokoro + kokoro: { python: /opt/kokoro/venv/bin/python, dir: /opt/kokoro/models }
 #   ffmpeg_command: C:\path\ffmpeg.exe
 # Piper itself is NOT config: set the RADIO_PIPER env var to the piper install root on
 # this machine (must contain venv\Scripts\python.exe, or venv/bin/python off Windows, and voices\*.onnx).

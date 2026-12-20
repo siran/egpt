@@ -206,7 +206,7 @@ const PORTABLE_BY_DESIGN = [
   },
   {
     file: 'src/spine/synthesizer-worker.mjs',
-    code: "platform === 'win32' ? join(radioPiper, 'venv', 'Scripts', 'python.exe') : join(radioPiper, 'venv', 'bin', 'python')",
+    code: "platform === 'win32' ? join(root, 'venv', 'Scripts', 'python.exe') : join(root, 'venv', 'bin', 'python')",
     why: 'the venv layout per platform (EDW 2026-10-23): Scripts/python.exe on win32, bin/python elsewhere.',
   },
   {

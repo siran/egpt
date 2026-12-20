@@ -111,6 +111,73 @@ describe('synthesizer server', () => {
   });
 });
 
+describe('synthesizer engine selection', () => {
+  const post = (endpoint) => fetch(`${endpoint}/v1/synthesize`, (() => {
+    const body = Buffer.from(JSON.stringify({ text: 'hola', voice: 'es_MX-claude-high' }));
+    const ts = Date.now();
+    return { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-egpt-ts': String(ts), 'x-egpt-sig': signAudio(KEY, ts, body) }, body };
+  })());
+  const kokoro = { voice: 'ef_dora', lang: 'es', modelPath: 'k.onnx', voicesPath: 'v.bin' };
+
+  it('defaults to piper; kokoro is never called', async () => {
+    const kcalls = [];
+    const { endpoint, calls } = await startServer({ synthesizeKokoro: async (t) => { kcalls.push(t); return Buffer.from('k'); } });
+    const res = await post(endpoint);
+    expect(Buffer.from(await res.arrayBuffer()).toString()).toBe('fake-ogg-bytes');
+    expect(calls).toHaveLength(1);
+    expect(kcalls).toHaveLength(0);
+  });
+
+  it('engine kokoro renders with the configured kokoro voice, piper untouched', async () => {
+    const kcalls = [];
+    const { endpoint, calls } = await startServer({
+      engine: 'kokoro', kokoro,
+      synthesizeKokoro: async (text, opts) => { kcalls.push({ text, ...opts }); return Buffer.from('kokoro-ogg'); },
+    });
+    const res = await post(endpoint);
+    expect(Buffer.from(await res.arrayBuffer()).toString()).toBe('kokoro-ogg');
+    expect(kcalls).toHaveLength(1);
+    expect(kcalls[0]).toMatchObject({ text: 'hola', voice: 'ef_dora', lang: 'es', modelPath: 'k.onnx', voicesPath: 'v.bin' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('kokoro failure falls back to piper for that request and logs one line', async () => {
+    const logs = [];
+    const { endpoint, calls } = await startServer({
+      engine: 'kokoro', kokoro, onLog: (m) => logs.push(m),
+      synthesizeKokoro: async () => { throw new Error('kokoro produced no output file'); },
+    });
+    const res = await post(endpoint);
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer()).toString()).toBe('fake-ogg-bytes');
+    expect(calls).toHaveLength(1);
+    expect(logs.filter((m) => /falling back to piper/.test(m))).toHaveLength(1);
+  });
+
+  it('kokoro without Piper configured: renders; a kokoro failure is a plain 500, no fallback', async () => {
+    const kcalls = [];
+    const logs = [];
+    const solo = { engine: 'kokoro', pythonPath: undefined, voicesDir: undefined, kokoro: { ...kokoro, pythonPath: '/fake/py' }, onLog: (m) => logs.push(m) };
+    const ok = await startServer({ ...solo, synthesizeKokoro: async (t, o) => { kcalls.push(o); return Buffer.from('kokoro-ogg'); } });
+    expect(Buffer.from(await (await post(ok.endpoint)).arrayBuffer()).toString()).toBe('kokoro-ogg');
+    expect(kcalls[0].pythonPath).toBe('/fake/py');
+
+    const bad = await startServer({ ...solo, synthesizeKokoro: async () => { throw new Error('boom'); } });
+    const res = await post(bad.endpoint);
+    expect(res.status).toBe(500);
+    expect(bad.calls).toHaveLength(0);
+    expect(logs.filter((m) => /falling back/.test(m))).toHaveLength(0);
+  });
+
+  it('piper engine without Piper configured refuses to start', async () => {
+    await expect(startServer({ pythonPath: undefined })).rejects.toThrow(/required for engine piper/);
+  });
+
+  it('rejects an unknown engine at start', async () => {
+    await expect(startServer({ engine: 'bark' })).rejects.toThrow(/unknown engine/);
+  });
+});
+
 describe('synthesizeViaEndpoint (main-spine client side)', () => {
   it('throws with the server error message on a non-audio / failure response', async () => {
     const { endpoint } = await startServer({ synthesize: async () => { throw new Error('boom'); } });
