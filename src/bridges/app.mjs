@@ -94,6 +94,12 @@
 //                                                    title: <node>.<chat>.<being> (kg.an.e), display only
 //   GET  /app/folder/file?conversation=<id>&path=<rel> → its bytes, as /app/files/<id> (?view=1 too); /app/folder is an
 //                                                    operator device's alone, else 403
+//   POST /app/folder/resolve {chat, candidates: [str]} → {found: {<candidate>: {conversation, path, type: dir|file, name,
+//                                                    id?, mime?, size?}}} (v1.2): which of up to 40 paths (≤ 300 chars) a message spells
+//                                                    are in that chat's folder: relative, ./, a line suffix (:12), absolute (C:\..., /c/...,
+//                                                    ~/..., /home/...) if inside it, a bare file name (also in desktop/, files/, media/,
+//                                                    handoffs/); `conversation` opens in /app/folder. A door's folder is its conversation's,
+//                                                    whatever being it was made with; only a being's own chat, scoped, shows its room
 //   /mcp, /mcp/*, /.well-known/oauth-*                the mcp limb's (mcp.mjs, limbs.mcp), served before the device auth; a connector
 //                                                    device's token (role connector or visitor) is refused, 403, on every /app/* call
 // Guests (v1.0, a device paired by /pair guest <name>): status is {node, version, you, beings: those that take it, operator};
@@ -118,7 +124,7 @@ import { readdir, readFile, stat, mkdir, unlink, open, realpath, rm, rename } fr
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, basename, extname, relative, isAbsolute, sep } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
 import { mentionStatus } from '../auto-mode.mjs';
@@ -168,6 +174,8 @@ const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
 const FOLDER_IDS_MAX = 10_000;
+const RESOLVE_MAX = 40, RESOLVE_LEN = 300;   // POST /app/folder/resolve: candidates answered, and the longest
+const BARE_DIRS = ['', 'desktop', 'files', 'media', 'handoffs'];   // where a bare file name is looked for, in a folder
 
 // A chat's key → { being (its key, null in a DM or app:phone), door?, guest? (guest:<key>), dm?, phone? }; null: no app chat's.
 const chatKind = (key) => {
@@ -218,6 +226,14 @@ async function inFolder(dir, path) {
   return { abs: f.path, rel: rel.split(sep).join('/'), st };
 }
 
+// A path as a message spells it, as a folder can take it: the line suffix off, \ as /, ~/ the home, /c/ a drive (Windows); null: none.
+function spelled(c) {
+  let p = String(c).trim().replace(/\\/g, '/').replace(/(?<=.):\d+(?::\d+)?$/, '');
+  if (p.startsWith('~/')) p = `${homedir().replace(/\\/g, '/')}${p.slice(1)}`;
+  if (process.platform === 'win32') p = p.replace(/^\/([A-Za-z])(?=\/)/, '$1:');
+  return p.replace(/\/+$/, '') || null;
+}
+
 // The first `n` bytes of a file.
 async function head(path, n) {
   const fh = await open(path);
@@ -266,7 +282,7 @@ export async function startAppBridge({
   toOgg = null,               // async (input, output): any audio as Opus/ogg, for a voice note a door posts; null: posted as it came
   timeZone = null,            // the transcript's clock (default_time_zone): a door's lines' times
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
-  roomOf = async () => null,     // (chat) → { surface, slug, dir } of its being's room when the being is scoped (agent/<name>), else null; the folder view shows it
+  roomOf = async () => null,     // (chat) → { surface, slug, dir } of its being's room when the being is scoped (agent/<name>), else null; the folder view of that being's own chat (not a door) shows it
   conversationFolder = async () => null,   // (a conversation of /app/conversations) → { dir, title }, or null
   nodeWork = null,            // { list: async () → [item], onChange: (fn(item)) }: the node's background work (v0.7)
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused };
@@ -918,7 +934,7 @@ export async function startAppBridge({
   }
 
   // A conversation's folder (v1.2), by its id: an app chat or door `who` sees, or a conversation of /app/conversations
-  // (the host's). { id, dir, title } or null.
+  // (the host's). A door's is its conversation's own; a being's own chat, scoped (agent/<name>), is its room. { id, dir, title } or null.
   async function folderFor(id, who) {
     if (!isAppChatId(id)) {
       const c = await conversationFolder(id);
@@ -927,7 +943,7 @@ export async function startAppBridge({
     const chat = chatOf(id);
     const door = chat && sees(who, chat) ? await doorNow(chat) : null;
     if (!chat || !sees(who, chat) || (chat.door && !door)) return null;
-    const room = chat.being ? await roomOf(chat) : null;
+    const room = chat.being && !chat.door ? await roomOf(chat) : null;
     if (room?.dir) return { id, dir: room.dir, title: dotted(room.surface, room.slug) };
     const dir = await folderOf(id);
     return dir ? { id, dir, title: folderTitle(chat, door) } : null;
@@ -939,6 +955,32 @@ export async function startAppBridge({
     const f = await inFolder(conv.dir, path);
     if (f.why) { log(`folder ${id}: ${f.why}`); return { error: 'no such file or folder in this conversation' }; }
     return { conv, f };
+  }
+  // POST /app/folder/resolve {chat, candidates}: each candidate a message spells as a path, found in that chat's folder (a bare
+  // file name also in desktop/, files/, media/, handoffs/); { found: { <candidate>: { conversation, path, type, name, id, mime,
+  // size } } } for those that are there.
+  async function resolveCall(req, res, who) {
+    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+    const body = await bodyOf(req, res, 64 * 1024);
+    if (!body) return;
+    if (!Array.isArray(body.candidates) || body.candidates.some((c) => typeof c !== 'string')) return json(res, 400, { error: 'candidates: a list of strings' });
+    const conv = typeof body.chat === 'string' ? await folderFor(body.chat, who) : null;
+    if (!conv) return json(res, 404, { error: 'no such conversation' });
+    const found = {};
+    for (const c of body.candidates.slice(0, RESOLVE_MAX)) {
+      const p = c.length <= RESOLVE_LEN ? spelled(c) : null;
+      if (!p) continue;
+      const bare = !p.includes('/');
+      for (const q of bare ? BARE_DIRS.map((d) => (d ? `${d}/${p}` : p)) : [p]) {
+        const at = await inFolder(conv.dir, q);
+        if (!at.st || at.rel === '' || (bare ? !at.st.isFile() : !at.st.isFile() && !at.st.isDirectory())) continue;
+        const name = basename(at.abs);
+        found[c] = at.st.isDirectory() ? { conversation: conv.id, path: at.rel, type: 'dir', name }
+          : { conversation: conv.id, path: at.rel, type: 'file', id: folderFileId(conv.id, at.rel), name, mime: mimeOf(name), size: at.st.size };
+        break;
+      }
+    }
+    return json(res, 200, { found });
   }
   const folderFileOf = (f) => ({ abs: f.abs, size: f.st.size, name: basename(f.abs), mime: mimeOf(f.abs) });
   // A listed file's id, fixed by its conversation and path: GET /app/files/<id> serves it (the app's own download).
@@ -953,6 +995,7 @@ export async function startAppBridge({
 
   // /app/folder (v1.2): a directory's entries, or a file's bytes. serve() lets only an operator device in.
   async function folderCall(req, res, url, who, what, more) {
+    if (what === 'resolve' && !more) return resolveCall(req, res, who);
     if (more || (what && what !== 'file')) return json(res, 404, { error: 'not found' });
     if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
     const at = await folderAt(url.searchParams.get('conversation'), url.searchParams.get('path'), who);
