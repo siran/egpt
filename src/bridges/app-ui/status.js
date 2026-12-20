@@ -1,7 +1,7 @@
 // status.js — the node's status (GET /app/status): node, version, head, uptime, health, beings, background work.
 import { api } from './api.js';
-import { h, header, hhmm, uptime, showError, refreshing } from './dom.js';
-import { t, lang, setLang } from './i18n.js';
+import { h, header, hhmm, uptime, size, whenShort, showError, clearError, refreshing } from './dom.js';
+import { t, lang, setLang, num } from './i18n.js';
 
 function appVersion() {
   try { return window.egptNative?.version?.() ?? null; } catch { return null; }
@@ -11,7 +11,41 @@ const card = (title, ...kids) => h('div', { class: 'card' }, h('h2', {}, title),
 const facts = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v != null && v !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]),
   h('dt', {}, t('Language')), h('dd', { class: 'langs' }, [['es', 'Español'], ['en', 'English']].map(([l, name]) => h('button', { type: 'button', class: lang() === l ? 'btn primary' : 'btn', 'aria-pressed': String(lang() === l), onclick: () => setLang(l) }, name))));
 
-function draw(s) {
+const POLL_MS = 3000, GIVE_UP_MS = 5 * 60_000;
+const rows = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v != null).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+const used = (u) => (Number.isFinite(u?.total_bytes) && Number.isFinite(u?.free_bytes) && u.total_bytes > 0 ? Math.min(u.total_bytes, Math.max(0, u.total_bytes - u.free_bytes)) : null);
+// "used of total" and a thin bar of it
+const meter = (u) => {
+  const n = used(u);
+  if (n == null) return null;
+  const pct = Math.round((n / u.total_bytes) * 1000) / 10;
+  return [t('{used} of {total}', { used: size(n), total: size(u.total_bytes) }),
+    h('div', { class: 'meter', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) }, h('div', { class: 'meter-fill', style: `width:${pct}%` }))];
+};
+
+// The operator's Server card: what the node reports (every field optional), and Restart (asks first, then waits).
+// ui: { phase: 'idle' | 'asking' | 'restarting' | 'stalled', set(phase), go(), again() }
+function serverCard(sv, ui) {
+  const p = sv.process, up = sv.last_upgrade, when = Date.parse(up?.at);
+  const waiting = sv.update?.waiting ? (sv.update.behind == null ? t('Update waiting') : sv.update.behind === 1 ? t('Update waiting: 1 commit') : t('Update waiting: {n} commits', { n: sv.update.behind })) : null;
+  return h('div', { class: 'card server' }, h('h2', {}, t('Resources')),
+    rows([
+      [t('Disk'), meter(sv.disk)],
+      [t('Memory'), meter(sv.memory)],
+      [t('Node memory'), Number.isFinite(p?.rss_bytes) && Number.isFinite(p?.heap_used_bytes) ? t('{rss} (heap {heap})', { rss: size(p.rss_bytes), heap: size(p.heap_used_bytes) }) : null],
+      [t('Load'), Array.isArray(sv.load) && sv.load.length ? sv.load.map((x) => num(x, { minimumFractionDigits: 2, maximumFractionDigits: 2 })).join(' · ') : null],
+      [t('Last upgrade'), up ? `${Number.isFinite(when) ? whenShort(when) : up.at} · ${up.from} → ${up.to}` : null],
+    ]),
+    waiting && h('p', { class: 'small' }, waiting),
+    h('div', { class: 'server-actions' },
+      ui.phase === 'restarting' ? h('p', { class: 'muted' }, t('Restarting… waiting for the node to come back.'))
+        : ui.phase === 'stalled' ? [h('p', {}, t('The node has not answered yet. Look at eGPT Logs.')), h('button', { type: 'button', class: 'btn', onclick: ui.again }, t('Check again'))]
+        : ui.phase === 'asking' ? [h('p', {}, t('Restart the node? It waits for running replies, then comes back in about a minute.')),
+          h('div', { class: 'row-btns' }, h('button', { type: 'button', class: 'btn primary', onclick: ui.go }, t('Restart')), h('button', { type: 'button', class: 'btn', onclick: () => ui.set('idle') }, t('Cancel')))]
+          : h('button', { type: 'button', class: 'btn', onclick: () => ui.set('asking') }, t('Restart'))));
+}
+
+function draw(s, ui) {
   const health = Object.entries(s.health ?? {});
   const beings = s.beings ?? [], background = s.background ?? [];
   return [
@@ -19,6 +53,7 @@ function draw(s) {
       [t('You'), s.you ? `${s.you.name ?? '?'} (${s.you.role})` : null], [t('Operator'), s.operator?.name]])),
     // a guest's status (v1.0) has no health or background work
     s.health && card(t('Health'), h('div', { class: 'chips' }, health.map(([k, v]) => h('span', { class: `chip ${v === 'ok' ? 'ok' : 'bad'}` }, `${k}: ${v}`)))),
+    s.server && s.you?.role !== 'guest' && serverCard(s.server, ui),
     card(t('Beings ({n})', { n: beings.length }), beings.map((b) => h('div', { class: 'row flat' },
       h('span', { class: 'avatar' }, b.emoji || '•'),
       h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))))),
@@ -31,18 +66,46 @@ function draw(s) {
 export function statusView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const stamp = h('p', { class: 'muted pad small' });
-  let gone = false;
+  let gone = false, last = null, poll = null, before = null, sawDown = false, since = 0, once = false;
+  const ui = {
+    phase: 'idle',
+    set(phase) { ui.phase = phase; if (last) body.replaceChildren(...draw(last, ui)); },
+    // The node answers 202 and leaves after its turns end; from then a lost connection is expected, not an error.
+    async go() {
+      try { await api('node/restart', { method: 'POST', body: { confirm: true } }); } catch (e) { ui.set('idle'); if (!gone) showError(e); return; }
+      before = last?.uptime_s ?? null; sawDown = false; since = Date.now(); once = false;
+      ui.set('restarting');
+      poll = setTimeout(load, POLL_MS);
+    },
+    // One more look after the wait ended: if the node is still silent, back to "not answered".
+    again() { once = true; ui.set('restarting'); load(); },
+  };
+  const waiting = () => ui.phase === 'restarting' || ui.phase === 'stalled';
+  // Not back yet: poll again, until GIVE_UP_MS from the restart (or the one look of again()).
+  function wait() {
+    if (ui.phase === 'stalled') return;
+    if (once || Date.now() - since >= GIVE_UP_MS) { once = false; ui.set('stalled'); } else poll = setTimeout(load, POLL_MS);
+  }
   async function load() {
+    clearTimeout(poll);
     try {
       const s = await api('status');
       if (gone) return;
-      body.replaceChildren(...draw(s));
+      // back: it was seen down, or its uptime started over
+      if (waiting() && !sawDown && !(s.uptime_s < before)) return wait();
+      ui.phase = 'idle'; last = s; clearError();
+      body.replaceChildren(...draw(s, ui));
       stamp.textContent = t('Updated {time}', { time: hhmm(Date.now()) });
-    } catch (e) { if (!gone) showError(e); }
+    } catch (e) {
+      if (gone) return;
+      if (!waiting()) return showError(e);
+      sawDown = true;
+      wait();
+    }
   }
   const el = h('section', { class: 'view' },
     header(t('Status'), { back: '#/', actions: [h('button', { type: 'button', class: 'btn', onclick: load }, t('Refresh'))] }),
     h('div', { class: 'scroll' }, body, stamp));
   const stop = refreshing(30_000, load);
-  return { el, dispose() { gone = true; stop(); } };
+  return { el, dispose() { gone = true; clearTimeout(poll); stop(); } };
 }

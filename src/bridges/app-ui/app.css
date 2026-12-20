@@ -144,6 +144,12 @@ button { font: inherit; color: inherit; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.meter { height: 6px; margin-top: 4px; border-radius: 3px; background: var(--code); overflow: hidden; }
+.meter-fill { height: 100%; background: var(--accent); }
+.server-actions { margin-top: 8px; }
+.server-actions p { margin: 0 0 8px; }
+.server-actions .row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.server .btn { min-height: 44px; min-width: 44px; justify-content: center; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--code); font-size: 0.85rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip.ok { background: var(--ok-bg); color: var(--ok); }
