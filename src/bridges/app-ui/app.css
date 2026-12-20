@@ -290,3 +290,14 @@ button { font: inherit; color: inherit; }
 .pressmenu { box-sizing: border-box; width: max-content; max-height: 70%; overflow-y: auto; }
 .menutitle { flex: 1 0 100%; padding: 4px 12px; text-align: center; font-weight: 600; overflow-wrap: anywhere; color: var(--muted); }
 .md a.path { -webkit-touch-callout: none; -webkit-user-drag: none; }
+
+mark { background: #ffe58a; color: #000; border-radius: 2px; }
+.row.hit { align-items: flex-start; }
+.row .excerpt { display: block; margin-top: 2px; font-size: 0.9rem; overflow-wrap: anywhere; }
+.row.more { justify-content: center; color: var(--accent); }
+.row.more[disabled] { opacity: 0.5; cursor: default; }
+.foundbox { max-height: 40%; overflow: auto; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.foundbox[hidden] { display: none; }
+.foundbox p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.found .bubble { outline: 2px solid var(--accent); animation: found 3s forwards; }
+@keyframes found { to { outline-color: transparent; } }

@@ -11,7 +11,7 @@
 import { createTaskChats } from './task-chats.mjs';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { readFile, writeFile, mkdir, unlink, readdir, rename, stat, open } from 'node:fs/promises';
-import { join, basename, extname, isAbsolute } from 'node:path';
+import { join, basename, dirname, extname, isAbsolute } from 'node:path';
 import { spawnSync, spawn, execFile } from 'node:child_process';
 
 import { createSpine } from './spine.mjs';
@@ -59,7 +59,7 @@ import { reapPort } from '../tools/reap-port.mjs';
 // re-implemented — a second probe here would be a second thing to get wrong about what a 401 means.
 import { probe as probeBeeperEndpoint } from '../tools/beeper-whoami.mjs';
 import { entityOfFolder } from './box-as.mjs';
-import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, syncModeOf, namesModeOf, syncNamesOf, nodeFile, cleanNodeName } from '../room-core.mjs';
+import { Room, CONVERSATIONS_ROOT, ROOMS_ROOT, AGENTS_ROOT, HEARTBEATS_DIR, CHAT_MEMBER_KINDS, setRoomNode, archiveOf, syncModeOf, namesModeOf, syncNamesOf, nodeFile, cleanNodeName } from '../room-core.mjs';
 import { reconcileRoomFiles, markPlainBeats } from '../room-files-reconcile.mjs';
 import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
@@ -2805,10 +2805,14 @@ ${more}`, 'utf8');
       transcripts: {
         read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; },
         stat: (path) => stat(path).then((s) => ({ size: s.size, mtimeMs: s.mtimeMs }), () => null),
-        bytes: async (path, from) => {   // the file's end from a byte: the app's `in` reads what was added, not the whole
+        bytes: async (path, from, length = Infinity) => {   // the file from a byte, to its end or length bytes: the app's `in` reads what was added, its search a piece at a time
           const f = await open(path, 'r').catch(() => null);
           if (!f) return null;
-          try { const buf = Buffer.alloc(Math.max(0, (await f.stat()).size - from)); await f.read(buf, 0, buf.length, from); return buf; } finally { await f.close(); }
+          try { const buf = Buffer.alloc(Math.min(length, Math.max(0, (await f.stat()).size - from))); await f.read(buf, 0, buf.length, from); return buf; } finally { await f.close(); }
+        },
+        archives: async (path) => {   // the finished threads made from this transcript (room-core archiveOf)
+          const dir = join(dirname(path), 'transcripts');
+          return (await readdir(dir).catch(() => [])).filter((n) => archiveOf(basename(path), n)).map((n) => join(dir, n));
         },
       },
       onReacted: (fn) => { appReacted = fn; },   // the spine's marks and acks (turns, /react), on a door's lines

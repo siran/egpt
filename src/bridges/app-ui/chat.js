@@ -33,6 +33,7 @@ import { folderHref, fileHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
 import { markSeen } from './unread.js';
+import { takeGoto, isHit, foundCard } from './find.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const PRESS_MS = 500;           // a hold this long, ended with nothing selected, opens the menu
@@ -72,7 +73,8 @@ export function chatView(chatId) {
   const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, '↓ new');
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': 'Stop reading', title: 'Stop reading', onclick: () => stopSpeech() }, '⏹');
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
-  const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), pane, box.el);
+  const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
+  const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), found, pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve(), ready = false;
@@ -537,9 +539,11 @@ export function chatView(chatId) {
       for (const m of first.messages) upsert(m);
       follow = null;
       seq = first.seq;
-      const back = scrolled();
-      if (back == null) toBottom();
+      const back = scrolled(), goto = takeGoto(chatId), at = goto && [...shown.values()].find(({ m }) => isHit(m, goto));
+      if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); at.el.classList.add('found'); }   // a search result: that message
+      else if (back == null) toBottom();
       else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
+      if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
       ready = true;
       seeing(chat);
       connect();

@@ -38,7 +38,7 @@ export async function failure(r) {
 
 // The node's answer, ok; a 401 renews the session and retries once.
 export async function request(path, opts = {}, renewed = false) {
-  const { method = 'GET', body, headers = {} } = opts;
+  const { method = 'GET', body, headers = {}, signal } = opts;
   const raw = body instanceof Blob;
   let r;
   try {
@@ -46,6 +46,7 @@ export async function request(path, opts = {}, renewed = false) {
       method,
       credentials: 'same-origin',
       cache: 'no-store',
+      ...(signal ? { signal } : {}),
       headers: { ...(method !== 'GET' ? { 'X-Egpt-App': '1' } : {}), ...(body !== undefined && !raw ? { 'Content-Type': 'application/json' } : {}), ...headers },
       ...(body !== undefined ? { body: raw ? body : JSON.stringify(body) } : {}),
     });
