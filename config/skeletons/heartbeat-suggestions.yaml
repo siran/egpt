@@ -1,0 +1,16 @@
+# Starting points the operator's app offers for a new heartbeat (Work -> Heartbeats -> New). Each `yaml:` is the whole text of
+# a conversation's heartbeats/<name>.yaml, shown in a box to edit before it is created. A new beat starts PAUSED.
+# `agent:` is the handle that does the job in that conversation: replace HANDLE (the beat is refused until you do).
+daily-summary:
+  title: Daily summary at 09:00
+  yaml: |
+    daily: "09:00"
+    agent: HANDLE
+    prompt: Summarise what happened in this chat since yesterday, in five lines or fewer.
+check-inbox:
+  title: Check the inbox every 2 hours
+  yaml: |
+    frequency: 2h
+    agent: HANDLE
+    silent: true
+    prompt: Check the inbox. Reply only if something needs the operator, otherwise reply with ...

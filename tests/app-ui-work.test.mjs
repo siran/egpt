@@ -408,6 +408,79 @@ describe('the Heartbeats tab (v0.7)', () => {
   });
 });
 
+describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
+  const beat = (id, name, extra = {}) => ({ id, name, chat: null, being: null, kind: 'ai', schedule: 'every 30m', next_ts: null, last: null, paused: false, silent: false, running: false, editable: true, ...extra });
+  let calls;
+  async function open(beats) {
+    calls = [];
+    window.confirm = vi.fn(() => false);
+    routes['/app/node/heartbeats'] = beats;
+    routes['/app/node/heartbeats/b1/yaml'] = { yaml: 'frequency: 30m\n' };
+    routes['/app/node/heartbeats/suggestions'] = { templates: [{ key: 'daily-summary', title: 'Daily summary', yaml: 'daily: "09:00"\n' }], chats: [{ ns: 'room/dj', surface: 'room', id: null, title: 'dj' }] };
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (init.method && init.method !== 'GET') { calls.push({ method: init.method, url, body: init.body && JSON.parse(init.body) }); return url.endsWith('/new') ? json(beat('n1', 'daily-summary', { paused: true })) : url.endsWith('/yaml') ? json(beat('b1', 'dj', { schedule: 'every 10m' })) : json({ id: 'b1', deleted: true }); }
+      return url in routes ? json(routes[url]) : json({ error: 'not found' }, 404);
+    }));
+    const { heartbeatsView } = await import('../src/bridges/app-ui/work.js');
+    const v = heartbeatsView();
+    await flush();
+    const button = (label) => v.el.find((e) => e.tagName === 'button' && e.kids.includes(label));
+    return { v, button };
+  }
+
+  it('an editable beat has Edit and Delete; one declared elsewhere says where and has neither', async () => {
+    const { v } = await open([beat('b1', 'dj'), beat('b2', 'alive', { editable: false, read_only: 'declared in config/config.yaml, not in a heartbeats/ file: edit it there' })]);
+    const rows = v.el.all((e) => e.className === 'work beat').reverse();   // sorted by name: alive, dj
+    expect(rows[0].all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Pause', 'Run now', 'Edit', 'Delete']);
+    expect(rows[1].all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Pause', 'Run now']);
+    expect(rows[1].text()).toContain('declared in config/config.yaml');
+    v.dispose();
+  });
+
+  it('Edit opens the yaml, Save PUTs the edited text and shows the beat back; a refusal stays in the box', async () => {
+    const { v, button } = await open([beat('b1', 'dj')]);
+    button('Edit').dispatchEvent(new Event('click'));
+    await flush();
+    const box = () => v.el.find((e) => e.tagName === 'textarea');
+    expect(box().text()).toBe('frequency: 30m\n');
+    box().value = 'frequency: 10m\n';
+    box().dispatchEvent(new Event('input'));
+    button('Save').dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls).toEqual([{ method: 'PUT', url: '/app/node/heartbeats/b1/yaml', body: { yaml: 'frequency: 10m\n' } }]);
+    expect(box()).toBeNull();
+    expect(v.el.text()).toContain('every 10m');
+    v.dispose();
+  });
+
+  it('Delete asks first, then DELETEs and the row goes', async () => {
+    const { v, button } = await open([beat('b1', 'dj')]);
+    button('Delete').dispatchEvent(new Event('click'));
+    await flush();
+    expect(window.confirm).toHaveBeenCalledWith('Delete dj? Its file is kept in heartbeats/.deleted/.');
+    expect(calls).toEqual([]);
+    window.confirm = vi.fn(() => true);
+    button('Delete').dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls).toEqual([{ method: 'DELETE', url: '/app/node/heartbeats/b1', body: undefined }]);
+    expect(v.el.all((e) => e.className === 'work beat')).toHaveLength(0);
+    v.dispose();
+  });
+
+  it('New offers the suggestion in a box, POSTs its chat, name and text; the new beat appears paused', async () => {
+    const { v, button } = await open([beat('b1', 'dj')]);
+    button('New').dispatchEvent(new Event('click'));
+    await flush();
+    expect(v.el.find((e) => e.tagName === 'textarea').text()).toBe('daily: "09:00"\n');
+    button('Create').dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls).toEqual([{ method: 'POST', url: '/app/node/heartbeats/new', body: { ns: 'room/dj', name: 'daily-summary', yaml: 'daily: "09:00"\n' } }]);
+    expect(v.el.all((e) => e.className === 'work beat')).toHaveLength(2);
+    expect(v.el.text()).toContain('paused');
+    v.dispose();
+  });
+});
+
 // kg 2026-12-02 23:54, "3 running or 1? ui is confusing": the registry had no running task, yet app:wren's badge said 3 —
 // wren is one thread across chats, so a task's start is posted in one chat and its end in another. The badge, the footer
 // and the queue say the node's registry (an operator's device), the chat's being's tasks (a pinned being's anywhere).

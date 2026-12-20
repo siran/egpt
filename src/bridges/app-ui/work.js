@@ -1,6 +1,6 @@
 // work.js — background work. #/work: the node's (v0.7, GET /app/node/work), every task grouped by chat across surfaces,
 // running first, live over /app/events?node_work=1 ({node_work}); its Heartbeats tab, #/heartbeats (GET
-// /app/node/heartbeats): next run, last result, Pause/Resume, Run now. #/work/<chat id>: that chat's queue, what runs for
+// /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion. #/work/<chat id>: that chat's queue, what runs for
 // it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing } from './dom.js';
@@ -166,11 +166,13 @@ export function nodeWorkView() {
 }
 
 // Every heartbeat, grouped by chat (the node's own first): its being, kind, schedule, next run, last result; Pause or
-// Resume; Run now after a confirm.
+// Resume; Run now and Delete after a confirm; Edit (the beat's yaml in a box) and New (a suggested yaml, any chat, created
+// paused) for a beat that is a file of its own, the rest say where they are declared.
 export function heartbeatsView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
-  const el = h('section', { class: 'view' }, header('Heartbeats', { back: '#/' }), tabs('heartbeats'), h('div', { class: 'scroll' }, body));
-  let beats = [], gone = false, busy = false;
+  const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, 'New');
+  const el = h('section', { class: 'view' }, header('Heartbeats', { back: '#/', actions: [newBtn] }), tabs('heartbeats'), h('div', { class: 'scroll' }, body));
+  let beats = [], gone = false, busy = false, editing = null;   // editing: { beat?, text, error, sugg?, ns?, name? } while the box is open (the refresh leaves the screen alone)
   const took = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 
   async function act(b, action) {
@@ -182,6 +184,43 @@ export function heartbeatsView() {
     } catch (e) { if (!gone) showError(e); }
     finally { busy = false; }
   }
+  const done = (next) => { editing = null; if (!gone) { if (next) beats = beats.some((x) => x.id === next.id) ? beats.map((x) => (x.id === next.id ? next : x)) : [...beats, next]; draw(); } };
+  async function openEdit(b) {
+    try { editing = { beat: b, text: (await api(`node/heartbeats/${encodeURIComponent(b.id)}/yaml`)).yaml, error: null }; draw(); } catch (e) { showError(e); }
+  }
+  async function openNew() {
+    try { const sugg = await api('node/heartbeats/suggestions'); editing = { sugg, text: sugg.templates[0]?.yaml ?? '', ns: sugg.chats[0]?.ns, name: sugg.templates[0]?.key ?? '', error: null }; draw(); } catch (e) { showError(e); }
+  }
+  async function save() {
+    if (busy) return;
+    busy = true;
+    const e = editing;
+    try {
+      done(e.beat
+        ? await api(`node/heartbeats/${encodeURIComponent(e.beat.id)}/yaml`, { method: 'PUT', body: { yaml: e.text } })
+        : await api('node/heartbeats/new', { method: 'POST', body: { ns: e.ns, name: e.name, yaml: e.text } }));
+    } catch (err) { e.error = err.message; if (!gone) draw(); }
+    finally { busy = false; }
+  }
+  async function remove(b) {
+    if (busy || !window.confirm(`Delete ${b.name}? Its file is kept in heartbeats/.deleted/.`)) return;
+    busy = true;
+    try { await api(`node/heartbeats/${encodeURIComponent(b.id)}`, { method: 'DELETE' }); if (!gone) { beats = beats.filter((x) => x.id !== b.id); draw(); } } catch (e) { if (!gone) showError(e); }
+    finally { busy = false; }
+  }
+  const pick = (opts, value, onchange) => h('select', { onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, label]) => h('option', { value: v, ...(v === value ? { selected: true } : {}) }, label)));
+  const editor = () => h('div', { class: 'card' },
+    h('h2', {}, editing.beat ? `Edit ${editing.beat.name}` : 'New heartbeat (starts paused)'),
+    editing.sugg ? [
+      pick(editing.sugg.templates.map((t) => [t.key, t.title]), editing.name, (k) => { const t = editing.sugg.templates.find((x) => x.key === k); editing.name = k; editing.text = t.yaml; draw(); }),
+      pick(editing.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), editing.ns, (v) => { editing.ns = v; }),
+      h('input', { type: 'text', value: editing.name, 'aria-label': 'Name', oninput: (ev) => { editing.name = ev.target.value; } }),
+    ] : null,
+    h('textarea', { rows: 12, 'aria-label': 'Heartbeat yaml', oninput: (ev) => { editing.text = ev.target.value; } }, editing.text),
+    editing.error ? h('p', { class: 'muted pad' }, editing.error) : null,
+    h('div', { class: 'acts' },
+      h('button', { type: 'button', class: 'btn', onclick: save }, editing.beat ? 'Save' : 'Create'),
+      h('button', { type: 'button', class: 'btn', onclick: () => done() }, 'Cancel')));
   const row = (b) => h('div', { class: 'work beat' },
     h('div', { class: 'worktext' }, b.name, b.paused ? h('span', { class: 'tag' }, 'paused') : null, b.silent ? h('span', { class: 'tag' }, 'silent') : null, b.running ? h('span', { class: 'tag' }, 'running') : null),
     h('div', { class: 'meta' }, [b.being, b.kind, b.schedule].filter(Boolean).join(' · ')),
@@ -189,7 +228,9 @@ export function heartbeatsView() {
     h('div', { class: 'meta' }, b.last ? `last: ${b.last.ok ? '✓' : '✗'} ${when(b.last.ts)} · ${took(b.last.ms)}${b.last.summary ? ` · ${b.last.summary}` : ''}` : 'last: not run yet'),
     h('div', { class: 'acts' },
       h('button', { type: 'button', class: 'btn', onclick: () => act(b, b.paused ? 'resume' : 'pause') }, b.paused ? 'Resume' : 'Pause'),
-      h('button', { type: 'button', class: 'btn', onclick: () => act(b, 'run') }, 'Run now')));
+      h('button', { type: 'button', class: 'btn', onclick: () => act(b, 'run') }, 'Run now'),
+      b.editable ? [h('button', { type: 'button', class: 'btn', onclick: () => openEdit(b) }, 'Edit'), h('button', { type: 'button', class: 'btn', onclick: () => remove(b) }, 'Delete')] : null),
+    b.editable === false && b.read_only ? h('div', { class: 'meta' }, b.read_only) : null);
   function draw() {
     const groups = new Map([['node', { chat: null, list: [] }]]);
     for (const b of [...beats].sort((x, y) => x.name.localeCompare(y.name))) {
@@ -198,14 +239,14 @@ export function heartbeatsView() {
       groups.get(k).list.push(b);
     }
     const shown = [...groups.values()].filter((g) => g.list.length);
-    body.replaceChildren(...(shown.length
+    body.replaceChildren(editing ? editor() : null, ...(shown.length
       ? shown.map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chat ? chatTitle(chat) : 'Node'), list.map(row)))
       : [h('p', { class: 'muted pad' }, 'No heartbeats.')]));
   }
   const stop = refreshing(15_000, async () => {
     try {
       const list = await api('node/heartbeats');
-      if (!gone) { beats = list; draw(); }
+      if (!gone) { beats = list; if (!editing) draw(); }
     } catch (e) { if (!gone) showError(e); }
   });
   return { el, dispose() { gone = true; stop(); } };
