@@ -37,6 +37,10 @@
 //   GET /app/node/scripts, …/suggestions, GET|PUT …/<id>/text {text}, DELETE …/<id>, POST …/new {ns, name, text}
 //                                                    → the same for a chat's scripts/*.x.md ([{id, name, chat}]; no reload: plain files; delete
 //                                                    moves to scripts/.deleted/; new never overwrites; 409 a refused name or an existing file)
+//   GET  /app/pending                                → [{chatId, id, what: /msg|@being|/to, title, text, choices?: [names], expiresAt|null}]: the open yes / no
+//                                                    questions the node waits on (the ingest asks); an operator device's alone, else 403
+//   POST /app/pending/<encodeURIComponent(chatId)>/<id> {answer: yes|no|<n>} → 200: answered as the operator's text reply to that question
+//                                                    (the one answerIngest the chat's own reply runs); 410 already answered or expired; 400 no such answer; 403 guest
 //                                                    /app/node/* is an operator device's alone (devices.roleOf), else 403;
 //                                                    /app/events?node_work=1 gives it {node_work: item} as each task starts or ends;
 //                                                    without the flag the stream is v0.5/v0.6's alone (installed apps read every event so)
@@ -285,6 +289,8 @@ export async function startAppBridge({
   roomOf = async () => null,     // (chat) → { surface, slug, dir } of its being's room when the being is scoped (agent/<name>), else null; the folder view of that being's own chat (not a door) shows it
   conversationFolder = async () => null,   // (a conversation of /app/conversations) → { dir, title }, or null
   nodeWork = null,            // { list: async () → [item], onChange: (fn(item)) }: the node's background work (v0.7)
+  pending = async () => [],   // () → the live open questions: [{ chatId, id, what, title, text, choices?, expiresAt }]
+  answerPending = async () => 'gone',   // (chatId, id, answer: 'yes'|'no'|n) → 'ok' | 'gone' (no such live question) | 'bad' (not an answer to it)
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused };
                               //   source(id) → {yaml}|null, save(id, yaml, device) → beat|null, remove(id, device) → {deleted}|null,
                               //   suggestions() → {templates, chats}, create({ns, name, yaml}, device) → beat|null }
@@ -1124,6 +1130,19 @@ export async function startAppBridge({
     });
   }
 
+  // /app/pending: the node's open questions, answered by the same path as a reply in the chat.
+  async function pendingCall(req, res, id, action, more) {
+    if (id == null) return req.method === 'GET' ? json(res, 200, await pending()) : json(res, 405, { error: 'method not allowed' });
+    if (!action || more.length || req.method !== 'POST') { req.resume(); return json(res, action && !more.length ? 405 : 404, { error: action && !more.length ? 'method not allowed' : 'not found' }); }
+    const body = await bodyOf(req, res, 4096, {});
+    if (body == null) return;
+    const answer = body.answer;
+    if (!(answer === 'yes' || answer === 'no' || Number.isInteger(answer) && answer > 0)) return json(res, 400, { error: 'answer: yes, no or a number' });
+    let chatId;
+    try { chatId = decodeURIComponent(id); } catch { return json(res, 400, { error: 'bad chat id' }); }
+    const r = await answerPending(chatId, decodeURIComponent(action), answer);
+    return r === 'ok' ? json(res, 200, { ok: true }) : r === 'bad' ? json(res, 400, { error: 'not an answer to that question' }) : json(res, 410, { error: 'already answered or expired' });
+  }
   // /app/node/*: the node's own work and heartbeats (v0.7). serve() lets only an operator device in.
   async function nodeCall(req, res, device, [what, id, action, ...more]) {
     const one = id == null;
@@ -1295,6 +1314,7 @@ export async function startAppBridge({
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'pending') return operatorOnly(device) ? pendingCall(req, res, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });

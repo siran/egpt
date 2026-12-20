@@ -1210,3 +1210,78 @@ describe('the phone (v1.1) through a real boot', () => {
     n.node.stop();
   });
 });
+
+describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) through a real boot', () => {
+  const ASKS = join(_HOME, 'state', 'ingest-asks.json');
+  const FAR = () => Date.now() + 10 * 60_000;
+  const TO = (over = {}) => ({ chatId: 'app:egpt', ids: ['p1'], body: 'echo hi', expiresAt: FAR(), post: { id: 'p1', text: 'received "message", dispatch?\nline two', expired: 'expired' }, ...over });
+  const MSG = (over = {}) => ({ chatId: 'app:egpt', ids: ['m1'], expiresAt: FAR(), msg: { being: 'egpt', name: 'Ana', label: 'Ana', text: 'hola' }, post: { id: 'm1', text: 'egpt wants to send to Ana', expired: 'expired' }, ...over });
+  const bootAsks = async (asks, extra = {}) => {
+    const n = await bootApp({ io: (io) => { io.files.set(ASKS, JSON.stringify(asks)); return io; }, ...extra });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    return n;
+  };
+  const post = (n, chat, id, answer) => n.call('POST', `pending/${encodeURIComponent(chat)}/${id}`, { answer });
+  const taken = (n, what) => n.lines.filter((l) => l.includes(what));
+
+  it('GET lists a live ask with what, title, text and its deadline; an expired one is not listed', async () => {
+    const at = FAR();
+    const n = await bootAsks([TO({ expiresAt: at, ev: { chatName: 'Casa' } }), MSG({ expiresAt: Date.now() - 1000 })]);
+    expect(await (await n.call('GET', 'pending')).json()).toEqual([{ chatId: 'app:egpt', id: 'p1', what: '/to', title: 'Casa', text: 'received "message", dispatch?\nline two', expiresAt: at }]);
+    n.node.stop();
+  });
+
+  it('POST yes on a /msg ask is the owner\'s reply: approved, taken, and a second answer is 410', async () => {
+    const n = await bootAsks([MSG()]);
+    expect((await post(n, 'app:egpt', 'm1', 'yes')).status).toBe(200);
+    expect(taken(n, 'approved by')).toHaveLength(1);
+    expect(await (await n.call('GET', 'pending')).json()).toEqual([]);
+    expect((await post(n, 'app:egpt', 'm1', 'yes')).status).toBe(410);
+    expect(taken(n, 'approved by')).toHaveLength(1);
+    n.node.stop();
+  });
+
+  it('POST no drops it; a number picks one of the choices', async () => {
+    const choices = [{ surface: 'x', jid: 'j1', name: 'A' }, { surface: 'x', jid: 'j2', name: 'B' }];
+    const n = await bootAsks([MSG({ choices: undefined, msg: { ...MSG().msg, choices } }), MSG({ ids: ['m2'], post: { id: 'm2', text: 'q', expired: 'e' } })]);
+    expect((await (await n.call('GET', 'pending')).json())[0]).toMatchObject({ id: 'm1', choices: ['A', 'B'] });
+    expect((await post(n, 'app:egpt', 'm1', 2)).status).toBe(200);
+    expect((await post(n, 'app:egpt', 'm2', 'no')).status).toBe(200);
+    expect(taken(n, 'dropped by')).toHaveLength(1);
+    expect(taken(n, 'approved by')).toHaveLength(1);
+    n.node.stop();
+  });
+
+  it('an answer that is neither yes, no nor a number is 400 and leaves the ask', async () => {
+    const n = await bootAsks([MSG()]);
+    expect((await post(n, 'app:egpt', 'm1', 'maybe')).status).toBe(400);
+    expect(await (await n.call('GET', 'pending')).json()).toHaveLength(1);
+    n.node.stop();
+  });
+
+  it('a chat id with a slash (a Telegram topic) round-trips through the URL', async () => {
+    const n = await bootAsks([TO({ chatId: 'tg:-100123/42' })]);
+    expect((await (await n.call('GET', 'pending')).json())[0].chatId).toBe('tg:-100123/42');
+    expect((await post(n, 'tg:-100123/42', 'p1', 'yes')).status).toBe(200);
+    expect(taken(n, 'dispatched by')).toHaveLength(1);
+    expect(await (await n.call('GET', 'pending')).json()).toEqual([]);
+    n.node.stop();
+  });
+
+  it('two answers at once: exactly one takes effect, the other is 410 and sends nothing', async () => {
+    const n = await bootAsks([MSG()]);
+    const rs = await Promise.all([post(n, 'app:egpt', 'm1', 'yes'), post(n, 'app:egpt', 'm1', 'yes')]);
+    expect(rs.map((r) => r.status).sort()).toEqual([200, 410]);
+    expect(taken(n, 'approved by')).toHaveLength(1);
+    n.node.stop();
+  });
+
+  it('a guest gets 403 on both', async () => {
+    const n = await bootApp({ io: (io) => { io.files.set(ASKS, JSON.stringify([MSG()])); return io; } });
+    await n.pairWith(n.node.appDevices.issue(null, { guest: 'Maria' }).code);
+    expect((await n.call('GET', 'pending')).status).toBe(403);
+    expect((await post(n, 'app:egpt', 'm1', 'yes')).status).toBe(403);
+    expect(taken(n, 'approved by')).toHaveLength(0);
+    n.node.stop();
+  });
+});

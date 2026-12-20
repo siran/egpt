@@ -294,7 +294,7 @@ describe('the node\'s Work view (v0.7)', () => {
     const titles = v.el.all((e) => e.tagName === 'h2');
     expect(titles[1].find((e) => e.tagName === 'a').href).toBe('#/chat/app%3Aegpt');
     expect(titles[0].find((e) => e.tagName === 'a')).toBeNull();
-    expect(v.el.all((e) => e.tagName === 'a' && /\btab\b/.test(e.className)).map((e) => [e.text(), e.href, e.className])).toEqual([['Work', '#/work', 'tab on'], ['Heartbeats', '#/heartbeats', 'tab'], ['Scripts', '#/scripts', 'tab']]);
+    expect(v.el.all((e) => e.tagName === 'a' && /\btab\b/.test(e.className)).map((e) => [e.text(), e.href, e.className])).toEqual([['Work', '#/work', 'tab on'], ['Heartbeats', '#/heartbeats', 'tab'], ['Scripts', '#/scripts', 'tab'], ['Pending', '#/pending', 'tab']]);
     noMarkup(v.el);
     v.dispose();
     expect(streams[0].readyState).toBe(FakeEventSource.CLOSED);
@@ -373,7 +373,7 @@ describe('the Heartbeats tab (v0.7)', () => {
     expect(metas('alive')[2]).toBe('last: not run yet');
     expect(row('dj').all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Resume', 'Run now']);
     expect(row('saludo').all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Pause', 'Run now']);
-    expect(v.el.all((e) => /\btab\b/.test(e.className)).map((e) => e.className)).toEqual(['tab', 'tab on', 'tab']);
+    expect(v.el.all((e) => /\btab\b/.test(e.className)).map((e) => e.className)).toEqual(['tab', 'tab on', 'tab', 'tab']);
     v.dispose();
   });
 
@@ -657,6 +657,103 @@ describe('a chat says what runs now, from the node\'s registry', () => {
     const wrens = running(w).filter((r) => r.find((e) => e.className === 'meta').text().startsWith('wren'));
     expect(badge.textContent).toBe(`⚙️ ${wrens.length} running`);
     w.dispose();
+    v.dispose();
+  });
+});
+
+describe('the Pending tab (#/pending): the open yes / no questions, answered by buttons', () => {
+  let posts, calls, answerStatus;
+  const Q = (id, over = {}) => ({ chatId: 'tg:-100/42', id, what: '/msg', title: 'Familia', text: 'egpt wants to send "hola"\nto Ana', expiresAt: T + 5 * min, ...over });
+  beforeEach(() => {
+    posts = []; calls = []; answerStatus = 200;
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (init.method === 'POST') { posts.push({ url, body: JSON.parse(init.body), headers: init.headers }); return json({ ok: true }, answerStatus); }
+      calls.push(url);
+      return url in routes ? json(routes[url]) : json({ error: 'not found' }, 404);
+    }));
+  });
+  async function open(list) {
+    routes['/app/pending'] = list;
+    const { pendingView } = await import('../src/bridges/app-ui/work.js');
+    const v = pendingView();
+    await flush();
+    const btns = (q) => v.el.all((e) => e.className === 'work beat')[q].all((e) => e.tagName === 'button').map((e) => e.text());
+    const tap = (q, label) => v.el.all((e) => e.className === 'work beat')[q].find((e) => e.tagName === 'button' && e.text() === label).dispatchEvent(new Event('click'));
+    return { v, btns, tap, rows: () => v.el.all((e) => e.className === 'work beat') };
+  }
+
+  it('shows chat title, what, the text as it is (quotes, newline) and a countdown, with Yes / No', async () => {
+    const { v, btns, rows } = await open([Q('7')]);
+    const [r] = rows();
+    expect(r.all((e) => e.className === 'worktext').map((e) => e.text())).toEqual(['Familia/msg', 'egpt wants to send "hola"\nto Ana']);
+    expect(r.find((e) => e.className === 'meta').text()).toBe('5:00 left');
+    expect(btns(0)).toEqual(['Yes', 'No']);
+    expect(v.el.all((e) => e.tagName === 'a' && /\btab\b/.test(e.className)).map((e) => e.className)).toEqual(['tab', 'tab', 'tab', 'tab on']);
+    expect(v.el.text()).not.toMatch(/null|undefined/);
+    v.dispose();
+  });
+
+  it('the countdown runs on a local timer: no request per tick; at zero the item goes', async () => {
+    const { v, rows } = await open([Q('7', { expiresAt: T + 3000 })]);
+    const before = calls.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rows()[0].find((e) => e.className === 'meta').text()).toBe('0:02 left');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(rows()).toHaveLength(0);
+    expect(calls).toHaveLength(before);
+    expect(v.el.text()).toContain('Nothing pending.');
+    v.dispose();
+  });
+
+  it('Yes and No post the answer to the encoded chat id; the item goes', async () => {
+    const { v, tap, rows } = await open([Q('7'), Q('8', { chatId: 'app:egpt', what: '@finch', title: null })]);
+    tap(0, 'Yes');
+    await flush();
+    expect(posts).toEqual([{ url: '/app/pending/tg%3A-100%2F42/7', body: { answer: 'yes' }, headers: expect.objectContaining({ 'X-Egpt-App': '1' }) }]);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].text()).toContain('app:egpt');   // no title: the chat id
+    tap(0, 'No');
+    await flush();
+    expect(posts.at(-1)).toMatchObject({ url: '/app/pending/app%3Aegpt/8', body: { answer: 'no' } });
+    expect(rows()).toHaveLength(0);
+    v.dispose();
+  });
+
+  it('a question with choices has one button per choice, then No; a number is posted as a number', async () => {
+    const { v, btns, tap } = await open([Q('7', { choices: ['Ana', 'Beto'] })]);
+    expect(btns(0)).toEqual(['1. Ana', '2. Beto', 'No']);
+    tap(0, '2. Beto');
+    await flush();
+    expect(posts[0].body).toEqual({ answer: 2 });
+    v.dispose();
+  });
+
+  it('a double tap answers once', async () => {
+    const { v, tap, rows } = await open([Q('7')]);
+    tap(0, 'Yes'); tap(0, 'Yes');
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(rows()).toHaveLength(0);
+    expect(v.el.text()).not.toContain('Already answered');
+    v.dispose();
+  });
+
+  it('410: says it was answered or expired, and removes the item', async () => {
+    const { v, tap, rows } = await open([Q('7')]);
+    answerStatus = 410;
+    tap(0, 'Yes');
+    await flush();
+    expect(rows()).toHaveLength(0);
+    expect(v.el.text()).toContain('Already answered or expired.');
+    v.dispose();
+  });
+
+  it('survives two refreshes unchanged (quotes and newline still one text)', async () => {
+    const { v, rows } = await open([Q('7')]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(calls.filter((u) => u === '/app/pending').length).toBeGreaterThanOrEqual(1);
+    expect(rows()[0].all((e) => e.className === 'worktext')[1].text()).toBe('egpt wants to send "hola"\nto Ana');
     v.dispose();
   });
 });
