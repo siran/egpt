@@ -13,6 +13,7 @@ import { savedView } from './saved.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
 import { clearError, showError } from './dom.js';
 import { t, lang } from './i18n.js';
+import { applyTheme } from './theme.js';
 
 const routes = [
   [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
@@ -55,6 +56,7 @@ const fit = () => {
 };
 vv?.addEventListener('resize', fit);
 
+applyTheme();
 if (document.documentElement) document.documentElement.lang = lang();
 document.getElementById('disconnected').textContent = t('Disconnected, tap to reconnect');
 document.getElementById('error').addEventListener('click', clearError);

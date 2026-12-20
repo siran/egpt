@@ -36,6 +36,21 @@ export function t(key, vars) {
 }
 
 export const ES = {
+  "Theme": "Tema",
+  "Dark": "Oscuro",
+  "Light": "Claro",
+  "System": "Sistema",
+  "Second color": "Segundo color",
+  "Violet": "Violeta",
+  "Rose": "Rosa",
+  "Orange": "Naranja",
+  "Amber": "Ámbar",
+  "Green": "Verde",
+  "Teal": "Turquesa",
+  "Indigo": "Índigo",
+  "Blue": "Azul",
+  "Automatic": "Automático",
+  "Accent color": "Color principal",
   "(untitled)": "(sin título)",
   "09:00 or 2h": "09:00 o 2h",
   "1 message": "1 mensaje",
