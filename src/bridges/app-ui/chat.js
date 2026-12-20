@@ -34,10 +34,10 @@ import { recorder, voiceSupported } from './voice.js';
 import { netIcon } from './net.js';
 import { markSeen } from './unread.js';
 import { takeGoto, findHit, foundCard } from './find.js';
+import { press } from './press.js';
+import { saved, textOf } from './saved.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
-const PRESS_MS = 500;           // a hold this long, ended with nothing selected, opens the menu
-const PRESS_SLOP = 10;          // px a finger may drift meanwhile
 const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
 const isImage = (mime) => /^image\//.test(mime ?? '');
 const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
@@ -206,8 +206,7 @@ export function chatView(chatId) {
   // A hold on a bubble is the WebView's: it selects the word. Only a hold that ends with nothing selected opens the menu
   // (the timer alone would race the native selection, and its menu covers the Quote button). The tap that ends it is not
   // a click on what is under it.
-  let pressing = null, held = false, swallow = false;
-  const stopPress = () => { clearTimeout(pressing); pressing = null; held = false; };
+  const { hold, stop: stopPress } = press();
   const closeMenu = () => { menu.hidden = true; document.removeEventListener('pointerdown', outside); };
   function outside(e) { if (!menu.contains(e.target)) closeMenu(); }
   // Reactions: your own again takes it off; one per person, so another replaces it.
@@ -256,39 +255,16 @@ export function chatView(chatId) {
       h('button', { type: 'button', onclick: act(() => reply(m)) }, 'Reply'),
       ...(speakable(m) ? [h('button', { type: 'button', onclick: act(() => speak(m)) }, 'Read aloud')] : []),
       ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, 'Quote message'),
-        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, 'Copy'), ...(hit ? [] : [select])] : []));
+        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, 'Copy'), ...(hit ? [] : [select])] : []),
+      ...(saved.can && textOf(m) ? [h('button', { type: 'button', onclick: act(() => saved.toggle(chat, m, mine(m))) }, saved.has(chat, m) ? 'Unsave' : 'Save')] : []));
     menu.scrollTop = 0;
     menu.hidden = false;
     document.addEventListener('pointerdown', outside);
   }
   scroller.addEventListener('scroll', stopPress);
-  // A hold on a path: the WebView starts a drag or its own menu (contextmenu, then pointercancel instead of pointerup), so
-  // that opens this menu, and the click it may still send is swallowed.
+  // A hold on a path: press.js opens this menu on the contextmenu the WebView sends for it.
   function holdable(bubble, m) {
-    let at = null;
-    bubble.addEventListener('pointerdown', (e) => {
-      swallow = false;
-      stopPress();
-      if (e.button > 0) return;
-      at = { x: e.clientX ?? 0, y: e.clientY ?? 0 };
-      pressing = setTimeout(() => { pressing = null; held = true; }, PRESS_MS);
-    });
-    bubble.addEventListener('pointermove', (e) => { if ((pressing || held) && Math.hypot((e.clientX ?? 0) - at.x, (e.clientY ?? 0) - at.y) > PRESS_SLOP) stopPress(); });
-    bubble.addEventListener('pointercancel', stopPress);
-    bubble.addEventListener('pointerup', (e) => {
-      const long = held;
-      stopPress();
-      if (long && !document.getSelection()?.toString().trim()) { swallow = true; offer(m, bubble, linkOf(e.target, bubble)); }
-    });
-    bubble.addEventListener('contextmenu', (e) => {
-      const link = linkOf(e.target, bubble);
-      if (!link) return;
-      e.preventDefault();
-      stopPress();
-      swallow = true;
-      offer(m, bubble, link);
-    });
-    bubble.addEventListener('click', (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
+    hold(bubble, { native: (e) => !!linkOf(e.target, bubble), open: (e) => offer(m, bubble, linkOf(e.target, bubble)) });
   }
 
   // A bubble with text selected in it is not redrawn (an edit, a link found) until the selection goes: it would lose it.
@@ -526,6 +502,7 @@ export function chatView(chatId) {
 
   (async () => {
     try {
+      saved.load();   // Save / Unsave in the menu, once it knows
       const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
       if (gone) return;
       chat = chats.find((c) => c.id === chatId) ?? chat;

@@ -83,7 +83,13 @@ async function show() {
   const type = async (q) => { search.value = q; search.dispatchEvent(new Event('input')); };
   const sortBy = (k) => { sorter.value = k; sorter.dispatchEvent(new Event('change')); };
   const pin = (label) => v.el.find((e) => e['aria-label'] === label);
-  const click = (label) => pin(label).dispatchEvent(new Event('click'));
+  const tap = (e) => e.dispatchEvent(new Event('click'));
+  // An unpinned row has no pin button: "Pin X" goes through its ⋯ menu.
+  const click = (label) => {
+    if (!/^Pin /.test(label)) return tap(pin(label));
+    tap(pin(`Options for ${label.slice(4)}`));
+    tap(v.el.find((e) => e.className === 'pressmenu chatmenu').find((e) => e.tagName === 'button' && e.text() === 'Pin'));
+  };
   const marked = () => rows().filter((r) => r.classList.contains('new')).map((r) => r.find((k) => k.className === 'title').text());
   const badge = (title) => rows().find((r) => r.find((k) => k.className === 'title').text() === title).find((k) => k.className.startsWith('unread'));
   return { v, rows, names, groups, search, sorter, type, sortBy, pin, net, click, marked, badge };
@@ -151,10 +157,11 @@ describe('the chats list', () => {
   });
 
   it('a pin: on top, in the chosen order, marked, no limit; its button opens nothing and says what it does; kept for the next visit', async () => {
-    const { v, names, pin, sortBy, groups, rows } = await show();
-    expect(pin('Pin Zeta')['aria-pressed']).toBe('false');
-    pin('Pin Zeta').dispatchEvent(new Event('click'));
-    pin('Pin Vieja').dispatchEvent(new Event('click'));
+    const { v, names, pin, sortBy, groups, rows, click } = await show();
+    expect(pin('Pin Zeta')).toBeNull();   // an unpinned row has only ⋯; its menu pins
+    expect(pin('Options for Zeta')).toBeTruthy();
+    click('Pin Zeta');
+    click('Pin Vieja');
     expect(names().slice(0, 3)).toEqual(['other:Zeta', 'whatsapp:Vieja', 'telegram:Familia']);
     expect(pin('Unpin Zeta')['aria-pressed']).toBe('true');
     expect(v.el.all((e) => e.className === 'item pinned')).toHaveLength(2);
@@ -200,10 +207,10 @@ describe('the chats list', () => {
   it('a blocked or broken localStorage: the list still works, the error is shown', async () => {
     store.set('egpt-chats-pins', '{"no":1}');
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
-    const { v, names, pin } = await show();
+    const { v, names, click } = await show();
     expect(names()).toHaveLength(8);
     expect(err.textContent).toBe('blocked');
-    pin('Pin Alfa').dispatchEvent(new Event('click'));
+    click('Pin Alfa');
     expect(names()[0]).toBe('whatsapp:Alfa');
     v.dispose();
     vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-chats-pins' ? 'not json' : 'sideways'), setItem() {} });

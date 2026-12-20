@@ -9,8 +9,11 @@
 import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { netIcon, netLabel } from './net.js';
-import { countOn, loadSeen, firstUse, freshCount } from './unread.js';
-import { searcher, hitRow, keepGoto, MIN_CHARS } from './find.js';
+import { loadSeen, firstUse, freshCount, unreadMark } from './unread.js';
+import { searcher, hitRow, openAt, MIN_CHARS } from './find.js';
+import { saved, savedRow } from './saved.js';
+import { archiveStore, rowMenu } from './archive.js';
+import { press } from './press.js';
 
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -58,11 +61,14 @@ export function chatsView() {
   const reorder = h('button', { type: 'button', class: 'reorder', 'aria-label': 'Reorder pinned chats', 'aria-pressed': 'false', title: 'Reorder pinned chats', hidden: true, onclick: () => { ordering = !ordering; draw(); } }, '⇅');
   const controls = h('div', { class: 'controls', hidden: true }, search, sorter, reorder);
   const node = nodeTitle();
+  const menu = rowMenu(), holding = press();   // the row menu (a hold, ⋯) and its hold; archived chats: archive.js
   const el = h('section', { class: 'view' },
     header(node ?? 'Chats', { actions: [work, h('a', { class: 'btn', href: '#/status' }, 'Status'), h('a', { class: 'btn primary', href: '#/new' }, 'New chat')] }),
-    controls, h('div', { class: 'scroll' }, list));
+    controls, h('div', { class: 'scroll', onscroll: holding.stop }, list), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
+  const archive = archiveStore();
+  let viewing = false;   // the archived chats are the list
   sorter.value = sort;
   const marks = loadSeen();
   const finder = searcher({ onChange: () => draw(), enabled: () => !guest });   // the messages the box also looks in (find.js)
@@ -73,6 +79,7 @@ export function chatsView() {
     if (guest) work.remove(); else controls.hidden = false;   // the node's work, and the controls, are no guest's
   }).catch(() => { controls.hidden = false; });
 
+  saved.load().then(() => { if (!gone && last) draw(); });
   async function open(i) {
     if (busy) return;
     busy = true;
@@ -85,8 +92,7 @@ export function chatsView() {
     if (busy) return;
     busy = true;
     try {
-      const id = hit.chat ?? (await api('chats', { method: 'POST', body: { conversation: hit.conversation } })).id;
-      keepGoto(id, hit);
+      const id = await openAt(hit);
       if (!gone) location.assign(chatHref(id));
     } catch (e) { showError(e); } finally { busy = false; }
   }
@@ -96,12 +102,20 @@ export function chatsView() {
     if (s.off || guest || s.q !== q || q.length < MIN_CHARS || s.status === 'wait') return [];   // none while the typing goes on
     const mine = s.status === 'busy', said = (t) => h('p', { class: 'muted pad' }, t);
     return [h('div', { class: 'group' }, 'Messages'),
-      ...s.results.map((r) => hitRow(r, openHit)),
+      ...s.results.map((r) => hitRow(r, openHit, !guest && archive.has(r.conversation ?? r.chat))),
       ...(s.more ? [h('button', { type: 'button', class: 'row more', disabled: mine, onclick: () => finder.more() }, 'More')] : []),
       ...(mine ? [said('Searching…')] : s.error ? [said(`Search failed: ${s.error}`)] : !s.results.length ? [said('No message matches.')] : []),
       ...(s.partial && !mine ? [said(`Partial: stopped at its time limit, ${s.scanned} of ${s.total} chats searched.`)] : [])];
   }
   const toggle = (key) => { if (!pins.delete(key)) pins.add(key); keep(PINS_KEY, JSON.stringify([...pins])); draw(); };
+  const archived = (i) => !guest && archive.has(i.key);
+  const putAway = (i) => {   // archiving unpins; unarchiving leaves it where the sort puts it
+    if (archive.toggle(i.key) && pins.delete(i.key)) keep(PINS_KEY, JSON.stringify([...pins]));
+    draw();
+  };
+  const options = (i, from) => menu.open(i.title, archived(i) ? [['Unarchive', () => putAway(i)]]
+    : [[pins.has(i.key) ? 'Unpin' : 'Pin', () => toggle(i.key)], ['Archive', () => putAway(i)]], from);
+  const view = (archivedOnly) => { viewing = archivedOnly; draw(); list.parentNode.scrollTop = 0; };
   // Place a pinned chat one step, past the pinned chat shown next to it; the others keep their places.
   function move(key, dir) {
     const nb = shown[shown.indexOf(key) + (dir === 'up' ? -1 : 1)];
@@ -116,23 +130,26 @@ export function chatsView() {
     [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
   }
   const row = (i, { up = false, down = false } = {}) => {
-    const n = freshCount(marks, i.key, i.in), count = countOn(), said = n > 9 ? '9+' : String(n);
+    const n = freshCount(marks, i.key, i.in);
     const body = [h('span', { class: 'avatar' }, i.emoji),
-      h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title)), h('span', { class: 'sub' }, i.sub)),
-      n ? h('span', { class: count ? 'unread n' : 'unread', role: 'img', 'aria-label': count ? `${said} new` : 'New' }, count ? said : null) : null,
+      h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
+        archived(i) && search.value.trim() ? h('span', { class: 'archtag' }, 'archived') : null), h('span', { class: 'sub' }, i.sub)),
+      unreadMark(n),
       h('span', { class: 'time' }, whenShort(i.last_ts))];
     const cls = `row${n ? ' new' : ''}`;
     const main = i.chat ? h('a', { class: cls, href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', class: cls, onclick: () => open(i) }, ...body);
     if (guest) return main;
     const on = pins.has(i.key);
+    holding.hold(main, { open: () => options(i, main) });
     const moves = ['up', 'down'].map((dir) => {
       const off = !(dir === 'up' ? up : down);
       const button = h('button', { type: 'button', class: 'move', 'aria-label': `Move ${i.title} ${dir}`, title: `Move ${dir}`, disabled: off, onclick: () => move(i.key, dir) }, dir === 'up' ? '▲' : '▼');
       movers.set(`${i.key} ${dir}`, { button, off });
       return button;
     });
-    return h('div', { class: `item${on ? ' pinned' : ''}` }, main, on && ordering ? moves
-      : h('button', { type: 'button', class: 'pin', 'aria-pressed': String(on), 'aria-label': `${on ? 'Unpin' : 'Pin'} ${i.title}`, title: on ? 'Unpin' : 'Pin', onclick: () => toggle(i.key), html: PIN }));
+    return h('div', { class: `item${on ? ' pinned' : ''}` }, main, archived(i) || !on ? null : ordering ? moves
+      : h('button', { type: 'button', class: 'pin', 'aria-pressed': 'true', 'aria-label': `Unpin ${i.title}`, title: 'Unpin', onclick: () => toggle(i.key), html: PIN }),
+    ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': `Options for ${i.title}`, title: 'Options', onclick: (e) => options(i, e.currentTarget) }, '⋯'));
   };
   const byRecent = (a, b) => b.last_ts - a.last_ts;
   const ORDER = {
@@ -142,7 +159,9 @@ export function chatsView() {
   };
   function draw() {
     const q = fold(search.value.trim());
-    const hits = items.filter((i) => !q || fold(i.title).includes(q)).sort(ORDER[sort]);
+    const away = items.filter((i) => archived(i));   // a search looks in them too, labelled
+    if (viewing && !away.length) viewing = false;
+    const hits = items.filter((i) => (q ? fold(i.title).includes(q) : archived(i) === viewing)).sort(ORDER[sort]);
     const byKey = new Map(hits.map((i) => [i.key, i]));
     const top = [...pins].flatMap((k) => byKey.get(k) ?? []), rest = hits.filter((i) => !pins.has(i.key));
     const head = (...kids) => h('div', { class: 'group' }, ...kids);
@@ -153,12 +172,18 @@ export function chatsView() {
     reorder.hidden = guest || items.filter((i) => pins.has(i.key)).length < 2;
     reorder.setAttribute('aria-pressed', String(ordering));
     const nodes = [
+      ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, '‹ Chats')))] : []),
+      ...(!q && !guest && !viewing && saved.count() ? [savedRow(saved.count())] : []),
       ...(sort === 'network' && top.length ? [head('Pinned')] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
       ...rest.flatMap((i) => {
         const heading = sort === 'network' && netLabel(i.surface) !== label ? [head(netIcon(i.surface), netLabel(i.surface))] : [];
         label = netLabel(i.surface);
         return [...heading, row(i)];
       })];
+    if (!viewing && !q && away.length) {   // the end of the list
+      nodes.push(h('button', { type: 'button', class: 'row archived', onclick: () => view(true) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, `Archived (${away.length})`)),
+        unreadMark(away.reduce((n, i) => n + freshCount(marks, i.key, i.in), 0))));
+    }
     const messages = messageNodes(search.value.trim());
     if (!nodes.length && !messages.length) nodes.push(items.length ? h('p', { class: 'muted pad' }, 'No chat matches.') : h('div', { class: 'empty' }, h('p', {}, 'No chats yet.'), h('a', { class: 'btn primary', href: '#/new' }, 'Start one')));
     list.replaceChildren(...nodes, ...messages);
@@ -181,7 +206,7 @@ export function chatsView() {
       draw();
     } catch (e) { if (!gone) showError(e); }
   });
-  return { el, dispose() { gone = true; stop(); finder.stop(); window.removeEventListener('egpt-count', draw); } };
+  return { el, dispose() { gone = true; stop(); finder.stop(); holding.stop(); menu.close(); window.removeEventListener('egpt-count', draw); } };
 }
 
 export function newChatView(handle) {
