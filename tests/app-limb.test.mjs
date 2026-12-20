@@ -10,7 +10,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { request } from 'node:http';
+import { request, createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES, EVENTS_MAX } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
@@ -2827,5 +2827,256 @@ describe('a person\'s reaction, POST /app/chats/<id>/messages/<msgId>/reactions:
     L.setToken(await L.pair('pixel'));
     expect((await react(L, 'app:g.nobody.egpt', target.id, { emoji: '👍' })).status).toBe(404);
     void guest;
+  });
+});
+
+describe('the plugins (v1.4): a loopback web passed through under a ticket, sandboxed, an operator device\'s alone', () => {
+  const TOKEN = 'pt0ken-ZZ9';
+  async function pluginLimb({ token = TOKEN, extra = {}, timers = manualTimers(), clock = { t: Date.now() }, only = null } = {}) {
+    const port = await freeSafeHttpPort();
+    const hits = [];
+    const state = { status: 200, pending: { pending: 3, otro: 9 } };
+    const json = (res, v) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
+    const srv = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        hits.push({ method: req.method, url: req.url, body: raw, headers: req.headers });
+        if (state.status === 'hang') return;
+        if (state.status !== 200) { res.writeHead(state.status); return res.end('{}'); }
+        const p = req.url.replace(`/${TOKEN}`, '');
+        if (!req.url.startsWith(`/${TOKEN}/`)) { res.writeHead(404); return res.end('no token'); }
+        if (p === '/api/pendientes') return json(res, state.pending);
+        if (p === '/') { res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'sid=1' }); return res.end(`<script>1</script><p>${TOKEN}</p>`); }
+        if (p === '/go') { res.writeHead(302, { Location: `/${TOKEN}/page?x=1` }); return res.end(); }
+        if (p === '/out') { res.writeHead(302, { Location: 'http://example.com/' }); return res.end(); }
+        if (p.startsWith('/echo')) { res.writeHead(201, { 'Content-Type': 'text/plain', 'X-Secret': TOKEN }); return res.end(`${req.method} ${raw}`); }
+        res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(`page ${p}`);
+      });
+    });
+    await new Promise((r) => srv.listen(port, '127.0.0.1', r));
+    const down = () => new Promise((r) => { srv.close(r); srv.closeAllConnections?.(); });
+    live.push(async () => { if (srv.listening) await down(); });
+    const url = `http://127.0.0.1:${port}`;
+    const plugins = only ?? { hoy: { title: 'Hoy', url, pending: 'api/pendientes', ...extra }, otro: { title: 'Otro', url, pending: '/api/pendientes' } };
+    const L = await limb({ plugins: Object.fromEntries(Object.entries(plugins).map(([n, p]) => [n, { ...p, token: () => token }])), pluginTimers: timers, now: () => clock.t });
+    await L.pair('pixel');
+    const door = `http://127.0.0.1:${L.port}`;
+    const open = async (name = 'hoy') => `${door}${(await (await L.call('POST', `plugins/${name}/open`)).json()).url}`;
+    return { ...L, hits, state, timers, down, clock, open, door };
+  }
+  const raw = (door, path, headers = {}) => new Promise((resolve, reject) => {
+    const u = new URL(door);
+    const req = request({ host: u.hostname, port: u.port, path, method: 'GET', headers }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    req.end();
+  });
+
+  it('GET /app/plugins lists name, title, pending, up; [] with none configured', async () => {
+    const none = await limb();
+    await none.pair();
+    expect(await (await none.call('GET', 'plugins')).json()).toEqual([]);
+    const P = await pluginLimb();
+    const list = await (await P.call('GET', 'plugins')).json();
+    expect(list).toEqual([{ name: 'hoy', title: 'Hoy', pending: 3, up: true }, { name: 'otro', title: 'Otro', pending: 3, up: true }]);
+    expect(JSON.stringify(list)).not.toContain(TOKEN);
+    P.state.pending = 7;
+    expect((await (await P.call('GET', 'plugins')).json())[0].pending).toBe(7);
+    P.state.pending = 5;   // a bare number is as good; a bad one is none
+    expect((await (await P.call('GET', 'plugins')).json())[0].pending).toBe(5);
+    P.state.pending = { pending: -1 };
+    expect((await (await P.call('GET', 'plugins')).json())[0]).toMatchObject({ pending: null, up: true });
+  });
+
+  it('open gives a ticket path; GET and POST with a relative path pass through; the token and the cookies never cross', async () => {
+    const P = await pluginLimb();
+    const { url } = await (await P.call('POST', 'plugins/hoy/open')).json();
+    expect(url).toMatch(/^\/app\/p\/hoy\/[A-Za-z0-9_-]{20,}\/$/);
+    expect(url).not.toContain(TOKEN);
+    expect((await (await P.call('POST', 'plugins/hoy/open')).json()).url).not.toBe(url);   // a new one at any time
+    const page = await fetch(`${P.door}${url}`, { headers: { Cookie: 'egpt_app=abc', Authorization: 'Bearer zzz' } });
+    const html = await page.text();
+    expect(page.status).toBe(200);
+    expect(html).toContain('<script>1</script>');
+    expect(html).not.toContain(TOKEN);
+    expect(P.hits.at(-1)).toMatchObject({ method: 'GET', url: `/${TOKEN}/` });
+    expect(P.hits.at(-1).headers.cookie).toBeUndefined();
+    expect(P.hits.at(-1).headers.authorization).toBeUndefined();
+    expect(page.headers.get('set-cookie')).toBeNull();
+    expect(page.headers.get('content-security-policy')).toBe('sandbox allow-scripts allow-forms allow-popups allow-modals');
+    expect(page.headers.get('content-security-policy')).not.toContain('allow-same-origin');
+    expect(page.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(page.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(page.headers.get('cache-control')).toBe('no-store');
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const r = await fetch(`${P.door}${url}echo/a%20b?x=1&y=2`, { method, body: method === 'DELETE' ? undefined : '{"a":1}', headers: { 'Content-Type': 'application/json' } });
+      expect([r.status, await r.text(), r.headers.get('content-type'), r.headers.get('x-secret')]).toEqual([201, method === 'DELETE' ? 'DELETE ' : `${method} {"a":1}`, 'text/plain', null]);
+      expect(P.hits.at(-1)).toMatchObject({ method, url: `/${TOKEN}/echo/a%20b?x=1&y=2` });
+    }
+    expect((await fetch(`${P.door}${url}`, { method: 'PATCH' })).status).toBe(405);
+    expect(JSON.stringify(P.lines)).not.toContain(TOKEN);
+  });
+
+  it('a plugin with no token is passed through at its bare base', async () => {
+    const port = await freeSafeHttpPort();
+    const seen = [];
+    const srv = createServer((req, res) => { seen.push(req.url); res.end('ok'); });
+    await new Promise((r) => srv.listen(port, '127.0.0.1', r));
+    live.push(() => new Promise((r) => { srv.close(r); srv.closeAllConnections?.(); }));
+    const P = await pluginLimb({ token: null, only: { solo: { title: 'Solo', url: `http://127.0.0.1:${port}` } } });
+    expect(await (await fetch(`${await P.open('solo')}x/y`)).text()).toBe('ok');
+    expect(seen.at(-1)).toBe('/x/y');
+  });
+
+  it('redirects: inside the base they come back as ticket paths; out of it they are 502', async () => {
+    const P = await pluginLimb();
+    const base = await P.open();
+    const r = await fetch(`${base}go`, { redirect: 'manual' });
+    expect([r.status, r.headers.get('location')]).toEqual([302, `${new URL(base).pathname}page?x=1`]);
+    const out = await fetch(`${base}out`, { redirect: 'manual' });
+    expect(out.status).toBe(502);
+    expect(out.headers.get('location')).toBeNull();
+  });
+
+  it('a ticket of one plugin is refused for another and elsewhere; the cookie and the bearer are no credential on the ticket path', async () => {
+    const P = await pluginLimb();
+    const base = await P.open();
+    const ticket = new URL(base).pathname.split('/')[4];
+    expect((await fetch(`${P.door}/app/p/otro/${ticket}/`)).status).toBe(404);
+    expect((await fetch(`${P.door}/app/p/hoy/${ticket}x/`)).status).toBe(404);
+    expect((await fetch(`${P.door}/app/status`, { headers: { Authorization: `Bearer ${ticket}` } })).status).toBe(401);
+    expect((await fetch(`${P.door}/app/plugins`, { headers: { Authorization: `Bearer ${ticket}` } })).status).toBe(401);
+    expect((await fetch(`${P.door}/app/plugins/hoy/${ticket}/`)).status).toBe(401);
+    const session = await P.call('POST', 'ui/session');
+    const cookie = session.headers.get('set-cookie').split(';')[0];
+    const hits = P.hits.length;
+    expect((await fetch(`${P.door}/app/p/hoy/nope/`, { headers: { Cookie: cookie } })).status).toBe(404);
+    expect((await fetch(`${P.door}/app/p/hoy/nope/`, { headers: { Authorization: `Bearer ${P.token ?? ''}` } })).status).toBe(404);
+    expect((await fetch(`${P.door}/app/p/hoy//`, { headers: { Cookie: cookie } })).status).toBe(404);
+    expect(P.hits).toHaveLength(hits);
+  });
+
+  it('a ticket expires after hours (401), and with its device revoked it is gone', async () => {
+    const P = await pluginLimb();
+    const old = await P.open();
+    expect((await fetch(old)).status).toBe(200);
+    const fresh = await P.open();
+    P.clock.t += 8 * 3600_000 + 1;
+    expect((await fetch(old)).status).toBe(401);
+    expect((await fetch(fresh)).status).toBe(401);
+    const again = await P.open();   // a new one asked at any time
+    expect((await fetch(again)).status).toBe(200);
+    P.devices.revoke('pixel');
+    expect((await fetch(again)).status).toBe(404);
+  });
+
+  it('a path that climbs out of the base is refused, encoded or not, none reaching the plugin', async () => {
+    const P = await pluginLimb();
+    const path = new URL(await P.open()).pathname;
+    const hits = P.hits.length;
+    for (const bad of ['../x', '%2e%2e/x', '%2E%2E/x', 'a/../../x', '/x', 'a//x', 'a%5Cb', 'a\\b', '..%2fx', 'a%2F..%2Fx', '%252e%252e/x', 'http://evil/x', '%00', '%zz']) {
+      expect(await raw(P.door, `${path}${bad}`), bad).toBe(404);
+    }
+    expect(P.hits).toHaveLength(hits);
+    expect(await raw(P.door, `${path}ok/a%20b`)).toBe(200);
+    expect(P.hits.at(-1).url).toBe(`/${TOKEN}/ok/a%20b`);
+  });
+
+  it('403 to a guest on every route; 401 without a device', async () => {
+    const P = await pluginLimb();
+    await P.pairGuest('Maria');
+    for (const [m, p] of [['GET', 'plugins'], ['POST', 'plugins/hoy/open']]) expect((await P.call(m, p)).status, p).toBe(403);
+    P.setToken(null);
+    expect((await P.call('GET', 'plugins')).status).toBe(401);
+    expect(P.hits).toEqual([]);
+  });
+
+  it('a no such plugin is 404, a wrong method 405; a url that is not loopback is refused with one log line', async () => {
+    const P = await pluginLimb({ extra: { url: 'http://192.0.2.7:8790' } });
+    expect(await (await P.call('GET', 'plugins')).json()).toMatchObject([{ name: 'otro' }]);   // `otro` has its own, loopback url
+    expect(P.lines.filter((l) => l.startsWith('plugins:'))).toHaveLength(1);
+    expect((await P.call('POST', 'plugins/hoy/open')).status).toBe(404);
+    expect((await P.call('POST', 'plugins/no%2Fway/open')).status).toBe(404);
+    expect((await P.call('GET', 'plugins/otro/open')).status).toBe(405);
+    expect((await P.call('POST', 'plugins')).status).toBe(405);
+    const bad = await pluginLimb({ only: { 'a b': { title: 'x', url: 'http://127.0.0.1:1' }, up: { title: 'x', url: 'http://127.0.0.1:1', pending: '../x' } } });
+    expect(await (await bad.call('GET', 'plugins')).json()).toEqual([]);
+  });
+
+  it('a plugin that is down: up false in the list, 502 through the door', async () => {
+    const P = await pluginLimb();
+    const base = await P.open();
+    await P.down();
+    expect((await (await P.call('GET', 'plugins')).json())[0]).toEqual({ name: 'hoy', title: 'Hoy', pending: null, up: false });
+    expect((await fetch(`${base}x`)).status).toBe(502);
+  });
+
+  it('CORS answers a page of origin "null" on the ticket path alone, and its preflight', async () => {
+    const P = await pluginLimb();
+    const base = await P.open();
+    const pre = await fetch(`${base}echo`, { method: 'OPTIONS', headers: { Origin: 'null', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } });
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get('access-control-allow-origin')).toBe('null');
+    expect(pre.headers.get('access-control-allow-methods')).toContain('DELETE');
+    expect(pre.headers.get('access-control-allow-headers')).toBe('content-type');
+    expect(P.hits).toHaveLength(0);
+    const r = await fetch(`${base}x`, { headers: { Origin: 'null' } });
+    expect(r.headers.get('access-control-allow-origin')).toBe('null');
+    expect((await fetch(`${base}x`)).headers.get('access-control-allow-origin')).toBeNull();
+    expect((await fetch(`${P.door}/app/p/hoy/nope/`, { method: 'OPTIONS', headers: { Origin: 'null' } })).headers.get('access-control-allow-origin')).toBeNull();
+    for (const p of ['plugins', 'status', 'ui/session']) {
+      const o = await P.call(p === 'ui/session' ? 'POST' : 'GET', p, undefined, { Origin: 'null' });
+      expect(o.headers.get('access-control-allow-origin'), p).toBeNull();
+    }
+    expect((await P.call('OPTIONS', 'plugins', undefined, { Origin: 'null' })).headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('/app/events?plugins=1: the number at open, then {plugins_changed, name, pending} on a change; no polling with no stream', async () => {
+    const P = await pluginLimb();
+    await P.call('GET', 'plugins');
+    expect(P.timers.live()).toHaveLength(0);
+    const polled = P.hits.length;
+    const s = sse(`${P.base}events?plugins=1`, { Authorization: `Bearer ${await P.pair('second')}` });
+    await s.until((ev) => ev.length === 2);
+    expect(s.events).toEqual([{ plugins_changed: expect.any(Number), name: 'hoy', pending: 3 }, { plugins_changed: expect.any(Number), name: 'otro', pending: 3 }]);
+    expect(P.hits).toHaveLength(polled + 2);
+    await waitUntil(() => expect(P.timers.live().map((t) => t.ms)).toEqual([20_000]));
+    P.timers.fire();   // nothing changed: no event, the poll armed again
+    await waitUntil(() => expect(P.hits).toHaveLength(polled + 4));
+    await waitUntil(() => expect(P.timers.live()).toHaveLength(1));
+    expect(s.events).toHaveLength(2);
+    P.state.pending = { pending: 4 };
+    P.timers.fire();
+    await s.until((ev) => ev.length === 4);
+    expect(s.events.slice(2).map((e) => e.pending)).toEqual([4, 4]);
+    expect(JSON.stringify(s.events)).not.toContain(TOKEN);
+    // a second stream gets its own first numbers; the first hears nothing
+    const t = sse(`${P.base}events?plugins=1`, { Authorization: `Bearer ${await P.pair('third')}` });
+    await t.until((ev) => ev.length === 2);
+    expect(s.events).toHaveLength(4);
+    // a down plugin is quiet; a stream without the flag hears nothing; the last stream out clears the timer
+    P.state.status = 500;
+    P.timers.fire();
+    await waitUntil(() => expect(P.hits.length).toBeGreaterThan(polled + 6));
+    expect(s.events).toHaveLength(4);
+    const plain = sse(`${P.base}events`, { Authorization: `Bearer ${await P.pair('fourth')}` });
+    await plain.until((_, st) => st.status === 200);
+    await s.close();
+    await t.close();
+    await waitUntil(() => expect(P.timers.live()).toHaveLength(0));
+    await plain.close();
+    const done = P.hits.length;
+    P.timers.fire();
+    expect(P.hits).toHaveLength(done);
+  });
+
+  it('events with no plugins configured or a guest\'s stream: no plugins_changed, no poll', async () => {
+    const G = await pluginLimb();
+    const guest = await G.pairGuest('Maria');
+    const s = sse(`${G.base}events?plugins=1`, { Authorization: `Bearer ${guest}` });
+    await s.until((_, st) => st.status === 200);
+    expect(G.hits).toEqual([]);
+    expect(G.timers.live()).toHaveLength(0);
+    await s.close();
   });
 });
