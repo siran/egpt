@@ -1,0 +1,27 @@
+# Starting points the operator's app offers for a new textecutable (Work -> Scripts -> New). Each `text:` is the whole text of
+# a conversation's scripts/<name>.x.md, shown in a box to edit before it is created. A script runs in its own folder
+# (scripts/), so `..` is the conversation's folder. Point a heartbeat's `script_path:` or an `agent:` beat at it to run it.
+summarise-recent:
+  title: Summarise what happened lately
+  text: |
+    Summarise this conversation's recent activity.
+
+    1. read the newest files in ../transcripts/
+    2. write the summary to ../files/summary.md: five lines at most, what was decided and what is still open
+    3. reply with those five lines
+tidy-report:
+  title: Report on the files folder
+  text: |
+    Report on the files in this conversation. Change nothing.
+
+    1. list ../files/ with sizes and dates
+    2. note what is large, duplicated or older than 90 days
+    3. reply with a short list of what could be tidied, and why
+draft-reply:
+  title: Draft a reply to the last message
+  text: |
+    Draft a reply for the operator to approve. Send nothing.
+
+    1. read the last ten messages of the newest file in ../transcripts/
+    2. write a short reply in the operator's own tone to ../files/draft-reply.md
+    3. reply with the draft

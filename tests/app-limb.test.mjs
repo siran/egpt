@@ -1732,6 +1732,14 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
           return { ...BEAT, paused: action === 'pause' };
         },
       },
+      scripts: {
+        list: async () => [{ id: 's1', name: 'hello', chat: BEAT.chat }],
+        source: async (id) => (id === 's1' ? { text: '1. hi\n' } : null),
+        save: async (id, text) => { acts.push([id, 'save-script', text]); if (text === 'bad') throw Object.assign(new Error('refused'), { refused: true }); return id === 's1' ? { id, name: 'hello' } : null; },
+        remove: async (id) => { acts.push([id, 'remove-script']); return id === 's1' ? { id, deleted: true } : null; },
+        suggestions: async () => ({ templates: [{ key: 'k', title: 'K', text: 't' }], chats: [] }),
+        create: async (spec) => { acts.push(['new', 'create-script', spec]); if (spec.name === 'dup') throw Object.assign(new Error('dup.x.md already exists'), { refused: true }); return spec.ns === 'room/a' ? { id: 'n1', name: spec.name } : null; },
+      },
     };
     return { opts, acts, change: (x) => changed(x) };
   }
@@ -1779,12 +1787,36 @@ describe('the node (v0.7): its work and heartbeats, an operator device\'s alone'
     }
   });
 
+  it('scripts: the same routes, the field is `text` and the sub-path …/<id>/text', async () => {
+    const n = node();
+    const L = await limb(n.opts);
+    await L.pair('pixel');
+    expect((await (await L.call('GET', 'node/scripts')).json())[0]).toMatchObject({ id: 's1', name: 'hello' });
+    expect((await (await L.call('GET', 'node/scripts/suggestions')).json()).templates[0].text).toBe('t');
+    expect(await (await L.call('GET', 'node/scripts/s1/text')).json()).toEqual({ text: '1. hi\n' });
+    expect((await L.call('GET', 'node/scripts/s1/yaml')).status).toBe(404);
+    expect((await L.call('GET', 'node/scripts/nope/text')).status).toBe(404);
+    expect(await (await L.call('PUT', 'node/scripts/s1/text', { text: '2.' })).json()).toMatchObject({ id: 's1' });
+    expect((await L.call('PUT', 'node/scripts/s1/text', { yaml: 'x' })).status).toBe(400);
+    expect((await L.call('PUT', 'node/scripts/s1/text', { text: 'bad' })).status).toBe(409);
+    expect(await (await L.call('DELETE', 'node/scripts/s1')).json()).toEqual({ id: 's1', deleted: true });
+    expect((await L.call('DELETE', 'node/scripts/nope')).status).toBe(404);
+    expect(await (await L.call('POST', 'node/scripts/new', { ns: 'room/a', name: 'k', text: 't' })).json()).toMatchObject({ id: 'n1' });
+    expect((await L.call('POST', 'node/scripts/new', { ns: 'room/zz', name: 'k', text: 't' })).status).toBe(404);
+    expect((await L.call('POST', 'node/scripts/new', { ns: 'room/a', name: 'dup', text: 't' })).status).toBe(409);
+    expect((await L.call('POST', 'node/scripts/new', { ns: 'room/a', name: 'k', yaml: 't' })).status).toBe(400);
+    expect(n.acts).toEqual([['s1', 'save-script', '2.'], ['s1', 'save-script', 'bad'], ['s1', 'remove-script'], ['nope', 'remove-script'], ['new', 'create-script', { ns: 'room/a', name: 'k', text: 't' }], ['new', 'create-script', { ns: 'room/zz', name: 'k', text: 't' }], ['new', 'create-script', { ns: 'room/a', name: 'dup', text: 't' }]]);
+    for (const [m, p] of [['POST', 'node/scripts/s1/text'], ['GET', 'node/scripts/s1'], ['PUT', 'node/scripts/new'], ['POST', 'node/scripts/suggestions']]) {
+      expect((await L.call(m, p, m === 'GET' ? undefined : {})).status, `${m} ${p}`).toBe(405);
+    }
+  });
+
   it('a device that is not an operator: 403 on every /app/node/* route, and no {node_work} on its /app/events', async () => {
     const n = node();
     const L = await limb(n.opts);
     const op = await L.pair('pixel');
     const guest = await L.pairGuest('Maria');
-    for (const [m, p] of [['GET', 'node/work'], ['GET', 'node/heartbeats'], ['POST', 'node/heartbeats/b1/pause'], ['POST', 'node/heartbeats/b1/run'], ['GET', 'node/heartbeats/b1/yaml'], ['PUT', 'node/heartbeats/b1/yaml'], ['DELETE', 'node/heartbeats/b1'], ['POST', 'node/heartbeats/new'], ['GET', 'node/nope']]) {
+    for (const [m, p] of [['GET', 'node/work'], ['GET', 'node/heartbeats'], ['POST', 'node/heartbeats/b1/pause'], ['POST', 'node/heartbeats/b1/run'], ['GET', 'node/heartbeats/b1/yaml'], ['PUT', 'node/heartbeats/b1/yaml'], ['GET', 'node/scripts'], ['PUT', 'node/scripts/s1/text'], ['DELETE', 'node/scripts/s1'], ['POST', 'node/scripts/new'], ['DELETE', 'node/heartbeats/b1'], ['POST', 'node/heartbeats/new'], ['GET', 'node/nope']]) {
       const r = await L.call(m, p);
       expect([r.status, await r.json()], `${m} ${p}`).toEqual([403, { error: 'operator devices only' }]);
     }

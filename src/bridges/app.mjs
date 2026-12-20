@@ -29,6 +29,9 @@
 //   DELETE /app/node/heartbeats/<id>                 → {deleted}: the file moves to heartbeats/.deleted/, never destroyed
 //   GET  /app/node/heartbeats/suggestions            → {templates: [{key, title, yaml}], chats: [{ns, surface, id, title}]}: starting points, and where they can go
 //   POST /app/node/heartbeats/new {ns, name, yaml}  → the new beat, created PAUSED in that chat's heartbeats/ (ns: a chats[] entry's)
+//   GET /app/node/scripts, …/suggestions, GET|PUT …/<id>/text {text}, DELETE …/<id>, POST …/new {ns, name, text}
+//                                                    → the same for a chat's scripts/*.x.md ([{id, name, chat}]; no reload: plain files; delete
+//                                                    moves to scripts/.deleted/; new never overwrites; 409 a refused name or an existing file)
 //                                                    /app/node/* is an operator device's alone (devices.roleOf), else 403;
 //                                                    /app/events?node_work=1 gives it {node_work: item} as each task starts or ends;
 //                                                    without the flag the stream is v0.5/v0.6's alone (installed apps read every event so)
@@ -263,6 +266,7 @@ export async function startAppBridge({
   heartbeats = null,          // { list: async () → [beat], act: async (id, pause|resume|run, device) → beat or null; throws { refused };
                               //   source(id) → {yaml}|null, save(id, yaml, device) → beat|null, remove(id, device) → {deleted}|null,
                               //   suggestions() → {templates, chats}, create({ns, name, yaml}, device) → beat|null }
+  scripts = null,             // { list, source(id) → {text}|null, save(id, text), remove(id), suggestions(), create({ns, name, text}) }: a chat's scripts/*.x.md, the same shape
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   notesDir = null,            // EGPT_HOME/notes: the operator's notes (app-notes.mjs); null: /app/notes 404
   plugins = null,             // limbs.app.plugins { <name>: { title, url, pending?, token: () → the token or null } } (app-plugins.mjs); null: none
@@ -1054,21 +1058,24 @@ export async function startAppBridge({
   async function nodeCall(req, res, device, [what, id, action, ...more]) {
     const one = id == null;
     if (what === 'work' && one) return req.method === 'GET' ? json(res, 200, await nodeWork?.list() ?? []) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'heartbeats' && one) return req.method === 'GET' ? json(res, 200, await heartbeats?.list() ?? []) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'heartbeats' && id === 'suggestions' && !action) return req.method === 'GET' ? json(res, 200, await heartbeats?.suggestions() ?? { templates: [], chats: [] }) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'heartbeats' && id && (id === 'new' ? !action : action === 'yaml' || !action) && !more.length && heartbeats) {
+    // the two kinds of file the operator edits here: its service, the body's field (and the sub-path) of the text, its name
+    const files = what === 'heartbeats' ? { svc: heartbeats, field: 'yaml', noun: 'heartbeat' } : what === 'scripts' ? { svc: scripts, field: 'text', noun: 'script' } : null;
+    if (files && one) return req.method === 'GET' ? json(res, 200, await files.svc?.list() ?? []) : json(res, 405, { error: 'method not allowed' });
+    if (files && id === 'suggestions' && !action) return req.method === 'GET' ? json(res, 200, await files.svc?.suggestions() ?? { templates: [], chats: [] }) : json(res, 405, { error: 'method not allowed' });
+    if (files && id && (id === 'new' ? !action : action === files.field || !action) && !more.length && files.svc) {
+      const { svc, field, noun } = files;
       const verbs = id === 'new' ? ['POST'] : action ? ['GET', 'PUT'] : ['DELETE'];
       if (!verbs.includes(req.method)) { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
       let body = null;
       if (req.method === 'PUT' || id === 'new') {
         body = await bodyOf(req, res, 65536, { max_chars: 16384 });
         if (!body) return;
-        if (typeof body.yaml !== 'string' || (id === 'new' && (typeof body.name !== 'string' || !body.ns))) return json(res, 400, { error: 'yaml: the beat\'s text' + (id === 'new' ? '; name; ns: a suggestions chat\'s' : '') });
+        if (typeof body[field] !== 'string' || (id === 'new' && (typeof body.name !== 'string' || !body.ns))) return json(res, 400, { error: `${field}: the ${noun}'s text` + (id === 'new' ? '; name; ns: a suggestions chat\'s' : '') });
       }
       try {
-        const r = id === 'new' ? await heartbeats.create({ ns: body.ns, name: body.name, yaml: body.yaml }, device)
-          : req.method === 'GET' ? await heartbeats.source(id) : req.method === 'PUT' ? await heartbeats.save(id, body.yaml, device) : await heartbeats.remove(id, device);
-        return r ? json(res, 200, r) : json(res, 404, { error: id === 'new' ? 'no such chat' : 'no such heartbeat' });
+        const r = id === 'new' ? await svc.create({ ns: body.ns, name: body.name, [field]: body[field] }, device)
+          : req.method === 'GET' ? await svc.source(id) : req.method === 'PUT' ? await svc.save(id, body[field], device) : await svc.remove(id, device);
+        return r ? json(res, 200, r) : json(res, 404, { error: id === 'new' ? 'no such chat' : `no such ${noun}` });
       } catch (e) {
         if (!e?.refused) throw e;
         return json(res, 409, { error: e.message });

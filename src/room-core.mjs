@@ -51,6 +51,7 @@ export const AGENTS_ROOT = join(EGPT_HOME, 'agents');
 // The being's schedule folder's NAME, spelled once: Room.heartbeatsDir builds it, and the config
 // resolver's reader (which has an entity dir, not a Room) joins it.
 export const HEARTBEATS_DIR = 'heartbeats';
+export const SCRIPTS_DIR = 'scripts';   // likewise: Room.scriptsDir, and the operator app's script store (src/spine/script-store.mjs)
 
 // ── THIS NODE's files (operator 2026-12-12; opt-in 2026-12-13) ──────────────
 // THE ONE SWITCH, now independent of Syncthing and on by default (namesModeOf; operator 2026-12-16). Names on:
@@ -283,7 +284,7 @@ export class Room {
   // with the only per-agent layer gone from disk there is nothing left to split.
   get directivesDir()  { return join(this.baseDir(), 'directives'); }      // NN-*.md the room's brain(s) can re-read
   get configCardPath() { return join(this.directivesDir, nodeFile('config.readonly', 'yaml')); }   // being-config-card.mjs
-  get scriptsDir()     { return join(this.baseDir(), 'scripts'); }         // *.x.md TEXTECUTABLES the room's brain(s) can be asked to carry out
+  get scriptsDir()     { return join(this.baseDir(), SCRIPTS_DIR); }         // *.x.md TEXTECUTABLES the room's brain(s) can be asked to carry out
   get transcriptsDir() { return join(this.baseDir(), 'transcripts'); }     // finished threads: archived here when the thread changes (transcriptArchiveBase)
   // The being's OWN surface — whatever it is working on right now, in the open (operator
   // 2026-09-20: "perhaps in a conversations/<slug>/{desktop, transcripts, media,
