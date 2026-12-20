@@ -4,6 +4,8 @@
 //     official release (CADDY_ASSETS: SHA-512 from the release's checksums.txt) into EGPT_HOME/bin;
 //   - a generated EGPT_HOME/state/Caddyfile: reverse_proxy to the limb, admin off, storage EGPT_HOME/state/caddy;
 //   - certificates by ACME TLS-ALPN-01 on that port alone (no :80, no DNS credentials): it must be the internet's 443;
+//     or, with dns.route53 (bin must be a Caddy built with that module), DNS-01 in Route 53 so the port may be any, with
+//     secrets/<node>/route53-acme.credentials (AWS shared-credentials format) passed to the Caddy child's env alone;
 //   - restarted with backoff while the spine runs, stopped with it. Its pid is kept in state/caddy/caddy.pid, so one a
 //     killed spine left holding the port is stopped by the next spine before it starts its own.
 import { spawn as nodeSpawn, execFile } from 'node:child_process';
@@ -12,6 +14,7 @@ import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, basename, dirname, isAbsolute } from 'node:path';
 import { procArgv } from './screen-tunnel.mjs';
+import { secretPath } from '../secrets.mjs';
 
 // Bump the version and every hash together, from https://github.com/caddyserver/caddy/releases (caddy_<v>_checksums.txt).
 export const CADDY_VERSION = '2.11.9';
@@ -28,8 +31,10 @@ export const RESTART_MAX_MS = 300_000;
 const STABLE_MS = 60_000;
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const EMAIL_RE = /^[^\s@{}"]+@[^\s@{}"]+$/;
+const ZONE_RE = /^[A-Z0-9]{1,32}$/;
+const CREDENTIALS = 'route53-acme.credentials';   // secrets/<node>/: the AWS shared-credentials file, handed to the Caddy child alone
 
-// limbs.app.front_door.caddy → { domain, port, email, bin }, { error } when a value is wrong, null when absent.
+// limbs.app.front_door.caddy → { domain, port, email, bin[, dns] }, { error } when a value is wrong, null when absent.
 export function frontDoorOf(app) {
   const c = app?.front_door?.caddy;
   if (!c || typeof c !== 'object') return null;
@@ -38,7 +43,14 @@ export function frontDoorOf(app) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: `port ${JSON.stringify(port)} is not a port` };
   if (email !== null && !EMAIL_RE.test(String(email))) return { error: `email ${JSON.stringify(email)} is not an address` };
   if (bin !== null && !(typeof bin === 'string' && isAbsolute(bin))) return { error: `bin ${JSON.stringify(bin)} is not an absolute path` };
-  return { domain, port, email, bin };
+  if (c.dns == null) return { domain, port, email, bin };
+  const dns = c.dns;
+  const providers = typeof dns === 'object' ? Object.keys(dns) : [];
+  if (providers.length !== 1 || providers[0] !== 'route53') return { error: `dns provider ${JSON.stringify(providers.join(', ') || null)} is not supported (route53)` };
+  const zone = dns.route53?.hosted_zone_id;
+  if (typeof zone !== 'string' || !ZONE_RE.test(zone)) return { error: `dns.route53.hosted_zone_id ${JSON.stringify(zone ?? null)} is not a hosted zone id` };
+  if (bin === null) return { error: 'dns needs bin: the official Caddy has no DNS modules, set bin to a Caddy built with the route53 module' };
+  return { domain, port, email, bin, dns: { route53: { hosted_zone_id: zone } } };
 }
 
 // `<exe> version`'s first word (v2.11.9), or null when it does not run.
@@ -58,8 +70,13 @@ export function upstreamOf(bind, port) {
   return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
 }
 
+// The Caddy child's env with dns.route53: that key file alone. Any other AWS variable of the spine's would win over the file, so none is passed.
+const route53Env = (env, credentials) => ({
+  ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^AWS_/i.test(k))),
+  AWS_SHARED_CREDENTIALS_FILE: credentials, AWS_REGION: 'us-east-1', AWS_EC2_METADATA_DISABLED: 'true',
+});
 const quoted = (p) => `"${String(p).replace(/\\/g, '/')}"`;
-export function caddyfileOf({ domain, port = 443, email = null, upstream, storage }) {
+export function caddyfileOf({ domain, port = 443, email = null, upstream, storage, dns = null }) {
   return [
     '{',
     '\tadmin off',
@@ -78,6 +95,7 @@ export function caddyfileOf({ domain, port = 443, email = null, upstream, storag
     '\t\tissuer acme {',
     ...(email ? [`\t\t\temail ${email}`] : []),
     '\t\t\tdisable_http_challenge',
+    ...(dns ? ['\t\t\tdisable_tlsalpn_challenge', '\t\t\tdns route53 {', `\t\t\t\thosted_zone_id ${dns.route53.hosted_zone_id}`, '\t\t\t}'] : []),
     '\t\t}',
     '\t}',
     `\treverse_proxy ${upstream}`,
@@ -113,11 +131,11 @@ export function fileFromArchive(archive, name) {
 }
 
 /**
- * @param {object} o  egptHome; domain, port, email, bin (frontDoorOf); upstream (upstreamOf); log(line)
+ * @param {object} o  egptHome; domain, port, email, bin, dns (frontDoorOf); upstream (upstreamOf); log(line)
  * Seams (tests): spawn, fetch, versionOf(exe), platform, arch, argvOf(pid), kill(pid), onExit(fn), setTimeout/clearTimeout.
  */
 export function createFrontDoor({
-  egptHome, domain, port = 443, email = null, bin: configured = null, upstream, log = () => {},
+  egptHome, domain, port = 443, email = null, bin: configured = null, dns = null, upstream, log = () => {},
   spawn = nodeSpawn, fetch = globalThis.fetch, versionOf = caddyVersionOf, platform = process.platform, arch = process.arch,
   argvOf = procArgv, kill = (pid) => process.kill(pid), onExit = (fn) => process.once('exit', fn),
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout,
@@ -183,7 +201,11 @@ export function createFrontDoor({
     let exe;
     try { exe = await install(); } catch (e) { again(`not installed: ${e?.message ?? e}`); return; }
     if (stopped) return;
-    const c = spawn(exe, ['run', '--config', caddyfile, '--adapter', 'caddyfile'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const credentials = secretPath(egptHome, CREDENTIALS);
+    if (dns && !existsSync(credentials)) { again(`dns route53: the AWS credentials file ${credentials} is missing; not started`); return; }
+    const c = spawn(exe, ['run', '--config', caddyfile, '--adapter', 'caddyfile'], {
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...(dns ? { env: route53Env(process.env, credentials) } : {}),
+    });
     child = c;
     let ended = false;
     const end = (why) => {
@@ -216,7 +238,7 @@ export function createFrontDoor({
     bin, caddyfile,
     async start() {
       mkdirSync(storage, { recursive: true });
-      writeFileSync(caddyfile, caddyfileOf({ domain, port, email, upstream, storage }));
+      writeFileSync(caddyfile, caddyfileOf({ domain, port, email, upstream, storage, dns }));
       reapStale();
       onExit(stop);
       return attempt();
