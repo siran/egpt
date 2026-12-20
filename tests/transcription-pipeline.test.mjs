@@ -319,6 +319,18 @@ describe('transcription pipeline — a 413 from the worker', () => {
     expect(logs.join('\n')).not.toMatch(/cooldown \d+ms/);
   });
 
+  it('a note with nothing in it (422) causes no cooldown either: the note right behind it is transcribed', async () => {
+    const { pipe } = mk({
+      profile: { ...REMOTE_CLI, fallback_order: REMOTE_CLI.fallback_order.slice(0, 1) },   // the worker is the only rung
+      transcribeViaEndpoint: async (path) => {
+        if (path === 'silent-tap') throw Object.assign(new Error('worker 422: transcription produced nothing'), { status: 422 });
+        return 'REMOTE';
+      },
+    });
+    expect(await pipe.transcribe('silent-tap')).toBe(null);
+    expect(await pipe.transcribe('voice-note')).toBe('REMOTE');
+  });
+
   // REGRESSION LOCK: every other failure still trips the breaker.
   it('any other worker status still trips the cooldown', async () => {
     let posts = 0;
