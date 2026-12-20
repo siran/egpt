@@ -136,6 +136,7 @@ import { createOutboxDrain } from '../room-outbox.mjs';
 import { createHeartbeats } from './heartbeats.mjs';
 import { createTimelines, parseTimelines } from './timelines.mjs';
 import { createHeartbeatLoader, parseFrequency, resolveTimeZone } from './heartbeat-loader.mjs';
+import { createScriptStore } from './script-store.mjs';
 import { createConfigResolver, parseEntityConfig, readHeartbeatFiles } from './config-resolver.mjs';
 import { seedSkeletons, copyTreeIfMissing } from './seed.mjs';
 import { readRoomConfig, readRoomsFile, roomsFilePath, agentsFilePath } from '../rooms-file.mjs';
@@ -2700,6 +2701,9 @@ ${more}`, 'utf8');
     const chat = !ns ? null : at ? { surface: at.surface, id: at.chatId, title: getContact(state, at.surface, at.chatId)?.entry?.pushedName ?? slug } : { surface: ns.slice(0, ns.indexOf('/')), id: null, title: slug };
     return { ...b, chat, being: appHandle(being) };
   };
+  const appChat = (state, ns) => appBeat(state, { ns }).chat;
+  const withChat = (state, { ns, ...s }) => ({ ...s, chat: appChat(state, ns) });
+  const scriptStore = createScriptStore({ resolver: configResolver, now });
   let appWorkChanged = () => {};
   // The operator's phone (API v1.1): its notifications enter app:phone; a being in limbs.app.phone.beings (live config, by key
   // or handle) may ask it through the being link.
@@ -2861,6 +2865,18 @@ ${more}`, 'utf8');
           return { templates, chats: namespaces.map((ns) => { const at = chatIdForEntity(state, ns), entry = at ? getContact(state, at.surface, at.chatId)?.entry : null; return { ns, ...appBeat(state, { ns }).chat, being: appHandle(defaultBeingOf(entry)), beings: [...new Set(residentsOf(entry).map(appHandle))] }; }) };
         },
         create: async (spec, device) => { const b = await heartbeatLoader.create(spec, device); return b && appBeat(await _loadState(), b); },
+      },
+      // A conversation's textecutables (script-store.mjs): plain files, each shown with its chat as a beat is.
+      scripts: {
+        list: async () => { const state = await _loadState(); return (await scriptStore.list()).map((s) => withChat(state, s)); },
+        source: (id) => scriptStore.source(id),
+        save: async (id, text) => { const s = await scriptStore.save(id, text); return s && withChat(await _loadState(), s); },
+        remove: (id) => scriptStore.remove(id),
+        suggestions: async () => {
+          const { templates, namespaces } = await scriptStore.suggestions(), state = await _loadState();
+          return { templates, chats: namespaces.map((ns) => ({ ns, ...appChat(state, ns) })) };
+        },
+        create: async (spec) => { const s = await scriptStore.create(spec); return s && withChat(await _loadState(), s); },
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),

@@ -1,6 +1,6 @@
 // work.js — background work. #/work: the node's (v0.7, GET /app/node/work), every task grouped by chat across surfaces,
 // running first, live over /app/events?node_work=1 ({node_work}); its Heartbeats tab, #/heartbeats (GET
-// /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion. #/work/<chat id>: that chat's queue, what runs for
+// /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion; its Scripts tab, #/scripts (GET /app/node/scripts): the same for a chat's scripts/*.x.md. #/work/<chat id>: that chat's queue, what runs for
 // it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing } from './dom.js';
@@ -12,7 +12,8 @@ const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : `${dayLabel
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const tabs = (on) => h('nav', { class: 'tabs' },
   h('a', { class: on === 'work' ? 'tab on' : 'tab', href: '#/work' }, 'Work'),
-  h('a', { class: on === 'heartbeats' ? 'tab on' : 'tab', href: '#/heartbeats' }, 'Heartbeats'));
+  h('a', { class: on === 'heartbeats' ? 'tab on' : 'tab', href: '#/heartbeats' }, 'Heartbeats'),
+  h('a', { class: on === 'scripts' ? 'tab on' : 'tab', href: '#/scripts' }, 'Scripts'));
 // A chat card's title: the chat (an app chat links to it) and its surface.
 const chatTitle = (chat) => [chat.surface === 'app' && chat.id ? h('a', { href: chatHref(chat.id) }, chat.title ?? chat.id) : (chat.title ?? chat.id ?? '?'), ' ', h('span', { class: 'surface' }, chat.surface ?? '?')];
 
@@ -303,6 +304,81 @@ export function heartbeatsView() {
     try {
       const list = await api('node/heartbeats');
       if (!gone) { beats = list; if (!editing) draw(); }
+    } catch (e) { if (!gone) showError(e); }
+  });
+  return { el, dispose() { gone = true; stop(); } };
+}
+
+// Every script (a conversation's scripts/*.x.md), grouped by chat: Edit (its text in a box), Delete after a confirm (the file
+// is kept in scripts/.deleted/), New (a suggested text, any chat). Plain files: nothing runs or reloads from here.
+export function scriptsView() {
+  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, 'Loading…'));
+  const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, 'New');
+  const el = h('section', { class: 'view' }, header('Scripts', { back: '#/', actions: [newBtn] }), tabs('scripts'), h('div', { class: 'scroll' }, body));
+  let list = [], gone = false, busy = false, editing = null;   // editing: { item?, text, error, sugg?, ns?, name?, card? } while the box is open (the refresh leaves the screen alone)
+  const done = (next) => { editing = null; if (!gone) { if (next) list = list.some((x) => x.id === next.id) ? list.map((x) => (x.id === next.id ? next : x)) : [...list, next]; draw(); } };
+  async function openEdit(x) {
+    try { editing = { item: x, text: (await api(`node/scripts/${encodeURIComponent(x.id)}/text`)).text, error: null }; draw(); } catch (e) { showError(e); }
+  }
+  async function openNew() {
+    try { const sugg = await api('node/scripts/suggestions'); editing = { sugg, text: sugg.templates[0]?.text ?? '', ns: sugg.chats[0]?.ns, name: sugg.templates[0]?.key ?? '', error: null }; draw(); } catch (e) { showError(e); }
+  }
+  async function save() {
+    if (busy) return;
+    busy = true;
+    const e = editing;
+    try {
+      done(e.item
+        ? await api(`node/scripts/${encodeURIComponent(e.item.id)}/text`, { method: 'PUT', body: { text: e.text } })
+        : await api('node/scripts/new', { method: 'POST', body: { ns: e.ns, name: e.name, text: e.text } }));
+    } catch (err) { e.error = err.message; if (!gone) draw(); }
+    finally { busy = false; }
+  }
+  async function remove(x) {
+    if (busy || !window.confirm(`Delete ${x.name}? Its file is kept in scripts/.deleted/.`)) return;
+    busy = true;
+    try { await api(`node/scripts/${encodeURIComponent(x.id)}`, { method: 'DELETE' }); if (!gone) { list = list.filter((y) => y.id !== x.id); draw(); } } catch (e) { if (!gone) showError(e); }
+    finally { busy = false; }
+  }
+  const pick = (opts, value, onchange) => h('select', { onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, label]) => h('option', { value: v, ...(v === value ? { selected: true } : {}) }, label)));
+  const field = (label, input) => h('label', { class: 'field' }, h('span', { class: 'lab' }, label), input);
+  function editor() {
+    const e = editing;
+    e.card = h('div', { class: 'card editor' },
+      h('h2', {}, e.item ? `Edit ${e.item.name}` : 'New script'),
+      e.sugg ? [
+        field('Suggestion', pick(e.sugg.templates.map((t) => [t.key, t.title]), e.name, (k) => { e.name = k; e.text = e.sugg.templates.find((x) => x.key === k).text; draw(); })),
+        field('Chat', pick(e.sugg.chats.map((c) => [c.ns, c.title ?? c.ns]), e.ns, (v) => { e.ns = v; })),
+        field('Name', h('input', { type: 'text', value: e.name, 'aria-label': 'Name', oninput: (ev) => { e.name = ev.target.value; } })),
+      ] : null,
+      h('textarea', { rows: 12, 'aria-label': 'Script text', oninput: (ev) => { e.text = ev.target.value; } }, e.text),
+      e.error ? h('p', { class: 'muted pad' }, e.error) : null,
+      h('div', { class: 'acts' },
+        h('button', { type: 'button', class: 'btn', onclick: save }, e.item ? 'Save' : 'Create'),
+        h('button', { type: 'button', class: 'btn', onclick: () => done() }, 'Cancel')));
+    return e.card;
+  }
+  const row = (x) => h('div', { class: 'work beat' },
+    h('div', { class: 'worktext' }, x.name),
+    h('div', { class: 'acts' },
+      h('button', { type: 'button', class: 'btn', onclick: () => openEdit(x) }, 'Edit'),
+      h('button', { type: 'button', class: 'btn', onclick: () => remove(x) }, 'Delete')));
+  function draw() {
+    const groups = new Map();
+    for (const x of [...list].sort((a, b) => a.name.localeCompare(b.name))) {
+      const k = `${x.chat.surface}\n${x.chat.id ?? x.chat.title}`;
+      if (!groups.has(k)) groups.set(k, { chat: x.chat, list: [] });
+      groups.get(k).list.push(x);
+    }
+    body.replaceChildren(...[editing ? editor() : null, ...(groups.size
+      ? [...groups.values()].map(({ chat, list: l }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), l.map(row)))
+      : [h('p', { class: 'muted pad' }, 'No scripts.')])].filter(Boolean));   // a null child would be written as the text "null"
+    editing?.card.scrollIntoView?.({ block: 'start' });
+  }
+  const stop = refreshing(15_000, async () => {
+    try {
+      const l = await api('node/scripts');
+      if (!gone) { list = l; if (!editing) draw(); }
     } catch (e) { if (!gone) showError(e); }
   });
   return { el, dispose() { gone = true; stop(); } };

@@ -294,7 +294,7 @@ describe('the node\'s Work view (v0.7)', () => {
     const titles = v.el.all((e) => e.tagName === 'h2');
     expect(titles[1].find((e) => e.tagName === 'a').href).toBe('#/chat/app%3Aegpt');
     expect(titles[0].find((e) => e.tagName === 'a')).toBeNull();
-    expect(v.el.all((e) => e.tagName === 'a' && /\btab\b/.test(e.className)).map((e) => [e.text(), e.href, e.className])).toEqual([['Work', '#/work', 'tab on'], ['Heartbeats', '#/heartbeats', 'tab']]);
+    expect(v.el.all((e) => e.tagName === 'a' && /\btab\b/.test(e.className)).map((e) => [e.text(), e.href, e.className])).toEqual([['Work', '#/work', 'tab on'], ['Heartbeats', '#/heartbeats', 'tab'], ['Scripts', '#/scripts', 'tab']]);
     noMarkup(v.el);
     v.dispose();
     expect(streams[0].readyState).toBe(FakeEventSource.CLOSED);
@@ -373,7 +373,7 @@ describe('the Heartbeats tab (v0.7)', () => {
     expect(metas('alive')[2]).toBe('last: not run yet');
     expect(row('dj').all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Resume', 'Run now']);
     expect(row('saludo').all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Pause', 'Run now']);
-    expect(v.el.all((e) => /\btab\b/.test(e.className)).map((e) => e.className)).toEqual(['tab', 'tab on']);
+    expect(v.el.all((e) => /\btab\b/.test(e.className)).map((e) => e.className)).toEqual(['tab', 'tab on', 'tab']);
     v.dispose();
   });
 
@@ -526,6 +526,69 @@ describe('the Heartbeats tab: edit, delete, new from a suggestion', () => {
     expect(calls).toEqual([{ method: 'POST', url: '/app/node/heartbeats/new', body: { ns: 'room/dj', name: 'daily-summary', yaml: 'daily: "08:30"\nagent: pi\nprompt: Resume.\n' } }]);
     expect(v.el.all((e) => e.className === 'work beat')).toHaveLength(2);
     expect(v.el.text()).toContain('paused');
+    v.dispose();
+  });
+});
+
+describe('the Scripts tab: list, edit, delete, new from a suggestion', () => {
+  const script = (id, name, chat = { surface: 'room', id: null, title: 'dj' }) => ({ id, name, chat });
+  let calls;
+  async function open(list) {
+    calls = [];
+    window.confirm = vi.fn(() => false);
+    routes['/app/node/scripts'] = list;
+    routes['/app/node/scripts/s1/text'] = { text: '1. say hi\n' };
+    routes['/app/node/scripts/suggestions'] = { templates: [{ key: 'tidy-report', title: 'Tidy', text: '1. list ../files/\n' }], chats: [{ ns: 'room/dj', surface: 'room', id: null, title: 'dj' }] };
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (init.method && init.method !== 'GET') { calls.push({ method: init.method, url, body: init.body && JSON.parse(init.body) }); return url.endsWith('/new') ? json(script('n1', 'tidy-report')) : url.endsWith('/text') ? json(script('s1', 'hello')) : json({ id: 's1', deleted: true }); }
+      return url in routes ? json(routes[url]) : json({ error: 'not found' }, 404);
+    }));
+    const { scriptsView } = await import('../src/bridges/app-ui/work.js');
+    const v = scriptsView();
+    await flush();
+    const button = (label) => v.el.find((e) => e.tagName === 'button' && e.kids.includes(label));
+    return { v, button };
+  }
+
+  it('lists scripts grouped by chat, each with Edit and Delete', async () => {
+    const { v } = await open([script('s1', 'hello'), script('s2', 'other', { surface: 'room', id: null, title: 'web' })]);
+    expect(v.el.all((e) => e.tagName === 'h2').map((e) => e.text())).toEqual(['dj room', 'web room']);
+    expect(v.el.all((e) => e.className === 'work beat')[0].all((e) => e.tagName === 'button').map((e) => e.text())).toEqual(['Edit', 'Delete']);
+    v.dispose();
+  });
+
+  it('Edit opens the text, Save PUTs it; Delete asks first and the row goes', async () => {
+    const { v, button } = await open([script('s1', 'hello')]);
+    button('Edit').dispatchEvent(new Event('click'));
+    await flush();
+    const box = () => v.el.find((e) => e.tagName === 'textarea');
+    expect(box().text()).toBe('1. say hi\n');
+    box().value = '1. say bye\n';
+    box().dispatchEvent(new Event('input'));
+    button('Save').dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls).toEqual([{ method: 'PUT', url: '/app/node/scripts/s1/text', body: { text: '1. say bye\n' } }]);
+    expect(box()).toBeNull();
+    button('Delete').dispatchEvent(new Event('click'));
+    await flush();
+    expect(window.confirm).toHaveBeenCalledWith('Delete hello? Its file is kept in scripts/.deleted/.');
+    window.confirm = vi.fn(() => true);
+    button('Delete').dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls[1]).toEqual({ method: 'DELETE', url: '/app/node/scripts/s1', body: undefined });
+    expect(v.el.all((e) => e.className === 'work beat')).toHaveLength(0);
+    v.dispose();
+  });
+
+  it('New offers the suggestion in a box and POSTs its chat, name and text; the script appears', async () => {
+    const { v, button } = await open([script('s1', 'hello')]);
+    button('New').dispatchEvent(new Event('click'));
+    await flush();
+    expect(v.el.find((e) => e.tagName === 'textarea').text()).toBe('1. list ../files/\n');
+    button('Create').dispatchEvent(new Event('click'));
+    await flush();
+    expect(calls).toEqual([{ method: 'POST', url: '/app/node/scripts/new', body: { ns: 'room/dj', name: 'tidy-report', text: '1. list ../files/\n' } }]);
+    expect(v.el.all((e) => e.className === 'work beat')).toHaveLength(2);
     v.dispose();
   });
 });

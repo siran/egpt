@@ -1251,6 +1251,8 @@ room's own `config.yaml`.
   loader must accept the text, else the file is put back) or deleted (the file moves to `heartbeats/.deleted/`,
   never destroyed); beats declared in a config.yaml are listed read-only. **New** starts from a suggestion
   (`config/skeletons/heartbeat-suggestions.yaml`), in the chat you pick, and starts paused.
+- **Scripts** (Work → Scripts) — the same for a conversation's `scripts/*.x.md` textecutables: list by chat, edit, delete (moved to
+  `scripts/.deleted/`), **New** from `config/skeletons/script-suggestions.yaml`. Plain files: nothing to reload, nothing validated.
 
 The spine materializes the resolved set to `~/.egpt/heartbeats.readonly.yaml` —
 at the profile root, beside `config.readonly.yaml` and
