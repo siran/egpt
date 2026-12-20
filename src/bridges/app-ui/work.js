@@ -3,14 +3,14 @@
 // /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion; its Pending tab, #/pending (GET /app/pending): the open yes / no questions, answered by buttons (POST /app/pending/<chat>/<id>); its Scripts tab, #/scripts (GET /app/node/scripts): the same for a chat's scripts/*.x.md. #/work/<chat id>: that chat's queue, what runs for
 // it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
 import { api, BASE } from './api.js';
-import { h, header, hhmm, dayKey, dayLabel, showError, refreshing } from './dom.js';
+import { h, header, hhmm, dayKey, dayLabel, showError, refreshing, inSettings } from './dom.js';
 
 export const MARK = { running: '⚙️', done: '✓', failed: '✗', stopped: '⏹', ended: '◦' };
 const JUST_MS = 10 * 60_000;    // finished work keeps its mark this long
 const STALE_MS = 15 * 60_000;   // a running post with nothing newer: liveness posts again every 10 min while work runs
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : `${dayLabel(ts)} ${hhmm(ts)}`);
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
-const tabs = (on) => h('nav', { class: 'tabs' },
+const tabs = (on) => inSettings() ? null : h('nav', { class: 'tabs' },
   h('a', { class: on === 'work' ? 'tab on' : 'tab', href: '#/work' }, 'Work'),
   h('a', { class: on === 'heartbeats' ? 'tab on' : 'tab', href: '#/heartbeats' }, 'Heartbeats'),
   h('a', { class: on === 'scripts' ? 'tab on' : 'tab', href: '#/scripts' }, 'Scripts'),

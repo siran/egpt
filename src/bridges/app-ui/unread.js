@@ -2,7 +2,8 @@
 // its newest lines from others (people, beings); a transcript's time is its minute. This phone keeps, per chat (the list's key:
 // a conversation, else the chat's id), the last it saw: [time, how many lines had that time]. Kept in localStorage as
 // egpt-chats-seen {init, seen}; init: the list has had its first use, when everything counts as seen. egpt-chats-count: off
-// shows a dot, else the number; read here alone.
+// shows a dot, else the number; read here alone, after the app's own switch (egptNative.chatsCount: 'on' | 'off', the phone's
+// Settings; '' or none: not set there).
 import { showError } from './dom.js';
 
 const SEEN_KEY = 'egpt-chats-seen', COUNT_KEY = 'egpt-chats-count';
@@ -10,7 +11,10 @@ const SEEN_KEY = 'egpt-chats-seen', COUNT_KEY = 'egpt-chats-count';
 function read(key) { try { return localStorage.getItem(key); } catch (e) { showError(e); return null; } }
 function write(state) { try { localStorage.setItem(SEEN_KEY, JSON.stringify(state)); } catch (e) { showError(e); } }
 
-export const countOn = () => read(COUNT_KEY) !== 'off';
+function fromApp() {
+  try { const v = window.egptNative?.chatsCount?.(); return v === 'on' || v === 'off' ? v : null; } catch { return null; }
+}
+export const countOn = () => (fromApp() ?? read(COUNT_KEY)) !== 'off';
 
 export function loadSeen() {
   const raw = read(SEEN_KEY);

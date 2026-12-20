@@ -142,6 +142,7 @@ export function chatsView() {
   }
   search.addEventListener('input', draw);
   sorter.addEventListener('change', () => { sort = sorter.value; keep(SORT_KEY, sort); draw(); });
+  window.addEventListener('egpt-count', draw);   // the phone's counter switch changed (the app says so)
 
   const stop = refreshing(15_000, async () => {
     try {
@@ -157,7 +158,7 @@ export function chatsView() {
       draw();
     } catch (e) { if (!gone) showError(e); }
   });
-  return { el, dispose() { gone = true; stop(); } };
+  return { el, dispose() { gone = true; stop(); window.removeEventListener('egpt-count', draw); } };
 }
 
 export function newChatView(handle) {

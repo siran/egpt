@@ -1352,6 +1352,11 @@ export async function startAppBridge({
     if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'devices' && id == null) {   // the phones paired with this node (name, role, when last used): an operator device's, read only
+      if (!operatorOnly(device)) return json(res, 403, { error: 'operator devices only' });
+      if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+      return json(res, 200, devices.list().filter((d) => ['operator', 'guest'].includes(d.role)).map(({ device: name, role, person, created, last_seen }) => ({ device: name, role, ...(person ? { person } : {}), created, last_seen, ...(name === device ? { this: true } : {}) })));
+    }
     if (what === 'status' && id == null) return route === 'GET status' ? json(res, 200, await statusOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'contacts' && id == null) return route === 'GET contacts' ? json(res, 200, await contactsOf(who)) : json(res, 405, { error: 'method not allowed' });
     if (what === 'update' && id == null) return route === 'GET update' ? update(res, url.searchParams.get('channel') ?? 'stable') : json(res, 405, { error: 'method not allowed' });
