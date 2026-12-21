@@ -28,7 +28,7 @@ const chatTitle = (chat) => [chat.surface === 'app' && chat.id ? h('a', { href: 
 // A list read from path() and kept live over /app/events (events: its query), the stream opened first, so what comes while
 // the list is read comes over it (take: each event; put: the list); a stream the browser gave up on: read again later.
 // refused: the read answered 403 or 404 — stopped, and told. Returns its stop.
-function liveList(path, take, put, events = '', refused = null) {
+export function liveList(path, take, put, events = '', refused = null) {
   let es = null, retry = null, fails = 0, gone = false;
   function connect() {
     es?.close();
@@ -67,7 +67,7 @@ function liveList(path, take, put, events = '', refused = null) {
 export const minutesOf = (x, t = Date.now()) => (x.state === 'running' && x.started_ts ? Math.floor((t - x.started_ts) / 60_000) : x.minutes ?? 0);
 // Running first (newest first), then finished (latest first).
 const rank = (x) => (x.state === 'running' ? [0, -(x.started_ts ?? 0)] : [1, -(x.ended_ts ?? 0)]);
-const byRank = (a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1];
+export const byRank = (a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1];
 // Finished work as one word: done if all of it was, failed if any failed, else ended.
 export const settled = (list) => (list.every((x) => x.state === 'done') ? 'done' : list.some((x) => x.state === 'failed') ? 'failed' : 'ended');
 // A registry task is a chat's when it is its being's and there (the chat, or a door's conversation); a pinned being's (one
@@ -77,7 +77,7 @@ export const ofChat = (x, chat) => !!chat?.being && x.being === chat.being
 
 // The registry's tasks by id. A finished one is never taken back to running by a list read before it ended; a running one
 // a later read lacks is gone, unless an event told it after that read began.
-function taskStore() {
+export function taskStore() {
   const items = new Map();
   let told = new Set();
   const put = (x) => { const had = items.get(x.id); if (!(had && had.state !== 'running' && x.state === 'running')) items.set(x.id, x); };
@@ -95,7 +95,7 @@ function taskStore() {
 
 // A task as a Work row: its mark and title; being, kind, how it finished, minutes. node: the node page's, the being a chip and
 // the row accented (failed red, running long amber, just finished green); the chat's queue keeps the plain one.
-const taskRow = (x, node = false) => {
+export const taskRow = (x, node = false) => {
   const rest = [x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, t('{n} min', { n: minutesOf(x) })].filter(Boolean).join(' · ');
   const now = Date.now(), mark = !node ? '' : x.state === 'failed' ? ' bad' : x.state === 'running' ? (now - (x.started_ts ?? now) > LONG_MS ? ' slow' : '') : now - (x.ended_ts ?? 0) < JUST_MS ? ' fresh' : '';
   return h('div', { class: `work${mark}` },
@@ -449,9 +449,11 @@ export function scriptsView() {
 // No. The countdown runs in the page from expiresAt (one local 1-s timer, no request); the list is read again as the other
 // tabs are. An answer takes the item off; 410 (answered in the chat meanwhile, or expired) says so and takes it off too.
 export const left = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-export function pendingView() {
-  const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const el = h('section', { class: 'view' }, header(t('Pending'), { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
+// embed: { limit, onCount } — the list alone, without its header and tabs, for another page (Today): at most `limit` rows,
+// onCount(n) told how many are open.
+export function pendingView(embed = null) {
+  const body = h('div', { class: embed ? '' : 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const el = embed ? body : h('section', { class: 'view' }, header(t('Pending'), { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
   let list = [], gone = false, tick = null, note = null;
   const sending = new Set();   // keys being answered: a second tap is not a second answer
   const key = (q) => `${q.chatId}\n${q.id}`;
@@ -480,8 +482,9 @@ export function pendingView() {
   };
   function draw() {
     clocks.clear();
+    embed?.onCount(list.length);
     body.replaceChildren(...[note ? h('p', { class: 'muted pad' }, note) : null,
-      ...(list.length ? [h('div', { class: 'card' }, list.map(row))] : [h('p', { class: 'muted pad' }, t('Nothing pending.'))])].filter(Boolean));   // a null child would be written as the text "null"
+      ...(list.length ? [h('div', { class: 'card' }, list.slice(0, embed?.limit ?? list.length).map(row))] : [h('p', { class: 'muted pad' }, t('Nothing pending.'))])].filter(Boolean));   // a null child would be written as the text "null"
   }
   function ticking() {
     clearTimeout(tick);
