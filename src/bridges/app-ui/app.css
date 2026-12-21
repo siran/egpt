@@ -340,3 +340,11 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .swatch[aria-pressed="true"] { border-color: var(--text); }
 .swatch.auto { width: auto; padding: 0 12px; border-radius: 999px; border-color: var(--border); background: var(--panel); box-shadow: none; font-size: 0.85rem; color: var(--text); }
 .swatch.auto[aria-pressed="true"] { border-color: var(--text); }
+.workbar { padding: 6px 8px; align-items: center; }
+.chip { border: 0; cursor: pointer; font: inherit; font-size: 0.85rem; color: inherit; }
+.chip.on { background: var(--accent); color: var(--accent-text); }
+.work .tag.being { font-weight: 700; color: var(--text); }
+.work.bad { border-left: 3px solid var(--bad); padding-left: 8px; background: var(--bad-bg); }
+.work.slow { border-left: 3px solid var(--accent-2); padding-left: 8px; }
+.work.fresh { border-left: 3px solid var(--ok); padding-left: 8px; }
+.btn.fold { display: inline-flex; align-items: center; margin: 4px 0; }
