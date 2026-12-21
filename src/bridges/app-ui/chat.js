@@ -13,7 +13,7 @@
 // a bubble held offers a quick row of reactions (👍 👎 ❓ ❤️ 😂 🙏 and any other), yours again takes it off.
 // 🎤 (voice.js) records a voice note and sends it as a file with X-Voice: 1: in a being's chat the node transcribes it for the being,
 // in a door it is posted on the real chat as audio.
-// 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
+// Chat · Media · Links under the header (chat-tabs.js): the chat's files and links, by node request. 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
 // Audio (a voice note) plays inline, one <audio> per file kept across redraws, its transcript open under it (a tap folds it).
 // One ending starts the next below: its audio, else its text read aloud (Read aloud in the menu starts the chain from a text
 // message; the phone's voice, egptNative.speak, else the browser's, speechSynthesis; neither: no item). The row read is marked and
@@ -29,6 +29,7 @@ import { readable, readerHref, remember } from './reader.js';
 import { composer } from './composer.js';
 import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
+import { chatTabs } from './chat-tabs.js';
 import { markIcon, chatWork, minutesOf, settled, stateWord } from './work.js';
 import { icon } from './icons.js';
 import { folderHref, fileHref, pathLinks } from './folder.js';
@@ -76,7 +77,8 @@ export function chatView(chatId) {
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
   const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
-  const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), found, pane, box.el);
+  const tabs = chatTabs(chatId, { view: (items, at) => view(items, at), onTab: (name) => el.setAttribute('data-tab', name) });
+  const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), tabs.bar, ...tabs.panes, found, pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve(), ready = false;
@@ -540,6 +542,7 @@ export function chatView(chatId) {
       box.dispose();
       voice?.dispose();
       viewer?.dispose();
+      tabs.dispose();
       staged.forEach(release);
     },
   };

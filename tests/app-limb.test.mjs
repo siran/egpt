@@ -1796,7 +1796,7 @@ describe('web UI (v0.4)', () => {
       expect(r.headers.get('content-type')).toBe(name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       if (name.endsWith('.js')) todo.push(...[...(await r.text()).matchAll(/^import .* from '\.\/([^']+)';$/gm)].map((m) => m[1]));
     }
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'find.js', 'folder.js', 'i18n.js', 'icons.js', 'markdown.js', 'net.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat-tabs.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'find.js', 'folder.js', 'i18n.js', 'icons.js', 'markdown.js', 'net.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
@@ -3777,5 +3777,63 @@ describe('/app/pins: the operator\'s pinned chats, one ordered list on the node'
     await L.pairGuest();
     expect((await L.call('GET', 'pins')).status).toBe(403);
     expect((await L.call('PUT', 'pins', { pins: ['a'] })).status).toBe(403);
+  });
+});
+
+describe('GET /app/chats/<id>/media and /links: the chat\'s files and links, newest first', () => {
+  const beingsFor = async (g) => (g == null ? Object.values(BEINGS) : g === 'guest:maria' ? [BEINGS.egpt] : []);
+  async function mediaLimb() {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-media-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'media'));
+    const L = await limb({ beingsFor, operatorName: 'An', folderOf: async () => root });
+    const op = await L.pair('pixel');
+    const maria = await L.pairGuest('Maria');
+    const as = (t) => (m, p, b) => { L.setToken(t); return L.call(m, p, b); };
+    return { ...L, root, asOp: as(op), asMaria: as(maria) };
+  }
+  const line = (when, kind, id, name) => `- ${when} · Ana · ${kind}${id ? ` · #${id}` : ''} · [${name}](${name})\n`;
+
+  it('merges every node\'s index, newest first, paged by before/limit; the url serves the bytes; a line whose file is gone is left out', async () => {
+    const L = await mediaLimb();
+    await L.asOp('POST', 'chats', { being: 'e' });
+    const names = ['20261201-100000-ana-image-m1.jpg', '20261202-100000-ana-audio-m2.ogg', '20261203-100000-ana-document-m3.pdf'];
+    for (const n of names) await writeFile(join(L.root, 'media', n), `bytes of ${n}`);
+    await writeFile(join(L.root, 'media', 'index.kg.md'), line('2026-12-01 10:00', 'image', 'm1', names[0]) + line('2026-12-02 10:00', 'audio', 'm2', names[1]));
+    await writeFile(join(L.root, 'media', 'index.do.md'), line('2026-12-03 10:00', 'document', 'm3', names[2]) + line('2026-12-04 10:00', 'image', 'm4', '20261204-100000-ana-image-m4.jpg') + 'not an entry\n');
+    const items = await (await L.asOp('GET', 'chats/app%3Aegpt/media')).json();
+    expect(items.map((i) => i.name)).toEqual([...names].reverse());
+    expect(items[2]).toMatchObject({ type: 'image', mime: 'image/jpeg', ts: Date.UTC(2026, 11, 1, 10), msg_id: 'm1' });
+    const page = await (await L.asOp('GET', `chats/app%3Aegpt/media?limit=1&before=${items[0].ts}`)).json();
+    expect(page.map((i) => i.name)).toEqual([names[1]]);
+    const r = await L.asOp('GET', items[0].url.replace('/app/', ''));
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe(`bytes of ${names[2]}`);
+  });
+
+  it('links: each url once at its newest message, trailing punctuation off, work lines and other chats not read; newest first, paged', async () => {
+    const L = await mediaLimb();
+    await L.asOp('POST', 'chats', { being: 'e' });
+    await L.b.send('mira https://example.com/a, y (https://example.org/b).', { chatId: 'app:egpt' });
+    await L.b.send('otra vez https://example.com/a', { chatId: 'app:egpt' });
+    const links = await (await L.asOp('GET', 'chats/app%3Aegpt/links')).json();
+    expect(links.map((l) => l.url).sort()).toEqual(['https://example.com/a', 'https://example.org/b']);
+    const a = links.find((l) => l.url === 'https://example.com/a');
+    expect(a).toMatchObject({ from: 'e', msg_id: expect.any(String), ts: expect.any(Number) });
+    expect((await (await L.asOp('GET', 'chats/app%3Aegpt/links?limit=1')).json())).toHaveLength(1);
+    expect((await (await L.asOp('GET', `chats/app%3Aegpt/links?before=${a.ts - 1}`)).json())).toEqual([]);
+  });
+
+  it('a guest: its own chat, files only those its messages carry; the operator\'s chat is 404 for it, as /messages', async () => {
+    const L = await mediaLimb();
+    await L.asOp('POST', 'chats', { being: 'e' });
+    await L.asMaria('POST', 'chats', { being: 'e' });
+    await writeFile(join(L.root, 'media', '20261201-100000-ana-image-m1.jpg'), 'x');
+    await writeFile(join(L.root, 'media', 'index.md'), line('2026-12-01 10:00', 'image', 'm1', '20261201-100000-ana-image-m1.jpg'));
+    expect(await (await L.asMaria('GET', 'chats/app%3Ag.maria.egpt/media')).json()).toEqual([]);
+    await L.b.send('see https://example.com/g', { chatId: 'app:g.maria.egpt' });
+    expect((await (await L.asMaria('GET', 'chats/app%3Ag.maria.egpt/links')).json()).map((l) => l.url)).toEqual(['https://example.com/g']);
+    for (const w of ['media', 'links']) expect((await L.asMaria('GET', `chats/app%3Aegpt/${w}`)).status).toBe(404);
+    expect((await L.asOp('POST', 'chats/app%3Ag.maria.egpt/media')).status).toBe(404);
   });
 });
