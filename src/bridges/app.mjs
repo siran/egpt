@@ -90,6 +90,9 @@
 //                                                    as a rev bump; GET /app/notes/<id>/files/<name> serves it; 404 no such note
 //                                                    /app/notes is an operator device's alone, else 403; /app/events?notes=1 gives
 //                                                    it {notes_changed: now} on each change
+//   POST /app/transcribe (X-Filename, raw audio, up to MAX_FILE_BYTES) → {text, error?}: the node's own transcriber (as a voice note's),
+//                                                    nothing posted to any chat, no model; text '' when it could not (error says why);
+//                                                    501 no transcriber on this node; operator devices only, else 403
 //   GET  /app/pins                                   → {pins: [key, …]}: the operator's pinned chats (a conversation, else a chat id), in their order
 //   PUT  /app/pins {pins: [key, …]}                  → {pins}: the list replaced (app-pins.json in the state dir); 400 not a list of strings; operator devices only, else 403
 //   GET  /app/plugins                                → [{name, title, pending: n|null, up}] (v1.4, app-plugins.mjs): the plugins of
@@ -160,6 +163,7 @@ import { stripInvisible } from '../invisible.mjs';
 import { MIME_BY_EXT, mediaKind } from '../media-kind.mjs';
 import { confinedFile } from '../spine/reply-actions.mjs';
 import { savedEntry, withMediaLines, startVoiceNote } from './limb-intake.mjs';
+import { transcribeVoiceNote } from '../incoming-media.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
 import { createHealthWatch } from './app-health.mjs';
 import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS } from './limb-panel.mjs';
@@ -1010,6 +1014,22 @@ export async function startAppBridge({
     } finally { if (!pending) await drop(); }
   }
 
+  // POST /app/transcribe: the audio to a temp file, the node's transcriber over it (serialised with the voice notes'), the text back.
+  async function transcribeCall(req, res, device) {
+    if (req.method !== 'POST') { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
+    if (!transcribe) { req.resume(); return json(res, 501, { error: 'no transcriber on this node' }); }
+    const tmp = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}.tr`);
+    try {
+      await mkdir(mediaDir, { recursive: true });
+      const size = await bodyToFile(req, tmp, MAX_FILE_BYTES);
+      if (size == null) return json(res, 413, { error: 'file too large', max_bytes: MAX_FILE_BYTES });
+      log(`transcribe: ${device} sent ${size} bytes`);
+      const meta = {};
+      const text = await transcribing('whisper', () => transcribeVoiceNote({ localPath: tmp, transcribe, audioCfg: transcribeCfg ?? {}, onLog: log, meta }));
+      return json(res, 200, text ? { text } : { text: '', error: meta.error ?? 'no transcription' });
+    } finally { await unlink(tmp).catch(() => {}); }
+  }
+
   // A message's file, in the folder of a chat `who` sees; a file an operator's folder listing named; else the offered APK.
   // { abs, size, name, mime } or null.
   async function fileById(id, who) {
@@ -1497,6 +1517,7 @@ export async function startAppBridge({
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pending') return operatorOnly(device) ? pendingCall(req, res, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'transcribe') return operatorOnly(device) ? transcribeCall(req, res, device) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pins') return operatorOnly(device) ? (pinsFile ? pinsCall(req, res, device) : json(res, 404, { error: 'no state dir' })) : json(res, 403, { error: 'operator devices only' });
     if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
