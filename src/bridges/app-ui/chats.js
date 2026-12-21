@@ -20,13 +20,14 @@ import { t } from './i18n.js';
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
-const SORT_KEY = 'egpt-chats-sort', PINS_KEY = 'egpt-chats-pins';
+const SORT_KEY = 'egpt-chats-sort', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded';
 
 function stored(key, parse, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : parse(v); } catch (e) { showError(e); return fallback; }
 }
 function keep(key, v) { try { localStorage.setItem(key, v); } catch (e) { showError(e); } }
-const pinsOf = (v) => { const a = JSON.parse(v); if (!Array.isArray(a)) throw new Error('pinned chats: not a list'); return new Set(a); };
+const listOf = (what) => (v) => { const a = JSON.parse(v); if (!Array.isArray(a)) throw new Error(`${what}: not a list`); return new Set(a); };
+const pinsOf = listOf('pinned chats'), foldedOf = listOf('folded networks');
 
 // The rows: own chats and DMs, each conversation once (the newest door of a conversation the node no longer lists too).
 export function itemsOf(chats, convs) {
@@ -85,6 +86,7 @@ export function chatsView() {
     controls, h('div', { class: 'scroll', onscroll: holding.stop }, list), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
+  const folded = stored(FOLDED_KEY, foldedOf, new Set());
   const archive = archiveStore();
   let viewing = false;   // the archived chats are the list
   sorter.value = sort;
@@ -164,6 +166,7 @@ export function chatsView() {
       : h('button', { type: 'button', class: 'pin', 'aria-pressed': 'true', 'aria-label': t('Unpin {title}', { title: i.title }), title: t('Unpin'), onclick: () => toggle(i.key) }, icon('pin')),
     ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': t('Options for {title}', { title: i.title }), title: t('Options'), onclick: (e) => options(i, e.currentTarget) }, icon('ellipsis')));
   };
+  const fold1 = (label) => { if (!folded.delete(label)) folded.add(label); keep(FOLDED_KEY, JSON.stringify([...folded])); draw(); };
   const byRecent = (a, b) => b.last_ts - a.last_ts;
   const ORDER = {
     recent: byRecent,
@@ -189,9 +192,11 @@ export function chatsView() {
       ...(!q && !guest && !viewing && saved.count() ? [savedRow(saved.count())] : []),
       ...(sort === 'network' && top.length ? [head(t('Pinned'))] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
       ...rest.flatMap((i) => {
-        const heading = sort === 'network' && netLabel(i.surface) !== label ? [head(netIcon(i.surface), netLabel(i.surface))] : [];
-        label = netLabel(i.surface);
-        return [...heading, row(i)];
+        if (sort !== 'network') return [row(i)];
+        const now = netLabel(i.surface), closed = folded.has(now) && !q;
+        const heading = now !== label ? [head(h('button', { type: 'button', class: 'fold', 'aria-expanded': String(!closed), onclick: () => fold1(now) }, icon(closed ? 'chevron-right' : 'chevron-down'), netIcon(i.surface), now))] : [];
+        label = now;
+        return closed ? heading : [...heading, row(i)];
       })];
     if (!viewing && !q && away.length) {   // the end of the list
       nodes.push(h('button', { type: 'button', class: 'row archived', onclick: () => view(true) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Archived ({n})', { n: away.length }))),

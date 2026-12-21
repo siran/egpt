@@ -145,6 +145,38 @@ describe('the chats list', () => {
     again.v.dispose();
   });
 
+  it('the search finds a /split by the end of its name', async () => {
+    convs.push({ conversation: 'whatsapp/viaje', title: 'Some-group-si', surface: 'whatsapp', beings: beings('e'), last_ts: 8000, chat: null });
+    const { v, names, type } = await show();
+    await type('-si');
+    expect(names()).toEqual(['whatsapp:Some-group-si']);
+    v.dispose();
+  });
+
+  it('a network heading folds its rows and unfolds them; the folded ones are kept for the next visit; a search shows them anyway', async () => {
+    const { v, names, groups, sortBy, v: { el }, type } = await show();
+    sortBy('network');
+    const head = (label) => el.all((e) => e.className === 'group').find((g) => g.text().includes(label)).find((e) => e.className === 'fold');
+    expect(head('WhatsApp')['aria-expanded']).toBe('true');
+    head('WhatsApp').dispatchEvent(new Event('click'));
+    expect(names().filter((n) => n.startsWith('whatsapp:'))).toEqual([]);
+    expect(groups()).toContain('WhatsApp');
+    expect(head('WhatsApp')['aria-expanded']).toBe('false');
+    expect(names()).toContain('telegram:Familia');
+    expect(JSON.parse(store.get('egpt-chats-folded'))).toEqual(['WhatsApp']);
+    await type('alfa');
+    expect(names()).toEqual(['whatsapp:Alfa']);
+    await type('');
+    v.dispose();
+    const again = await show();
+    again.sortBy('network');
+    expect(again.names().some((n) => n.startsWith('whatsapp:'))).toBe(false);
+    again.v.el.all((e) => e.className === 'fold').find((e) => e.text().includes('WhatsApp')).dispatchEvent(new Event('click'));
+    expect(again.names().filter((n) => n.startsWith('whatsapp:'))).toHaveLength(3);
+    expect(JSON.parse(store.get('egpt-chats-folded'))).toEqual([]);
+    again.v.dispose();
+  });
+
   it('the search folds accents and case, on the name', async () => {
     const { v, names, type } = await show();
     await type('PENA');

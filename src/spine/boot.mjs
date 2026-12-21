@@ -2701,15 +2701,16 @@ ${more}`, 'utf8');
   // What a door may open: for a being, the conversations it is resident in (any, for a being pinned to one instance by
   // scope:, which its handle wakes anywhere) and not off; with none, every conversation with a being of this node on it
   // (resident, so a pinned one only where its entry names it), the default first. Newest transcript first. Not the
-  // app's own chats, the console's rooms, a pinned being's own conversation, or a /split (another thread in its parent's folder).
-  const appConversations = (state, being = null) => recentContacts(state, { limit: Infinity, recencyOf: (surface, slug) => statSync(Room.forChat(surface, slug).transcriptPath, { throwIfNoEntry: false })?.mtimeMs ?? 0 })
-    .filter((r) => !['app', 'room', 'agent', 'mcp'].includes(r.surface) && !isForkEntry(r.entry))
+  // app's own chats, the console's rooms or a pinned being's own conversation. A /split is its own row, by its own transcript.
+  const appTranscriptOf = (surface, slug, entry) => Room.forChat(surface, slug).transcriptPathFor(isForkEntry(entry) ? entry.transcript : null);
+  const appConversations = (state, being = null) => recentContacts(state, { limit: Infinity, recencyOf: (surface, slug, entry) => statSync(appTranscriptOf(surface, slug, entry), { throwIfNoEntry: false })?.mtimeMs ?? 0 })
+    .filter((r) => !['app', 'room', 'agent', 'mcp'].includes(r.surface))
     .map((r) => ({ r, on: (being ? [being] : residentsOf(r.entry)).filter((b) => appBeingOf(b) && (answersIn(r.entry, b) || !!scopePinOf(b, getConfig()))
       && resolveMode(getBeing(state, r.surface, r.jid, b), b, getConfig()).mode !== 'off') }))
     .filter(({ on }) => on.length)
     .map(({ r, on }) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface,
       beings: on.sort((a, b) => (b === defaultBeingOf(r.entry)) - (a === defaultBeingOf(r.entry))).map((b) => { const { handle, emoji } = appBeingOf(b); return { handle, emoji }; }), last_ts: Math.round(r.recency),
-      transcript: Room.forChat(r.surface, r.slug).transcriptPath }));
+      transcript: appTranscriptOf(r.surface, r.slug, r.entry) }));
   let appHead = null;
   const appHealth = () => {
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };

@@ -128,6 +128,7 @@ button { font: inherit; color: inherit; }
 .net.telegram { color: #2a8fd0; }
 .net.app { color: var(--accent); }
 .net.matrix { color: var(--text); }
+.group .fold { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .group { display: flex; align-items: center; gap: 6px; padding: 6px 16px; background: var(--bg); color: var(--muted); font-size: 0.8rem; font-weight: 600; border-bottom: 1px solid var(--border); }
 .item { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
 .item .row { flex: 1; min-width: 0; width: auto; border-bottom: 0; }
