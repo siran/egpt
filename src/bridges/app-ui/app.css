@@ -54,7 +54,9 @@ button { font: inherit; color: inherit; }
 .bar h1 { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1.1rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar h1 > .grow, .bar h1 > .node > .grow { overflow: hidden; text-overflow: ellipsis; }
 .bar h1 > .node { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; min-height: 36px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.bar .actions { display: flex; gap: 6px; }
+.bar .actions { display: flex; gap: 6px; align-items: center; }
+.bar .offline { display: inline-flex; color: var(--muted); }
+.bar .offline[hidden] { display: none; }
 @media (max-width: 380px) { .bar { gap: 4px; padding-inline: 8px; } .bar .actions { gap: 4px; } .bar .btn { padding: 6px 6px; font-size: 0.78rem; white-space: nowrap; } .bar h1 { font-size: 1rem; } }
 .icon { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; border: 0; background: none; border-radius: 50%; font-size: 1.3rem; text-decoration: none; color: var(--text); cursor: pointer; }
 .icon.back { line-height: 1; }

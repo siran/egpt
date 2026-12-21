@@ -1,0 +1,103 @@
+// offline.js — what the page knows of its link to the node. The service worker (sw.js) answers from its copy when the node
+// does not; such an answer carries X-Egpt-Cached-At. The page then looks as usual, with a struck-out cloud in each header
+// (its tooltip says when the data was last synced). Once the node answers again the page reloads. In the app, a line that
+// cannot be sent is queued in the phone (egptNative.queueSend) and kept here until the node has it.
+import { icon } from './icons.js';
+import { t } from './i18n.js';
+
+const PROBE_MS = 10_000;
+const QUEUE_DAYS = 7;
+let offline = false, synced = 0, probing = null;
+
+export const isOffline = () => offline;
+
+const clock = (ts) => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const label = () => (synced ? t('Offline — last synced {time}', { time: clock(synced) }) : t('Offline'));
+
+const badges = new Set();
+function paint() {
+  for (const ref of badges) { const el = ref.deref(); if (el) draw(el); else badges.delete(ref); }
+}
+function draw(el) {
+  el.hidden = !offline;
+  el.title = label();
+  el.setAttribute('aria-label', label());
+}
+
+// The cloud for a header.
+export function offlineBadge() {
+  const el = document.createElement('span');
+  el.className = 'offline';
+  el.setAttribute('role', 'img');
+  el.append(icon('cloud-off'));
+  draw(el);
+  badges.add(new WeakRef(el));
+  return el;
+}
+
+// The node answered (a response), or did not (noteLost).
+export function noteResponse(r) {
+  const at = Number(r.headers?.get?.('x-egpt-cached-at'));
+  if (!at) { synced = Date.now(); if (offline) back(); return; }
+  goOffline(at);
+}
+// With no worker (a plain browser without one) a failure is just an error, as before.
+export const noteLost = () => { if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) goOffline(0); };
+
+function goOffline(at) {
+  synced = Math.max(synced, at);
+  if (offline) return paint();
+  offline = true;
+  paint();
+  probing = setInterval(probe, PROBE_MS);
+  window.addEventListener('online', probe);
+}
+
+// A read the worker cannot stand in for (X-Egpt-Live): ok only if the node itself answered.
+async function probe() {
+  try {
+    const r = await fetch('/app/status', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Egpt-Live': '1' } });
+    if (r.ok) return back();
+    if (r.status === 401) window.egptNative?.renewSession?.();
+  } catch { /* still no answer */ }
+}
+
+function back() {
+  clearInterval(probing);
+  window.removeEventListener('online', probe);
+  offline = false;
+  paint();
+  location.reload();
+}
+
+export function register() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => { try { window.egptNative?.offlineReady?.(); } catch { /* an older app */ } })
+    .catch(() => {});
+}
+
+const qkey = (chatId) => `egpt-queued:${chatId}`;
+// The lines of a chat the phone holds for sending: [{ id, text, ts }].
+export function queuedFor(chatId) {
+  try {
+    const keep = Date.now() - QUEUE_DAYS * 864e5;
+    return JSON.parse(localStorage.getItem(qkey(chatId)) ?? '[]').filter((q) => q.ts > keep);
+  } catch { return []; }
+}
+function saveQueue(chatId, list) {
+  try { if (list.length) localStorage.setItem(qkey(chatId), JSON.stringify(list)); else localStorage.removeItem(qkey(chatId)); } catch { /* full or blocked */ }
+}
+// The line to the phone's outbox: its entry (the id it sends under), or null with no app (the caller keeps its error).
+export function queueSend(chatId, text) {
+  const n = window.egptNative;
+  if (typeof n?.queueSend !== 'function') return null;
+  let id = '';
+  try { id = String(n.queueSend(chatId, text) ?? ''); } catch { return null; }
+  if (!id) return null;
+  const q = { id, text, ts: Date.now() };
+  saveQueue(chatId, [...queuedFor(chatId), q]);
+  return q;
+}
+export const unqueue = (chatId, id) => saveQueue(chatId, queuedFor(chatId).filter((q) => q.id !== id));
