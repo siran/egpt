@@ -175,7 +175,7 @@ describe('telegram limb — inbound', () => {
     await bridge.postAsOperator('tg:42', { text: '/status', name: 'An', userId: '42' });
     await bridge.postAsOperator('tg:42', { text: '@ed hola', name: 'An', userId: '42' });
     await until(() => expect(incoming).toHaveLength(2));
-    expect(api.of('sendMessage').map((c) => c.body.text)).toEqual(['An: /status', 'An: @ed hola']);
+    expect(api.of('sendMessage').map((c) => c.body.text)).toEqual(['🤖 An: /status', '🤖 An: @ed hola']);
     expect(incoming.map((i) => i.body)).toEqual(['/status', '@ed hola']);
     expect(incoming.map((i) => i.from.viaApp)).toEqual([true, true]);
     expect(incoming[1].from).toMatchObject({ authorized: true, atEAnywhere: true });

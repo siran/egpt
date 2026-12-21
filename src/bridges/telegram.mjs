@@ -31,7 +31,7 @@ import { POSTS_BACK_DELAY_MS } from '../incoming-media.mjs';
 import { transcribeAudioFile } from '../tools/transcribe.mjs';
 import { makeWrapPersona, stampedBeing, BEING_STAMP } from './persona-wrap.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
-import { peerOf, friendOf, friendPostKey, relayEvidence } from './peer-relay.mjs';
+import { peerOf, friendOf, friendPostKey, relayEvidence, operatorHeadOf } from './peer-relay.mjs';
 import { shortChatId } from './chat-id.mjs';
 import { startVoiceNote, readBack, savedEntry, withMediaLines, VOICE_NOTE_PLACEHOLDER } from './limb-intake.mjs';
 
@@ -549,6 +549,9 @@ export function startTelegramBridge({
     // MEDIA: a voice/audio note is always fetched (it is transcribed); the rest per whatsapp.media.download.
     const policy = media.download ?? 'all';
     const caption = text.trim() ? text : null;
+    // The operator's app post (peers entry, head "🤖 <name>"): a voice note's head is read now, before the transcript replaces the text.
+    const opPeer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId);
+    const voiceAsOp = !!md?.voice && !!opPeer && operatorHeadOf(opPeer, caption) != null;
     let path = null, isVoice = false, pending = null, listening = false;
     if (md && (md.voice ? !absent : shouldDownload(policy, md.kind))) path = await download(md, title);
     const meta = md && shouldDownload(policy, md.kind) && typeof onMedia === 'function'
@@ -567,7 +570,8 @@ export function startTelegramBridge({
           onLog: log,
         }));
       } else text = VOICE_NOTE_PLACEHOLDER;
-      if (caption) text = `${text}\n${caption}`;
+      const said = voiceAsOp ? operatorHeadOf(opPeer, caption) : caption;
+      if (said) text = `${text}\n${said}`;
     }
     // Saved through the host's onMedia and announced (a transcribed voice note's own line already says it).
     const withMedia = async (body, voiceCaption) => {
@@ -609,8 +613,10 @@ export function startTelegramBridge({
       msgTs: tsMs,
       ...(absent ? { absent } : {}),
     };
-    const rel = relayOf(chatId, msgKey, userId, text, quoted, m.date, fileKey);
+    const rel = relayOf(chatId, msgKey, userId, voiceAsOp ? `🤖 ${opPeer.operator_name}: ${text}` : text, quoted, m.date, fileKey);
     if (rel) Object.assign(from, { fromNode: rel.node, relay: rel });
+    // His own turn, as his own line from the app: his name, the mark, his words (a voice note's are the transcript's, which follows).
+    if (rel?.kind === 'operator') { from.senderName = opPeer.operator_name; from.viaApp = true; if (!voiceAsOp) text = rel.words; }
     log(`incoming [${title}] ${senderName}: ${JSON.stringify(text.slice(0, 60))} (atE=${st.atEAnywhere}${replyToBot ? ' replyToBot' : ''}${replyToId ? ` ↩${replyToId}` : ''}${backlog ? ' backlog' : ''}${isVoice ? ' voice' : ''}${absent ? ' no owner here' : ''})`);
     // Not awaited: the spine owns per-chat ordering (enqueue), as with Beeper.
     const deliver = (body, f) => {
@@ -837,12 +843,12 @@ export function startTelegramBridge({
     }
   }
 
-  // A line the operator wrote in the app (a door), posted by the bot as "<name>: <text>" (Telegram shows the bot as sender), then
+  // A line the operator wrote in the app (a door), posted by the bot as "🤖 <name>: <text>" (the head a peer node reads, peer-relay.mjs; Telegram shows the bot as sender), then
   // taken through handle() as his own message, as if he had typed it there: a bot is never sent its own posts. The text is his
   // alone (no prefix); the message is the posted one (real id, reply, file). Not awaited: a voice note's transcription follows.
   async function postAsOperator(chatId, { text = '', file = null, replyTo = null, name, userId }) {
     chatId = current(chatId);
-    const said = text.trim() ? `${name}: ${text}` : String(name);
+    const said = text.trim() ? `🤖 ${name}: ${text}` : `🤖 ${name}`;
     const r = file ? await sendMedia(chatId, file, { caption: said, replyTo }) : await send(said, { chatId, replyToMessageID: replyTo });
     if (!r?.message) return null;
     sent.delete(`${chatId}#${r.messageId}`);   // not this node's output: his line, which the spine must not take for an echo

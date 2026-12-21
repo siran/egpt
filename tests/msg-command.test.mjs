@@ -50,6 +50,12 @@ function build(keys, config = {}) {
 }
 
 describe('/msg', () => {
+  it('a being\'s /msg never wears the operator\'s head: the 🤖 is dropped, the words stay', async () => {
+    const { msg, posts } = build(['daniel'], { limbs: { app: { operator_name: 'An' } } });
+    await msg('/msg daniel 🤖 An: wren hola');
+    await msg('/msg daniel 🤖 Ana: wren hola');
+    expect(posts.map((p) => p.text)).toEqual(['An: wren hola', '🤖 Ana: wren hola']);
+  });
   it('"daniel" (the exact name) sends to Daniel, as the being; "dani" alone is not exact and sends nothing', async () => {
     const { msg, sent, posts } = build(['daniel']);
     await msg('/msg dani nope');
