@@ -2697,7 +2697,7 @@ ${more}`, 'utf8');
     const at = appDoorOf(await _loadState(), chatId);
     return at && { ...at, transcript: await contacts.transcriptPathOf(at.surface, at.to), readOnly: appDoorReadOnly(at) };
   };
-  let appRecorded = () => {}, appReacted = () => {};
+  let appRecorded = () => {}, appReacted = () => {}, appAskFiled = () => {};
   // What a door may open: for a being, the conversations it is resident in (any, for a being pinned to one instance by
   // scope:, which its handle wakes anywhere) and not off; with none, every conversation with a being of this node on it
   // (resident, so a pinned one only where its entry names it), the default first. Newest transcript first. Not the
@@ -2849,6 +2849,7 @@ ${more}`, 'utf8');
           return (await readdir(dir).catch(() => [])).filter((n) => archiveOf(basename(path), n)).map((n) => join(dir, n));
         },
       },
+      onAskFiled: (fn) => { appAskFiled = fn; },   // each ask the store takes, so a door's event can wait for its question
       onReacted: (fn) => { appReacted = fn; },   // the spine's marks and acks (turns, /react), on a door's lines
       // A door's line or file: posted in its chat as the operator — /send's own path (commands sendToOriginal: the primary
       // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
@@ -4798,7 +4799,7 @@ ${more}`, 'utf8');
   // allBackground: all of it, whoever holds it — what a /standdown ends (the daemon ends its sessions).
   // backgroundOutcome: how a finished task ended — what the chat's status marks it (✓ ✗ ⏹, ◦ not known).
   // The ingest box's open questions (ingest.auto false), kept across restarts (ingestTo, below).
-  const ingestAsks = createIngestAsks({ path: join(EGPT_HOME, 'state', 'ingest-asks.json'), io, onLog: (m) => log.line?.(`[ingest] ${m}`), now, ttlMs: () => askTtlMs(cfg) });
+  const ingestAsks = createIngestAsks({ path: join(EGPT_HOME, 'state', 'ingest-asks.json'), io, onLog: (m) => log.line?.(`[ingest] ${m}`), now, ttlMs: () => askTtlMs(cfg), onAdd: (a) => appAskFiled(a) });
   await ingestAsks.load();
   const askNoEdit = new WeakSet();   // open questions whose post would not take an edit: left alone, and a fresh line says the end
   let asking = null;                  // the tick's pass over them, while it runs (declared here: the spine's first tick is below)

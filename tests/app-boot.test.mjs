@@ -1131,6 +1131,27 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       await n.node.stop();
     });
 
+    it('a being\'s /question in a door: the SSE event of its message carries ask {chatId, id, choices}, and POST /app/pending with those values answers it', async () => {
+      const asking = (turns) => (opts) => ({ sessionId: opts.sessionId ?? 's', async turn(m) { turns.push({ m }); return { text: '/question #P1 ¿cuál?\n1. uno\n2. dos', sessionId: this.sessionId }; }, close() {} });
+      const st = seeded();
+      st.contacts.whatsapp[GROUP].agents = { egpt: { mode: 'on', threadId: 'thread-familia' } };
+      const n = await bootDoors({ state: st, session: asking });
+      const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+      const events = sse(`${n.base}events`, { Authorization: `Bearer ${n.token()}` });
+      await n.spies.P.onIncoming('hola', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'P1' });
+      await idle(n);
+      const asked = () => events.events.filter((e) => e.chat?.id === door.id && /¿cuál\?/.test(e.message?.text ?? ''));
+      await until(() => expect(asked()).toHaveLength(1));
+      const [{ ask }] = asked();
+      expect(ask).toEqual({ chatId: GROUP, id: expect.any(String), choices: ['uno', 'dos'] });
+      expect(await pending(n)).toMatchObject([{ chatId: ask.chatId, id: ask.id, what: '/question' }]);
+      const r = await n.call('POST', `pending/${encodeURIComponent(ask.chatId)}/${encodeURIComponent(ask.id)}`, { answer: 1 });
+      expect(r.status).toBe(200);
+      expect(n.spies.P.sent.at(-1)).toMatchObject({ text: '1. uno', chatId: GROUP, replyTo: ask.id });
+      events.close();
+      await n.node.stop();
+    });
+
     it('a /msg ask answered from Pending is not posted as an operator line: it behaves as before', async () => {
       const msg = { chatId: GROUP, ids: ['P8'], expiresAt: Date.now() + 600_000, msg: { being: 'egpt', name: 'Ana', label: 'Ana', text: 'hola' }, post: { id: 'P8', text: 'q', expired: 'e' } };
       const n = await bootQ([msg]);

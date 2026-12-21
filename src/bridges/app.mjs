@@ -34,7 +34,8 @@
 //                                                    {cancelled: true} when a newer search of the device took its place; q under 3 characters 400; operator devices only, else 403
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, wid?, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?, transcript?}]}; wid: the chat's own id of it, in a door
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled, reacted to
-//   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?}
+//   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?, ask?}
+//                                                    ask: {chatId, id, choices?}, to an operator device, on a being's /question in a door: what POST /app/pending/<chatId>/<id> takes
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
 //                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
 //   GET  /app/work?since=<seq>                       → [{chat: {id, title, being, emoji}, message}]: every chat's work messages, newest first
@@ -303,6 +304,8 @@ export async function startAppBridge({
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title, transcript (its path), readOnly (why it takes no line, or null) } now, or null: its alias is gone
   transcripts = null,         // { read: async (path) → its text or null, onRecord: (fn({ path, entry } | { path, being, streaming })),
                               //   stat: async (path) → { size, mtimeMs } or null, bytes: async (path, from) → its bytes from there (a Buffer) or null }: the transcript service's
+  onAskFiled = null,          // (fn(ask)): each open question the node files (boot: the ingest asks' add), so a /question's event can wait for it
+  askWaitMs = 5000,           // how long such an event waits for its question before it goes without `ask`
   onReacted = null,           // (fn({ chatId, msgId, being, emoji, remove, account })): each reaction the spine places or takes off (sender.mjs makeOutbound)
   doorSend = null,            // async ({ chatId, text, file, replyTo }) → { id }: a door's line (file: a path, text its caption; replyTo: the chat's id of the message it answers) posted in its chat as the operator; throws
   doorReact = null,           // async ({ chatId, msgId, emoji, on }): the operator's reaction on a door's message, in its chat (msgId: the chat's own id of it); throws
@@ -504,11 +507,20 @@ export async function startAppBridge({
     return chat.door && !door ? null : cardFor(chat, door, who);
   };
   const workDone = (m) => m.kind === 'work' && (m.work?.state !== 'running' || (m.work.items ?? []).some((x) => x.state !== 'running'));
-  const feed = (s, cursor, chat, message) => {
+  const feed = (s, cursor, chat, message, ask = null) => {
     if (cursor <= s.last) return;
     s.last = cursor;
     s.sent++;
-    panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message, ...(workDone(message) ? { work_done: true } : {}) })}\n\n`);
+    panels.put(s.res, `id: ${cursor}\ndata: ${JSON.stringify({ cursor, chat, message, ...(workDone(message) ? { work_done: true } : {}), ...(ask ? { ask } : {}) })}\n\n`);
+  };
+  const askWaiters = new Set();
+  onAskFiled?.(() => { for (const w of askWaiters) w(); });
+  // A being's message in a door that is an open /question (its text is the question's, the newest of equal ones): what
+  // POST /app/pending/<chatId>/<id> takes, else null.
+  const askOf = async (chat, m) => {
+    if (!chat.door || !chat.to || m.from !== 'being') return null;
+    const q = (await pending()).findLast((p) => p.what === '/question' && p.chatId === chat.to && String(p.text ?? '').trim() === m.text.trim());
+    return q ? { chatId: q.chatId, id: q.id, ...(q.choices ? { choices: q.choices } : {}) } : null;
   };
   // A node work item (v0.7): to an operator's streams opened with ?node_work=1, in the one queue; no id, so a resume stays
   // on the messages' cursor.
@@ -549,6 +561,15 @@ export async function startAppBridge({
     return pluginsBusy;
   };
   const stopNotesWatch = notes?.watch() ?? (() => {});   // a replica another node's Syncthing wrote reaches the devices
+  // A /question's message is recorded before boot files its ask: wait (askWaitMs) for the filing, no polling.
+  const askFiled = (chat, m) => new Promise((resolve) => {
+    const done = (ask) => { clearTimeout(timer); askWaiters.delete(look); resolve(ask); };
+    const look = () => askOf(chat, m).then((ask) => ask && done(ask), () => {});
+    const timer = setTimeout(() => { log(`${chat.chatId}: a /question's ask was not filed within ${askWaitMs} ms — its event goes without ask`); done(null); }, askWaitMs);
+    timer.unref?.();
+    askWaiters.add(look);
+    look();
+  });
   // To every stream whose device sees the chat, but its own person's line.
   function settled(chat, m) {
     const cursor = m.settled, message = view(m, chat);
@@ -556,7 +577,8 @@ export async function startAppBridge({
       const to = [...feeds].filter((s) => sees(s.who, chat) && m.from !== s.who.id);
       if (!to.length) return;
       const door = await doorNow(chat);
-      if (!chat.door || door) for (const s of to) feed(s, cursor, cardFor(chat, door, s.who), message);
+      const ask = !chat.door || door ? await askOf(chat, m).catch(() => null) ?? (m.question ? await askFiled(chat, m) : null) : null;
+      if (!chat.door || door) for (const s of to) feed(s, cursor, cardFor(chat, door, s.who), message, s.who.role === 'operator' ? ask : null);
     });
   }
   const deliver = (body, from) => {

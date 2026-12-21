@@ -168,7 +168,7 @@ export function numberOf(text, n) {
 // fresh deadline at load and, boot's tick finding it past it, leaves the store with a log line and nothing in the chat;
 // with a ttl of 0 or less it has none and never expires. An expired entry is not found (an answer
 // after the deadline is ordinary chat) even before boot's tick takes it out. Rewritten whole, temp + rename.
-export function createIngestAsks({ path, io = {}, onLog = () => {}, now = Date.now, ttlMs = () => ASK_TTL_MS }) {
+export function createIngestAsks({ path, io = {}, onLog = () => {}, now = Date.now, ttlMs = () => ASK_TTL_MS, onAdd = () => {} }) {
   const readFile = io.readFile ?? fsReadFile;
   const writeFile = io.writeFile ?? fsWriteFile;
   const rename = io.rename ?? fsRename;
@@ -196,7 +196,7 @@ export function createIngestAsks({ path, io = {}, onLog = () => {}, now = Date.n
     },
     // When a question asked now closes: null = never.
     deadline() { const ttl = ttlMs(); return ttl > 0 ? now() + ttl : null; },
-    add(ask) { asks = [...asks, ask]; return persist(); },
+    add(ask) { asks = [...asks, ask]; onAdd(ask); return persist(); },
     // A reaction on Telegram names no topic: `tg:<chat>` finds a question asked in `tg:<chat>/<topic>`.
     find(chatId, id) { return id == null ? null : asks.find((a) => live(a) && (a.chatId === chatId || a.chatId.startsWith(`${chatId}/`)) && a.ids.includes(String(id))) ?? null; },
     take(ask) { asks = asks.filter((a) => a !== ask); return persist(); },
