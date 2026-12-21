@@ -212,6 +212,8 @@ export const ES = {
   "Nothing new.": "No hay nada nuevo.",
   "Too large to preview ({size}; up to {max}). Download it to open it.": "Demasiado grande para verlo ({size}; máximo {max}). Descárgalo para abrirlo.",
   "Unarchive": "Desarchivar",
+  "Mark as read": "Marcar como leído",
+  "Mark all as read": "Marcar todo como leído",
   "Unpin": "Desfijar",
   "Unpin {title}": "Desfijar {title}",
   "Unsave": "Quitar de guardados",

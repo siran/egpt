@@ -137,11 +137,34 @@ describe('Today (#/today)', () => {
     it('a conversation with no door makes it on a tap, then opens it', async () => {
       const convs = [{ conversation: 'whatsapp/fam', title: 'Familia', surface: 'whatsapp', beings: [{ emoji: '🐦', handle: 'wren' }], last_ts: 5000, chat: null, in: [5000] }];
       const { v, fresh } = await open({ convs });
-      fresh.el.find((e) => e.tagName === 'button').dispatchEvent(new Event('click'));
+      fresh.el.find((e) => e.tagName === 'button' && e.className !== 'markall').dispatchEvent(new Event('click'));
       await flush();
       expect(posts).toEqual([{ url: '/app/chats', body: { conversation: 'whatsapp/fam' } }]);
       expect(loc.assign).toHaveBeenCalledWith('#/chat/app%3Adoor.1');
       loc.assign.mockClear();
+      v.dispose();
+    });
+
+    it('Mark all as read: beside the title, marks every counted chat (more than the 5 shown), then the count is 0 and the button is gone', async () => {
+      const { v, fresh } = await open({ chats: [1, 2, 3, 4, 5, 6, 7].map((n) => chat(n)) });
+      const btn = () => fresh.el.find((e) => e.className === 'markall');
+      expect(btn().text()).toBe('Mark all as read');
+      expect(btn().hidden).toBe(false);
+      btn().dispatchEvent(new Event('click'));
+      const seen = JSON.parse(store.get('egpt-chats-seen')).seen;
+      expect(Object.keys(seen)).toHaveLength(7);
+      expect(seen['app:c7']).toEqual([7000, 1]);
+      expect(fresh.el.find((e) => e.tagName === 'h2').text()).toContain('0');
+      expect(fresh.el.text()).toContain('Nothing new.');
+      expect(btn().hidden).toBe(true);
+      v.dispose();
+    });
+
+    it('Mark all as read is hidden at 0 and in Spanish reads Marcar todo como leído', async () => {
+      store.set('egpt-lang', 'es');
+      const { v, fresh } = await open();
+      expect(fresh.el.find((e) => e.className === 'markall').hidden).toBe(true);
+      expect(fresh.el.find((e) => e.className === 'markall').text()).toBe('Marcar todo como leído');
       v.dispose();
     });
 
