@@ -750,6 +750,35 @@ describe('files (v0.2)', () => {
     expect((await get('?channel=candidate'))[0]).toBe(404);
     expect((await L.call('GET', `files/${cand.file_id}`)).status).toBe(404);
   });
+  it('GET /app/download: public (no bearer, no cookie); the stable APK as an attachment, ?channel=candidate its own; 400 bogus channel; 404 none; other methods 405; the rest of /app still 401', async () => {
+    expect((await (await filesLimb()).call('GET', 'download')).status).toBe(404);
+    const apk = await mkdtemp(join(tmpdir(), 'egpt-app-apk-'));
+    live.push(() => rm(apk, { recursive: true, force: true }));
+    const L = await filesLimb({ apkDir: apk });
+    L.setToken(null);
+    expect((await L.call('GET', 'download')).status).toBe(404);
+    const stable = randomBytes(1000), candidate = randomBytes(2000);
+    await writeFile(join(apk, 'egpt-android-0.6.0.apk'), stable);
+    await writeFile(join(apk, 'egpt-android-0.7.0.apk'), candidate);
+    await writeFile(join(apk, 'latest.json'), JSON.stringify({
+      stable: { versionName: '0.6.0', versionCode: 60, file: 'egpt-android-0.6.0.apk' },
+      candidate: { versionName: '0.7.0', versionCode: 70, file: 'egpt-android-0.7.0.apk' },
+    }));
+    for (const [q, bytes, name] of [['', stable, 'egpt-android-0.6.0.apk'], ['?channel=stable', stable, 'egpt-android-0.6.0.apk'], ['?channel=candidate', candidate, 'egpt-android-0.7.0.apk']]) {
+      const r = await L.call('GET', `download${q}`);
+      expect(r.status).toBe(200);
+      expect(r.headers.get('content-type')).toBe('application/vnd.android.package-archive');
+      expect(r.headers.get('content-disposition')).toBe(`attachment; filename="${name}"; filename*=UTF-8''${name}`);
+      expect(Buffer.from(await r.arrayBuffer())).toEqual(bytes);
+    }
+    expect((await L.call('GET', 'download?channel=bogus')).status).toBe(400);
+    for (const m of ['POST', 'PUT', 'DELETE']) expect((await L.call(m, 'download')).status).toBe(405);
+    await writeFile(join(apk, 'latest.json'), JSON.stringify({ stable: { versionName: '0.6.0', versionCode: 60, file: 'egpt-android-0.6.0.apk' } }));
+    expect((await L.call('GET', 'download?channel=candidate')).status).toBe(404);
+    // only the binary is public
+    for (const p of ['update', 'chats', 'files/x']) expect((await L.call('GET', p)).status).toBe(401);
+  });
+
 });
 
 describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
