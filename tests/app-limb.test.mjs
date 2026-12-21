@@ -2333,6 +2333,50 @@ describe('device events: the log', () => {
   });
 });
 
+describe('POST /app/transcribe: the node\'s transcriber over an upload, text back, nothing posted', () => {
+  const post = (L, body) => fetch(`${L.base}transcribe`, { method: 'POST', headers: { Authorization: `Bearer ${L.tok}`, 'Content-Type': 'audio/ogg', 'X-Filename': 'v.ogg' }, body });
+
+  it('the audio goes through the injected transcriber, {text} back; no chat line, no temp file left', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-tr-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const heard = [];
+    const transcribe = async (path, cfg, log, meta) => { heard.push(await readFile(path, 'utf8')); meta.durationSec = 3; return 'hola mundo'; };
+    const L = await limb({ transcribe, mediaDir: join(root, 'uploads') });
+    L.tok = await L.pair('pixel');
+    const r = await post(L, 'opus-bytes');
+    expect([r.status, await r.json()]).toEqual([200, { text: 'hola mundo' }]);
+    expect(heard).toEqual(['opus-bytes']);
+    expect(L.got).toEqual([]);
+    expect(await readdir(join(root, 'uploads'))).toEqual([]);
+  });
+
+  it('a transcriber that returns nothing or throws: 200 {text: "", error}', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-tr-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    let mode = 'empty';
+    const transcribe = async () => { if (mode === 'throw') throw new Error('whisper down'); return ''; };
+    const L = await limb({ transcribe, mediaDir: join(root, 'uploads') });
+    L.tok = await L.pair('pixel');
+    expect(await (await post(L, 'x')).json()).toEqual({ text: '', error: 'no transcription' });
+    mode = 'throw';
+    expect(await (await post(L, 'x')).json()).toEqual({ text: '', error: 'whisper down' });
+  });
+
+  it('no transcriber: 501; a guest: 403; not a POST: 405; no token: 401', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-tr-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const L = await limb({ mediaDir: join(root, 'uploads') });
+    L.tok = await L.pair('pixel');
+    expect((await post(L, 'x')).status).toBe(501);
+    expect((await L.call('GET', 'transcribe')).status).toBe(405);
+    const G = await limb({ transcribe: async () => 'no', mediaDir: join(root, 'u2') });
+    G.tok = await G.pairGuest('Maria');
+    expect([(await post(G, 'x')).status, await (await post(G, 'x')).json()]).toEqual([403, { error: 'operator devices only' }]);
+    const r = await fetch(`${G.base}transcribe`, { method: 'POST', body: 'x' });
+    expect(r.status).toBe(401);
+  });
+});
+
 describe('notes (v0.9): markdown files on the node, an operator device\'s alone', () => {
   const DAY = 86_400_000;
   async function notesLimb(extra = {}) {
