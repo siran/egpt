@@ -11,18 +11,21 @@ const BAD_FETCH_PORTS = new Set([
   6697, 10080,
 ]);
 
+// Probe-then-close raced other workers' listen(0) for the same port (a limb went inert, its fetch hit another
+// file's server). Each worker slot draws from its own slice above the ephemeral range, never twice.
+const SLICE = 1000, FIRST = 20000;
+const slot = (Number(process.env.VITEST_POOL_ID) || (process.pid % 16) + 1) - 1;
+const base = FIRST + (slot % 30) * SLICE;
+const handedOut = new Set();
+
 export function freeSafeHttpPort() {
   return new Promise((resolve, reject) => {
     const tryOnce = () => {
+      const port = base + Math.floor(Math.random() * SLICE);
+      if (BAD_FETCH_PORTS.has(port) || handedOut.has(port)) return tryOnce();
       const probe = createServer();
-      probe.once('error', reject);
-      probe.listen(0, '127.0.0.1', () => {
-        const port = probe.address().port;
-        probe.close(() => {
-          if (BAD_FETCH_PORTS.has(port)) tryOnce();
-          else resolve(port);
-        });
-      });
+      probe.once('error', () => tryOnce());   // taken (or reserved by the OS): another one of our slice
+      probe.listen(port, '127.0.0.1', () => probe.close(() => { handedOut.add(port); resolve(port); }));
     };
     tryOnce();
   });
