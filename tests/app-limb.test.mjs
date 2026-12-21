@@ -963,6 +963,23 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(got).toEqual([]);
   });
 
+  it('a being\'s /reply to a line is a message in a door, seeded or recorded, alone or after its prose; a stream of it settles into one message', async () => {
+    const h = host();
+    h.files.set(FAM, [
+      'Maria@[Familia].wa (09:00) #m1: buenos días',
+      'E@[Familia].wa (09:01): /reply #m1 hola Maria\n\nque tengas buen día',
+    ].join('\n\n') + '\n\n');
+    const { call, pair } = await limb(h);
+    await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    expect((await said(call, id)).map(brief)).toEqual([['Maria', 'buenos días', 'Maria'], ['e', 'hola Maria\n\nque tengas buen día']]);
+
+    h.say(FAM, 'E@[Familia].wa (09:02): (streaming) /reply #m1 otra');
+    h.say(FAM, 'E@[Familia].wa (09:02): /reply #m1 otra respuesta');
+    h.say(FAM, 'E@[Familia].wa (09:03): primero\n/reply #m1 después');
+    expect((await said(call, id)).map(brief).slice(2)).toEqual([['e', 'otra respuesta'], ['e', 'primero'], ['e', 'después']]);
+  });
+
   it('a being\'s stream in a door: one message, written as it streams (its action lines held back), settled by the being\'s line, which /app/events says once; a withheld reply settles it as it stood, no notification; a seeded line none', async () => {
     const h = host();
     h.files.set(FAM, 'E@[Familia].wa (08:00): de antes\n\n');
