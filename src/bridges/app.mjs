@@ -478,7 +478,10 @@ export async function startAppBridge({
       if (chat.door) inMirror(chat, () => (chat.path !== r.path ? null : r.entry != null ? mirror.entry(chat, r.entry) : mirror.stream(chat, r.being, r.streaming)));
     }
   });
-  onReacted?.((r) => { for (const chat of chats.values()) if (chat.door && chat.to === r.chatId) inMirror(chat, () => mirror.reacted(chat, r)); });
+  // The spine names the line by the platform's id; the record, and so the door's message, by the id shown (msg-id.mjs).
+  onReacted?.((r) => {
+    for (const chat of chats.values()) if (chat.door && chat.to === r.chatId) inMirror(chat, () => mirror.reacted(chat, { ...r, msgId: msgIds?.displayOf(r.chatId, r.msgId) ?? r.msgId }));
+  });
   const operatorOnly = (device) => devices.roleOf(device) === 'operator';
   const posted = createRetries();
   const streams = new Map();   // device → its open SSE responses: a revoke ends them
