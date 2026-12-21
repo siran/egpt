@@ -3413,11 +3413,31 @@ describe('the plugins (v1.4): a loopback web passed through under a ticket, sand
     expect(list[0]).toEqual({ device: 'pixel', role: 'operator', created: mine.created, last_seen: expect.any(String) });
     expect(JSON.stringify(list)).not.toMatch(/sha256|token|visitor/i);
     expect((await L.call('POST', 'devices', {})).status).toBe(405);
-    expect((await L.call('DELETE', 'devices/pixel')).status).toBe(404);
+    expect((await L.call('DELETE', 'devices')).status).toBe(405);
     await L.pairGuest('Maria');
     const g = await L.call('GET', 'devices');
     expect([g.status, await g.json()]).toEqual([403, { error: 'operator devices only' }]);
     L.setToken(null);
+    expect((await L.call('GET', 'devices')).status).toBe(401);
+  });
+
+  it('DELETE /app/devices/<name> revokes that device (its token then gets 401); 404 unknown; operator devices only; the caller\'s own is allowed', async () => {
+    const L = await limb();
+    const old = await L.pair('old');
+    const mine = await L.pair('pixel');
+    expect((await L.call('DELETE', 'devices/nope')).status).toBe(404);
+    expect((await L.call('POST', 'devices/old', {})).status).toBe(405);
+    const r = await L.call('DELETE', `devices/${encodeURIComponent('old')}`);
+    expect([r.status, await r.text()]).toEqual([204, '']);
+    expect(L.devices.list().map((d) => d.device)).toEqual(['pixel']);
+    L.setToken(old);
+    expect((await L.call('GET', 'devices')).status).toBe(401);
+    await L.pairGuest('Maria');
+    const g = await L.call('DELETE', 'devices/pixel');
+    expect([g.status, await g.json()]).toEqual([403, { error: 'operator devices only' }]);
+    expect(L.devices.list().map((d) => d.device)).toContain('pixel');
+    L.setToken(mine);
+    expect((await L.call('DELETE', 'devices/pixel')).status).toBe(204);
     expect((await L.call('GET', 'devices')).status).toBe(401);
   });
 

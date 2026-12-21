@@ -284,5 +284,8 @@ export const ES = {
   "{rss} (heap {heap})": "{rss} (heap {heap})",
   "{time} left": "quedan {time}",
   "{used} of {total}": "{used} de {total}",
+  "Revoke": "Revocar",
+  "Revoke {name}? It must pair again to be used.": "¿Revocar {name}? Tendrá que vincularse de nuevo para usarse.",
+  "Revoke {name}? This is the phone you are using; it must pair again.": "¿Revocar {name}? Es el teléfono que estás usando; tendrá que vincularse de nuevo.",
   "‹ slide to cancel": "‹ desliza para cancelar",
 };

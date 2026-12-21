@@ -75,6 +75,7 @@
 //                                                    (flat {versionName, versionCode, file}: stable; or {stable, candidate}); no
 //                                                    channel: stable; 404: none
 //   GET  /app/download[?channel=candidate|stable]    → the APK itself (candidate by default), as an attachment; NO device needed (to install before pairing); 400/404 as update
+//   DELETE /app/devices/<encodeURIComponent(name)>   → 204: that device revoked (its token stops, as /devices revoke; the caller's own too); 404 unknown; operator devices only, else 403
 //   POST /app/ui/session (bearer only)               → 204, Set-Cookie egpt_app: a session (app-devices.mjs) of that device
 //   GET  /app/ui/, /app/ui/<file>                    → the web UI, files of app-ui/ (v0.4: the app's Chats and Status tabs)
 //   GET  /app/notes?since=<now>                      → {notes: [{id, created, updated, rev, deleted, title, body, outbox?}], now} (v0.9,
@@ -1434,6 +1435,14 @@ export async function startAppBridge({
     if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'devices' && id != null && action == null) {
+      if (!operatorOnly(device)) return json(res, 403, { error: 'operator devices only' });
+      if (req.method !== 'DELETE') return json(res, 405, { error: 'method not allowed' });
+      let name;
+      try { name = decodeURIComponent(id); } catch { return json(res, 404, { error: 'no such device' }); }
+      if (!devices.revoke(name)) return json(res, 404, { error: 'no such device' });
+      res.writeHead(204); return res.end();
+    }
     if (what === 'devices' && id == null) {   // the phones paired with this node (name, role, when last used): an operator device's, read only
       if (!operatorOnly(device)) return json(res, 403, { error: 'operator devices only' });
       if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
