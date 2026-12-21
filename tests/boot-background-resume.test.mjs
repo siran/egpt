@@ -14,6 +14,9 @@ const _PRIVATE_HOME = vi.hoisted(() => {
 import { promises as fs, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+// importing the whole spine graph is 5-20s of transform on this box, alone; the suite's 20s hook cap is not a bound on it
+vi.setConfig({ hookTimeout: 120000 });
+
 let boot, emptyState, ensureContact;
 beforeAll(async () => {
   mkdirSync(_PRIVATE_HOME, { recursive: true });

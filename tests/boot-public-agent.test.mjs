@@ -17,6 +17,9 @@ import { encodeNodeSignature } from '../src/node-signature.mjs';
 import { EventEmitter } from 'node:events';
 import { createWarmCliSession } from '../src/warm-cli-session.mjs';
 
+// importing the whole spine graph is 5-20s of transform on this box, alone; the suite's 20s hook cap is not a bound on it
+vi.setConfig({ hookTimeout: 120000 });
+
 let boot, emptyState, ensureContact;
 beforeAll(async () => {
   ({ boot } = await import('../src/spine/boot.mjs'));

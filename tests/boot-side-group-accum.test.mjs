@@ -15,6 +15,9 @@ const _PRIVATE_HOME = vi.hoisted(() => {
 import { promises as fs } from 'node:fs';
 import { dirname } from 'node:path';
 
+// importing the whole spine graph is 5-20s of transform on this box, alone; the suite's 20s hook cap is not a bound on it
+vi.setConfig({ hookTimeout: 120000 });
+
 let boot, emptyState, ensureContact, aliasContact;
 beforeAll(async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 13, 12) });   // pinned: messages 30 min back must not cross midnight

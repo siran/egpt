@@ -24,7 +24,7 @@
 // each test FILE its own module registry, so this file's dynamic import gets a fresh
 // egpt-home reading OUR fixture — a genuine exercise of the real constants, no child
 // process needed (same mechanism the existing spine-v1-boot / beeper-log-path tests use).
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -98,6 +98,9 @@ const fakeSession = (opts) => ({
 });
 // fake spawn so a heartbeat command beat never runs a real shell.
 const fakeSpawn = () => ({ on(ev, cb) { if (ev === 'exit') cb(0); return this; } });
+
+// importing the whole spine graph is 5-20s of transform on this box, alone; the suite's 20s hook cap is not a bound on it
+vi.setConfig({ hookTimeout: 120000 });
 
 let boot, slugDir, parse, readIdentityFeed, createContacts, createMedia, _BEEPER_LOG, swallow, _resetSwallowForTest;
 let spy, app, delivered;

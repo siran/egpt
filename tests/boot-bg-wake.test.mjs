@@ -15,6 +15,9 @@ const _PRIVATE_HOME = vi.hoisted(() => {
 import { promises as fs } from 'node:fs';
 import { dirname } from 'node:path';
 
+// importing the whole spine graph is 5-20s of transform on this box, alone; the suite's 20s hook cap is not a bound on it
+vi.setConfig({ hookTimeout: 120000 });
+
 let boot, emptyState, ensureContact;
 beforeAll(async () => {
   ({ boot } = await import('../src/spine/boot.mjs'));

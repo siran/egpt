@@ -20,6 +20,9 @@ import { ipcPair, fakeClaude } from './fake-claude-cli.mjs';
 const probe = new Map();
 const realKill = process.kill;
 
+// importing the whole spine graph is 5-20s of transform on this box, alone; the suite's 20s hook cap is not a bound on it
+vi.setConfig({ hookTimeout: 120000 });
+
 let boot, emptyState, ensureContact;
 beforeAll(async () => {
   await fs.mkdir(`${_PRIVATE_HOME}/state`, { recursive: true });
