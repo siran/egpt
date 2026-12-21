@@ -70,6 +70,7 @@
 // Everything external is injected so the whole fan-out is exercisable against fakes (no live
 // Chrome, no socket): resolveMembers (the room roster), adapterOf (the driver module),
 // streamFromTab (the CDP relay engine), openStream (the member-stamped sender).
+import { foldName } from '../bridges/app-devices.mjs';
 import { CHAT_MEMBER_KINDS } from '../room-core.mjs';
 
 export function createRoomRelay({
@@ -81,6 +82,7 @@ export function createRoomRelay({
   activateTarget = async () => {},  // (targetId, ev) => Promise<void> — best-effort tab focus before inject (CDP, fake in tests)
   showsMembers = () => false,       // (chatId) => does this conversation's own chat show its chat members' lines (a chatbox's widget)
   onLog = () => {},
+  operatorOf = () => null,          // () => { name, verified(ev) } | null: the operator's name, and whether a line really is his (the label "🤖 <name>:" is a peer's proof of him)
   parentWaitMs = 5000,              // how long a reply waits for the post it answers to be placed (an open connector's group; below)
 } = {}) {
   if (typeof resolveMembers !== 'function') throw new Error('createRoomRelay: resolveMembers is required');
@@ -135,7 +137,11 @@ export function createRoomRelay({
   // so a line tunnelled into another group must carry the ORIGIN's voice, never the receiving
   // group's own chat id. A person's name for a human turn; for a brain member's re-entered
   // reply syntheticOf already set senderName = the member id, so it lands stamped `chatgpt`.
-  const speakerOf = (ev) => String(ev.senderName || ev.chatName || ev.chatId || '');
+  const speakerOf = (ev) => {
+    const name = String(ev.senderName || ev.chatName || ev.chatId || '');
+    const op = operatorOf();
+    return op?.name && foldName(name) === foldName(op.name) && !op.verified(ev) ? `${name} (visitor)` : name;
+  };
 
   // A synthetic inbound payload ({ body, from }) for a member's reply. from.network = the
   // origin surface (a surface name is a recognized network prefix, so identity.build re-derives

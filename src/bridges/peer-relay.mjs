@@ -17,7 +17,6 @@
 import { foldName } from './app-devices.mjs';
 import { isLiveStreamFrame } from '../dispatch-line.mjs';
 
-const OPERATOR_HEAD = /^🤖 ([^:：\n]{1,60})[:：][ \t]*/u;
 const OPENING_WORD = /^@?([\p{L}\p{N}_-]+)/u;
 const BEING_HEAD = /^[^\p{L}\p{N}\s]{1,8} ([\p{L}\p{N}_ -]{1,40})[:：][ \t]*/u;
 
@@ -43,13 +42,14 @@ export function friendOf(friends, userId, chatId) {
 /** One post of a friend's bot, whichever copy brings it (Bot API or Beeper): chat, bot, Telegram's own date in seconds, the stamp's label; a file adds its name and size. */
 export const friendPostKey = (chatId, userId, dateS, text, file = null) => `${chatId}#${userId}@${dateS}/${foldName(BEING_HEAD.exec(String(text ?? ''))?.[1] ?? '')}${file ? `|${file.name ?? ''}:${file.size ?? ''}` : ''}`;
 
-const operatorWords = (peer, text) => {
+/** The words after the operator's head ("🤖 <name>: …", or the bare "🤖 <name>" a caption can be), or null when the head is not his. */
+export const operatorHeadOf = (peer, text) => {
   const t = String(text ?? '');
-  if (isLiveStreamFrame(t)) return null;
-  const m = OPERATOR_HEAD.exec(t);
-  if (!m || foldName(m[1]) !== foldName(peer.operator_name)) return null;
-  return t.slice(m[0].length).trim() || null;
+  const m = /^🤖 ([^:：\n]{1,60})(?:[:：][ \t]*|$)/u.exec(t);
+  return m && foldName(peer.operator_name) && foldName(m[1]) === foldName(peer.operator_name) ? t.slice(m[0].length).trim() : null;
 };
+
+const operatorWords = (peer, text) => (isLiveStreamFrame(String(text ?? '')) ? null : operatorHeadOf(peer, text) || null);
 
 /**
  * @param peer   peerOf's or friendOf's entry

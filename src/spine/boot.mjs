@@ -4743,6 +4743,7 @@ ${more}`, 'utf8');
     activateTarget: async (id, ev) => (await commands.chatChromeOf(ev?.surface, ev?.chatId)).client?.activateTarget(id),
     openStream: (memberId, chatId, opts = {}) => (opts.asBeing ? services.sender : memberSender).open(chatId, { being: memberId, replyTo: opts.replyTo ?? null }),
     placeChat: (chatId) => placeChat(chatId, '[relay]'),
+    operatorOf: () => ({ name: getConfig().limbs?.app?.operator_name, verified: (ev) => ev.surface === 'mcp' || isOwner(ev, getConfig()) }),   // mcp reserves the operator's name; elsewhere only his own line
     showsMembers: (chatId) => !!httpPort?.owns(chatId),   // a chatbox's widget shows its team's lines
     // NO logRoomTranscript SEAM ANY MORE (operator 2026-08-31, a net deletion): a wa-group message
     // is RE-ENTERED into the room it tunnels into now, so the room's own ingestion writes its ONE

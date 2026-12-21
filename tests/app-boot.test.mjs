@@ -686,7 +686,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(n.door).not.toHaveProperty('read_only');
       const r = await n.post({ text: 'hola desde la app' });
       expect(r.status).toBe(200);
-      expect(n.api.of('sendMessage').map((b) => b.text)).toEqual(['An: hola desde la app']);
+      expect(n.api.of('sendMessage').map((b) => b.text)).toEqual(['🤖 An: hola desde la app']);
       await heard(n, 1);
       expect(lineOf(n, /hola desde la app/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: \(from the app, posted by the bot\) hola desde la app$/)]);
       expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: hola');
@@ -715,7 +715,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       const r = await n.post({ text: 'gracias', reply_to: target.id });
       expect(r.status).toBe(200);
       await heard(n, 1);
-      expect(n.api.of('sendMessage')).toEqual([expect.objectContaining({ text: 'An: gracias', reply_parameters: expect.objectContaining({ message_id: 5 }) })]);
+      expect(n.api.of('sendMessage')).toEqual([expect.objectContaining({ text: '🤖 An: gracias', reply_parameters: expect.objectContaining({ message_id: 5 }) })]);
       await idle(n);
       expect(lineOf(n, /gracias/)).toEqual([expect.stringMatching(/#\d{4}-\d{6}: \[re #5\] \(from the app, posted by the bot\) gracias$/)]);
       await n.node.stop();
@@ -726,7 +726,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       const up = await fetch(`${n.base}chats/${encodeURIComponent(n.door.id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${n.token()}`, 'X-Filename': 'nota.txt', 'X-Caption': encodeURIComponent('mira') }, body: 'contenido' });
       expect(up.status).toBe(200);
       await heard(n, 1);
-      expect(n.api.of('sendDocument')).toEqual([expect.objectContaining({ caption: 'An: mira', document: { name: 'nota.txt' } })]);
+      expect(n.api.of('sendDocument')).toEqual([expect.objectContaining({ caption: '🤖 An: mira', document: { name: 'nota.txt' } })]);
       await idle(n);
       expect(lineOf(n, /mira/)).toEqual([expect.stringMatching(/^An@\[Trabajo\]\.tg \(\d\d:\d\d\) #\d{4}-\d{6}: \(from the app, posted by the bot\) mira/)]);
       expect(n.io.files.get(transcriptOf(n, 'telegram', TG))).not.toContain('An: mira');

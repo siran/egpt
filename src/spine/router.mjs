@@ -159,7 +159,8 @@ export function mayWake(being, agent, ev, { state = null, config = {}, surface =
 export function relayWakes(name, agent, ev, { addressWithoutAt = true } = {}) {
   const r = ev?.relay, being = String(name).toLowerCase();
   if (!r || ev.surface !== 'telegram' || ev.fromNode == null || String(ev.fromNode) !== r.node || !Array.isArray(r.wake) || !r.wake.includes(being)) return false;
-  return addressed(addressingView(ev), { [name]: agent }, { addressWithoutAt }).some((h) => h.name === being && (h.atStart || r.kind === 'friend'));
+  const view = addressingView(ev);
+  return addressed(ev.isVoice ? view.replace(VOICE_MARK, '') : view, { [name]: agent }, { addressWithoutAt }).some((h) => h.name === being && (h.atStart || r.kind === 'friend'));
 }
 
 // THE STRANGER RULE (operator 2026-10-15): dispatch.stranger_agent maps a CONNECTION to the agent
