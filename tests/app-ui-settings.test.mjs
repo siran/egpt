@@ -24,18 +24,18 @@ class El extends EventTarget {
 
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
-let routes, native, win, store, ids;
+let routes, deletes, native, win, store, ids;
 
 beforeEach(() => {
   vi.resetModules();
-  routes = {}; store = new Map(); native = undefined;
+  routes = {}; deletes = {}; store = new Map(); native = undefined;
   ids = { error: new El('div'), disconnected: new El('button') };
   win = new EventTarget();
   Object.defineProperty(win, 'egptNative', { get: () => native });
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { hash: '', reload: vi.fn(), replace: vi.fn(), assign: vi.fn() });
-  vi.stubGlobal('fetch', vi.fn(async (url) => (url in routes ? json(routes[url]) : json({ error: 'not found' }, 404))));
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => (init?.method === 'DELETE' ? (url in deletes ? new Response(null, { status: 204 }) : json({ error: 'not found' }, 404)) : url in routes ? json(routes[url]) : json({ error: 'not found' }, 404))));
   vi.stubGlobal('EventSource', class { constructor() { this.readyState = 0; } close() {} });
   vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) });
 });
@@ -98,6 +98,29 @@ describe('the Devices page', () => {
     expect(second).toContain('Maria');
     expect(second).toContain('guest');
     expect(v.el.find((e) => e.tagName === 'h1').text()).toBe('Devices');
+    v.dispose();
+  });
+
+  it('Revoke asks first (naming the phone, and that this one must pair again), then deletes it and draws the list again', async () => {
+    const now = new Date().toISOString();
+    routes['/app/devices'] = [{ device: 'Pixel 8', role: 'operator', created: now, last_seen: now, this: true }, { device: 'wren test', role: 'operator', created: now, last_seen: now }];
+    deletes['/app/devices/wren%20test'] = true; deletes['/app/devices/Pixel%208'] = true;
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('window', Object.assign(win, { confirm: ask }));
+    const v = await open();
+    const revoke = (i) => v.el.all((e) => e.tagName === 'button' && e.text() === 'Revoke')[i];
+    revoke(1).dispatchEvent(new Event('click'));
+    await flush();
+    expect(ask).toHaveBeenLastCalledWith(expect.stringContaining('wren test'));
+    expect(fetch.mock.calls.filter(([, i]) => i?.method === 'DELETE')).toEqual([]);
+    ask.mockReturnValue(true);
+    routes['/app/devices'] = [routes['/app/devices'][0]];
+    revoke(1).dispatchEvent(new Event('click'));
+    await flush();
+    expect(fetch.mock.calls.filter(([, i]) => i?.method === 'DELETE').map(([u]) => u)).toEqual(['/app/devices/wren%20test']);
+    expect(rows(v)).toHaveLength(1);
+    revoke(0).dispatchEvent(new Event('click'));
+    expect(ask).toHaveBeenLastCalledWith(expect.stringMatching(/Pixel 8.*pair again/));
     v.dispose();
   });
 
