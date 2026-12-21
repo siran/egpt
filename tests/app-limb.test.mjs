@@ -3748,3 +3748,34 @@ describe('POST /app/folder/resolve: the paths of a message, found in its chat\'s
     expect([r.status, await r.json()]).toEqual([403, { error: 'operator devices only' }]);
   });
 });
+
+describe('/app/pins: the operator\'s pinned chats, one ordered list on the node', () => {
+  it('GET: [] at first; PUT replaces it (order kept, duplicates dropped) in app-pins.json, and a restart of the limb still has it', async () => {
+    const L = await limb();
+    await L.pair();
+    expect(await (await L.call('GET', 'pins')).json()).toEqual({ pins: [] });
+    const put = await L.call('PUT', 'pins', { pins: ['signal/z', 'app:egpt', 'signal/z'] });
+    expect([put.status, await put.json()]).toEqual([200, { pins: ['signal/z', 'app:egpt'] }]);
+    expect(JSON.parse(await readFile(join(L.dir, 'app-pins.json'), 'utf8'))).toEqual({ pins: ['signal/z', 'app:egpt'] });
+    expect(await readdir(L.dir)).not.toContain('app-pins.json.tmp');
+    expect(await (await L.call('GET', 'pins')).json()).toEqual({ pins: ['signal/z', 'app:egpt'] });
+    expect((await (await L.call('PUT', 'pins', { pins: [] })).json()).pins).toEqual([]);
+  });
+
+  it('not a list of strings: 400, the stored list kept; other methods 405', async () => {
+    const L = await limb();
+    await L.pair();
+    await L.call('PUT', 'pins', { pins: ['a'] });
+    for (const bad of [{}, { pins: 'a' }, { pins: [1] }, { pins: [''] }, { pins: Array(501).fill('k').map((k, i) => k + i) }]) expect((await L.call('PUT', 'pins', bad)).status).toBe(400);
+    expect((await (await L.call('GET', 'pins')).json()).pins).toEqual(['a']);
+    expect((await L.call('POST', 'pins', {})).status).toBe(405);
+  });
+
+  it('a guest: 403; no token: 401', async () => {
+    const L = await limb();
+    expect((await L.call('GET', 'pins')).status).toBe(401);
+    await L.pairGuest();
+    expect((await L.call('GET', 'pins')).status).toBe(403);
+    expect((await L.call('PUT', 'pins', { pins: ['a'] })).status).toBe(403);
+  });
+});

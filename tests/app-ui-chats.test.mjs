@@ -42,9 +42,14 @@ const CONVS = () => [
   { conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: beings('e'), last_ts: 3000, chat: null },
   { conversation: 'whatsapp/alfa', title: 'Alfa', surface: 'whatsapp', beings: beings('e'), last_ts: 7000, chat: null },
 ];
-let pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc, focused;
+let nodePins, nodeDown, pinPuts, pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc, focused;
 const node = vi.fn(async (url, init = {}) => {
   fetched.push(url);
+  if (url === '/app/pins') {
+    if (nodeDown) throw new TypeError('offline');
+    if (init.method === 'PUT') { nodePins = JSON.parse(init.body).pins; pinPuts.push(nodePins); }
+    return json({ pins: nodePins });
+  }
   if (init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ id: 'app:e.dddddddddddd' }); }
   if (url === '/app/status') return json({ you: { name: 'x', role } });
   if (url === '/app/pending') return json(pendingQs);
@@ -57,7 +62,7 @@ beforeEach(() => {
   vi.resetModules();
   node.mockClear();
   store = new Map();
-  focused = null; pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
+  focused = null; nodePins = []; nodeDown = false; pinPuts = []; pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
   err = new El('div');
   const ids = { error: err, disconnected: new El('button') };
   doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] });
@@ -267,6 +272,54 @@ describe('the chats list', () => {
 
 describe('the pins, in the operator\'s own order', () => {
   const PINS = 'egpt-chats-pins';
+
+  it('the node is the source of truth: its pins show, win over this phone\'s, and are cached; pin, unpin and reorder go to it', async () => {
+    nodePins = ['signal/z', 'whatsapp/alfa'];
+    store.set(PINS, JSON.stringify(['whatsapp/gone']));
+    const { v, names, click, pin } = await show();
+    expect(topOf(names, 3)).toEqual(['Zeta', 'Alfa', 'Familia']);
+    expect(JSON.parse(store.get(PINS))).toEqual(nodePins);
+    expect(pinPuts).toEqual([]);   // nothing to migrate
+    click('Pin Vieja');
+    await flush();
+    expect(nodePins).toEqual(['signal/z', 'whatsapp/alfa', 'whatsapp/gone']);
+    click('Reorder pinned chats');
+    pin('Move Vieja up').dispatchEvent(new Event('click'));
+    await flush();
+    expect(nodePins).toEqual(['signal/z', 'whatsapp/gone', 'whatsapp/alfa']);
+    click('Reorder pinned chats');
+    click('Unpin Zeta');
+    await flush();
+    expect(nodePins).toEqual(['whatsapp/gone', 'whatsapp/alfa']);
+    v.dispose();
+  });
+
+  it('first load with none on the node: this phone\'s pins go up once, the list unchanged', async () => {
+    store.set(PINS, JSON.stringify(['whatsapp/gone', 'signal/z']));
+    const { v, names } = await show();
+    expect(pinPuts).toEqual([['whatsapp/gone', 'signal/z']]);
+    expect(topOf(names, 2)).toEqual(['Vieja', 'Zeta']);
+    v.dispose();
+  });
+
+  it('the node unreachable: the cached pins serve, a pin is kept on the phone, no error shown', async () => {
+    nodeDown = true;
+    store.set(PINS, JSON.stringify(['signal/z']));
+    const { v, names, click } = await show();
+    expect(topOf(names, 1)).toEqual(['Zeta']);
+    click('Pin Alfa');
+    await flush();
+    expect(JSON.parse(store.get(PINS))).toEqual(['signal/z', 'whatsapp/alfa']);
+    expect(err.textContent ?? '').toBe('');
+    v.dispose();
+  });
+
+  it('a guest asks the node for no pins', async () => {
+    role = 'guest';
+    const { v } = await show();
+    expect(fetched).not.toContain('/app/pins');
+    v.dispose();
+  });
   const topOf = (names, n) => names().slice(0, n).map((x) => x.split(':')[1]);
 
   it('pinned chats stay on top in the stored order whatever the sort; an older stored list is that order', async () => {
