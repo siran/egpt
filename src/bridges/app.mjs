@@ -33,6 +33,9 @@
 //                                                    phrase"; case and accents not counted), newest first, limit 20 (at most 100); partial: stopped at its time limit;
 //                                                    {cancelled: true} when a newer search of the device took its place; q under 3 characters 400; operator devices only, else 403
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, wid?, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?, transcript?}]}; wid: the chat's own id of it, in a door
+//   GET  /app/chats/<id>/media?before=<ts>&limit=<n> → [{name, type, mime, ts, msg_id?, url}]: the files of the chat folder's media/ (every node's index), newest first;
+//                                                    before: epoch ms; limit 60 (at most 200); url: GET /app/files/<id>. A guest's: only files its own messages carry
+//   GET  /app/chats/<id>/links?before=<ts>&limit=<n> → [{url, ts, msg_id, from}]: the http(s) links of the chat's messages, each url once (its newest), newest first
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled, reacted to
 //   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?, ask?}
 //                                                    ask: {chatId, id, choices?}, to an operator device, on a being's /question in a door: what POST /app/pending/<chatId>/<id> takes
@@ -169,6 +172,7 @@ import { createDoorMirror } from './app-door.mjs';
 import { createSearch, parseQuery, MIN_CHARS } from './app-search.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
 import { mediaIndexFile } from '../room-core.mjs';
+import { parseMediaIndex } from '../media-save.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
@@ -204,6 +208,7 @@ const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
 const FOLDER_IDS_MAX = 10_000;
+const MEDIA_PAGE = 60, MEDIA_PAGE_MAX = 200;   // a media or links page
 const RESOLVE_MAX = 40, RESOLVE_LEN = 300;   // POST /app/folder/resolve: candidates answered, and the longest
 const BARE_DIRS = ['', 'desktop', 'files', 'media', 'handoffs'];   // where a bare file name is looked for, in a folder
 
@@ -1056,6 +1061,39 @@ export async function startAppBridge({
     const dir = await folderOf(id);
     return dir ? { id, dir, title: folderTitle(chat, door) } : null;
   }
+  // GET media|links (?before=<ts>&limit=<n>): see the header. Same visibility as /messages: the caller got here through sees().
+  const pageOf = (url) => ({ before: Number(url.searchParams.get('before')) || Infinity, limit: Math.min(MEDIA_PAGE_MAX, Math.max(1, Number(url.searchParams.get('limit')) || MEDIA_PAGE)) });
+  async function mediaCall(chat, who, url, res) {
+    const { before, limit } = pageOf(url);
+    const conv = await folderFor(chat.chatId, who);
+    const names = conv ? await readdir(join(conv.dir, 'media')).catch(() => []) : [];
+    const entries = new Map();
+    for (const n of names.filter((x) => /^index(\.[^.]+)?\.md$/.test(x))) {
+      for (const e of parseMediaIndex(await readFile(join(conv.dir, 'media', n), 'utf8').catch(() => ''))) if (!entries.has(e.name)) entries.set(e.name, e);
+    }
+    const sent = new Map(chat.log.filter((m) => m.file?.path != null).map((m) => [basename(m.file.path), m.file.id]));
+    const items = [];
+    for (const e of [...entries.values()].filter((x) => x.ts < before).sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name))) {
+      if (items.length >= limit) break;
+      const id = who.role === 'operator' ? ((await inFolder(conv.dir, `media/${e.name}`)).st?.isFile() ? folderFileId(conv.id, `media/${e.name}`) : null) : sent.get(e.name);
+      if (id) items.push({ name: e.name, type: e.kind, mime: mimeOf(e.name), ts: e.ts, ...(e.msgId ? { msg_id: e.msgId } : {}), url: `/app/files/${encodeURIComponent(id)}` });
+    }
+    return json(res, 200, items);
+  }
+  const LINK_RE = /https?:\/\/[^\s<>"'`]+/gi;
+  function linksCall(chat, url, res) {
+    const { before, limit } = pageOf(url);
+    const found = new Map();   // url → its newest line
+    for (const m of panels.since(chat, 0).messages) {
+      if (m.kind === 'work' || m.ts >= before || typeof m.text !== 'string') continue;
+      for (const raw of m.text.match(LINK_RE) ?? []) {
+        const u = raw.replace(/[.,;:!?)\]}]+$/, '');
+        if (!/^https?:\/\/[^/.]+\./i.test(u) || (found.get(u)?.ts ?? -1) >= m.ts) continue;
+        found.set(u, { url: u, ts: m.ts, msg_id: m.id, from: m.from });
+      }
+    }
+    return json(res, 200, [...found.values()].sort((a, b) => b.ts - a.ts).slice(0, limit));
+  }
   // A path in a conversation's folder: { conv, f (inFolder's) } or { error }.
   async function folderAt(id, path, who) {
     const conv = id ? await folderFor(id, who) : null;
@@ -1516,9 +1554,11 @@ export async function startAppBridge({
     const call = `${req.method} ${action}`;
     if (call === 'POST messages') return post(chat, door, who, device, req, res);
     if (call === 'GET messages') return json(res, 200, panels.since(chat, sinceOf(req, url)));
+    if (call === 'GET media') return mediaCall(chat, who, url, res);
+    if (call === 'GET links') return linksCall(chat, url, res);
     if (call === 'GET events') return events(chat, device, req, res, url);
     if (call === 'POST files') return upload(chat, door, who, device, req, res);
-    const known = ['messages', 'events', 'files'].includes(action);
+    const known = ['messages', 'events', 'files', 'media', 'links'].includes(action);
     return json(res, known ? 405 : 404, { error: known ? 'method not allowed' : 'not found' });
   }
 

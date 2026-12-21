@@ -1,0 +1,87 @@
+// chat-tabs.js — a chat's Media and Links tabs (GET /app/chats/<id>/media and /links), beside the chat itself.
+// Media: a grid of thumbnails for images (a tap opens the viewer), a row for any other file (a tap opens it, as in the chat);
+// Links: host, url and date, a tap opens it outside. Each list is read when its tab is shown, a page at a time.
+import { api, chatPath, openInApp } from './api.js';
+import { h, size, whenShort, showError } from './dom.js';
+import { t } from './i18n.js';
+import { icon } from './icons.js';
+
+const PAGE = 60;
+const isImage = (it) => /^image\//.test(it.mime ?? '');
+const fileOf = (it) => ({ id: decodeURIComponent(it.url.split('/').pop()), name: it.name, mime: it.mime });
+const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
+
+// view(items, at): the chat's image viewer. onTab(name): the chat's own panes show or hide.
+export function chatTabs(chatId, { view, onTab }) {
+  const tab = { chat: null, media: null, links: null };
+  const mediaPane = h('div', { class: 'tabpane', hidden: true });
+  const linksPane = h('div', { class: 'tabpane', hidden: true });
+  const panes = { media: mediaPane, links: linksPane };
+  const bar = h('nav', { class: 'chat-tabs' });
+  let current = 'chat', gone = false;
+
+  // A paged list in `pane`: load(before) → the next items; draw(items, list) adds them.
+  function paged(pane, name, draw, emptyText) {
+    const list = h('div', { class: name === 'media' ? 'mediagrid' : 'linklist' });
+    const more = h('button', { type: 'button', class: 'btn', hidden: true }, t('Load more'));
+    const empty = h('div', { class: 'sub tabempty', hidden: true }, emptyText);
+    pane.replaceChildren(list, empty, more);
+    let before = null, busy = false;
+    const all = [];
+    const next = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const items = await api(`${chatPath(chatId)}/${name}?limit=${PAGE}${before ? `&before=${before}` : ''}`);
+        if (gone) return;
+        all.push(...items);
+        draw(items, list, all);
+        if (items.length) before = items[items.length - 1].ts;
+        more.hidden = items.length < PAGE;
+        empty.hidden = all.length > 0;
+      } catch (e) { showError(e); } finally { busy = false; }
+    };
+    more.addEventListener('click', next);
+    return next();
+  }
+
+  const drawMedia = (items, list, all) => {
+    const images = () => all.filter(isImage);
+    for (const it of items) {
+      if (isImage(it)) {
+        list.append(h('a', { class: 'mediacell', href: it.url, title: it.name, onclick: (e) => { e.preventDefault(); const imgs = images(); view(imgs.map((i) => ({ src: i.url, name: i.name,
+          actions: () => [h('a', { class: 'btn', href: i.url, download: i.name, onclick: (ev) => openInApp(ev, fileOf(i)) }, t('Download'))] })), imgs.indexOf(it)); } },
+        h('img', { src: it.url, alt: it.name, loading: 'lazy' })));
+      } else {
+        list.append(h('a', { class: 'filecard mediarow', href: it.url, download: it.name, onclick: (e) => openInApp(e, fileOf(it)) },
+          h('span', { class: 'fileicon' }, icon('file')),
+          h('span', { class: 'grow' }, h('span', { class: 'fname' }, it.name), h('span', { class: 'sub' }, `${it.type} · ${whenShort(it.ts)}`))));
+      }
+    }
+  };
+  const drawLinks = (items, list) => {
+    for (const it of items) {
+      list.append(h('a', { class: 'filecard linkrow', href: it.url, target: '_blank', rel: 'noopener noreferrer' },
+        h('span', { class: 'fileicon' }, icon('external-link')),
+        h('span', { class: 'grow' }, h('span', { class: 'fname' }, hostOf(it.url)), h('span', { class: 'sub linkurl' }, it.url), h('span', { class: 'sub' }, whenShort(it.ts)))));
+    }
+  };
+  const loaders = {
+    media: () => paged(mediaPane, 'media', drawMedia, t('No media in this chat yet')),
+    links: () => paged(linksPane, 'links', drawLinks, t('No links in this chat yet')),
+  };
+
+  const labels = { chat: t('Chat'), media: t('Media'), links: t('Links') };
+  for (const name of Object.keys(labels)) {
+    tab[name] = h('button', { type: 'button', class: name === current ? 'on' : '', onclick: () => show(name) }, labels[name]);
+    bar.append(tab[name]);
+  }
+  function show(name) {
+    current = name;
+    for (const [n, b] of Object.entries(tab)) b.className = n === name ? 'on' : '';
+    for (const [n, p] of Object.entries(panes)) p.hidden = n !== name;
+    onTab(name);
+    if (loaders[name]) loaders[name]().catch(showError);
+  }
+  return { bar, panes: [mediaPane, linksPane], show, dispose() { gone = true; } };
+}
