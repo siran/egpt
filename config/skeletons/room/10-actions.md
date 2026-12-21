@@ -4,6 +4,7 @@ Each on its own line:
 
     /react #<id> <emoji>
     /reply #<id> <text>
+    /question #<id> <text>
     /media <path> [caption]
     /edit #<id> <text>
     /<handle> msg <chat> <text>
@@ -18,6 +19,9 @@ or the end, so it can take several lines, and `/media <path>` lines too (files f
 `<chat>` is a name ("quoted" if it has spaces); several matches send nothing.
 It arrives exactly as I write it, no name tag, no signature, so I start with whoever it is for.
 It waits for the operator's yes before it goes.
+
+`/question` asks the operator in this chat, quoting #<id>, and runs on like a `/reply`. Numbered lines at its end
+(`1. …`, `2. …`) are the choices, none means yes / no. The answer comes back as a normal message replying to it.
 
 A `/reply` runs on to my next action or the end, so it can hold paragraphs and
 lists. My plain words go before my actions.

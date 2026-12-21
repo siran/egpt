@@ -57,6 +57,8 @@
 //                              below it, to the next action line or the end (2026-09-25)
 //   /media <path> [caption]    send a file from this conversation's folder (relative path)
 //   /edit #<id> <text>         edit one of your OWN earlier messages
+//   /question #<id> <text>     ask the operator IN THIS CHAT as a quote-reply to #<id>; runs on like /reply's, numbered "1. …" lines are its
+//                              choices (none: yes / no). It shows in the app's Pending tab; the answer comes back as an ordinary line (boot's question limb)
 //   /ask <question>            (mode: auto) consult the operator in the advice channel
 //   /book <YYYY-MM-DD> <HH:MM> <summary>   book a demo on the team calendar (enabled agents only)
 //   /email <text>              send a lead summary to the team (enabled agents only)
@@ -82,7 +84,7 @@ import { makeOutbound } from './sender.mjs';
 // Exported so tests/skeletons.test.mjs can hold the shipped actions CARD to it. A card
 // advertising a verb that is not in here is worse than a missing card: the model emits
 // the line, the parser refuses it, and it is posted to the chat as literal prose.
-export const ACTION_VERBS = new Set(['react', 'reply', 'media', 'edit', 'ask', 'book', 'email', 'group', 'ban']);
+export const ACTION_VERBS = new Set(['react', 'reply', 'media', 'edit', 'question', 'ask', 'book', 'email', 'group', 'ban']);
 export const MAX_BAN_MINUTES = 10_080;   // a week
 const PLACEHOLDER_ONLY = /^(?:<[^<>]*>\s*)+$/;
 const ACTION_LINE = /^\/([a-z]+)(?:\s+([\s\S]*))?$/i;
@@ -233,6 +235,12 @@ function parseOne(verb, args, ev, opts = {}) {
       if (!m) return { ok: false, reason: 'edit: expected "#<id> <text>"' };
       return { ok: true, action: { type: 'edit', chatId, targetId: m[1], text: m[2].trim() } };
     }
+    case 'question': {
+      // #<id> <text> — a question to the operator, in this chat, quoting #<id>; the text keeps its line breaks (the choices are its numbered lines).
+      const m = ID_TEXT_RE.exec(raw);
+      if (!m || PLACEHOLDER_ONLY.test(m[2].trim())) return { ok: false, reason: 'question: expected "#<id> <text>"' };
+      return { ok: true, action: { type: 'question', chatId, targetId: m[1], text: m[2].trim() } };
+    }
     case 'ask': {
       // <question> — the WHOLE line is the question. The ONE sanctioned cross-chat emit:
       // it carries NO chat target (the destination is the config advice channel, resolved
@@ -374,7 +382,7 @@ export function parseReplyActions(text, ev = {}, opts = {}) {
     if (act && open?.verb === 'msg' && act.verb === 'media') { open.raw.push(line); open.args.push(line); continue; }
     if (act) {
       close();
-      if (act.verb === 'reply' || act.verb === 'msg') { open = { verb: act.verb, raw: [line.trim()], args: [act.args] }; continue; }
+      if (act.verb === 'reply' || act.verb === 'msg' || act.verb === 'question') { open = { verb: act.verb, raw: [line.trim()], args: [act.args] }; continue; }
       settle(parseOne(act.verb, act.args, ev, opts), line.trim());
       continue;
     }
@@ -661,6 +669,13 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
         return !!ok;
       }
       case 'media': return runMedia(a, ev, being, confineEv);
+      case 'question': {
+        // Asked in the chat as a quote-reply (a.targetId is already the platform's id); boot's limb posts it and files the ask.
+        if (!limbs?.question) { onLog(`question: no question limb wired — dropped (fail-closed)`); return false; }
+        const ok = !!(await limbs.question(a, ev, being));
+        if (!ok) await lost(outbound(being, ev.chatId), ev, being, `/question #${shown}`);
+        return ok;
+      }
       case 'msg': {
         // Asked, not sent: boot's limb puts the text to the operator first (msg_approval), or sends it at once when
         // that is false. Wired by boot, not behind agents.<being>.actions. It says its own refusals in the chat.

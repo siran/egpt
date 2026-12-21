@@ -2674,6 +2674,25 @@ ${more}`, 'utf8');
     if (heard && !heard.some((n) => surface.startsWith(n.toLowerCase()))) return `this node's Beeper does not listen to ${surface} (its connection's networks:), so what you post here would not come back`;
     return null;
   };
+  // The operator's line (or file) posted in the chat `at.to` of `at.surface` as his: a door's (doorSend), and the answer to a being's /question
+  // from the Pending tab (answerPending). Throws why it cannot.
+  const postAsOperator = async (at, { text, file, replyTo }) => {
+    const why = appDoorReadOnly(at);
+    if (why) throw new Error(why);
+    const answers = replyTo != null ? msgIds.resolve(at.to, replyTo) : null;
+    if (replyTo != null && !answers) throw new Error('that message is not known in this chat');
+    if (isTelegramChatId(at.to)) {   // the bot posts it ("<name>: <text>") and the limb takes it as his own line; nothing comes back
+      const r = await telegramPort.postAsOperator(at.to, { text: text || '', file: file || null, replyTo: answers, ...tgOperator() });
+      if (!r) throw new Error(telegramPort.sendFailure?.(at.to) ?? 'the send failed');
+      return { id: r.displayId ?? r.confirmedId ?? null };
+    }
+    const on = postBridgeFor('primary');
+    const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
+    const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
+    if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
+    const platformId = (await r.confirmedId) ?? null;   // the display id its record will carry, as the Telegram branch answers
+    return { id: platformId == null ? null : msgIds.assign(at.to, platformId, Date.now()) };
+  };
   const appDoorNow = async (chatId) => {
     const at = appDoorOf(await _loadState(), chatId);
     return at && { ...at, transcript: await contacts.transcriptPathOf(at.surface, at.to), readOnly: appDoorReadOnly(at) };
@@ -2837,21 +2856,8 @@ ${more}`, 'utf8');
       // replyTo: the chat's id of the message it answers (a display id or the platform's), as /react and /send name one.
       doorSend: async ({ chatId, text, file, replyTo }) => {
         const at = appDoorOf(await _loadState(), chatId);
-        const why = at ? appDoorReadOnly(at) : 'no such door';
-        if (why) throw new Error(why);
-        const answers = replyTo != null ? msgIds.resolve(at.to, replyTo) : null;
-        if (replyTo != null && !answers) throw new Error('that message is not known in this chat');
-        if (isTelegramChatId(at.to)) {   // the bot posts it ("<name>: <text>") and the limb takes it as his own line; nothing comes back
-          const r = await telegramPort.postAsOperator(at.to, { text: text || '', file: file || null, replyTo: answers, ...tgOperator() });
-          if (!r) throw new Error(telegramPort.sendFailure?.(at.to) ?? 'the send failed');
-          return { id: r.displayId ?? r.confirmedId ?? null };
-        }
-        const on = postBridgeFor('primary');
-        const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
-        const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
-        if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
-        const platformId = (await r.confirmedId) ?? null;   // the display id its record will carry, as the Telegram branch answers
-        return { id: platformId == null ? null : msgIds.assign(at.to, platformId, Date.now()) };
+        if (!at) throw new Error('no such door');
+        return postAsOperator(at, { text, file, replyTo });
       },
       // A door's reaction: the operator's own on the real chat, through the same connection and guard as doorSend; heard back as his (own: false).
       doorReact: async ({ chatId, msgId, emoji, on }) => {
@@ -4422,7 +4428,7 @@ ${more}`, 'utf8');
     if (r == null) return { outcome: 'not-supported', detail: `this chat's bridge cannot change a group's ${a.what} (Telegram groups only)` };
     return r.ok ? { outcome: 'set' } : { outcome: 'failed', detail: r.reason };
   };
-  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, resolveMsgId: (chatId, id) => msgIds.resolve(chatId, id), peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { ban: banLimb.ban, book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
+  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, resolveMsgId: (chatId, id) => msgIds.resolve(chatId, id), peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { ban: banLimb.ban, book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being), question: (a, ev, being) => questionLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
 
   // Heartbeats are DECLARATIVE now (operator 2026-07-01): the loader collects
   // them from the node config.heartbeats block + every conversation/room entity's
@@ -4798,7 +4804,7 @@ ${more}`, 'utf8');
   let asking = null;                  // the tick's pass over them, while it runs (declared here: the spine's first tick is below)
   // Pins whose conversations.yaml sandbox_pin is gone are released on the tick (src/spine/sandbox-pins.mjs). Real node only.
   const sandboxPins = ingest ? createSandboxPinReleaser({ loadState: _loadState, evictWarm: (being, ev) => brain.evict(being, ev), onLog: (m) => log.line?.(`[sandbox-pins] ${m}`) }) : null;
-  const spine = createSpine({ timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: async (ev) => (await ingestAnswerOf(ev)) != null, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
+  const spine = createSpine({ timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
   // Bind the advice service's answer-routing dispatch now that the spine exists: an
   // operator answer in the advice channel re-enters the pipe as a turn in the origin chat.
   advice.useDispatch(spine.handleInbound);
@@ -5156,6 +5162,27 @@ ${more}`, 'utf8');
     return false;
   }
 
+  // ── /question AS A REPLY ACTION (operator 2026-12-21) ─────────────────────────────────────────────────────────
+  // A being's "/question #<id> <text>": posted in the chat, as the being, a quote-reply to #<id>, and filed in the SAME store as the
+  // asks above (same deadline and countdown), so the app's Pending tab lists it. Its numbered lines at the end ("1. …", "2. …") are the
+  // choices; none = yes / no. The answer is the operator's own line in the chat (a reply, a number, a reaction: ingestConsumes) or the
+  // Pending tab's, which answerIngest posts for him; either way the being reads it as any chat line, replying to the question.
+  async function questionLimb(a, ev, being) {
+    const tail = [];
+    for (const row of a.text.split('\n').reverse()) { const m = /^\s*(\d+)[.)]\s+(\S.*)$/.exec(row); if (!m) break; tail.unshift(m); }
+    const choices = tail.length >= 2 && tail.every((m, i) => Number(m[1]) === i + 1) ? tail.map((m) => m[2].trim()) : null;
+    const expiresAt = ingestAsks.deadline();
+    const shown = askShown(a.text, expiresAt, ev.chatId);
+    const tag = { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), persona: being };
+    const id = await ingestPost(ev.chatId, (on, room, own) => on.send?.(room, shown.text, { ...tag, ...(own ? { replyTo: String(a.targetId) } : {}) }));
+    if (id == null) return false;
+    await ingestAsks.add({ chatId: ev.chatId, ids: [String(id)], question: { being, ...(choices ? { choices } : {}) }, ...askClock(expiresAt, shown.minutes, id, a.text, `${a.text}\n\n⌛ expired, no answer`) });
+    log.line?.(`[question] ${being} ${ev.chatId}: asked (#${id}) — waiting for the operator's ${choices ? 'number' : 'yes / no'}${expiresAt != null ? `, ${minutesLeft(expiresAt - now())} min` : ''}`);
+    return true;
+  }
+  // The surface that holds a chat (its bucket in the state), or undefined.
+  const surfaceOfChat = (state, chatId) => Object.keys(state.contacts ?? {}).find((surface) => state.contacts[surface]?.[chatId]);
+
   // The yes / no to an open question: a reply to one of its posts, or a reaction on one. An owner answers the
   // ingest box's; a refused mention's is answered by whoever may wake its being (mayWake: the Operator, always, then
   // the being's allowed_users lists, which join), so an owner answers it whatever those lists say, even [].
@@ -5165,9 +5192,18 @@ ${more}`, 'utf8');
     const may = ask && (ask.being ? mayWake(ask.being, agent, ev, { state: await _loadState(), config: cfg, chatId: ask.chatId }) : isOwner(ev, cfg));
     const said = ev.kind === 'reaction' ? reactionEmoji(ev.body) : ev.body;
     // A question that lists chats is answered by a number (or no); yes picks nothing.
-    const pick = may && ask.msg?.choices ? numberOf(said, ask.msg.choices.length) : null;
-    const yes = !may ? null : ask.msg?.choices ? (pick != null ? true : answerOf(said) === false ? false : null) : answerOf(said);
+    const choices = ask?.msg?.choices ?? ask?.question?.choices;
+    const pick = may && choices ? numberOf(said, choices.length) : null;
+    // A being's /question is answered by any reply or reaction of an owner; a number only picks one of its choices.
+    const yes = !may ? null : ask.question ? true : ask.msg?.choices ? (pick != null ? true : answerOf(said) === false ? false : null) : answerOf(said);
     return yes == null ? null : { ask, yes, pick };
+  }
+  // Does the spine consume this line as the answer to an open question (and route it to no being)? A /question's answer in the chat
+  // is the exception: it takes the ask and goes on as ordinary chat, so the being reads it (no await between has and take).
+  async function ingestConsumes(ev) {
+    const a = await ingestAnswerOf(ev);
+    if (a?.ask.question) { if (ingestAsks.has(a.ask)) await ingestAsks.take(a.ask); return false; }
+    return a != null;
   }
   // ── AN OPEN QUESTION RUNS OUT (operator 2026-11-07) ─────────────────────────────────────────────
   // Every question carries a deadline (ingest.ttl_ms). Its post says the minutes left and is edited as they
@@ -5196,10 +5232,10 @@ ${more}`, 'utf8');
   // it ends in the log alone, no edit and no line in the chat. One with a post whose edit fails is said as a new line.
   async function expireAsk(ask) {
     await ingestAsks.take(ask);   // first: from here an answer is ordinary chat
-    const what = ask.msg ? '/msg' : ask.being ? `@${ask.being}` : '/to';
+    const what = ask.msg ? '/msg' : ask.question ? '/question' : ask.being ? `@${ask.being}` : '/to';
     const post = ask.post?.id != null ? ask.post : null;
     const edited = !!post && !askNoEdit.has(ask) && await editAskPost(ask.chatId, post.id, post.expired);
-    log.line?.(`[ingest] ${what} ${ask.chatId}: expired (#${ask.ids.join(' #')}) — ${ask.msg ? `${ask.msg.being}'s message` : ask.being ? `${ask.ev?.fromBeing ?? '?'}'s line` : 'the line'} not ${ask.msg ? 'sent' : ask.being ? 'passed on' : 'dispatched'}${edited ? '' : post ? ' (said as a new line: the post could not be edited)' : ' (asked before expiry existed: nothing said in the chat)'}`);
+    log.line?.(`[ingest] ${what} ${ask.chatId}: expired (#${ask.ids.join(' #')}) — ${ask.msg ? `${ask.msg.being}'s message` : ask.question ? `${ask.question.being}'s question` : ask.being ? `${ask.ev?.fromBeing ?? '?'}'s line` : 'the line'} ${ask.question ? 'unanswered' : `not ${ask.msg ? 'sent' : ask.being ? 'passed on' : 'dispatched'}`}${edited ? '' : post ? ' (said as a new line: the post could not be edited)' : ' (asked before expiry existed: nothing said in the chat)'}`);
     if (edited || !post) return;
     try { await sayOnce({ chatId: ask.chatId, text: post.expired, opts: { systemLine: true }, what: 'ingest' }); }
     catch (e) { log.line?.(`[ingest] ${what} ${ask.chatId}: ${e?.message ?? e}`); }
@@ -5211,7 +5247,7 @@ ${more}`, 'utf8');
     await ingestAsks.mark(ask, { shown: minutes });   // before the edit: a failed one is not tried again within the minute
     if (!(await editAskPost(ask.chatId, p.id, withCountdown(p.text, ask.expiresAt - at)))) {
       askNoEdit.add(ask);
-      log.line?.(`[ingest] ${ask.msg ? '/msg' : ask.being ? `@${ask.being}` : '/to'} ${ask.chatId}: the post #${p.id} would not take an edit — its countdown stays as posted`);
+      log.line?.(`[ingest] ${ask.msg ? '/msg' : ask.question ? '/question' : ask.being ? `@${ask.being}` : '/to'} ${ask.chatId}: the post #${p.id} would not take an edit — its countdown stays as posted`);
     }
   }
   function asksTick(at) {
@@ -5232,16 +5268,17 @@ ${more}`, 'utf8');
   // The app's Pending tab (app.mjs /app/pending): the live questions, shaped; and an answer as the operator's text reply to one.
   function pendingList() {
     return ingestAsks.list().filter((a) => ingestAsks.find(a.chatId, a.ids[0]) === a).map((a) => ({
-      chatId: a.chatId, id: a.ids[0], what: a.msg ? '/msg' : a.being ? `@${a.being}` : '/to',
+      chatId: a.chatId, id: a.ids[0], what: a.msg ? '/msg' : a.question ? '/question' : a.being ? `@${a.being}` : '/to',
       title: a.ev?.chatName ?? null,
       text: a.post?.text ?? (a.msg ? `${a.msg.being} → ${a.msg.label ?? a.msg.name}: ${a.msg.text ?? ''}` : a.body ?? a.ev?.body ?? ''),
-      ...(a.msg?.choices ? { choices: a.msg.choices.map((c) => c.name) } : {}),
+      ...(a.msg?.choices ? { choices: a.msg.choices.map((c) => c.name) } : a.question?.choices ? { choices: a.question.choices } : {}),
       expiresAt: Number.isFinite(a.expiresAt) ? a.expiresAt : null,
     }));
   }
   async function answerPending(chatId, id, answer) {
     const ask = ingestAsks.find(chatId, id);
     if (!ask || ask.chatId !== chatId) return 'gone';
+    if (ask.question && ['app', undefined].includes(surfaceOfChat(await _loadState(), chatId))) return 'bad';   // an app chat's own lines do not go through a door: answered there
     const ev = { kind: 'text', chatId: ask.chatId, replyToId: String(id), body: String(answer), network: 'app', authorized: true, isSender: false, userId: 'operator', senderName: String(cfg.limbs?.app?.operator_name ?? '').trim() || 'operator' };
     if (!await ingestAnswerOf(ev)) return ingestAsks.has(ask) ? 'bad' : 'gone';
     await answerIngest(ev);
@@ -5253,6 +5290,14 @@ ${more}`, 'utf8');
     answeredBy.set(a.ask, ev);
     await ingestAsks.take(a.ask);
     const { chatId } = a.ask;
+    if (a.ask.question) {   // only the Pending tab's answer gets here (an answer in the chat is ordinary chat, ingestConsumes): post it as the operator's reply to the question
+      const { choices } = a.ask.question;
+      const text = choices && a.pick != null ? `${a.pick}. ${choices[a.pick - 1]}` : String(ev.body);
+      log.line?.(`[question] ${a.ask.question.being} ${chatId}: answered from ${ev.network} by ${ev.senderName ?? '?'}`);
+      try { await postAsOperator({ surface: surfaceOfChat(await _loadState(), chatId), to: chatId }, { text, replyTo: a.ask.ids[0] }); }
+      catch (e) { log.line?.(`[question] ${chatId}: answer not posted — ${e?.message ?? e}`); await msgSay(chatId, `⚠️ answer not posted: ${e?.message ?? e}`); }
+      return;
+    }
     if (a.ask.msg) {
       log.line?.(`[msg] ${a.ask.msg.being} → ${a.ask.msg.name}: ${a.yes ? 'approved' : 'dropped'} by ${ev.senderName ?? ev.senderId ?? '?'}`);
       if (!a.yes) return void await msgSay(chatId, '🚫 dropped');
