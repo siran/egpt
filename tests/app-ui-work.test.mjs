@@ -435,11 +435,29 @@ describe('the node\'s Work view: scanning', () => {
     expect(v.el.find((e) => /workbar/.test(e.className)).all((e) => e.className === 'tag')).toEqual([]);
   });
 
-  it('the node\'s name from the app (egptNative) shows next to the chips', async () => {
-    vi.stubGlobal('window', Object.assign(new EventTarget(), { egptNative: { pickNode() {}, nodeName: () => 'mer' } }));
+  it('the node\'s selector from the app (egptNative) is the header title, not a chip', async () => {
+    const pickNode = vi.fn();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { egptNative: { pickNode, nodeName: () => 'mer', nodeCount: () => 2 } }));
     routes['/app/node/work'] = [];
     const v = await open();
-    expect(v.el.find((e) => /workbar/.test(e.className)).text()).toContain('mer');
+    expect(v.el.find((e) => /workbar/.test(e.className)).text()).not.toContain('mer');
+    const sw = v.el.find((e) => e.className === 'node');
+    expect(sw.text()).toContain('mer');
+    sw.dispatchEvent(new Event('click'));
+    expect(pickNode).toHaveBeenCalledTimes(1);
+    v.dispose();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { egptNative: { pickNode, nodeName: () => 'mer', nodeCount: () => 1 } }));
+    const one = await open();
+    expect(one.el.find((e) => e.className === 'node')).toBeNull();
+    expect(one.el.find((e) => e.tagName === 'h1').text()).toContain('mer');
+    one.dispose();
+  });
+
+  it('in a browser the header says Work', async () => {
+    routes['/app/node/work'] = [];
+    const v = await open();
+    expect(v.el.find((e) => e.tagName === 'h1').text()).toContain('Work');
+    expect(v.el.find((e) => e.className === 'node')).toBeNull();
     v.dispose();
   });
 
