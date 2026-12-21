@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
-import { loadSeen, firstUse, freshCount, unreadMark } from './unread.js';
+import { loadSeen, firstUse, freshCount, unreadMark, markSeen } from './unread.js';
 import { searcher, hitRow, openAt, MIN_CHARS } from './find.js';
 import { saved, savedRow } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
@@ -131,8 +131,10 @@ export function chatsView() {
     if (archive.toggle(i.key) && pins.delete(i.key)) keep(PINS_KEY, JSON.stringify([...pins]));
     draw();
   };
-  const options = (i, from) => menu.open(i.title, archived(i) ? [[t('Unarchive'), () => putAway(i)]]
-    : [[pins.has(i.key) ? t('Unpin') : t('Pin'), () => toggle(i.key)], [t('Archive'), () => putAway(i)]], from);
+  const read = (i) => { markSeen(i.key, i.in); Object.assign(marks, loadSeen()); draw(); };
+  const options = (i, from) => menu.open(i.title, [...(freshCount(marks, i.key, i.in) ? [[t('Mark as read'), () => read(i)]] : []),
+    ...(archived(i) ? [[t('Unarchive'), () => putAway(i)]]
+      : [[pins.has(i.key) ? t('Unpin') : t('Pin'), () => toggle(i.key)], [t('Archive'), () => putAway(i)]])], from);
   const view = (archivedOnly) => { viewing = archivedOnly; draw(); list.parentNode.scrollTop = 0; };
   // Place a pinned chat one step, past the pinned chat shown next to it; the others keep their places.
   function move(key, dir) {

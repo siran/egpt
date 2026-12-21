@@ -192,6 +192,24 @@ describe('archived chats', () => {
     t.v.dispose();
   });
 
+  it('Mark as read: in the menu only for a chat with unread lines; it clears the mark, keeps the rest', async () => {
+    store.set('egpt-chats-seen', JSON.stringify({ init: true, seen: {} }));
+    convs[1].in = [8000, 9000];   // Trabajo: two new lines; the others say none
+    const t = await show();
+    const unread = () => t.rowOf('Trabajo').all((e) => e.className === 'unread n' || e.className === 'unread').length;
+    expect(unread()).toBe(1);
+    t.click(t.label('Options for Familia'));
+    expect(t.entries()).toEqual(['Pin', 'Archive']);
+    t.click(t.label('Options for Trabajo'));
+    expect(t.entries()).toEqual(['Mark as read', 'Pin', 'Archive']);
+    t.click(t.entry('Mark as read'));
+    expect(unread()).toBe(0);
+    expect(JSON.parse(store.get('egpt-chats-seen')).seen[TG]).toEqual([9000, 1]);
+    t.click(t.label('Options for Trabajo'));
+    expect(t.entries()).toEqual(['Pin', 'Archive']);
+    t.v.dispose();
+  });
+
   it('archiving a pinned chat unpins it; unarchiving does not pin it again', async () => {
     store.set(PINS, JSON.stringify(['signal/z', 'whatsapp/alfa']));
     const t = await show();
