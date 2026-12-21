@@ -920,6 +920,30 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.node.stop();
   });
 
+  // REPRODUCE (the operator, 2026-12-20: the app shows no train): the ear hands the line its display id, so the door's message is
+  // named by that (wid) while the spine places the train by the platform id; the marks never reached the message.
+  it('the train in a door reaches a line the record names by its display id, as in production', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const held = (turns) => (opts) => ({ sessionId: opts.sessionId ?? 's', async turn(m) { turns.push({ m }); await gate; return { text: 'listo', sessionId: this.sessionId }; }, close() {} });
+    const st = seeded();
+    st.contacts.whatsapp[GROUP].agents = { egpt: { mode: 'on', threadId: 'thread-familia' } };
+    await fs.mkdir(join(_HOME, 'state'), { recursive: true });
+    await fs.writeFile(join(_HOME, 'state', 'msg-ids.jsonl'), `${JSON.stringify({ c: GROUP, p: 'P1', d: '1220-101530' })}\n`);
+    const n = await bootDoors({ state: st, session: held, mouth: true, cfg: { dispatch: { thinking_frames: ['🤔', '🤓'], thinking_frame_ms: 30 } } });
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const events = sse(`${n.base}chats/${encodeURIComponent(door.id)}/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+    n.spies.S.copies.push({ id: 'S1', text: 'hola' });
+    const arrived = n.spies.P.onIncoming('hola', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'P1', displayId: '1220-101530', msgHash: crossAccountMsgKey({ text: 'hola' }) });
+    const shown = () => events.events.filter((e) => e.id === 'w1220-101530').map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
+    await until(() => expect(shown()).toContain('🤓e'));
+    release();
+    await arrived;
+    await until(() => expect(shown().at(-1)).toBe(''));
+    events.close();
+    await n.node.stop();
+  });
+
   it('a file in a door is posted in the group as the operator (its own name, the caption, unsigned) and kept nowhere; back through the ear, saved there as any media, the door shows it from the record; a being\'s /media in the group shows as its file', async () => {
     const n = await bootDoors();
     const { id } = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
