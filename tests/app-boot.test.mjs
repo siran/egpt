@@ -568,38 +568,42 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
   const transcriptOf = (n, surface, id) => Room.forChat(surface, getContact(n.state(), surface, id).slug).transcriptPath;
   const transcriptAt = async (path, mtime) => { await fs.mkdir(dirname(path), { recursive: true }); await fs.writeFile(path, 'x'); await fs.utimes(path, mtime, mtime); };
 
-  it('GET /app/conversations: where the being is resident and not off, newest transcript first; not its own app chat, a /split, an off or foreign one', async () => {
+  it('GET /app/conversations: where the being is resident and not off, newest transcript first; a /split by its own transcript; not its own app chat, an off or foreign one', async () => {
     const n = await bootDoors();
     await n.call('POST', 'chats', { being: 'e' });
     const st = n.state();
     await transcriptAt(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPath, new Date('2026-11-01'));
     await transcriptAt(Room.forChat('telegram', getContact(st, 'telegram', TG).slug).transcriptPath, new Date('2026-11-02'));
+    await transcriptAt(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPathFor('familia-viaje'), new Date('2026-11-04'));
     const list = async (being) => (await n.call('GET', `conversations?being=${being}`)).json();
     expect(await list('e')).toEqual([
+      { conversation: `whatsapp/${SPLIT}`, title: 'Familia viaje', surface: 'whatsapp', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: Date.parse('2026-11-04') },
       { conversation: `telegram/${TG}`, title: 'Trabajo', surface: 'telegram', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: Date.parse('2026-11-02') },
       { conversation: `whatsapp/${GROUP}`, title: 'Familia', surface: 'whatsapp', beings: [{ handle: 'e', emoji: '🐶' }], last_ts: Date.parse('2026-11-01') },
     ]);
     await transcriptAt(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPath, new Date('2026-11-03'));
-    expect((await list('e')).map((c) => c.title)).toEqual(['Familia', 'Trabajo']);
+    expect((await list('e')).map((c) => c.title)).toEqual(['Familia viaje', 'Familia', 'Trabajo']);
     expect((await list('wren')).map((c) => c.title)).toEqual(['Familia', 'Sin E']);
     expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${OFF}` })).status).toBe(404);
-    expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${SPLIT}` })).status).toBe(404);
     expect((await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${NOT_E}` })).status).toBe(404);
     await n.node.stop();
   });
 
-  it('GET /app/conversations with no being: every conversation with a being on it, once, each with its beings (the default first), last_ts and the door open on it; none for an off one, one with no being, an app chat or a /split', async () => {
+  it('GET /app/conversations with no being: every conversation with a being on it, once, each with its beings (the default first), last_ts and the door open on it; none for an off one, one with no being or an app chat; a /split is a row of its own', async () => {
     const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren' } } });
     const st = n.state();
     st.contacts.whatsapp[GROUP].agents.wren.default = true;
     st.contacts.whatsapp['!vacio:beeper.com'] = { slug: 'vacio', pushedName: 'Vacio' };
     await n.call('POST', 'chats', { being: 'e' });
     await transcriptAt(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPath, new Date('2026-11-03'));
+    await transcriptAt(Room.forChat('telegram', getContact(st, 'telegram', TG).slug).transcriptPath, new Date('2026-11-02'));
+    await transcriptAt(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPathFor('familia-viaje'), new Date('2026-11-01'));
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
     const list = await (await n.call('GET', 'conversations')).json();
     expect(list.map((c) => [c.title, c.surface, c.beings.map((b) => b.handle), c.chat])).toEqual([
       ['Familia', 'whatsapp', ['wren', 'e'], door.id],
       ['Trabajo', 'telegram', ['e'], null],
+      ['Familia viaje', 'whatsapp', ['e'], null],
       ['Sin E', 'whatsapp', ['wren'], null],
     ]);
     expect(list[0]).toMatchObject({ conversation: `whatsapp/${GROUP}`, last_ts: Date.parse('2026-11-03'), beings: [{ handle: 'wren', emoji: '🐦' }, { handle: 'e', emoji: '🐶' }] });
@@ -625,6 +629,21 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.node.stop();
   });
 
+  it('a door on a /split: its title is the fork\'s own, its messages are the fork\'s transcript and not the parent\'s, its line is posted in the fork\'s chat', async () => {
+    const n = await bootDoors();
+    const st = n.state();
+    n.io.files.set(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPath, 'Maria@[Familia].whatsapp (09:00) #m1: del grupo\n\n');
+    n.io.files.set(Room.forChat('whatsapp', getContact(st, 'whatsapp', GROUP).slug).transcriptPathFor('familia-viaje'), 'Maria@[Familia viaje].whatsapp (09:05) #v1: del viaje\n\n');
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${SPLIT}` })).json();
+    expect(door).toMatchObject({ being: 'e', conversation: `whatsapp/${SPLIT}`, title: 'Familia viaje' });
+    expect((await n.messages(encodeURIComponent(door.id))).map((m) => m.text)).toEqual(['del viaje']);
+    const parent = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    expect((await n.messages(encodeURIComponent(parent.id))).map((m) => m.text)).toEqual(['del grupo']);
+    await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola viaje' });
+    expect(n.spies.P.sent.map((x) => [x.chatId, x.text])).toEqual([[SPLIT, 'hola viaje']]);
+    await n.node.stop();
+  });
+
   it('POST /app/chats {conversation}: a new door with the conversation\'s default being, else its first; asked again, the door already open; no being on it is a 404; a door is titled by its conversation alone', async () => {
     const n = await bootDoors();
     const conv = `whatsapp/${GROUP}`;
@@ -635,7 +654,6 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect((await (await n.call('POST', 'chats', { conversation: `telegram/${TG}` })).json())).toMatchObject({ being: 'e', title: 'Trabajo' });
     expect((await (await n.call('POST', 'chats', { conversation: `whatsapp/${NOT_E}` })).json())).toMatchObject({ being: 'wren', title: 'Sin E' });
     expect((await n.call('POST', 'chats', { conversation: `whatsapp/${OFF}` })).status).toBe(404);
-    expect((await n.call('POST', 'chats', { conversation: `whatsapp/${SPLIT}` })).status).toBe(404);
     await n.node.stop();
   });
 
@@ -646,8 +664,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     const n = await bootDoors({ agents: { ...AGENTS, wren: { ...AGENTS.wren, scope: 'agent/wren' } } });
     n.state().contacts.whatsapp[NOT_E].agents.wren.mode = 'off';
     const titles = async (being) => (await (await n.call('GET', `conversations?being=${being}`)).json()).map((c) => c.title).sort();
-    expect(await titles('wren')).toEqual(['Apagado', 'Familia', 'Trabajo']);
-    expect(await titles('e')).toEqual(['Familia', 'Trabajo']);
+    expect(await titles('wren')).toEqual(['Apagado', 'Familia', 'Familia viaje', 'Trabajo']);
+    expect(await titles('e')).toEqual(['Familia', 'Familia viaje', 'Trabajo']);
 
     n.io.files.set(transcriptOf(n, 'telegram', TG), 'Pedro@[Trabajo].telegram (09:00) #5: buen día\n\n');
     const door = await (await n.call('POST', 'chats', { being: 'wren', conversation: `telegram/${TG}` })).json();
