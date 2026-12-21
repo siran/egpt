@@ -73,7 +73,7 @@
 //   GET  /app/update?channel=stable|candidate        → {versionName, versionCode, size, file_id} of that channel in apk_dir/latest.json
 //                                                    (flat {versionName, versionCode, file}: stable; or {stable, candidate}); no
 //                                                    channel: stable; 404: none
-//   GET  /app/download[?channel=stable|candidate]    → the APK itself, as an attachment; NO device needed (to install before pairing); 400/404 as update
+//   GET  /app/download[?channel=candidate|stable]    → the APK itself (candidate by default), as an attachment; NO device needed (to install before pairing); 400/404 as update
 //   POST /app/ui/session (bearer only)               → 204, Set-Cookie egpt_app: a session (app-devices.mjs) of that device
 //   GET  /app/ui/, /app/ui/<file>                    → the web UI, files of app-ui/ (v0.4: the app's Chats and Status tabs)
 //   GET  /app/notes?since=<now>                      → {notes: [{id, created, updated, rev, deleted, title, body, outbox?}], now} (v0.9,
@@ -1393,7 +1393,7 @@ export async function startAppBridge({
     if (what === 'pair') return route === 'POST pair' ? pair(req, res) : json(res, 405, { error: 'method not allowed' });
     if (what === 'download') {   // public, BEFORE the device auth on purpose: only the app binary, which holds no secrets (using it still needs pairing)
       if (route !== 'GET download' || id != null) return json(res, 405, { error: 'method not allowed' });
-      const channel = url.searchParams.get('channel') ?? 'stable';
+      const channel = url.searchParams.get('channel') ?? 'candidate';
       if (!CHANNELS.includes(channel)) return json(res, 400, { error: `channel: ${CHANNELS.join(' or ')}` });
       const f = await offered(channel);
       return f ? serveFile(f, res, false, `download ${channel}`) : json(res, 404, { error: 'no update offered' });

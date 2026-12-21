@@ -750,7 +750,7 @@ describe('files (v0.2)', () => {
     expect((await get('?channel=candidate'))[0]).toBe(404);
     expect((await L.call('GET', `files/${cand.file_id}`)).status).toBe(404);
   });
-  it('GET /app/download: public (no bearer, no cookie); the stable APK as an attachment, ?channel=candidate its own; 400 bogus channel; 404 none; other methods 405; the rest of /app still 401', async () => {
+  it('GET /app/download: public (no bearer, no cookie); the candidate APK by default (operator 2026-12-21), ?channel=stable its own; 400 bogus channel; 404 none; other methods 405; the rest of /app still 401', async () => {
     expect((await (await filesLimb()).call('GET', 'download')).status).toBe(404);
     const apk = await mkdtemp(join(tmpdir(), 'egpt-app-apk-'));
     live.push(() => rm(apk, { recursive: true, force: true }));
@@ -764,7 +764,7 @@ describe('files (v0.2)', () => {
       stable: { versionName: '0.6.0', versionCode: 60, file: 'egpt-android-0.6.0.apk' },
       candidate: { versionName: '0.7.0', versionCode: 70, file: 'egpt-android-0.7.0.apk' },
     }));
-    for (const [q, bytes, name] of [['', stable, 'egpt-android-0.6.0.apk'], ['?channel=stable', stable, 'egpt-android-0.6.0.apk'], ['?channel=candidate', candidate, 'egpt-android-0.7.0.apk']]) {
+    for (const [q, bytes, name] of [['', candidate, 'egpt-android-0.7.0.apk'], ['?channel=stable', stable, 'egpt-android-0.6.0.apk'], ['?channel=candidate', candidate, 'egpt-android-0.7.0.apk']]) {
       const r = await L.call('GET', `download${q}`);
       expect(r.status).toBe(200);
       expect(r.headers.get('content-type')).toBe('application/vnd.android.package-archive');
