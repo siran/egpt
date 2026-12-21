@@ -120,6 +120,22 @@ describe('limbs.app.front_door: the config', () => {
       .toMatch(/https_port 8443\n[\s\S]*issuer acme \{\n\t\t\temail ops@example\.org\n\t\t\tdisable_http_challenge\n/);
   });
 
+  it('download_domain: absent changes nothing; set adds a second block that serves only the APK path; a bad host is an error', () => {
+    const base = { domain: 'nu.example.org', port: 443, upstream: '127.0.0.1:8710', storage: '/s' };
+    expect(caddyfileOf({ ...base, downloadDomain: null })).toBe(caddyfileOf(base));
+    expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org' } } })).not.toHaveProperty('downloadDomain');
+    expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org', download_domain: ' App.Example.org ' } } }).downloadDomain).toBe('app.example.org');
+    expect(frontDoorOf({ front_door: { caddy: { domain: 'nu.example.org', download_domain: 'app.example.org {' } } }).error).toMatch(/download_domain .* is not a host name/);
+    const f = caddyfileOf({ ...base, downloadDomain: 'app.example.org' });
+    expect(f.startsWith(caddyfileOf(base))).toBe(true);
+    expect(f.slice(caddyfileOf(base).length)).toBe('\n' + [
+      'app.example.org {', '\ttls {', '\t\tissuer acme {', '\t\t\tdisable_http_challenge', '\t\t}', '\t}',
+      '\thandle / {', '\t\tredir /app/download?{query} 302', '\t}',
+      '\thandle /app/download {', '\t\treverse_proxy 127.0.0.1:8710', '\t}',
+      '\thandle {', '\t\trespond 404', '\t}', '}', '',
+    ].join('\n'));
+  });
+
   it('fileFromArchive: the named file of a .tar.gz or a .zip (deflated or stored); none is an error', () => {
     const files = { LICENSE: Buffer.from('license'), 'README.md': Buffer.alloc(700, 'r'), caddy: CADDY };
     expect(fileFromArchive(tarGz(files), 'caddy')).toEqual(CADDY);
