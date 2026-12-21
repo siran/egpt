@@ -6,6 +6,7 @@ import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing, inSettings } from './dom.js';
 import { t, num } from './i18n.js';
 import { icon } from './icons.js';
+import { nodeTitle } from './chats.js';
 
 // A task state's mark: the icon's name; markIcon(state) draws it (one the page does not know: a dot).
 export const MARK = { running: 'settings', done: 'check', failed: 'x', stopped: 'square', ended: 'circle' };
@@ -160,12 +161,12 @@ export function workView(only) {
 
 // The node's work: grouped by chat, the chat with running work first. A chip row picks what shows (Running, the default: the
 // running tasks, the finished folded under Done; Done; Failed; All), kept in localStorage. Finished: failed first, at most
-// 5 until Show all; consecutive voice transcriptions are one row. The node's name, when the app knows it.
+// 5 until Show all; consecutive voice transcriptions are one row. The node's selector (chats.js) is the title, when the app has one.
 const FILTERS = [['running', () => t('Running')], ['done', () => t('Done')], ['failed', () => t('Failed')], ['all', () => t('All')]], FILTER_KEY = 'egpt-work-filter', SHOWN = 5;
 export function nodeWorkView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const count = h('span', { class: 'tag' }), bar = h('div', { class: 'chips workbar' });
-  const el = h('section', { class: 'view' }, header([t('Work'), ' ', count], { back: '#/' }), tabs('work'), bar, h('div', { class: 'scroll' }, body));
+  const el = h('section', { class: 'view' }, header([nodeTitle() ?? t('Work'), ' ', count], { back: '#/' }), tabs('work'), bar, h('div', { class: 'scroll' }, body));
   const tasks = taskStore(), opened = new Set(), more = new Set();   // opened: cards whose Done is unfolded; more: whose Show all was tapped
   let filter = 'running';
   try { const f = localStorage.getItem(FILTER_KEY); if (FILTERS.some(([k]) => k === f)) filter = f; } catch (e) { showError(e); }
@@ -184,8 +185,7 @@ export function nodeWorkView() {
     return rows;
   };
   function chips() {
-    const name = window.egptNative?.pickNode ? window.egptNative.nodeName?.() : null;
-    bar.replaceChildren(...FILTERS.map(([k, label]) => h('button', { type: 'button', class: k === filter ? 'chip on' : 'chip', 'aria-pressed': k === filter, onclick: () => pick(k) }, label())), name ? h('span', { class: 'tag' }, name) : null);
+    bar.replaceChildren(...FILTERS.map(([k, label]) => h('button', { type: 'button', class: k === filter ? 'chip on' : 'chip', 'aria-pressed': k === filter, onclick: () => pick(k) }, label())));
   }
   function draw() {
     chips();

@@ -60,7 +60,7 @@ export function chatRow(i, marks, { guest = false, tag = false, open } = {}) {
 
 // The app's node selector (egptNative), drawn in place of the title: the name, a button for the node list when there are
 // several. None in a browser, an older app or a document window (no nodeCount).
-function nodeTitle() {
+export function nodeTitle() {
   const n = window.egptNative;
   const name = n?.pickNode ? n.nodeName?.() : null, count = Number(n?.nodeCount?.());
   if (!name || !(count > 0)) return null;
