@@ -276,6 +276,7 @@ describe('the node\'s Work view (v0.7)', () => {
   ];
 
   it('every task of the node grouped by chat with its surface, running first; the stream opened before the list is read; an app chat links to it', async () => {
+    vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-work-filter' ? 'all' : null), setItem() {} });   // the All chip: running and finished
     routes['/app/node/work'] = LIST();
     const { nodeWorkView } = await import('../src/bridges/app-ui/work.js');
     const v = nodeWorkView();
@@ -301,6 +302,7 @@ describe('the node\'s Work view (v0.7)', () => {
   });
 
   it('live: a {node_work} event updates its task in place or adds one; other events change nothing; a list read before a task ended does not undo it', async () => {
+    vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-work-filter' ? 'all' : null), setItem() {} });   // the All chip: running and finished
     routes['/app/node/work'] = LIST();
     const { nodeWorkView } = await import('../src/bridges/app-ui/work.js');
     const v = nodeWorkView();
@@ -330,6 +332,126 @@ describe('the node\'s Work view (v0.7)', () => {
     const v = nodeWorkView();
     await flush();
     expect(v.el.text()).toContain('No background work.');
+    v.dispose();
+  });
+});
+
+describe('the node\'s Work view: scanning', () => {
+  const all = () => vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-work-filter' ? 'all' : null), setItem() {} });
+  const open = async () => { const { nodeWorkView } = await import('../src/bridges/app-ui/work.js'); const v = nodeWorkView(); await flush(); return v; };
+  const rows = (v) => v.el.all((e) => /^work\b/.test(e.className)).map((r) => [r.className, r.find((e) => e.className === 'worktext').text()]);
+  const btn = (v, text) => v.el.all((e) => e.tagName === 'button' && e.text().trim() === text)[0];
+  const click = (b) => b.dispatchEvent(new Event('click'));
+  const done = (id, extra = {}) => item(id, WA, 'done', { ended_ts: T - 60 * min, minutes: 1, ...extra });
+
+  it('the default chip is Running: only running tasks, a count in the header, finished folded under Done (n) until opened', async () => {
+    routes['/app/node/work'] = [item('a', WA, 'running', { started_ts: T - 4 * min }), item('b', APP, 'running', { started_ts: T - 4 * min }), done('c'), item('d', TG, 'failed', { ended_ts: T - 90 * min })];
+    const v = await open();
+    expect(rows(v).map((r) => r[1])).toEqual(['[settings] task a', '[settings] task b']);
+    expect(v.el.find((e) => e.tagName === 'h1').text()).toContain('2 running');
+    expect(v.el.all((e) => e.tagName === 'button' && /^chip/.test(e.className)).map((e) => [e.text(), e.className])).toEqual([['Running', 'chip on'], ['Done', 'chip'], ['Failed', 'chip'], ['All', 'chip']]);
+    expect(cards(v).map((c) => c[0])).toEqual(['Familia whatsapp', 'E app', '<b>Tg</b> telegram']);
+    expect(btn(v, '[chevron-right] Done (1)')).toBeTruthy();
+    click(btn(v, '[chevron-right] Done (1)'));
+    expect(rows(v).map((r) => r[1])).toEqual(['[settings] task a', '[check] task c', '[settings] task b']);
+    v.dispose();
+  });
+
+  it('the chips filter Done / Failed / All, and the choice is kept in localStorage', async () => {
+    const set = vi.fn();
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: set });
+    routes['/app/node/work'] = [item('a', WA, 'running'), done('c'), item('d', TG, 'failed', { ended_ts: T - 90 * min }), done('e', { state: 'stopped' })];
+    const v = await open();
+    click(btn(v, 'Done'));
+    expect(rows(v).map((r) => r[1])).toEqual(['[check] task c', '[square] task e']);
+    click(btn(v, 'Failed'));
+    expect(rows(v).map((r) => r[1])).toEqual(['[x] task d']);
+    click(btn(v, 'All'));
+    expect(rows(v).length).toBe(4);
+    expect(set).toHaveBeenLastCalledWith('egpt-work-filter', 'all');
+    v.dispose();
+  });
+
+  it('a stored chip is the start state', async () => {
+    all();
+    routes['/app/node/work'] = [item('a', WA, 'running'), done('c')];
+    const v = await open();
+    expect(rows(v).length).toBe(2);
+    expect(btn(v, 'All').className).toBe('chip on');
+    v.dispose();
+  });
+
+  it('finished work shows the latest 5, Show all for the rest', async () => {
+    all();
+    routes['/app/node/work'] = Array.from({ length: 7 }, (_, i) => done(`t${i}`, { ended_ts: T - (60 + i) * min }));
+    const v = await open();
+    expect(rows(v).map((r) => r[1])).toEqual([0, 1, 2, 3, 4].map((i) => `[check] task t${i}`));
+    click(btn(v, 'Show all'));
+    expect(rows(v).length).toBe(7);
+    expect(btn(v, 'Show all')).toBeUndefined();
+    v.dispose();
+  });
+
+  it('failed tasks sort first in the finished group with a red accent; long-running is amber; just finished is marked; an old one is plain', async () => {
+    all();
+    routes['/app/node/work'] = [item('r', WA, 'running', { started_ts: T - 20 * min }), item('s', WA, 'running', { started_ts: T - 5 * min }), done('new', { ended_ts: T - 2 * min }), done('old'), item('bad', WA, 'failed', { ended_ts: T - 120 * min })];
+    const v = await open();
+    expect(rows(v)).toEqual([['work', '[settings] task s'], ['work slow', '[settings] task r'], ['work bad', '[x] task bad'], ['work fresh', '[check] task new'], ['work', '[check] task old']]);
+    v.dispose();
+  });
+
+  it('who first: the being is a bold chip, the meta text is unchanged', async () => {
+    routes['/app/node/work'] = [item('a', WA, 'running', { started_ts: T - 4 * min })];
+    const v = await open();
+    const meta = v.el.find((e) => e.className === 'meta');
+    expect(meta.find((e) => e.tagName === 'b').text()).toBe('wren');
+    expect(meta.text()).toBe('wren · agent · 4 min');
+    v.dispose();
+  });
+
+  it('consecutive voice transcriptions of a chat are one row; a failed one or another kind stays', async () => {
+    all();
+    const vn = (i, extra = {}) => done(`v${i}`, { kind: 'transcription', title: `voice note #${i} from An`, minutes: 0, ended_ts: T - (60 + i) * min, ...extra });
+    routes['/app/node/work'] = [vn(1), vn(2), vn(3), vn(4, { state: 'failed' }), done('x', { ended_ts: T - 200 * min })];
+    const v = await open();
+    expect(rows(v).map((r) => r[1])).toEqual(['[x] voice note #4 from An', '[check] 3 voice notes', '[check] task x']);
+    expect(v.el.all((e) => e.className === 'meta').map((e) => e.text())[1]).toBe('0 min');
+    v.dispose();
+  });
+
+  it('a running task\'s minutes tick up on one timer that the page clears; no node name without egptNative', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(T);
+    routes['/app/node/work'] = [item('a', WA, 'running', { started_ts: T - 4 * min })];
+    const v = await open();
+    const meta = () => v.el.find((e) => e.className === 'meta').text();
+    expect(meta()).toBe('wren · agent · 4 min');
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5 * min);
+    expect(meta()).toBe('wren · agent · 9 min');
+    v.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(v.el.find((e) => /workbar/.test(e.className)).all((e) => e.className === 'tag')).toEqual([]);
+  });
+
+  it('the node\'s name from the app (egptNative) shows next to the chips', async () => {
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { egptNative: { pickNode() {}, nodeName: () => 'mer' } }));
+    routes['/app/node/work'] = [];
+    const v = await open();
+    expect(v.el.find((e) => /workbar/.test(e.className)).text()).toContain('mer');
+    v.dispose();
+  });
+
+  it('the chat\'s own queue is unchanged: plain rows, no chips, no chip on the being', async () => {
+    routes['/app/chats'] = [B];
+    routes['/app/work?since=0'] = [];
+    routes['/app/node/work'] = [item('a', WA, 'running', { pinned: true, started_ts: T - 30 * min }), item('c', TG, 'failed', { pinned: true, ended_ts: T - min })];
+    const { workView } = await import('../src/bridges/app-ui/work.js');
+    const v = workView('app:wren');
+    await flush();
+    expect(rows(v).map((r) => r[0])).toEqual(['work', 'work']);
+    expect(v.el.all((e) => e.tagName === 'b' || /chip/.test(e.className))).toEqual([]);
     v.dispose();
   });
 });

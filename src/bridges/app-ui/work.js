@@ -13,6 +13,7 @@ export const markIcon = (state) => icon(MARK[state] ?? 'circle');
 // A task's state as a word the page's language says; one the page does not know is shown as it came.
 export const stateWord = (s) => ({ running: () => t('running'), done: () => t('done'), failed: () => t('failed'), stopped: () => t('stopped'), ended: () => t('ended') })[s]?.() ?? s;
 const JUST_MS = 10 * 60_000;    // finished work keeps its mark this long
+const LONG_MS = 15 * 60_000;    // a running task older than this is marked amber
 const STALE_MS = 15 * 60_000;   // a running post with nothing newer: liveness posts again every 10 min while work runs
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : `${dayLabel(ts)} ${hhmm(ts)}`);
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
@@ -92,10 +93,15 @@ function taskStore() {
   };
 }
 
-// A task as a Work row: its mark and title; being, kind, how it finished, minutes.
-const taskRow = (x) => h('div', { class: 'work' },
-  h('div', { class: 'worktext' }, markIcon(x.state), ` ${x.title}`),
-  h('div', { class: 'meta' }, [x.being, x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, t('{n} min', { n: minutesOf(x) })].filter(Boolean).join(' · ')));
+// A task as a Work row: its mark and title; being, kind, how it finished, minutes. node: the node page's, the being a chip and
+// the row accented (failed red, running long amber, just finished green); the chat's queue keeps the plain one.
+const taskRow = (x, node = false) => {
+  const rest = [x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, t('{n} min', { n: minutesOf(x) })].filter(Boolean).join(' · ');
+  const now = Date.now(), mark = !node ? '' : x.state === 'failed' ? ' bad' : x.state === 'running' ? (now - (x.started_ts ?? now) > LONG_MS ? ' slow' : '') : now - (x.ended_ts ?? 0) < JUST_MS ? ' fresh' : '';
+  return h('div', { class: `work${mark}` },
+    h('div', { class: 'worktext' }, markIcon(x.state), ` ${x.title}`),
+    h('div', { class: 'meta' }, node ? [x.being ? [h('b', { class: 'tag being' }, x.being), ' · '] : null, rest] : [x.being, rest].filter(Boolean).join(' · ')));
+};
 
 // What a chat's badge, footer and queue say of its work, kept live; changed() on each change. now(): { known, all, running,
 // recent } (recent: finished in the last JUST_MS; known: false until a first read). An operator's device: the node's
@@ -143,7 +149,7 @@ export function workView(only) {
     const { known, all } = jobs.now(), past = jobs.history();
     body.replaceChildren(
       h('div', { class: 'card' }, h('h2', {}, h('a', { href: chatHref(only) }, `${chat.emoji || '•'} ${chat.title ?? only}`)),
-        all.length ? all.map(taskRow) : h('p', { class: 'muted' }, known ? t('Nothing running.') : t('Loading…'))),
+        all.length ? all.map((x) => taskRow(x)) : h('p', { class: 'muted' }, known ? t('Nothing running.') : t('Loading…'))),
       ...(past.length ? [h('div', { class: 'card' }, h('h2', {}, t('Posted')), past.map(posted))] : []));
   }
   const jobs = chatWork(() => chat, draw, { history: true });
@@ -152,23 +158,58 @@ export function workView(only) {
   return { el, dispose() { gone = true; jobs.stop(); clearInterval(timer); } };
 }
 
-// The node's work: grouped by chat, the chat with running work first; in each, running (newest first), then finished (latest first).
+// The node's work: grouped by chat, the chat with running work first. A chip row picks what shows (Running, the default: the
+// running tasks, the finished folded under Done; Done; Failed; All), kept in localStorage. Finished: failed first, at most
+// 5 until Show all; consecutive voice transcriptions are one row. The node's name, when the app knows it.
+const FILTERS = [['running', () => t('Running')], ['done', () => t('Done')], ['failed', () => t('Failed')], ['all', () => t('All')]], FILTER_KEY = 'egpt-work-filter', SHOWN = 5;
 export function nodeWorkView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const el = h('section', { class: 'view' }, header(t('Work'), { back: '#/' }), tabs('work'), h('div', { class: 'scroll' }, body));
-  const tasks = taskStore();
+  const count = h('span', { class: 'tag' }), bar = h('div', { class: 'chips workbar' });
+  const el = h('section', { class: 'view' }, header([t('Work'), ' ', count], { back: '#/' }), tabs('work'), bar, h('div', { class: 'scroll' }, body));
+  const tasks = taskStore(), opened = new Set(), more = new Set();   // opened: cards whose Done is unfolded; more: whose Show all was tapped
+  let filter = 'running';
+  try { const f = localStorage.getItem(FILTER_KEY); if (FILTERS.some(([k]) => k === f)) filter = f; } catch (e) { showError(e); }
+  const pick = (k) => { filter = k; try { localStorage.setItem(FILTER_KEY, k); } catch (e) { showError(e); } draw(); };
+  const flip = (set, k) => { set.has(k) ? set.delete(k) : set.add(k); draw(); };
+  // Finished tasks as rows, a run of voice transcriptions (not failed) as one.
+  const finRows = (list) => {
+    const rows = [];
+    for (let i = 0; i < list.length; i++) {
+      let j = i;
+      const voice = (x) => x.kind === 'transcription' && x.state !== 'failed';
+      while (voice(list[i]) && j + 1 < list.length && voice(list[j + 1])) j++;
+      rows.push(j > i ? h('div', { class: 'work' }, h('div', { class: 'worktext' }, markIcon('done'), ` ${t('{n} voice notes', { n: j - i + 1 })}`), h('div', { class: 'meta' }, t('{n} min', { n: list.slice(i, j + 1).reduce((s, x) => s + minutesOf(x), 0) }))) : taskRow(list[i], true));
+      i = j;
+    }
+    return rows;
+  };
+  function chips() {
+    const name = window.egptNative?.pickNode ? window.egptNative.nodeName?.() : null;
+    bar.replaceChildren(...FILTERS.map(([k, label]) => h('button', { type: 'button', class: k === filter ? 'chip on' : 'chip', 'aria-pressed': k === filter, onclick: () => pick(k) }, label())), name ? h('span', { class: 'tag' }, name) : null);
+  }
   function draw() {
+    chips();
     const groups = new Map();
     for (const x of [...tasks.items.values()].sort(byRank)) {
       const k = `${x.chat?.surface}\n${x.chat?.id}`;
       if (!groups.has(k)) groups.set(k, { chat: x.chat ?? {}, list: [] });
       groups.get(k).list.push(x);
     }
-    body.replaceChildren(...(groups.size
-      ? [...groups.values()].map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), list.map(taskRow)))
-      : [h('p', { class: 'muted pad' }, t('No background work.'))]));
+    count.replaceChildren(t('{n} running', { n: [...tasks.items.values()].filter((x) => x.state === 'running').length }));
+    const cards = [...groups].map(([k, { chat, list }]) => {
+      const failedFirst = (a, b) => (b.state === 'failed') - (a.state === 'failed');
+      const fin = list.filter((x) => x.state !== 'running').sort(failedFirst).filter((x) => filter === 'running' || filter === 'all' || (filter === 'failed') === (x.state === 'failed'));
+      const run = filter === 'running' || filter === 'all' ? list.filter((x) => x.state === 'running') : [];
+      if (!run.length && !fin.length) return null;
+      const folded = filter === 'running' && !opened.has(k), rows = folded ? [] : finRows(fin), cut = more.has(k) ? rows : rows.slice(0, SHOWN);
+      return h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), run.map((x) => taskRow(x, true)),
+        filter === 'running' && fin.length ? h('button', { type: 'button', class: 'btn fold', 'aria-expanded': !folded, onclick: () => flip(opened, k) }, icon(folded ? 'chevron-right' : 'chevron-down'), ` ${t('Done')} (${fin.length})`) : null,
+        cut, rows.length > cut.length ? h('button', { type: 'button', class: 'btn', onclick: () => flip(more, k) }, t('Show all')) : null);
+    }).filter(Boolean);
+    body.replaceChildren(...(cards.length ? cards : [h('p', { class: 'muted pad' }, groups.size ? t('Nothing to show.') : t('No background work.'))]));
   }
   const stop = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (list) => { tasks.read(list); draw(); }, '?node_work=1');
+  chips();
   const timer = setInterval(draw, 30_000);   // running minutes
   return { el, dispose() { stop(); clearInterval(timer); } };
 }
