@@ -87,6 +87,8 @@
 //                                                    as a rev bump; GET /app/notes/<id>/files/<name> serves it; 404 no such note
 //                                                    /app/notes is an operator device's alone, else 403; /app/events?notes=1 gives
 //                                                    it {notes_changed: now} on each change
+//   GET  /app/pins                                   → {pins: [key, …]}: the operator's pinned chats (a conversation, else a chat id), in their order
+//   PUT  /app/pins {pins: [key, …]}                  → {pins}: the list replaced (app-pins.json in the state dir); 400 not a list of strings; operator devices only, else 403
 //   GET  /app/plugins                                → [{name, title, pending: n|null, up}] (v1.4, app-plugins.mjs): the plugins of
 //                                                    limbs.app.plugins, each a web of its own on this machine; [] with none
 //   POST /app/plugins/<name>/open                    → {url}: /app/p/<name>/<ticket>/, a path the WebView loads; the ticket is good for that
@@ -143,7 +145,7 @@
 // (onReacted), and the chat's recorded ones. A change is no /app/events notification.
 // reply_to: {id, from, text} — the message a line answers (text: its first line, clipped), as the panel quotes it in the bubble.
 // transcript: true — the text is its audio file's transcription (a voice note in a door).
-import { readdir, readFile, stat, mkdir, unlink, open, realpath, rm, rename } from 'node:fs/promises';
+import { readdir, readFile, writeFile, stat, mkdir, unlink, open, realpath, rm, rename } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, basename, extname, relative, isAbsolute, sep } from 'node:path';
@@ -185,6 +187,7 @@ const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BEAT_ACTIONS = ['pause', 'resume', 'run'];
 const CHANNELS = ['stable', 'candidate'];
 const MAX_CHARS = 20_000;
+const MAX_PINS = 500;
 const MIRROR_BYTES = 1024 * 1024;
 const IN_MAX = 10, IN_TAIL_BYTES = 32 * 1024;   // a list's `in`: the newest lines from others it names, and how much of a transcript's end is read for them
 const SEARCH_PAGE = 20, SEARCH_MAX = 100;
@@ -1352,6 +1355,30 @@ export async function startAppBridge({
     return json(res, 200, await notes.put(id, { body: body.body, base, outbox: body.outbox === undefined ? undefined : outboxOf(body.outbox) }, device));
   }
 
+  // /app/pins: the operator's pinned chats, one ordered list in the state dir (atomic write). serve() lets only an operator device in.
+  const pinsFile = stateDir ? join(stateDir, 'app-pins.json') : null;
+  let pinsWrite = Promise.resolve();
+  async function pinsCall(req, res, device) {
+    if (req.method === 'GET') {
+      const pins = await readFile(pinsFile, 'utf8').then((t) => JSON.parse(t).pins, () => []);
+      return json(res, 200, { pins: Array.isArray(pins) ? pins : [] });
+    }
+    if (req.method !== 'PUT') { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
+    const b = await bodyOf(req, res, 256 * 1024);
+    if (!b) return;
+    const pins = b.pins;
+    if (!Array.isArray(pins) || pins.length > MAX_PINS || pins.some((k) => typeof k !== 'string' || !k || k.length > 500)) return json(res, 400, { error: `pins: a list of up to ${MAX_PINS} chat keys` });
+    const kept = [...new Set(pins)];
+    pinsWrite = pinsWrite.then(async () => {
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(`${pinsFile}.tmp`, JSON.stringify({ pins: kept }), 'utf8');
+      await rename(`${pinsFile}.tmp`, pinsFile);
+    });
+    try { await pinsWrite; } catch (e) { pinsWrite = Promise.resolve(); log(`pins: not saved — ${e?.message ?? e}`); return json(res, 500, { error: 'pins not saved' }); }
+    log(`pins: ${kept.length} by ${device}`);
+    return json(res, 200, { pins: kept });
+  }
+
   // /app/plugins (v1.4): the list and a ticket to open one. serve() lets only an operator device in.
   async function pluginsCall(req, res, device, name, action, more) {
     if (name == null) return req.method === 'GET' ? json(res, 200, await pluginsApi.list()) : json(res, 405, { error: 'method not allowed' });
@@ -1432,6 +1459,7 @@ export async function startAppBridge({
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pending') return operatorOnly(device) ? pendingCall(req, res, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'pins') return operatorOnly(device) ? (pinsFile ? pinsCall(req, res, device) : json(res, 404, { error: 'no state dir' })) : json(res, 403, { error: 'operator devices only' });
     if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });

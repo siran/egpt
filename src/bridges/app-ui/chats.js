@@ -127,10 +127,29 @@ export function chatsView() {
       ...(mine ? [said(t('Searching…'))] : s.error ? [said(t('Search failed: {error}', { error: s.error }))] : !s.results.length ? [said(t('No message matches.'))] : []),
       ...(s.partial && !mine ? [said(t('Partial: stopped at its time limit, {scanned} of {total} chats searched.', { scanned: s.scanned, total: s.total }))] : [])];
   }
-  const toggle = (key) => { if (!pins.delete(key)) pins.add(key); keep(PINS_KEY, JSON.stringify([...pins])); draw(); };
+  // The node holds the pins; localStorage is the cache for when it cannot be reached.
+  let pinsEdited = false;
+  const savePins = () => {
+    pinsEdited = true;
+    keep(PINS_KEY, JSON.stringify([...pins]));
+    api('pins', { method: 'PUT', body: { pins: [...pins] } }).catch(() => {});
+  };
+  const loadPins = async () => {
+    await seen;
+    if (guest || gone) return;
+    const remote = (await api('pins').catch(() => null))?.pins;
+    if (!Array.isArray(remote) || pinsEdited) return;
+    if (!remote.length) { if (pins.size) api('pins', { method: 'PUT', body: { pins: [...pins] } }).catch(() => {}); return; }   // first time: the phone's go up
+    pins.clear();
+    remote.forEach((k) => pins.add(k));
+    keep(PINS_KEY, JSON.stringify(remote));
+    if (!gone && last) draw();
+  };
+  loadPins();
+  const toggle = (key) => { if (!pins.delete(key)) pins.add(key); savePins(); draw(); };
   const archived = (i) => !guest && archive.has(i.key);
   const putAway = (i) => {   // archiving unpins; unarchiving leaves it where the sort puts it
-    if (archive.toggle(i.key) && pins.delete(i.key)) keep(PINS_KEY, JSON.stringify([...pins]));
+    if (archive.toggle(i.key) && pins.delete(i.key)) savePins();
     draw();
   };
   const read = (i) => { markSeen(i.key, i.in); Object.assign(marks, loadSeen()); draw(); };
@@ -146,7 +165,7 @@ export function chatsView() {
     order.splice(order.indexOf(nb) + (dir === 'up' ? 0 : 1), 0, key);
     pins.clear();
     order.forEach((k) => pins.add(k));
-    keep(PINS_KEY, JSON.stringify(order));
+    savePins();
     draw();
     const [here, other] = dir === 'up' ? ['up', 'down'] : ['down', 'up'];
     [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
