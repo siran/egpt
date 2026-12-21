@@ -3553,7 +3553,7 @@ ${more}`, 'utf8');
   // `being` is null for a node line (the default mouth), the being for a heartbeat turn's reply.
   // Shell-owned chats: the shell-aware resolver, and route() refuses them before asking anything.
   // The bridges' 🎧 listening mark reacts through it too (`outboundFor`, bridgeForEndpoint above).
-  const outbound = makeOutbound({ bridge: shellAwareBridge, bridgeOf: shellAwareBridgeOf, peerMouth, onLog: mouthLog });
+  const outbound = makeOutbound({ bridge: shellAwareBridge, bridgeOf: shellAwareBridgeOf, peerMouth, onReacted: (r) => appReacted(r), onLog: mouthLog });
   // A chat nothing has arrived in since boot is placed first (placeChat: a no-op once known, on one connection, or for a bot id).
   const sayOnce = async ({ being = null, chatId, text, opts, tag = {}, what }) => {
     if (!isBotChat(chatId)) await placeChat(chatId, `[${what}]`);

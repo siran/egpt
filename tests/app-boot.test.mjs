@@ -539,7 +539,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
   function beepers({ mouth = false } = {}) {
     const spies = {};
     const start = async (opts) => {
-      const spy = spies[opts.beeperToken] = { onIncoming: opts.onIncoming, onMedia: opts.onMedia, sent: [], media: [], streams: [], ids: new Set(), reactions: [], copies: [] };
+      const spy = spies[opts.beeperToken] = { onIncoming: opts.onIncoming, onMedia: opts.onMedia, sent: [], media: [], streams: [], ids: new Set(), reactions: [], copies: [], outboundFor: opts.outboundFor };
       let n = 0;
       const id = (o) => { const i = `${opts.beeperToken}${++n}`; if (o?.own !== false) spy.ids.add(i); return Promise.resolve(i); };
       return {
@@ -916,6 +916,28 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect((await n.messages(encodeURIComponent(door.id))).find((m) => m.id === 'wP1').reactions).toEqual([]);
     expect([...n.spies.P.sent, ...n.spies.S.sent]).toEqual([]);
     expect([...n.spies.P.streams, ...n.spies.S.streams].filter((s) => s.finals.length)).toHaveLength(1);
+    events.close();
+    await n.node.stop();
+  });
+
+  // REPRODUCE (the operator, 2026-12-20: Telegram shows the ack on his line, the app does not): the bridges' 🎧 listening mark is
+  // placed through boot's outboundFor, which had no onReacted, so neither its placement nor its removal reached the door.
+  it("the bridge's 🎧 listening mark on a door's line shows on it when placed and is off when taken off", async () => {
+    const st = seeded();
+    st.contacts.whatsapp[GROUP].agents = { egpt: { mode: 'on', threadId: 'thread-familia' } };
+    const n = await bootDoors({ state: st, mouth: true });
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const events = sse(`${n.base}chats/${encodeURIComponent(door.id)}/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+    n.spies.S.copies.push({ id: 'S1', text: 'hola' });
+    await n.spies.P.onIncoming('hola', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'P1', msgHash: crossAccountMsgKey({ text: 'hola' }) });
+    const shown = () => events.events.filter((e) => e.id === 'wP1').map((e) => (e.reactions ?? []).map((r) => `${r.emoji}${r.by}`).join(' '));
+    const out = n.spies.P.outboundFor(GROUP);
+    const keyOf = () => ({ msgKey: crossAccountMsgKey({ text: 'hola' }) });
+    const placed = await out.react('P1', '🎧', keyOf, 'listening', { temporary: true });
+    expect(placed).toBe(true);
+    await until(() => expect(shown().at(-1)).toMatch(/^🎧/));
+    expect(await out.react('P1', '🎧', keyOf, 'listening', { remove: true })).toBe(true);
+    await until(() => expect(shown().at(-1)).toBe(''));
     events.close();
     await n.node.stop();
   });
