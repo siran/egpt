@@ -131,6 +131,7 @@ describe('limbs.app.front_door: the config', () => {
     expect(f.slice(caddyfileOf(base).length)).toBe('\n' + [
       'app.example.org {', '\ttls {', '\t\tissuer acme {', '\t\t\tdisable_http_challenge', '\t\t}', '\t}',
       '\thandle / {', '\t\tredir * /app/download?{query} 302', '\t}',
+      '\thandle /stable {', '\t\tredir * /app/download?channel=stable 302', '\t}',
       '\thandle /app/download {', '\t\treverse_proxy 127.0.0.1:8710', '\t}',
       '\thandle {', '\t\trespond 404', '\t}', '}', '',
     ].join('\n'));

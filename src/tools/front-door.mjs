@@ -3,7 +3,7 @@
 //   - bin, else SYSTEM_CADDY when it runs and is CADDY_VERSION (the image's, allowed to bind 443), else a pinned
 //     official release (CADDY_ASSETS: SHA-512 from the release's checksums.txt) into EGPT_HOME/bin;
 //   - a generated EGPT_HOME/state/Caddyfile: reverse_proxy to the limb, admin off, storage EGPT_HOME/state/caddy; download_domain: a second
-//     host that serves only / → /app/download (the APK) and 404s the rest;
+//     host that serves only / → /app/download (the APK; /stable its stable one) and 404s the rest;
 //   - certificates by ACME TLS-ALPN-01 on that port alone (no :80, no DNS credentials): it must be the internet's 443;
 //     or, with dns.route53 (bin must be a Caddy built with that module), DNS-01 in Route 53 so the port may be any, with
 //     secrets/<node>/route53-acme.credentials (AWS shared-credentials format) passed to the Caddy child's env alone;
@@ -111,6 +111,7 @@ export function caddyfileOf({ domain, port = 443, email = null, upstream, storag
     ...(downloadDomain ? [
       `${downloadDomain} {`, ...tls,   // only the APK: / redirects to it, any other path 404s
       '\thandle / {', '\t\tredir * /app/download?{query} 302', '\t}',
+      '\thandle /stable {', '\t\tredir * /app/download?channel=stable 302', '\t}',
       '\thandle /app/download {', `\t\treverse_proxy ${upstream}`, '\t}',
       '\thandle {', '\t\trespond 404', '\t}',
       '}', '',
