@@ -282,6 +282,7 @@ async function bootNode(script, config = NODE()) {
   await fs.writeFile(join(HOME, 'secrets', 'telegram-main.token'), `${TOKEN}\n`);
   const api = fakeApi();
   const turns = [];
+  const logged = [];
   let st = topicState();
   const app = await boot({
     readConfig: () => config,
@@ -294,12 +295,12 @@ async function bootNode(script, config = NODE()) {
     loadState: async () => st,
     writeState: async (s) => { st = s; },
     ingest: false, tickMs: 0,
-    log: { line: () => {} },
+    log: { line: (l) => { logged.push(String(l)); } },
   });
   await vi.waitFor(() => expect(api.of('getUpdates').length).toBeGreaterThan(0));
   const posted = () => [...api.of('sendMessage'), ...api.of('editMessageText')].map((c) => c.body.text);
   const transcript = () => fs.readFile(Room.forChat('telegram', st.contacts.telegram[TOPIC].slug).transcriptPath, 'utf8').catch(() => '');
-  return { app, api, turns, posted, transcript, of: (being) => turns.filter((t) => t.being === being) };
+  return { app, api, turns, logged, posted, transcript, of: (being) => turns.filter((t) => t.being === being) };
 }
 const count = (s, part) => s.split(part).length - 1;
 
@@ -336,7 +337,8 @@ describe('a Telegram node: one being\'s post addressing another wakes it, in the
     );
     n.api.updates(inTopic('@lark empieza'));
     await vi.waitFor(() => expect(n.posted().some((t) => /paused/i.test(t ?? ''))).toBe(true), { timeout: 10_000 });
-    await new Promise((r) => setTimeout(r, 300));
+    // the pause notice goes out before the tripping turn starts; the 4th reply's echo is the one the guard suppresses
+    await vi.waitFor(() => expect(n.logged.some((l) => /stopped — prompt suppressed/.test(l))).toBe(true), { timeout: 10_000 });
     // the operator's line wakes Lark (a human turn, not counted); each echo that wakes the other counts,
     // the third trips the guard, its turn still runs, and the next echo is suppressed
     expect(n.turns).toHaveLength(4);

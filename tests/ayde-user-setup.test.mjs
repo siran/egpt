@@ -1,6 +1,6 @@
 // ayde-user-setup.test.mjs — setup/ayde-user.mjs keeps the /ayde users in $EGPT_HOME/secrets/ayde.users
 // (one "<user>:<level>:<scrypt…>" line each) and never prints a password or a hash.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { checkUser } from '../src/bridges/http-ayde.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'setup', 'ayde-user.mjs');
+// a test here is up to 14 sequential node spawns (+ scrypt); a loaded box takes 3-30s for them, past the suite's 20s cap
+vi.setConfig({ testTimeout: 120000 });
 const LINE_RE = /^([^:\n]+):(team|devs|admin|root):N=16384,r=8,p=1:([A-Za-z0-9+/]+=*):([A-Za-z0-9+/]+=*)$/;
 
 describe('setup/ayde-user.mjs', () => {
