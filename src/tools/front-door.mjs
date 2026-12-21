@@ -110,7 +110,7 @@ export function caddyfileOf({ domain, port = 443, email = null, upstream, storag
     '',
     ...(downloadDomain ? [
       `${downloadDomain} {`, ...tls,   // only the APK: / redirects to it, any other path 404s
-      '\thandle / {', '\t\tredir /app/download?{query} 302', '\t}',
+      '\thandle / {', '\t\tredir * /app/download?{query} 302', '\t}',
       '\thandle /app/download {', `\t\treverse_proxy ${upstream}`, '\t}',
       '\thandle {', '\t\trespond 404', '\t}',
       '}', '',
