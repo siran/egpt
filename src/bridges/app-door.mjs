@@ -4,7 +4,7 @@
 //   - a person's line: from its name, name: its name; the operator's (limbs.app.operator_name): from 'operator'. Its media
 //     line, "(<kind> <name>) [saved: <path>]": its file.
 //   - a being's line (its label, labelOf): from 'being', being: its key; what the chat got of it (parseReplyActions' prose),
-//     then a message per /reply text and per /media file it sent
+//     then a message per /reply or /question text and per /media file it sent
 //   - this node's own output coming back (its frame, rendered <node>, last): not shown — the being's own line is
 //   - `reacted <emoji> to #<id>`: on that message, one per sender; `edited #<id>`: its text now, edited
 //   - a voice note: its saved audio (media/…-audio-<id>.<ext>), its transcription (transcript: true) or why there is none
@@ -80,7 +80,7 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
       const { prose, run } = parseReplyActions(body, { chatId: chat.chatId });
       const out = prose.trim() ? [{ from: 'being', being, text: stripInvisible(prose.trim()), ...at }] : [];
       for (const a of run) {
-        if (a.type === 'reply') { if (a.text?.trim()) out.push({ from: 'being', being, text: stripInvisible(a.text.trim()), ...at }); continue; }
+        if (a.type === 'reply' || a.type === 'question') { if (a.text?.trim()) out.push({ from: 'being', being, text: stripInvisible(a.text.trim()), ...(a.type === 'question' ? { question: true } : {}), ...at }); continue; }
         const file = a.type === 'media' ? await fileOf(chat, a.path) : null;
         if (file) out.push({ from: 'being', being, text: stripInvisible(a.caption ?? ''), file, ...at });
       }
@@ -157,7 +157,7 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
         if (body == null) continue;
         if (!keyOf(e.sender)) { if (body.trim()) out.push(e.ts); continue; }
         const { prose, run } = parseReplyActions(body, { chatId: null });
-        if (prose.trim() || run.some((a) => a.type === 'media' || (a.type === 'reply' && a.text?.trim()))) out.push(e.ts);
+        if (prose.trim() || run.some((a) => a.type === 'media' || ((a.type === 'reply' || a.type === 'question') && a.text?.trim()))) out.push(e.ts);
       }
       return out;
     },
@@ -172,7 +172,7 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
         const said = VOICE_MARK.exec(body), mine = isOperator(e.sender);
         let t;
         if (outcome(e)) t = said ? body.slice(said[0].length) : '';
-        else if (keyOf(e.sender)) { const r = parseReplyActions(body, { chatId: null }); t = [r.prose, ...r.run.filter((a) => a.type === 'reply').map((a) => a.text)].filter((x) => x?.trim()).join('\n\n'); }
+        else if (keyOf(e.sender)) { const r = parseReplyActions(body, { chatId: null }); t = [r.prose, ...r.run.filter((a) => a.type === 'reply' || a.type === 'question').map((a) => a.text)].filter((x) => x?.trim()).join('\n\n'); }
         else t = (said && e.id ? body.slice(said[0].length) : body).split('\n').filter((l) => !MEDIA_LINE.test(l.trim())).join('\n');
         t = stripInvisible(t).trim();
         if (t) out.push({ ts: e.ts, ...(outcome(e) ? { wid: e.replyTo } : e.id ? { wid: e.id } : {}), who: e.sender, ...(mine ? { mine } : {}), text: t });
@@ -206,7 +206,7 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
           const was = already(chat, m);
           if (!was) { early(chat, m); add(chat, m); continue; }
           if (m.from === 'being') chat.streams.delete(m.being);
-          Object.assign(was, { text: m.text, done: true, ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: saved(was, m.file) } : {}) });
+          Object.assign(was, { text: m.text, done: true, ...(m.question ? { question: true } : {}), ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: saved(was, m.file) } : {}) });
           early(chat, was);
           panels.changed(chat, was);
         }

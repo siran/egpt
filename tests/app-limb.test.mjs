@@ -1009,6 +1009,64 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect((await said(call, id)).map(brief).slice(2)).toEqual([['e', 'otra respuesta'], ['e', 'primero'], ['e', 'después']]);
   });
 
+  it('a being\'s /question is a message in a door, seeded or recorded, with its numbered lines, as a /reply is', async () => {
+    const h = host();
+    h.files.set(FAM, 'Maria@[Familia].wa (09:00) #m1: buenos días\n\nE@[Familia].wa (09:01): /question #m1 ¿cuál?\n1. uno\n2. dos\n\n');
+    const { call, pair } = await limb(h);
+    await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    h.say(FAM, 'E@[Familia].wa (09:02): hola\n/question #m1 ¿otra?');
+    expect((await said(call, id)).map(brief)).toEqual([['Maria', 'buenos días', 'Maria'], ['e', '¿cuál?\n1. uno\n2. dos'], ['e', 'hola'], ['e', '¿otra?']]);
+  });
+
+  it('a being\'s /question in a door: its event carries ask {chatId, id, choices} of the open question with that text (the newest of equal ones); a plain message, another chat\'s question and a /msg ask carry none', async () => {
+    const h = host();
+    const Q = '¿cuál?\n1. uno\n2. dos';
+    const open = [
+      { chatId: 'grp@g.us', id: 'p4', what: '/question', title: 'Familia', text: Q, choices: ['uno', 'dos'], expiresAt: null },
+      { chatId: 'grp@g.us', id: 'p5', what: '/question', title: 'Familia', text: Q, choices: ['uno', 'dos'], expiresAt: null },
+      { chatId: 'grp@g.us', id: 'p7', what: '/msg', title: 'Familia', text: 'otra cosa', expiresAt: null },
+      { chatId: 'other@g.us', id: 'p9', what: '/question', title: 'Otro', text: 'ajena', expiresAt: null },
+    ];
+    const { call, pair, base } = await limb({ ...h, pending: async () => open });
+    const token = await pair();
+    await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' });
+    const stream = sse(`${base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((_, s) => s.status === 200);
+    h.say(FAM, `E@[Familia].wa (09:01): /question #m1 ${Q}`);
+    h.say(FAM, 'E@[Familia].wa (09:02): hola');
+    h.say(FAM, 'E@[Familia].wa (09:03): otra cosa');
+    h.say(FAM, 'E@[Familia].wa (09:04): ajena');
+    await stream.until((ev) => ev.length === 4);
+    expect(stream.events.map((e) => e.ask)).toEqual([{ chatId: 'grp@g.us', id: 'p5', choices: ['uno', 'dos'] }, undefined, undefined, undefined]);
+    await stream.close();
+  });
+
+  it('a /question recorded before its ask is filed: its event waits for the filing signal and then carries ask; one never filed goes without it after askWaitMs, with one log line; the door message shows no `question` field', async () => {
+    const h = host();
+    const open = [];
+    let filed = () => {};
+    const { call, pair, base, lines } = await limb({ ...h, pending: async () => open, onAskFiled: (fn) => { filed = fn; }, askWaitMs: 300 });
+    const token = await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const stream = sse(`${base}events`, { Authorization: `Bearer ${token}` });
+    await stream.until((_, s) => s.status === 200);
+    h.say(FAM, 'E@[Familia].wa (09:01): /question #m1 ¿sí?');
+    await said(call, id);
+    expect(stream.events).toHaveLength(0);
+    open.push({ chatId: 'grp@g.us', id: 'p1', what: '/question', title: 'Familia', text: '¿sí?', expiresAt: null });
+    filed({});
+    await stream.until((ev) => ev.length === 1);
+    expect(stream.events[0].ask).toEqual({ chatId: 'grp@g.us', id: 'p1' });
+    expect(stream.events[0].message).not.toHaveProperty('question');
+    h.say(FAM, 'E@[Familia].wa (09:02): /question #m1 ¿nunca?');
+    await stream.until((ev) => ev.length === 2);
+    expect(stream.events[1].message.text).toBe('¿nunca?');
+    expect(stream.events[1]).not.toHaveProperty('ask');
+    expect(lines.filter((l) => /ask was not filed/.test(l))).toHaveLength(1);
+    await stream.close();
+  });
+
   it('a being\'s stream in a door: one message, written as it streams (its action lines held back), settled by the being\'s line, which /app/events says once; a withheld reply settles it as it stood, no notification; a seeded line none', async () => {
     const h = host();
     h.files.set(FAM, 'E@[Familia].wa (08:00): de antes\n\n');
