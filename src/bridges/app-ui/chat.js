@@ -22,6 +22,7 @@
 // Opened, and with each line from another while it is shown, the chat is seen (unread.js): up to the newest line its card, in the chats
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, upload, sendText, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
+import { queueSend, queuedFor, unqueue } from './offline.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
@@ -479,11 +480,19 @@ export function chatView(chatId) {
           : await sendText(chatId, p.text, p.id, p.reply);
         row.remove();
         box.settled(p.text);
+        if (p.queued) unqueue(chatId, p.queued.id);
         if (p.file && message.file) uploaded.set(message.file.id, { file: p.file, text: p.text });
         upsert(message);
         const had = shown.get(message.id);
         if (had?.m.file?.failed) fill(had.el, had.m);   // its failure came before this answer: now it can be retried
       } catch (e) {
+        const q = !p.file && e.status === 0 ? p.queued ?? queueSend(chatId, p.text) : null;   // in the app: the phone sends it once the node answers
+        if (q) {
+          p.queued = q; p.id = q.id; box.settled(p.text);
+          row.classList.add('queued');
+          status.textContent = t('queued, sends when back online');
+          return keep();
+        }
         row.classList.add('failed');
         status.textContent = e.message;
         acts.replaceChildren(
@@ -526,6 +535,7 @@ export function chatView(chatId) {
       else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
       if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
       ready = true;
+      for (const q of queuedFor(chatId)) deliver({ text: q.text, id: q.id, queued: q });
       seeing(chat);
       connect();
     } catch (e) { showError(e); titleEl.textContent = chatId; }

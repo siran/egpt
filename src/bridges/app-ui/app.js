@@ -15,6 +15,7 @@ import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from
 import { clearError, showError } from './dom.js';
 import { t, lang } from './i18n.js';
 import { applyTheme } from './theme.js';
+import { register } from './offline.js';
 
 const routes = [
   [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
@@ -69,3 +70,4 @@ window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', tellViewing);
 route();
 if (vv) fit();
+register();
