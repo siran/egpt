@@ -1081,6 +1081,66 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     expect((await list('../whatsapp/x')).status).toBe(404);
     await n.node.stop();
   });
+
+  // A being's /question #<id> <text> (reply-actions-question.test.mjs parses it): its ask is in the SAME store as /msg's, so the
+  // Pending tab lists it, and the answer reaches the being as an ordinary line of the operator's, replying to the question.
+  describe('a being\'s /question ask', () => {
+    const ASKS = join(_HOME, 'state', 'ingest-asks.json');
+    const Q = (over = {}) => ({ chatId: GROUP, ids: ['P9'], question: { being: 'egpt', choices: ['a', 'b'] }, expiresAt: Date.now() + 600_000, post: { id: 'P9', text: '¿1 o 2?\n1. a\n2. b', expired: 'expired' }, ...over });
+    const bootQ = async (asks) => {
+      const n = await bootDoors({ io: (io) => { io.files.set(ASKS, JSON.stringify(asks)); return io; } });
+      return n;
+    };
+    const pending = async (n) => (await n.call('GET', 'pending')).json();
+    const answer = (n, id, a) => n.call('POST', `pending/${encodeURIComponent(GROUP)}/${id}`, { answer: a });
+
+    it('is listed with its text and choices; a number from the Pending tab takes it and is posted in the chat as the operator\'s reply to the question', async () => {
+      const n = await bootQ([Q()]);
+      expect(await pending(n)).toMatchObject([{ chatId: GROUP, id: 'P9', what: '/question', choices: ['a', 'b'], text: '¿1 o 2?\n1. a\n2. b' }]);
+      expect((await answer(n, 'P9', 2)).status).toBe(200);
+      expect(await pending(n)).toEqual([]);
+      expect(n.spies.P.sent).toEqual([{ text: '2. b', chatId: GROUP, replyTo: 'P9' }]);
+      expect((await answer(n, 'P9', 2)).status).toBe(410);
+      expect(n.spies.P.sent).toHaveLength(1);
+      await n.node.stop();
+    });
+
+    it('with no numbered lines it is yes / no: yes from Pending is posted as the answer', async () => {
+      const n = await bootQ([Q({ question: { being: 'egpt' } })]);
+      expect((await pending(n))[0].choices).toBeUndefined();
+      expect((await answer(n, 'P9', 'yes')).status).toBe(200);
+      expect(n.spies.P.sent).toEqual([{ text: 'yes', chatId: GROUP, replyTo: 'P9' }]);
+      await n.node.stop();
+    });
+
+    it('an operator\'s reply to the question in the chat takes the ask AND reaches the being like any line', async () => {
+      const n = await bootQ([Q()]);
+      await n.spies.P.onIncoming('mejor la 2', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P10', replyToId: 'P9' });
+      await idle(n);
+      expect(await pending(n)).toEqual([]);
+      expect(n.turns.length).toBeGreaterThan(0);   // e and wren are both on in this group
+      expect(n.turns.every((t) => /mejor la 2/.test(t.m))).toBe(true);
+      await n.node.stop();
+    });
+
+    it('a line that is not a reply to the question leaves it open', async () => {
+      const n = await bootQ([Q()]);
+      await n.spies.P.onIncoming('otra cosa', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P11' });
+      await idle(n);
+      expect(await pending(n)).toHaveLength(1);
+      await n.node.stop();
+    });
+
+    it('a /msg ask answered from Pending is not posted as an operator line: it behaves as before', async () => {
+      const msg = { chatId: GROUP, ids: ['P8'], expiresAt: Date.now() + 600_000, msg: { being: 'egpt', name: 'Ana', label: 'Ana', text: 'hola' }, post: { id: 'P8', text: 'q', expired: 'e' } };
+      const n = await bootQ([msg]);
+      expect((await pending(n))[0]).toMatchObject({ what: '/msg' });
+      expect((await answer(n, 'P8', 'no')).status).toBe(200);
+      expect(n.spies.P.sent.map((x) => x.text)).not.toContain('no');
+      expect(n.turns).toHaveLength(0);
+      await n.node.stop();
+    });
+  });
 });
 
 describe('reactions in an app chat through a real boot: the emoji train and the steer ack, as on Beeper', () => {
