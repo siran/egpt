@@ -93,6 +93,8 @@
 //   POST /app/transcribe (X-Filename, raw audio, up to MAX_FILE_BYTES) → {text, error?}: the node's own transcriber (as a voice note's),
 //                                                    nothing posted to any chat, no model; text '' when it could not (error says why);
 //                                                    501 no transcriber on this node; operator devices only, else 403
+//   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, name?, type?, title?, url?, note?}]: that local day's
+//                                                    files, links and changed notes (a diary-* note left out), newest first; operator devices only, else 403
 //   GET  /app/pins                                   → {pins: [key, …]}: the operator's pinned chats (a conversation, else a chat id), in their order
 //   PUT  /app/pins {pins: [key, …]}                  → {pins}: the list replaced (app-pins.json in the state dir); 400 not a list of strings; operator devices only, else 403
 //   GET  /app/plugins                                → [{name, title, pending: n|null, up}] (v1.4, app-plugins.mjs): the plugins of
@@ -1086,14 +1088,10 @@ export async function startAppBridge({
   async function mediaCall(chat, who, url, res) {
     const { before, limit } = pageOf(url);
     const conv = await folderFor(chat.chatId, who);
-    const names = conv ? await readdir(join(conv.dir, 'media')).catch(() => []) : [];
-    const entries = new Map();
-    for (const n of names.filter((x) => /^index(\.[^.]+)?\.md$/.test(x))) {
-      for (const e of parseMediaIndex(await readFile(join(conv.dir, 'media', n), 'utf8').catch(() => ''))) if (!entries.has(e.name)) entries.set(e.name, e);
-    }
+    const entries = conv ? await mediaEntries(conv.dir) : [];
     const sent = new Map(chat.log.filter((m) => m.file?.path != null).map((m) => [basename(m.file.path), m.file.id]));
     const items = [];
-    for (const e of [...entries.values()].filter((x) => x.ts < before).sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name))) {
+    for (const e of entries.filter((x) => x.ts < before).sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name))) {
       if (items.length >= limit) break;
       const id = who.role === 'operator' ? ((await inFolder(conv.dir, `media/${e.name}`)).st?.isFile() ? folderFileId(conv.id, `media/${e.name}`) : null) : sent.get(e.name);
       if (id) items.push({ name: e.name, type: e.kind, mime: mimeOf(e.name), ts: e.ts, ...(e.msgId ? { msg_id: e.msgId } : {}), url: `/app/files/${encodeURIComponent(id)}` });
@@ -1101,18 +1099,67 @@ export async function startAppBridge({
     return json(res, 200, items);
   }
   const LINK_RE = /https?:\/\/[^\s<>"'`]+/gi;
-  function linksCall(chat, url, res) {
-    const { before, limit } = pageOf(url);
-    const found = new Map();   // url → its newest line
+  // The chat's links with a message in [from, before): url → its newest line.
+  function linksIn(chat, before, from = -Infinity) {
+    const found = new Map();
     for (const m of panels.since(chat, 0).messages) {
-      if (m.kind === 'work' || m.ts >= before || typeof m.text !== 'string') continue;
+      if (m.kind === 'work' || m.ts >= before || m.ts < from || typeof m.text !== 'string') continue;
       for (const raw of m.text.match(LINK_RE) ?? []) {
         const u = raw.replace(/[.,;:!?)\]}]+$/, '');
         if (!/^https?:\/\/[^/.]+\./i.test(u) || (found.get(u)?.ts ?? -1) >= m.ts) continue;
         found.set(u, { url: u, ts: m.ts, msg_id: m.id, from: m.from });
       }
     }
-    return json(res, 200, [...found.values()].sort((a, b) => b.ts - a.ts).slice(0, limit));
+    return found;
+  }
+  function linksCall(chat, url, res) {
+    const { before, limit } = pageOf(url);
+    return json(res, 200, [...linksIn(chat, before).values()].sort((a, b) => b.ts - a.ts).slice(0, limit));
+  }
+  // The files of a conversation folder's media indexes (every node's), as mediaCall merges them: [entry] by name.
+  async function mediaEntries(dir) {
+    const entries = new Map();
+    for (const n of (await readdir(join(dir, 'media')).catch(() => [])).filter((x) => /^index(\.[^.]+)?\.md$/.test(x))) {
+      for (const e of parseMediaIndex(await readFile(join(dir, 'media', n), 'utf8').catch(() => ''))) if (!entries.has(e.name)) entries.set(e.name, e);
+    }
+    return [...entries.values()];
+  }
+  // GET /app/diary/<YYYY-MM-DD>?tz=<minutes east of UTC>: the day's timeline, newest first (operator devices only): files of the
+  // folders the app lists (chats with a message that day or a transcript touched since its start, and /app/conversations'), links in
+  // those chats' messages, notes changed that day (the diary notes themselves left out).
+  async function diaryCall(req, res, who, day, url) {
+    if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+    const dm = /^(\d{4})-(\d\d)-(\d\d)$/.exec(day ?? '');
+    const tz = url.searchParams.has('tz') ? Number(url.searchParams.get('tz')) : 0;
+    if (!dm || !Number.isInteger(tz) || Math.abs(tz) > 14 * 60) return json(res, 400, { error: 'a day YYYY-MM-DD, tz: minutes east of UTC' });
+    const from = Date.UTC(+dm[1], +dm[2] - 1, +dm[3]) - tz * 60_000, to = from + 86_400_000;
+    if (new Date(from + tz * 60_000).toISOString().slice(0, 10) !== day) return json(res, 400, { error: 'not a date' });
+    const out = [], dirs = new Set();
+    const folder = async (id, title) => {
+      const conv = await folderFor(id, who);
+      if (!conv || dirs.has(conv.dir)) return;
+      dirs.add(conv.dir);
+      for (const e of await mediaEntries(conv.dir)) {
+        if (e.ts < from || e.ts >= to) continue;
+        const f = (await inFolder(conv.dir, `media/${e.name}`)).st?.isFile();
+        if (f) out.push({ ts: e.ts, kind: e.kind === 'audio' ? 'voice' : 'media', chat: { id, title }, name: e.name, type: e.kind, url: `/app/files/${encodeURIComponent(folderFileId(conv.id, `media/${e.name}`))}` });
+      }
+    };
+    for (const c of chats.values()) {
+      if (!sees(who, c)) continue;
+      const door = await doorNow(c);
+      if (c.door && !door) continue;
+      const title = cardFor(c, door, who).title;
+      for (const l of linksIn(c, to, from).values()) out.push({ ts: l.ts, kind: 'link', chat: { id: c.chatId, title }, title: l.url, url: l.url });
+      if ((c.log.at(-1)?.ts ?? 0) >= from) await folder(c.chatId, title);
+    }
+    for (const c of await conversations(null)) if ((c.last_ts ?? 0) >= from) await folder(c.conversation, c.title);
+    if (notes) {
+      for (const n of (await notes.list(0)).notes) {
+        if (!n.deleted && !n.id.startsWith('diary-') && n.updated >= from && n.updated < to) out.push({ ts: n.updated, kind: 'note', title: n.title || n.id, note: n.id });
+      }
+    }
+    return json(res, 200, out.sort((a, b) => b.ts - a.ts));
   }
   // A path in a conversation's folder: { conv, f (inFolder's) } or { error }.
   async function folderAt(id, path, who) {
@@ -1517,6 +1564,7 @@ export async function startAppBridge({
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pending') return operatorOnly(device) ? pendingCall(req, res, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'diary' && id && action == null) return operatorOnly(device) ? diaryCall(req, res, who, id, url) : json(res, 403, { error: 'operator devices only' });
     if (what === 'transcribe') return operatorOnly(device) ? transcribeCall(req, res, device) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pins') return operatorOnly(device) ? (pinsFile ? pinsCall(req, res, device) : json(res, 404, { error: 'no state dir' })) : json(res, 403, { error: 'operator devices only' });
     if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
