@@ -1,6 +1,6 @@
 // app.js — the app's Chats and Status tabs, served by the node (app.mjs, GET /app/ui/). Routes by hash:
 // #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/view/<chat id>/<file id>
-// a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/saved the saved messages · #/pending its open questions · #/work/<chat id>
+// a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/saved the saved messages · #/pending its open questions · #/today what waits, what is new and what the beings did · #/work/<chat id>
 // that chat's work queue · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
 // in the reader
 import { chatsView, newChatView } from './chats.js';
@@ -10,6 +10,7 @@ import { folderView, folderFileView } from './folder.js';
 import { statusView } from './status.js';
 import { devicesView } from './devices.js';
 import { savedView } from './saved.js';
+import { todayView } from './today.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
 import { clearError, showError } from './dom.js';
 import { t, lang } from './i18n.js';
@@ -17,6 +18,7 @@ import { applyTheme } from './theme.js';
 
 const routes = [
   [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
+  [/^#\/today$/, () => todayView()],
   [/^#\/work\/(.+)$/, (m) => workView(decodeURIComponent(m[1]))],
   [/^#\/work$/, () => nodeWorkView()],
   [/^#\/heartbeats$/, () => heartbeatsView()],

@@ -17,7 +17,7 @@ import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
 import { t } from './i18n.js';
 
-const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
+export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
 const SORT_KEY = 'egpt-chats-sort', PINS_KEY = 'egpt-chats-pins';
@@ -29,7 +29,7 @@ function keep(key, v) { try { localStorage.setItem(key, v); } catch (e) { showEr
 const pinsOf = (v) => { const a = JSON.parse(v); if (!Array.isArray(a)) throw new Error('pinned chats: not a list'); return new Set(a); };
 
 // The rows: own chats and DMs, each conversation once (the newest door of a conversation the node no longer lists too).
-function itemsOf(chats, convs) {
+export function itemsOf(chats, convs) {
   const doors = new Map();
   for (const c of chats) if (c.conversation && !((doors.get(c.conversation)?.last_ts ?? -1) >= (c.last_ts ?? 0))) doors.set(c.conversation, c);
   const listed = new Set((convs ?? []).map((c) => c.conversation));
@@ -40,6 +40,22 @@ function itemsOf(chats, convs) {
       last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0), sub: c.beings.map((b) => `${b.emoji} ${b.handle}`.trim()).join(' · ') })),
     ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || '•', chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, sub: c.being })),
   ];
+}
+
+// A conversation with no door: made by POST /app/chats {conversation}; its chat's href.
+export async function doorOf(i) { const c = await api('chats', { method: 'POST', body: { conversation: i.conversation } }); return chatHref(c.id); }
+
+// A chat's row, a link to it (a button that makes its door when it has none: open(i)): avatar, name, sub, unread mark, time.
+// tag: the "archived" label, shown in a search.
+export function chatRow(i, marks, { guest = false, tag = false, open } = {}) {
+  const n = freshCount(marks, i.key, i.in);
+  const body = [h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
+    h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
+      tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, i.sub)),
+    unreadMark(n),
+    h('span', { class: 'time' }, whenShort(i.last_ts))];
+  const cls = `row${n ? ' new' : ''}`;
+  return i.chat ? h('a', { class: cls, href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', class: cls, onclick: () => open(i) }, ...body);
 }
 
 // The app's node selector (egptNative), drawn in place of the title: the name, a button for the node list when there are
@@ -57,6 +73,7 @@ if (nodeTitle()) window.egptNative.headerHasNode?.(true);   // once per page loa
 export function chatsView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const work = h('a', { class: 'btn', href: '#/work' }, t('Work'));
+  const today = h('a', { class: 'icon', href: '#/today', 'aria-label': t('Today'), title: t('Today') }, icon('sun'));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search chats'), 'aria-label': t('Search chats') });
   const sorter = h('select', { class: 'sort', 'aria-label': t('Sort chats') }, SORTS.map(([k, l]) => h('option', { value: k }, l())));
   const reorder = h('button', { type: 'button', class: 'reorder', 'aria-label': t('Reorder pinned chats'), 'aria-pressed': 'false', title: t('Reorder pinned chats'), hidden: true, onclick: () => { ordering = !ordering; draw(); } }, icon('arrow-up-down'));
@@ -64,7 +81,7 @@ export function chatsView() {
   const node = nodeTitle();
   const menu = rowMenu(), holding = press();   // the row menu (a hold, ⋯) and its hold; archived chats: archive.js
   const el = h('section', { class: 'view' },
-    header(node ?? t('Chats'), { actions: [work, h('a', { class: 'btn', href: '#/status' }, t('Status')), h('a', { class: 'btn primary', href: '#/new' }, t('New chat'))] }),
+    header(node ?? t('Chats'), { actions: [today, work, h('a', { class: 'btn', href: '#/status' }, t('Status')), h('a', { class: 'btn primary', href: '#/new' }, t('New chat'))] }),
     controls, h('div', { class: 'scroll', onscroll: holding.stop }, list), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
@@ -77,7 +94,7 @@ export function chatsView() {
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   const seen = api('status').then((s) => {
     guest = s?.you?.role === 'guest';
-    if (guest) work.remove(); else controls.hidden = false;   // the node's work, and the controls, are no guest's
+    if (guest) { work.remove(); today.remove(); } else controls.hidden = false;   // the node's work, and the controls, are no guest's
   }).catch(() => { controls.hidden = false; });
 
   saved.load().then(() => { if (!gone && last) draw(); });
@@ -85,8 +102,8 @@ export function chatsView() {
     if (busy) return;
     busy = true;
     try {
-      const c = await api('chats', { method: 'POST', body: { conversation: i.conversation } });
-      if (!gone) location.assign(chatHref(c.id));
+      const href = await doorOf(i);
+      if (!gone) location.assign(href);
     } catch (e) { showError(e); } finally { busy = false; }
   }
   async function openHit(hit) {   // its chat (its door made when it has none) at that message
@@ -131,14 +148,7 @@ export function chatsView() {
     [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
   }
   const row = (i, { up = false, down = false } = {}) => {
-    const n = freshCount(marks, i.key, i.in);
-    const body = [h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
-      h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
-        archived(i) && search.value.trim() ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, i.sub)),
-      unreadMark(n),
-      h('span', { class: 'time' }, whenShort(i.last_ts))];
-    const cls = `row${n ? ' new' : ''}`;
-    const main = i.chat ? h('a', { class: cls, href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', class: cls, onclick: () => open(i) }, ...body);
+    const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), open });
     if (guest) return main;
     const on = pins.has(i.key);
     holding.hold(main, { open: () => options(i, main) });
