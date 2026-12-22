@@ -34,8 +34,10 @@ class FakeEventSource {
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const MEDIA = [
-  { name: '20261203-100000-ana-image-m3.jpg', type: 'image', mime: 'image/jpeg', ts: 3000, msg_id: 'm3', url: '/app/files/Fimg' },
-  { name: '20261202-100000-ana-audio-m2.ogg', type: 'audio', mime: 'audio/ogg', ts: 2000, msg_id: 'm2', url: '/app/files/Faud' },
+  { name: '20261203-100000-ana-image-m3.jpg', type: 'image', mime: 'image/jpeg', ts: 3000, msg_id: 'm3', url: '/app/files/Fimg', thumb_url: '/app/files/Fimg', from: 'Ana', caption: 'the bridge' },
+  { name: '20261202-100000-ana-audio-m2.ogg', type: 'audio', mime: 'audio/ogg', ts: 2000, msg_id: 'm2', url: '/app/files/Faud', from: 'Ana' },
+  { name: '20261201-100000-ana-document-m1.pdf', type: 'document', mime: 'application/pdf', ts: 1500, msg_id: 'm1', url: '/app/files/Fpdf', size: 2048, caption: 'the contract' },
+  { name: 'budget.xlsx', type: 'document', mime: 'application/octet-stream', ts: 1000, url: '/app/files/Fxls' },
 ];
 const LINKS = [{ url: 'https://example.com/a?b=1', ts: 5000, msg_id: 'm5', from: 'e' }];
 let win, loc, calls, downloads;
@@ -88,19 +90,50 @@ describe('chat tabs', () => {
     expect(v.el['data-tab']).toBe('chat');
   });
 
-  it('Media: an image is a cell of the grid that opens the viewer; another file is a row the app downloads', async () => {
+  it('Media: an image is a cell of the grid (thumbnail only, caption on hold) that opens the viewer', async () => {
     const { v, tab } = await open();
     click(tab('Media'));
     await flush();
     expect(calls).toContain('/app/chats/app%3Aegpt/media?limit=60');
     const cell = v.el.find((e) => e.className === 'mediacell');
     expect(cell.find((e) => e.tagName === 'img')).toMatchObject({ src: '/app/files/Fimg' });
-    const row = v.el.find((e) => e.className === 'filecard mediarow');
-    expect(row.text()).toContain('20261202-100000-ana-audio-m2.ogg');
-    click(row);
-    expect(downloads).toEqual([['Faud', '20261202-100000-ana-audio-m2.ogg', 'audio/ogg']]);
+    expect(cell.text()).toBe('');
+    expect(cell.title).toBe('Ana — the bridge');
     click(cell);
-    expect(v.el.find((e) => e.className === 'viewer')).toBeTruthy();
+    const viewer = v.el.find((e) => e.className === 'viewer');
+    expect(viewer).toBeTruthy();
+    expect(viewer.find((e) => e.tagName === 'h1').text()).toBe('Ana — the bridge');
+  });
+
+  it('Media: a voice note plays inline; a document is a row of icon, type, size; auto names give way to caption, sender, type; real names stay', async () => {
+    const { v, tab } = await open();
+    click(tab('Media'));
+    await flush();
+    const rows = v.el.all((e) => /\bmediarow\b/.test(e.className));
+    const [voice, pdf, xls] = rows;
+    expect(voice.find((e) => e.tagName === 'audio')).toMatchObject({ src: '/app/files/Faud', controls: '' });
+    expect(voice.find((e) => e.className === 'fname').text()).toBe('Ana');
+    expect(pdf.find((e) => e.className === 'fname').text()).toBe('the contract');
+    expect(pdf.find((e) => e.className === 'sub').text()).toContain('PDF · 2.0 KB');
+    expect(pdf).toMatchObject({ href: '/app/files/Fpdf', download: '20261201-100000-ana-document-m1.pdf' });
+    click(pdf);
+    expect(downloads).toEqual([['Fpdf', '20261201-100000-ana-document-m1.pdf', 'application/pdf']]);
+    expect(xls.find((e) => e.className === 'fname').text()).toBe('budget.xlsx');
+    expect(xls.find((e) => e.className === 'sub').text()).toContain('Document');
+  });
+
+  it('Media: with no app, a PDF opens inline in a new tab', async () => {
+    delete win.egptNative;
+    const { v, tab } = await open();
+    click(tab('Media'));
+    await flush();
+    const pdf = v.el.find((e) => e.href === '/app/files/Fpdf?view=1');
+    expect(pdf).toMatchObject({ target: '_blank' });
+  });
+
+  it('the viewer is not hidden by the Media tab (css)', async () => {
+    const css = await (await import('node:fs/promises')).readFile(new URL('../src/bridges/app-ui/app.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/data-tab="media"\] > :not\(\.bar\):not\(\.chat-tabs\):not\(\.tabpane\):not\(\.viewer\)/);
   });
 
   it('Links: host, url and date; a tap opens it outside; a page short of the limit offers no Load more', async () => {

@@ -6,8 +6,13 @@ import { h, size, whenShort, showError } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 
-const PAGE = 60;
+const PAGE = 60, RETRIES = 3;
 const isImage = (it) => /^image\//.test(it.mime ?? '');
+const isAudio = (it) => /^audio\//.test(it.mime ?? '');
+const AUTO = /^\d{8}-\d{6}-/;   // a name the node gave a saved file: nothing to read
+const typeOf = (it) => (isImage(it) ? t('Photo') : isAudio(it) ? t('Voice note') : /^video\//.test(it.mime ?? '') ? t('Video') : /\/pdf$/.test(it.mime ?? '') ? 'PDF' : t('Document'));
+const label = (it) => (AUTO.test(it.name) ? it.caption || it.from || typeOf(it) : it.name);
+const caption = (it) => [it.from, it.caption].filter(Boolean).join(' — ') || label(it);
 const fileOf = (it) => ({ id: decodeURIComponent(it.url.split('/').pop()), name: it.name, mime: it.mime });
 const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
 
@@ -49,13 +54,22 @@ export function chatTabs(chatId, { view, onTab }) {
     const images = () => all.filter(isImage);
     for (const it of items) {
       if (isImage(it)) {
-        list.append(h('a', { class: 'mediacell', href: it.url, title: it.name, onclick: (e) => { e.preventDefault(); const imgs = images(); view(imgs.map((i) => ({ src: i.url, name: i.name,
-          actions: () => [h('a', { class: 'btn', href: i.url, download: i.name, onclick: (ev) => openInApp(ev, fileOf(i)) }, t('Download'))] })), imgs.indexOf(it)); } },
-        h('img', { src: it.url, alt: it.name, loading: 'lazy' })));
-      } else {
-        list.append(h('a', { class: 'filecard mediarow', href: it.url, download: it.name, onclick: (e) => openInApp(e, fileOf(it)) },
+        const src = it.thumb_url ?? it.url;
+        let tries = 0;
+        const img = h('img', { src, alt: label(it), loading: 'lazy',
+          onerror: () => { if (tries < RETRIES) setTimeout(() => { img.src = `${src}?try=${++tries}`; }, 1000 * 2 ** tries); } });
+        list.append(h('a', { class: 'mediacell', href: it.url, title: caption(it), onclick: (e) => { e.preventDefault(); const imgs = images(); view(imgs.map((i) => ({ src: i.url, name: caption(i),
+          actions: () => [h('a', { class: 'btn', href: i.url, download: i.name, onclick: (ev) => openInApp(ev, fileOf(i)) }, t('Download'))] })), imgs.indexOf(it)); } }, img));
+      } else if (isAudio(it)) {
+        list.append(h('div', { class: 'filecard mediarow' },
           h('span', { class: 'fileicon' }, icon('file')),
-          h('span', { class: 'grow' }, h('span', { class: 'fname' }, it.name), h('span', { class: 'sub' }, `${it.type} · ${whenShort(it.ts)}`))));
+          h('span', { class: 'grow' }, h('span', { class: 'fname' }, label(it)), h('span', { class: 'sub' }, whenShort(it.ts)),
+            h('audio', { controls: true, preload: 'none', src: it.url }))));
+      } else {
+        const pdf = it.mime === 'application/pdf', web = !window.egptNative?.download;
+        list.append(h('a', { class: 'filecard mediarow', href: pdf && web ? `${it.url}?view=1` : it.url, ...(pdf && web ? { target: '_blank', rel: 'noopener' } : { download: it.name }), onclick: (e) => openInApp(e, fileOf(it)) },
+          h('span', { class: 'fileicon' }, icon('file')),
+          h('span', { class: 'grow' }, h('span', { class: 'fname' }, label(it)), h('span', { class: 'sub' }, [typeOf(it), it.size != null ? size(it.size) : null, whenShort(it.ts)].filter(Boolean).join(' · ')))));
       }
     }
   };

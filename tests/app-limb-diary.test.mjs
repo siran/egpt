@@ -49,7 +49,7 @@ describe('GET /app/diary/<day>', () => {
     await L.call('POST', 'chats', { being: 'e' });
     const names = ['20261221-090000-ana-image-m1.jpg', '20261221-100000-ana-audio-m2.ogg', '20261220-100000-ana-image-m3.jpg', '20261221-110000-ana-document-m4.pdf'];
     for (const n of names) await writeFile(join(L.root, 'media', n), 'x');
-    await writeFile(join(L.root, 'media', 'index.md'), line('2026-12-21 09:00', 'image', 'm1', names[0]) + line('2026-12-21 10:00', 'audio', 'm2', names[1]) + line('2026-12-20 10:00', 'image', 'm3', names[2]));
+    await writeFile(join(L.root, 'media', 'index.md'), line('2026-12-21 09:00', 'image', 'm1', names[0]).replace('\n', ' — the bridge\nsecond line\n') + line('2026-12-21 10:00', 'audio', 'm2', names[1]) + line('2026-12-20 10:00', 'image', 'm3', names[2]));
     await writeFile(join(L.other, 'media', names[3]), 'x');
     await writeFile(join(L.other, 'media', 'index.md'), line('2026-12-21 11:00', 'document', 'm4', names[3]));
     await L.b.send('mira https://example.com/a', { chatId: 'app:egpt' });
@@ -63,6 +63,8 @@ describe('GET /app/diary/<day>', () => {
     ]);
     expect(items.map((i) => i.ts)).toEqual([...items.map((i) => i.ts)].sort((a, b) => b - a));
     expect(items.find((i) => i.name === names[3]).chat).toEqual({ id: 'conv-other', title: 'Other group' });
+    expect(items.find((i) => i.name === names[0])).toMatchObject({ from: 'Ana', caption: 'the bridge', thumb_url: expect.stringMatching(/^\/app\/files\//) });
+    expect(items.find((i) => i.name === names[1])).not.toHaveProperty('thumb_url');
     const file = await L.call('GET', items.find((i) => i.name === names[0]).url.replace('/app/', ''));
     expect(await file.text()).toBe('x');
   });

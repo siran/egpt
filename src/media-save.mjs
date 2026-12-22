@@ -95,18 +95,18 @@ export function mediaIndexName(text, msgId, kinds) {
   return hit;
 }
 
-// Every entry of a media index, as written by mediaIndexLine: [{ name, kind, msgId, ts }] (ts: epoch ms, UTC; the file
+// Every entry of a media index, as written by mediaIndexLine: [{ name, kind, msgId, ts, from, caption }] (ts: epoch ms, UTC; the file
 // name's own stamp when it has one, else the line's minute).
-const ENTRY = /^- (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d) · .*? · ([^·\s]+)(?: · #(\S+))? · \[([^\]]+)\]\(/;
+const ENTRY = /^- (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d) · (.*?) · ([^·\s]+)(?: · #(\S+))? · \[([^\]]+)\]\([^)]*\)?(?: — (.*))?/;
 const STAMP = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-/;
 export function parseMediaIndex(text) {
   const out = [];
   for (const line of String(text ?? '').split('\n')) {
     const m = ENTRY.exec(line);
     if (!m) continue;
-    const s = STAMP.exec(m[8]);
+    const s = STAMP.exec(m[9]);
     const ts = s ? Date.UTC(+s[1], s[2] - 1, +s[3], +s[4], +s[5], +s[6]) : Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
-    out.push({ name: m[8], kind: m[6], msgId: m[7] ?? null, ts });
+    out.push({ name: m[9], kind: m[7], msgId: m[8] ?? null, ts, from: m[6], caption: m[10] ?? '' });
   }
   return out;
 }
