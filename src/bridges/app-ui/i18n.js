@@ -82,6 +82,8 @@ export const ES = {
   "Chats": "Chats",
   "Check again": "Comprobar de nuevo",
   "Close": "Cerrar",
+  "Previous": "Anterior",
+  "Next": "Siguiente",
   "Copy": "Copiar",
   "Copy is not available here": "Aquí no se puede copiar",
   "Copy path": "Copiar ruta",

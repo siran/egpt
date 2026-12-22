@@ -44,6 +44,7 @@ import { saved, textOf } from './saved.js';
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
 const isImage = (mime) => /^image\//.test(mime ?? '');
+const isVideo = (mime) => /^video\//.test(mime ?? '');
 const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
 
 export function chatView(chatId) {
@@ -78,7 +79,7 @@ export function chatView(chatId) {
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
   const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
-  const tabs = chatTabs(chatId, { view: (items, at) => view(items, at), onTab: (name) => el.setAttribute('data-tab', name) });
+  const tabs = chatTabs(chatId, { view, onTab: (name) => el.setAttribute('data-tab', name) });
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [folder, badge] }), tabs.bar, ...tabs.panes, found, pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
@@ -143,7 +144,9 @@ export function chatView(chatId) {
         onerror: () => { if (tries < IMG_RETRIES) setTimeout(() => { if (!gone) img.src = `${href}?try=${++tries}`; }, 1000 * 2 ** tries); } });
       return h('a', { class: 'thumb', href, download: f.name, onclick: (e) => { e.preventDefault(); viewImages(f.id); } }, img);
     }
-    const card = readable(f) ? { href: readerHref(chatId, f.id), onclick: () => remember(f) } : { href, download: f.name, onclick: open };
+    const card = readable(f) ? { href: readerHref(chatId, f.id), onclick: () => remember(f) }
+      : isVideo(f.mime) ? { href, download: f.name, onclick: (e) => { e.preventDefault(); viewImages(f.id); } }
+        : { href, download: f.name, onclick: open };
     return h('a', { class: 'filecard', ...card },
       h('span', { class: 'fileicon' }, icon('file')),
       h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, `${size(f.size)} · ${f.mime}`)));
@@ -422,15 +425,15 @@ export function chatView(chatId) {
     box.input.focus();
   });
 
-  function view(items, at) {
+  function view(items, at, more) {
     if (viewer || at < 0) return;
-    viewer = imageViewer(items, at, () => { viewer = null; });
+    viewer = imageViewer(items, at, () => { viewer = null; }, more);
     el.append(viewer.el);
   }
-  // The chat's images, from the one tapped, each with Download (the app's, or the link).
+  // The chat's images and videos, from the one tapped, each with Download (the app's, or the link).
   function viewImages(fileId) {
-    const files = [...shown.values()].map(({ m }) => m.file).filter((f) => f && f.ready !== false && isImage(f.mime));
-    view(files.map((f) => ({ src: fileUrl(f.id), name: f.name,
+    const files = [...shown.values()].map(({ m }) => m.file).filter((f) => f && f.ready !== false && (isImage(f.mime) || isVideo(f.mime)));
+    view(files.map((f) => ({ src: fileUrl(f.id), name: f.name, video: isVideo(f.mime),
       actions: () => [h('a', { class: 'btn', href: fileUrl(f.id), download: f.name, onclick: (e) => openInApp(e, f) }, t('Download'))] })),
     files.findIndex((f) => f.id === fileId));
   }

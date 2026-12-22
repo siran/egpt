@@ -1,7 +1,7 @@
 // app-ui-chat-tabs.test.mjs — the chat view's Chat · Media · Links tabs (chat-tabs.js) on a small fake DOM: Media is read from
 // /media when its tab is shown (images as a grid that opens the viewer, other files as rows), Links from /links (host, url,
 // opened outside); a full page offers Load more with before=; the chat's own panes hide under another tab.
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 
 class El extends EventTarget {
   constructor(tag) {
@@ -103,6 +103,43 @@ describe('chat tabs', () => {
     const viewer = v.el.find((e) => e.className === 'viewer');
     expect(viewer).toBeTruthy();
     expect(viewer.find((e) => e.tagName === 'h1').text()).toBe('Ana — the bridge');
+  });
+
+  it('Media gallery: the grid\'s images and videos in order (audio and documents skipped), pages loaded when the end is reached', async () => {
+    const page = (n, k) => Array.from({ length: n }, (_, j) => ({ name: `real-${k}-${j}.jpg`, type: 'image', mime: 'image/jpeg', ts: 900 - k * 100 - j, url: `/app/files/P${k}${j}`, thumb_url: `/app/files/P${k}${j}` }));
+    const first = [MEDIA[0], MEDIA[1], { name: 'real-v.mp4', type: 'video', mime: 'video/mp4', ts: 2500, url: '/app/files/Fvid' }, ...page(57, 0)];
+    const orig = node.getMockImplementation();
+    onTestFinished(() => node.mockImplementation(orig));
+    node.mockImplementation(async (url) => {
+      calls.push(url);
+      if (url === '/app/chats') return json([{ id: 'app:egpt', title: 'E', emoji: '🐶' }]);
+      if (url.startsWith('/app/chats/app%3Aegpt/messages')) return json({ seq: 0, messages: [] });
+      if (url.startsWith('/app/chats/app%3Aegpt/media')) return json(url.includes('before=') ? [MEDIA[2], ...page(1, 1)] : first);
+      return json([]);
+    });
+    const { v, tab } = await open();
+    click(tab('Media'));
+    await flush();
+    click(v.el.all((e) => e.className === 'mediacell')[0]);
+    const w = () => v.el.find((e) => e.className === 'viewer');
+    const count = () => w().find((e) => e.className === 'count').text();
+    const key = (k) => { const e = new Event('keydown'); e.key = k; win.dispatchEvent(e); };
+    expect(count()).toBe('1 / 59');
+    key('ArrowRight');
+    expect(w().find((e) => e.tagName === 'h1').text()).toBe('real-v.mp4');
+    expect(w().find((e) => e.tagName === 'video').src).toBe('/app/files/Fvid');
+    key('ArrowRight');
+    expect(w().find((e) => e.tagName === 'img').src).toBe('/app/files/P00');
+    for (let i = 0; i < 55; i++) key('ArrowRight');
+    await flush();
+    expect(calls.filter((c) => c.includes('before='))).toHaveLength(1);
+    expect(count()).toBe('58 / 60');
+    key('ArrowRight');
+    key('ArrowRight');
+    expect(count()).toBe('60 / 60');
+    expect(w().find((e) => e.tagName === 'img').src).toBe('/app/files/P10');
+    key('ArrowRight');
+    expect(count()).toBe('60 / 60');
   });
 
   it('Media: a voice note plays inline; a document is a row of icon, type, size; auto names give way to caption, sender, type; real names stay', async () => {
