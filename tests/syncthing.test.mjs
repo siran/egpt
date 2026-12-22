@@ -127,6 +127,13 @@ describe('sync: the notes folder', () => {
     expect(ignore).toContain('*.tmp');
   });
 
+  it('notesReplicas: the other nodes with a device id (the peers the folder is shared with); null without notes', () => {
+    const w = world();
+    expect(createSyncthing({ ...w.opts, notes: join(w.home, 'notes') }).notesReplicas()).toEqual(['nu', 'do']);
+    expect(createSyncthing({ ...w.opts }).notesReplicas()).toBeNull();
+    expect(createSyncthing({ ...world({ nodes: { kg: null, nu: null } }).opts, notes: join(w.home, 'notes') }).notesReplicas()).toEqual([]);
+  });
+
   it('without notes: no such folder', async () => {
     const w = world();
     await createSyncthing({ ...w.opts }).start();

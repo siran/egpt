@@ -84,8 +84,11 @@
 //   DELETE /app/devices/<encodeURIComponent(name)>   → 204: that device revoked (its token stops, as /devices revoke; the caller's own too); 404 unknown; operator devices only, else 403
 //   POST /app/ui/session (bearer only)               → 204, Set-Cookie egpt_app: a session (app-devices.mjs) of that device
 //   GET  /app/ui/, /app/ui/<file>                    → the web UI, files of app-ui/ (v0.4: the app's Chats and Status tabs)
-//   GET  /app/notes?since=<now>                      → {notes: [{id, created, updated, rev, deleted, title, body, outbox?}], now} (v0.9,
-//                                                    app-notes.mjs): the notes this node took in after since
+//   GET  /app/notes?since=<now>                      → {notes: [{id, created, updated, rev, deleted, title, body, outbox?}], now, replicas?}
+//                                                    (v0.9, app-notes.mjs): the notes this node took in after since. replicas: the OTHER
+//                                                    nodes sharing the notes folder with this one through Syncthing by configuration, named
+//                                                    as each names itself in /app/status `node` (sync.nodes keys; [] when none); absent when notes
+//                                                    sync is off or unknown. A phone pushing to this node need not push to those nodes too
 //   PUT  /app/notes/<id> {body, base_rev, outbox?}   → {note}; base_rev not its rev: {note: <id>-conflict-<device>-<ts>, conflict: true}
 //   DELETE /app/notes/<id> {base_rev}                → {note}, a tombstone; base_rev not its rev: {note, conflict: true}, not deleted
 //   POST /app/notes/<id>/files  (X-Filename, raw body, up to MAX_FILE_BYTES) → {note, file: {name, size, mime, path}}: the file kept
@@ -342,6 +345,7 @@ export async function startAppBridge({
   scripts = null,             // { list, source(id) → {text}|null, save(id, text), remove(id), suggestions(), create({ns, name, text}) }: a chat's scripts/*.x.md, the same shape
   apkDir = null,              // limbs.app.apk_dir: latest.json beside the APK it names
   notesDir = null,            // EGPT_HOME/notes: the operator's notes (app-notes.mjs); null: /app/notes 404
+  notesReplicas = () => null, // () → names of the other nodes sharing the notes folder (syncthing.mjs notesReplicas), or null: no `replicas`
   plugins = null,             // limbs.app.plugins { <name>: { title, url, pending?, token: () → the token or null } } (app-plugins.mjs); null: none
   pluginFetch = fetch,        // seam: the plugins' HTTP
   pluginTimers = { set: setTimeout, clear: clearTimeout },   // seam: the plugins' poll
@@ -1495,7 +1499,7 @@ export async function startAppBridge({
       try { name = name == null ? name : decodeURIComponent(name); } catch { return json(res, 404, { error: 'no such file' }); }
       return noteFile(req, res, device, id, name);
     }
-    if (!id) return req.method === 'GET' ? json(res, 200, await notes.list(Number(url.searchParams.get('since')) || 0)) : json(res, 405, { error: 'method not allowed' });
+    if (!id) return req.method === 'GET' ? json(res, 200, { ...await notes.list(Number(url.searchParams.get('since')) || 0), ...(notesReplicas() ? { replicas: notesReplicas() } : {}) }) : json(res, 405, { error: 'method not allowed' });
     if (!NOTE_ID_RE.test(id)) return json(res, 400, { error: 'a note id: 8 to 64 of A-Z a-z 0-9 _ -' });
     if (req.method !== 'PUT' && req.method !== 'DELETE') return json(res, 405, { error: 'method not allowed' });
     const body = await bodyOf(req, res, MAX_NOTE_BYTES * 6 + 4096, { max_bytes: MAX_NOTE_BYTES });

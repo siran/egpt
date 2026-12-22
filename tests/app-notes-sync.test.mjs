@@ -2,7 +2,7 @@
 // a replica with a newer rev is taken in, a *.sync-conflict-* file becomes the store's conflict copy (or is dropped), and
 // the same conflict on two nodes makes the same copy. Hermetic: temp dirs, a counter clock.
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, utimesSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppNotes, conflictId, isCopyOf, notesStignore } from '../src/bridges/app-notes.mjs';
@@ -55,9 +55,9 @@ describe('notes shared between nodes', () => {
     n.put(`${ID}.sync-conflict-20261217-120600-ABCDEFG.md`, file({ updated: T0 + 4000, rev: 2, deleted: true }, 'dos'), T0 + 4000);
     expect((await n.store.list(0)).notes.map((x) => x.id)).toEqual([ID]);
     expect(n.names()).toEqual([`${ID}.md`]);
-    n.put(CONFLICT, file({ updated: T0 + 3000, rev: 1 }, 'distinta'), T0 + 3000);
+    n.put(CONFLICT, file({ updated: T0 + 3000, rev: 1, device: 'tablet' }, 'distinta'), T0 + 3000);
     await n.store.list(0);
-    n.put(CONFLICT, file({ updated: T0 + 3000, rev: 1 }, 'distinta'), T0 + 3000);
+    n.put(CONFLICT, file({ updated: T0 + 3000, rev: 1, device: 'tablet' }, 'distinta'), T0 + 3000);
     const { notes } = await n.store.list(0);
     expect(notes.map((x) => x.id).sort()).toEqual([ID, COPY].sort());
     expect(n.names()).toEqual([`${ID}.md`, `${COPY}.md`].sort());
@@ -103,5 +103,108 @@ describe('a deleted note saved again (the app\'s Saved messages: unsave = DELETE
     expect(back.note).toMatchObject({ id: 'saved-abc123', deleted: false, rev: 3, body: 'uno' });
     const all = (await n.store.list(0)).notes;
     expect(all.map((x) => [x.id, x.deleted])).toEqual([['saved-abc123', false]]);
+  });
+});
+
+// Syncthing's copy: the file as it is on `from`, mtime kept, over the same path on `to`.
+const sync = (from, to, name = `${ID}.md`) => to.put(name, readFileSync(join(from.dir, name), 'utf8'), statSync(join(from.dir, name)).mtimeMs);
+
+describe('a replica is never taken for a hand edit', () => {
+  const twoNodes = async () => {
+    const a = node(T0 + 10_000), b = node(T0 + 12_500);
+    for (const n of [a, b]) await n.store.put(ID, { body: 'uno', base: 0 }, 'phone');
+    for (const n of [a, b]) await n.store.put(ID, { body: 'dos', base: 1 }, 'phone');
+    return { a, b };
+  };
+
+  it('the phone writes the same rev to both nodes; Syncthing brings one over the other: no rev bump, no conflict for the phone\'s next write', async () => {
+    const { a, b } = await twoNodes();
+    const was = readFileSync(join(a.dir, `${ID}.md`), 'utf8');
+    expect(was).not.toBe(readFileSync(join(b.dir, `${ID}.md`), 'utf8'));   // same rev and text, another `updated`
+    sync(b, a);
+    n_conflict(a, was);
+    const { notes } = await a.store.list(0);
+    expect(notes.map((x) => [x.id, x.rev, x.body])).toEqual([[ID, 2, 'dos']]);
+    expect(a.logs.filter((l) => /by hand/.test(l))).toEqual([]);
+    expect(readFileSync(join(a.dir, `${ID}.md`), 'utf8')).toBe(readFileSync(join(b.dir, `${ID}.md`), 'utf8'));
+    const r = await a.store.put(ID, { body: 'tres', base: 2 }, 'phone');
+    expect(r).toMatchObject({ note: { rev: 3, body: 'tres' } });
+    expect(r.conflict).toBeUndefined();
+    sync(a, b);
+    expect((await b.store.list(0)).notes.map((x) => [x.rev, x.body])).toEqual([[3, 'tres']]);
+    expect(b.logs.filter((l) => /by hand|kept as/.test(l))).toEqual([]);
+  });
+
+  // The loser Syncthing sets aside on a concurrent write: its text, as a conflict file that is not shared.
+  const n_conflict = (n, text) => n.put(`${ID}.sync-conflict-20261217-120500-ABCDEFG.md`, text, T0 + 1000);
+
+  it('the same rev with another text is taken as it is too; the set-aside text is kept as the conflict copy', async () => {
+    const a = node(), b = node(T0 + 12_500);
+    await a.store.put(ID, { body: 'uno', base: 0 }, 'phone');
+    await b.store.put(ID, { body: 'otro', base: 0 }, 'tablet');
+    const was = readFileSync(join(a.dir, `${ID}.md`), 'utf8');
+    sync(b, a);
+    n_conflict(a, was);
+    const { notes } = await a.store.list(0);
+    expect(notes.map((x) => [x.id, x.rev, x.body]).sort()).toEqual([[ID, 1, 'otro'], [COPY, 1, 'uno']].sort());
+  });
+
+  it('a lower rev over a newer one: its text kept as the next rev, updated moved on, so nodes converge', async () => {
+    const { a, b } = await twoNodes();
+    await a.store.put(ID, { body: 'tres', base: 2 }, 'phone');   // a: rev 3
+    const mine = readFileSync(join(a.dir, `${ID}.md`), 'utf8');
+    const low = readFileSync(join(b.dir, `${ID}.md`), 'utf8');
+    const lowAt = statSync(join(b.dir, `${ID}.md`)).mtimeMs;
+    a.put(`${ID}.md`, low, lowAt);
+    n_conflict(a, mine);   // the newer text Syncthing set aside, by the same device: kept, not taken for typing
+    const { notes } = await a.store.list(0);
+    expect(notes.map((x) => [x.id, x.rev, x.body]).sort()).toEqual([[ID, 4, 'dos'], [COPY, 1, 'tres']].sort());
+    notes.splice(notes.findIndex((x) => x.id === COPY), 1);
+    expect(notes[0].updated).toBeGreaterThan(lowAt);
+    expect(a.logs.filter((l) => /by hand/.test(l))).toEqual([]);
+    sync(a, b);
+    expect((await b.store.list(0)).notes.map((x) => [x.rev, x.body])).toEqual([[4, 'dos']]);
+    expect(b.logs.filter((l) => /by hand|kept as/.test(l))).toEqual([]);
+    expect((await a.store.list(0)).notes.map((x) => x.rev).sort()).toEqual([1, 4]);
+  });
+
+  it('a real hand edit still gets the next rev, device hand: touched after its updated, or edited in place with the mtime kept', async () => {
+    const n = node();
+    await n.store.put(ID, { body: 'uno', base: 0 }, 'phone');
+    const text = readFileSync(join(n.dir, `${ID}.md`), 'utf8');
+    const at = statSync(join(n.dir, `${ID}.md`)).mtimeMs;
+    n.put(`${ID}.md`, text.replace('uno', 'editado'), at + 60_000);
+    expect((await n.store.list(0)).notes.map((x) => [x.rev, x.body])).toEqual([[2, 'editado']]);
+    const again = readFileSync(join(n.dir, `${ID}.md`), 'utf8');
+    expect(again).toContain('device: hand');
+    n.put(`${ID}.md`, again.replace('editado', 'otra vez'), statSync(join(n.dir, `${ID}.md`)).mtimeMs);   // mtime kept
+    expect((await n.store.list(0)).notes.map((x) => [x.rev, x.body])).toEqual([[3, 'otra vez']]);
+    expect(n.logs.filter((l) => /by hand/.test(l))).toHaveLength(2);
+  });
+
+  describe('a set-aside earlier version', () => {
+    const typing = async (device = 'phone') => {
+      const n = node();
+      await n.store.put(ID, { body: 'a', base: 0 }, 'phone');
+      await n.store.put(ID, { body: 'ab', base: 1 }, 'phone');
+      const cur = readFileSync(join(n.dir, `${ID}.md`), 'utf8');
+      const early = (o, body) => n.put(CONFLICT, file({ updated: T0 + 1000, rev: 1, device, ...o }, body), T0 + 1000);
+      return { n, cur, early };
+    };
+    it('by the device that wrote the note now, earlier: superseded, dropped', async () => {
+      const { n, early } = await typing();
+      early({}, 'a');
+      expect((await n.store.list(0)).notes.map((x) => x.id)).toEqual([ID]);
+      expect(n.names()).toEqual([`${ID}.md`]);
+    });
+    it('by another device, or hand, or later than the note, or a higher rev: kept', async () => {
+      for (const o of [{ device: 'tablet' }, { device: 'hand' }, { updated: T0 + 99_000_000 }, { rev: 9 }]) {
+        const { n, early } = await typing(o.device === 'hand' ? 'hand' : 'phone');
+        early(o, 'una concurrente');
+        const ids = (await n.store.list(0)).notes.map((x) => x.id);
+        expect(ids).toHaveLength(2);
+        expect(ids).toContain(COPY);
+      }
+    });
   });
 });

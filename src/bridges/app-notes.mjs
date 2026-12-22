@@ -1,14 +1,17 @@
 // app-notes.mjs — the operator's notes (app API v0.9), kept by the node: EGPT_HOME/notes/<id>.md, YAML frontmatter
 // (id, created, updated, rev, deleted, device, outbox?; other keys kept as written) and the markdown body after it.
 // Plain files, so the operator can edit them by hand. A write is atomic (tmp + rename)
-// and sets the file's mtime to `updated`. A file that changed outside this store is taken as it is when it carries a
-// newer rev (a replica); otherwise (a hand edit: no rev bump, or broken frontmatter) it gets the next rev, now as
-// updated, device "hand", written back. seen: when this node first held a version, by its own clock, kept in
+// and sets the file's mtime to `updated` (Syncthing keeps it). A file that changed outside this store is a replica, taken as
+// it is, when it carries a newer rev or its mtime is no later than its `updated` (a node wrote it); a lower rev than the one
+// held is kept as the next rev (the rev never goes back; device "sync", updated just past both), the text as it came. Otherwise (a hand edit: the file
+// touched after its `updated`, or the same rev and `updated` with another text, or broken frontmatter) it gets the next rev,
+// now as updated, device "hand", written back. seen: when this node first held a version, by its own clock, kept in
 // state/app-notes.json; ?since= filters on it, so a replica whose `updated` is older still reaches every device.
 // With sync on the folder is shared between the nodes, two-way (syncthing.mjs NOTES_FOLDER_ID, notesStignore). A file
 // Syncthing sets aside on a conflict (<id>.sync-conflict-<date>-<time>-<device>.md) becomes the conflict copy a stale PUT
 // makes, <id>-conflict-<device>-<date><time>: its id and content come from the file alone, so every node that sees it
-// makes the same copy; one that says what the note already says is dropped.
+// makes the same copy; one that says what the note already says, or an earlier version of it by the device that wrote
+// the note now (superseded), is dropped.
 import { readdir, readFile, writeFile, mkdir, rename, unlink, lstat, utimes } from 'node:fs/promises';
 import { watch as fsWatch, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -117,9 +120,14 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     const text = await readFile(file(id), 'utf8');
     const h = sha(text), known = index.get(id), { fm, body } = parse(text);
     const extra = Object.fromEntries(Object.entries(fm ?? {}).filter(([k]) => !OWN.includes(k)));
-    // As it was, or a replica (a newer rev; on first sight, an mtime no later than its updated): taken as it is.
-    if (valid(fm, id) && (known ? known.sha === h || fm.rev > known.rev : st.mtimeMs <= fm.updated + SLACK_MS)) {
-      const n = { id, created: fm.created, updated: fm.updated, rev: fm.rev, deleted: fm.deleted, device: String(fm.device ?? ''), outbox: outboxOf(fm.outbox), body, extra };
+    // As it was, or a replica: a newer rev, or written by a node (mtime no later than its updated) other than as the version held
+    // (same rev and updated, another text: an edit in place, whatever its mtime). On first sight only the mtime tells.
+    const stamped = valid(fm, id) && st.mtimeMs <= fm.updated + SLACK_MS;
+    const inPlace = known && fm?.rev === known.rev && fm.updated === known.updated;
+    if (valid(fm, id) && (known ? known.sha === h || fm.rev > known.rev || (stamped && !inPlace) : stamped)) {
+      const behind = known && fm.rev < known.rev;   // Syncthing put an older rev over a newer: the rev never goes back
+      const n = { id, created: fm.created, updated: behind ? Math.max(fm.updated, known.updated) + 1 : fm.updated, rev: behind ? known.rev + 1 : fm.rev, deleted: fm.deleted, device: behind ? 'sync' : String(fm.device ?? ''), outbox: outboxOf(fm.outbox), body, extra };
+      if (behind) { log(`${id}.md: rev ${fm.rev} came over rev ${known.rev} — kept as rev ${n.rev}`); return save(n, tick()); }
       if (known?.sha === h) n.seen = known.seen;
       else held(n, text, tick());
       cache.set(id, { mtimeMs: st.mtimeMs, size: st.size, note: n });
@@ -150,7 +158,10 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     const cur = await current(id);
     const outbox = outboxOf(fm?.outbox) ?? null;
     const copy = conflictId(id, by ?? fm?.device ?? 'sync', `${day}${time}`);
-    if (fm?.deleted === true || (cur && !cur.deleted && cur.body === body && JSON.stringify(cur.outbox ?? null) === JSON.stringify(outbox)) || await current(copy)) {
+    // Superseded: an earlier version by the device that wrote the note now (typing makes one per save). From the file alone no
+    // other earlier version can be told from a concurrent edit, so any other is kept; hand edits never count as typing.
+    const typed = cur && !cur.deleted && valid(fm, id) && fm.device !== HAND && fm.device === cur.device && fm.rev < cur.rev && fm.updated < cur.updated;
+    if (fm?.deleted === true || typed || (cur && !cur.deleted && cur.body === body && JSON.stringify(cur.outbox ?? null) === JSON.stringify(outbox)) || await current(copy)) {
       log(`${name}: nothing to keep — dropped`);
     } else {
       const t = tick(), st = await lstat(path);

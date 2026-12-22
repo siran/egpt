@@ -75,7 +75,7 @@ function brain(turns) {
 }
 
 // Owner-only: nobody but owner-1 may wake a being that has no list of its own.
-async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor, io: ioOf = (io) => io, telegram = null, exit } = {}) {
+async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, state = null, startBridge = async () => { throw new Error('no Beeper on this node'); }, spawn, backgroundFile, createFrontDoor, createSyncthing, io: ioOf = (io) => io, telegram = null, exit } = {}) {
   const port = await freeSafeHttpPort();
   const io = ioOf(memIo());
   const turns = [], lines = [];
@@ -105,6 +105,7 @@ async function bootApp({ app: appCfg = {}, cfg: more = {}, session = brain, stat
     ...(spawn ? { spawn } : {}),
     ...(backgroundFile ? { backgroundFile } : {}),
     ...(createFrontDoor ? { createFrontDoor } : {}),
+    ...(createSyncthing ? { createSyncthing } : {}),
     log: { line: (s) => lines.push(s) },
   });
   const base =`http://127.0.0.1:${port}/app/`;
@@ -391,6 +392,26 @@ describe('limbs.app.front_door through a real boot', () => {
     const m = await bootApp({ createFrontDoor: f.create });
     expect(f.made).toEqual([]);
     await m.node.stop();
+  });
+});
+
+// GET /app/notes `replicas`: the other nodes the notes folder is shared with, from Syncthing's own wiring.
+describe('GET /app/notes replicas through a real boot', () => {
+  const ID_NU = 'AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH', ID_KG = 'HHHHHHH-GGGGGGG-FFFFFFF-EEEEEEE-DDDDDDD-CCCCCCC-BBBBBBB-AAAAAAA';
+  const replicasOf = async (cfg, createSyncthing) => {
+    const n = await bootApp({ cfg, createSyncthing });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    const body = await (await n.call('GET', 'notes?since=0')).json();
+    await n.node.stop();
+    return body;
+  };
+  const sync = (o = {}) => ({ sync: { enabled: true, chats: 'all', nodes: { kg: ID_KG, nu: ID_NU }, ...o } });
+  const fake = (o) => ({ start: async () => {}, stop() {}, notesReplicas: () => (o.notes ? ['nu'] : null) });
+
+  it('sync on with notes: the peers; sync.notes false or sync off: no key', async () => {
+    expect((await replicasOf(sync(), fake)).replicas).toEqual(['nu']);
+    expect(Object.keys(await replicasOf(sync({ notes: false }), fake))).toEqual(['notes', 'now']);
+    expect(Object.keys(await replicasOf({}, fake))).toEqual(['notes', 'now']);
   });
 });
 

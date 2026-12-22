@@ -307,5 +307,7 @@ export function createSyncthing({
     },
     stop,
     isRunning: () => !!child,
+    // The other nodes the notes folder is shared with, by their sync.nodes names; null without the notes folder.
+    notesReplicas: () => (notes ? peers.map((p) => p.name) : null),
   };
 }
