@@ -41,6 +41,8 @@
 //                                                    ask: {chatId, id, choices?}, to an operator device, on a being's /question in a door: what POST /app/pending/<chatId>/<id> takes
 //                                                    once per being message, as it settles; the last EVENTS_MAX missed first;
 //                                                    no cursor: live only; X-Egpt-Cursor: the highest cursor at open
+//                                                    /app/events?chats=1 (an operator device's alone) gives it {chats_changed: now}, no id, when a conversation's
+//                                                    last_ts (any surface) moved; the list is re-read then; polled every CHATS_POLL_MS only while such a stream is open
 //   GET  /app/work?since=<seq>                       → [{chat: {id, title, being, emoji}, message}]: every chat's work messages, newest first
 //   GET  /app/node/work                              → the node's background work (v0.7), every chat and surface: nodeWork.list();
 //                                                    pinned: true on a task of a being pinned to one instance (scope:)
@@ -187,6 +189,7 @@ export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const EVENTS_MAX = 200;
 export const BATCH_IDLE_MS = 15_000;
 export const PLUGINS_POLL_MS = 20_000;
+export const CHATS_POLL_MS = 5_000;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const REPLY_CLIP = 120;   // a quoted message's first line, as the panel shows it
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
@@ -574,6 +577,21 @@ export async function startAppBridge({
       if (!pluginsTimer && pluginsWatching() && !stopped) pluginsTimer = pluginTimers.set(() => { pluginsTimer = null; pluginsLook(); }, PLUGINS_POLL_MS);
     }).catch((e) => log(`plugins: ${e?.message ?? e}`));
     return pluginsBusy;
+  };
+  // The conversations' last_ts (every surface, so a WhatsApp line too): one look for all the streams opened with ?chats=1, only while one is open.
+  const chatsWatching = () => [...feeds].some((s) => s.chats);
+  let chatsSig = null, chatsTimer = null, chatsBusy = Promise.resolve();
+  const chatsReset = () => { pluginTimers.clear(chatsTimer); chatsTimer = null; chatsSig = null; };
+  const chatsLook = () => {
+    chatsBusy = chatsBusy.then(async () => {
+      if (!chatsWatching()) return chatsReset();
+      const sig = JSON.stringify((await conversations(null)).map((c) => [c.conversation, c.last_ts ?? 0]));
+      const changed = chatsSig !== null && sig !== chatsSig;
+      chatsSig = sig;
+      if (changed) inFeed(() => { for (const s of feeds) if (s.chats) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ chats_changed: now() })}\n\n`); } });
+      if (!chatsTimer && chatsWatching() && !stopped) chatsTimer = pluginTimers.set(() => { chatsTimer = null; chatsLook(); }, CHATS_POLL_MS);
+    }).catch((e) => log(`chats: ${e?.message ?? e}`));
+    return chatsBusy;
   };
   const stopNotesWatch = notes?.watch() ?? (() => {});   // a replica another node's Syncthing wrote reaches the devices
   // A /question's message is recorded before boot files its ask: wait (askWaitMs) for the filing, no polling.
@@ -1310,7 +1328,7 @@ export async function startAppBridge({
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
     const op = operatorOnly(device);
     const after = resume ? sinceOf(req, url) : top, opened = now();
-    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', plugins: op && pluginsApi.names().length > 0 && url.searchParams.get('plugins') === '1', pluginsSeen: false, phone: op && !!phone && url.searchParams.get('phone') === '1', health: op && !!health && url.searchParams.get('health') === '1' };
+    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', plugins: op && pluginsApi.names().length > 0 && url.searchParams.get('plugins') === '1', pluginsSeen: false, phone: op && !!phone && url.searchParams.get('phone') === '1', health: op && !!health && url.searchParams.get('health') === '1', chats: op && url.searchParams.get('chats') === '1' };
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
@@ -1320,6 +1338,7 @@ export async function startAppBridge({
       feeds.delete(s);
       s.unphone?.();
       if (s.plugins && !pluginsWatching()) { pluginsStopTimer(); pluginsLast = new Map(); }
+      if (s.chats && !chatsWatching()) chatsReset();
       log(`events: ${device} closed after ${Math.round((now() - opened) / 1000)}s, ${s.sent} sent`);
     });
     inFeed(async () => {
@@ -1332,6 +1351,7 @@ export async function startAppBridge({
       feeds.add(s);
       // A phone request (v1.1): in the one queue, with no id, like {node_work}.
       if (s.plugins) pluginsLook();
+      if (s.chats) chatsLook();
       // A network said down or back: every limb as it is now, so a stream opening late, or after a restart, is not behind.
       if (s.health) for (const h of healthWatch.snapshot(health())) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ health: h })}\n\n`); }
       if (s.phone) s.unphone = phone.connect(device, (r) => inFeed(() => { if (feeds.has(s)) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ phone_request: r })}\n\n`); } }));
@@ -1677,6 +1697,7 @@ export async function startAppBridge({
       clearInterval(ping);
       stopNotesWatch();
       pluginsStopTimer();
+      chatsReset();
       for (const b of batches.values()) b.stop();
       for (const chat of chats.values()) { for (const res of chat.subs) res.end(); chat.subs.clear(); }
       for (const s of feeds) s.res.end();

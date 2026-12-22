@@ -20,12 +20,11 @@ export function h(tag, props = {}, ...kids) {
 export const inSettings = () => { try { return window.egptNative?.inSettings?.() === true; } catch { return false; } };
 const toSettings = (e) => { if (inSettings()) { e.preventDefault(); window.egptNative.closePage(); } };
 
-// A view's top bar: back link (a hash), title, actions on the right, then a reload (the shell has no pull-to-refresh).
+// A view's top bar: back link (a hash), title, actions on the right, then the offline cloud (views keep themselves current).
 export const header = (title, { back = null, actions = [] } = {}) => h('header', { class: 'bar' },
   back ? h('a', { class: 'icon back', href: back, 'aria-label': t('Back'), onclick: toSettings }, icon('chevron-left')) : null,
   h('h1', {}, title),
-  h('div', { class: 'actions' }, actions, offlineBadge(),
-    h('button', { type: 'button', class: 'icon reload', 'aria-label': t('Reload'), onclick: () => location.reload() }, icon('refresh-cw'))));
+  h('div', { class: 'actions' }, actions, offlineBadge()));
 
 const pad = (n) => String(n).padStart(2, '0');
 export const hhmm = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };

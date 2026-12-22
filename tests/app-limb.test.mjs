@@ -3685,6 +3685,33 @@ describe('the plugins (v1.4): a loopback web passed through under a ticket, sand
     expect(P.hits).toHaveLength(done);
   });
 
+  it('/app/events?chats=1: {chats_changed} when a conversation\'s last_ts moves (any surface); no poll with no stream; a guest or a plain stream hears nothing', async () => {
+    const timers = manualTimers(), at = { t: 100 };
+    const L = await limb({ pluginTimers: timers, conversations: async () => [{ conversation: 'whatsapp/fam', title: 'Fam', surface: 'whatsapp', beings: [], last_ts: at.t }] });
+    const opToken = await L.pair('pixel');
+    expect(timers.live()).toHaveLength(0);
+    const s = sse(`${L.base}events?chats=1`, { Authorization: `Bearer ${opToken}` });
+    await s.until((_, st) => st.status === 200);
+    await waitUntil(() => expect(timers.live().map((t) => t.ms)).toEqual([5_000]));
+    timers.fire();   // nothing moved: no event, the poll armed again
+    await waitUntil(() => expect(timers.live()).toHaveLength(1));
+    expect(s.events).toEqual([]);
+    at.t = 200;
+    timers.fire();
+    await s.until((ev) => ev.length === 1);
+    expect(s.events[0]).toEqual({ chats_changed: expect.any(Number) });
+    expect(s.ids[0]).toBeNull();
+    const plain = sse(`${L.base}events`, { Authorization: `Bearer ${opToken}` });
+    await plain.until((_, st) => st.status === 200);
+    await s.close();
+    await waitUntil(() => expect(timers.live()).toHaveLength(0));
+    await plain.close();
+    const g = sse(`${L.base}events?chats=1`, { Authorization: `Bearer ${await L.pairGuest('Maria')}` });
+    await g.until((_, st) => st.status === 200);
+    expect(timers.live()).toHaveLength(0);
+    await g.close();
+  });
+
   it('events with no plugins configured or a guest\'s stream: no plugins_changed, no poll', async () => {
     const G = await pluginLimb();
     const guest = await G.pairGuest('Maria');

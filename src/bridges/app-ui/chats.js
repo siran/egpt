@@ -6,8 +6,8 @@
 // by POST /app/chats {conversation} when it has none. New chat: a being (GET /app/status), then its own chat or a door
 // into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person (GET /app/contacts,
 // v1.0), a DM. A guest's being is its own chat at once: a guest has no doors.
-import { api } from './api.js';
-import { h, header, whenShort, showError, refreshing } from './dom.js';
+import { api, BASE } from './api.js';
+import { h, header, whenShort, showError } from './dom.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
 import { loadSeen, firstUse, freshCount, unreadMark, markSeen } from './unread.js';
@@ -20,7 +20,7 @@ import { t } from './i18n.js';
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
-const SORT_KEY = 'egpt-chats-sort', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded';
+const SORT_KEY = 'egpt-chats-sort', CACHE_KEY = 'egpt-chats-cache', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded';
 
 function stored(key, parse, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : parse(v); } catch (e) { showError(e); return fallback; }
@@ -229,7 +229,7 @@ export function chatsView() {
   sorter.addEventListener('change', () => { sort = sorter.value; keep(SORT_KEY, sort); draw(); });
   window.addEventListener('egpt-count', draw);   // the phone's counter switch changed (the app says so)
 
-  const stop = refreshing(15_000, async () => {
+  async function load() {
     try {
       await seen;
       if (!guest) api('pending').then((q) => { if (!gone) work.replaceChildren(q.length ? t('Work {n}', { n: q.length }) : t('Work')); }).catch(() => {});   // the open questions: a count on Work, none when zero
@@ -238,11 +238,45 @@ export function chatsView() {
       const now = JSON.stringify([chats, convs]);
       if (now === last) return;
       last = now;
+      keep(CACHE_KEY, JSON.stringify({ chats, convs, guest }));
       items = itemsOf(chats, convs);
       firstUse(marks, items);
       draw();
     } catch (e) { if (!gone) showError(e); }
-  });
+  }
+  // The last list on this phone is drawn at once; the node's replaces it when it answers.
+  const cached = stored(CACHE_KEY, (v) => { const c = JSON.parse(v); if (!Array.isArray(c?.chats)) throw new Error('chats cache: not a list'); return c; }, null);
+  if (cached) {
+    ({ guest } = cached);
+    last = JSON.stringify([cached.chats, cached.convs]);
+    items = itemsOf(cached.chats, cached.convs);
+    if (guest) { work.remove(); today.remove(); } else controls.hidden = false;
+    draw();
+  }
+
+  // Live: an event from the node (a message, a conversation's last line moving) reads the list again, debounced; so does
+  // the page shown again and the network back. A stream the browser gave up on is opened again later.
+  let es = null, soon = null, retry = null;
+  const later = () => { clearTimeout(soon); soon = setTimeout(load, 300); };
+  const onShow = () => { if (!document.hidden) { clearTimeout(soon); load(); if (!es) connect(); } };
+  function connect() {
+    clearTimeout(retry);
+    if (typeof EventSource === 'undefined') return;
+    es?.close();
+    es = new EventSource(`${BASE}events${guest ? '' : '?chats=1'}`);
+    es.onmessage = later;
+    es.onopen = later;   // after a drop, what was missed
+    es.onerror = () => {
+      if (es?.readyState !== EventSource.CLOSED) return;
+      es = null;
+      if (!gone) retry = setTimeout(connect, 5000);
+    };
+  }
+  seen.then(() => { if (!gone) connect(); });
+  document.addEventListener('visibilitychange', onShow);
+  window.addEventListener('online', onShow);
+  load();
+  const stop = () => { clearTimeout(soon); clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('online', onShow); };
   return { el, dispose() { gone = true; stop(); finder.stop(); holding.stop(); menu.close(); window.removeEventListener('egpt-count', draw); } };
 }
 
