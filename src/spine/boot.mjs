@@ -2742,6 +2742,7 @@ ${more}`, 'utf8');
   const withChat = (state, { ns, ...s }) => ({ ...s, chat: appChat(state, ns) });
   const scriptStore = createScriptStore({ resolver: configResolver, now });
   let appWorkChanged = () => {};
+  let appLiveTurns = () => [];   // the spine's turns in flight, once it exists
   // The operator's phone (API v1.1): its notifications enter app:phone; a being in limbs.app.phone.beings (live config, by key
   // or handle) may ask it through the being link.
   const appPhoneKey = (w) => appBeingOf(w)?.key ?? String(w ?? '').toLowerCase();
@@ -2891,7 +2892,7 @@ ${more}`, 'utf8');
         return c?.slug ? { dir: slugDir(c.surface, c.slug), title: c.entry.pushedName || c.slug } : null;
       },
       nodeWork: {
-        list: async () => { const state = await _loadState(); return (background?.work() ?? []).map((x) => appWorkItem(state, x)); },
+        list: async () => { const state = await _loadState(); return [...(background?.work() ?? []), ...appLiveTurns()].map((x) => appWorkItem(state, x)); },
         onChange: (fn) => { appWorkChanged = fn; },
       },
       heartbeats: {
@@ -4806,7 +4807,8 @@ ${more}`, 'utf8');
   let asking = null;                  // the tick's pass over them, while it runs (declared here: the spine's first tick is below)
   // Pins whose conversations.yaml sandbox_pin is gone are released on the tick (src/spine/sandbox-pins.mjs). Real node only.
   const sandboxPins = ingest ? createSandboxPinReleaser({ loadState: _loadState, evictWarm: (being, ev) => brain.evict(being, ev), onLog: (m) => log.line?.(`[sandbox-pins] ${m}`) }) : null;
-  const spine = createSpine({ timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
+  const spine = createSpine({ timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
+  appLiveTurns = spine.liveTurns;
   // Bind the advice service's answer-routing dispatch now that the spine exists: an
   // operator answer in the advice channel re-enters the pipe as a turn in the origin chat.
   advice.useDispatch(spine.handleInbound);

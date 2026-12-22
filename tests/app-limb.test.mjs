@@ -872,6 +872,9 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     await pair();
     const rows = await (await call('GET', 'conversations')).json();
     expect(rows[0]).toMatchObject({ conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1), at(9, 8)] });
+    expect(rows[0].speakers.map((x) => x.name)).toEqual(['Roger', 'e', 'Maria']);   // newest first, distinct; a being of this node by handle
+    expect(rows[0].speakers[1].emoji).toBeTruthy();
+    expect(rows[1]).not.toHaveProperty('speakers');
     expect(rows[0]).not.toHaveProperty('transcript');
     expect(rows[1]).not.toHaveProperty('in');   // no transcript yet
     expect(rows[1]).not.toHaveProperty('transcript');
@@ -1163,7 +1166,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       h.doors.set(id, { ...h.doors.get(id), title: 'Familia Pérez' });   // the group renamed meanwhile
       const two = await start();
       const listed = await (await fetch(`${two.url}chats`, { headers: auth })).json();
-      expect(listed).toEqual([{ id, title: 'Familia Pérez', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1)] }]);
+      expect(listed).toEqual([{ id, title: 'Familia Pérez', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1)], speakers: [{ name: 'Maria' }] }]);
       const msgs = (await (await fetch(`${two.url}chats/${encodeURIComponent(id)}/messages`, { headers: auth })).json()).messages;
       expect(msgs.map((m) => m.text)).toEqual(['antes', 'mientras tanto']);
       await two.b.stop();

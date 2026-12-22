@@ -65,8 +65,13 @@ export function workOf(tasks, being, labelOf) {
 // `allBackground`: () => [{ being, surface, chatId, taskId, taskType?, parentTaskId?, ambient?, description, since }] — every live background task,
 // in the chat a finished one would wake (boot: the pool's). `outcomeOf`: ({ being, chatId, taskId }) =>
 // { status, message } | null — how a finished one ended, as its session's CLI said it (boot: the pool's).
-export function createLiveness({ sender, allBackground = null, outcomeOf = null, now, everyMs = () => LIVENESS_EVERY_MS, backgroundEveryMs = () => LIVENESS_BACKGROUND_EVERY_MS, backgroundChangeMs = () => LIVENESS_BACKGROUND_CHANGE_MS, stopped = () => false, labelOf = (b) => b, ask = null, report = null, format = null, note = () => {} }) {
+export function createLiveness({ sender, allBackground = null, outcomeOf = null, now, everyMs = () => LIVENESS_EVERY_MS, backgroundEveryMs = () => LIVENESS_BACKGROUND_EVERY_MS, backgroundChangeMs = () => LIVENESS_BACKGROUND_CHANGE_MS, stopped = () => false, labelOf = (b) => b, ask = null, report = null, format = null, note = () => {}, onTurn = () => {} }) {
   const turns = new Set();     // { out, being, ev, chat, auto, since, last, status }
+  let turnSeq = 0;
+  // A turn as the node's Work lists it (kind "turn"): its id, being, chat, the line it answers, when it began; onTurn hears it start and end.
+  const turnItem = (x, state = 'running', t = now()) => ({ id: x.id, kind: 'turn', being: x.being, chat: { surface: x.ev.surface ?? null, id: x.ev.chatId ?? null, title: x.ev.chatName ?? null },
+    title: String(x.ev.line ?? x.ev.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'turn', state, started_ts: x.since, minutes: Math.floor((t - x.since) / 60_000), ...(state === 'running' ? {} : { ended_ts: t }) });
+  const tellTurn = (x, state) => { try { onTurn(turnItem(x, state)); } catch (e) { note(`liveness: onTurn threw — ${e?.message ?? e}`); } };
   const bg = new Map();        // chatId → { being, ev, chat, auto, reply, last, posted, changed, seen, done, quiet, asks }; `being` posts it
   const chatNames = new Map(); // chatId → the chat's name, for the logging-group line
   const names = (tasks) => tasks.map((t) => t.description).join('; ');
@@ -208,16 +213,20 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
 
   return {
     tick() { try { tick(); } catch (err) { note(`liveness: tick failed — ${err?.message ?? err}`); } },
+    // Every turn in flight, as Work items.
+    liveTurns() { return [...turns].map((x) => turnItem(x)); },
     // A reply turn is live: its placeholder is pulsed until it ends.
     turnStarted({ out, being, ev, chat, auto = false }) {
-      const x = { out, being, ev, chat, auto, since: now(), last: now(), status: null };
+      const x = { id: `turn:${++turnSeq}`, out, being, ev, chat, auto, since: now(), last: now(), status: null };
       turns.add(x);
+      tellTurn(x, 'running');
       if (ev.chatName) chatNames.set(ev.chatId, ev.chatName);
       return x;
     },
     // …and ended: settle its overflow status; background work left running in its chat gets the chat's ONE status.
     turnEnded(x) {
       if (!x || !turns.delete(x)) return;
+      tellTurn(x, 'done');
       const t = now();
       if (x.status) end(x.status, `✓ ${elapsed(t - x.since)}`);
       const chatId = x.ev.chatId;

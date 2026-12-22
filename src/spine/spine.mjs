@@ -223,6 +223,7 @@ export function createSpine({
   tickMs = 0,
   livenessEveryMs,                     // () => ms — every live message's pulse (config liveness.every_ms, read each tick); undefined → liveness.mjs default
   livenessBackgroundEveryMs,           // () => ms — a chat's unchanged background status, posted again (config liveness.background_every_ms, read each tick); undefined → liveness.mjs default
+  turnWork = null,                     // optional (item) => void — told each turn's start and end as a Work item (boot: the app's node work)
   livenessBackgroundChangeMs,          // () => ms — a change to it waits this long after the last status (config liveness.background_change_ms, read each tick); undefined → liveness.mjs default
   // Per-turn timeout, opt-in (config turn_timeout_ms). ≤0/absent = none (operator 2026-10-26).
   // On expiry the turn fails visibly and its warm entry is evicted.
@@ -259,7 +260,7 @@ export function createSpine({
   if (commands) commands = new Proxy(commands, { get: (t, k) => (k === 'run' && typeof t[k] === 'function' ? ordered(t[k].bind(t)) : Reflect.get(t, k)) });
   // LIVENESS (src/spine/liveness.mjs): a running turn and a chat's background work stay visibly
   // alive in the chat; long background work is asked about through the wake path below.
-  const liveness = createLiveness({ sender, allBackground, outcomeOf: backgroundOutcome, now: () => clock.now(), everyMs: livenessEveryMs, backgroundEveryMs: livenessBackgroundEveryMs, backgroundChangeMs: livenessBackgroundChangeMs, stopped: () => !!stopSwitch?.present(), timeZone, labelOf, note, ask: (o) => wakeOnBackground(o), report: logToGroup, format: logLine });
+  const liveness = createLiveness({ sender, allBackground, outcomeOf: backgroundOutcome, now: () => clock.now(), everyMs: livenessEveryMs, backgroundEveryMs: livenessBackgroundEveryMs, backgroundChangeMs: livenessBackgroundChangeMs, stopped: () => !!stopSwitch?.present(), timeZone, labelOf, note, ask: (o) => wakeOnBackground(o), report: logToGroup, format: logLine, onTurn: turnWork ?? undefined });
 
   // --- GUARD (C7.7): the SINGLE per-channel loop-breaker + human STOP/RESUME, wired at
   //     THIS chokepoint (handleFast) through which every inbound turn flows. Injected, so
@@ -2068,5 +2069,5 @@ export function createSpine({
   async function idle() {
     while (intake.size || askWork.size || turns.busy().length) await Promise.all([...intake, ...askWork, turns.whenIdle()]);
   }
-  return { start, stop, tick, handleInbound, stats, idle, drainForRestart, noteStoppedBackground, resumedAt, backlogOf, wakeOnBackground, commandTurn, dispatchApproved };
+  return { start, stop, tick, liveTurns: liveness.liveTurns, handleInbound, stats, idle, drainForRestart, noteStoppedBackground, resumedAt, backlogOf, wakeOnBackground, commandTurn, dispatchApproved };
 }
