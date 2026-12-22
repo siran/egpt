@@ -3887,6 +3887,29 @@ describe('GET /app/chats/<id>/media and /links: the chat\'s files and links, new
     expect(await r.text()).toBe(`bytes of ${names[2]}`);
   });
 
+  it('each item has from and caption (index line, else its message in the log; first line, clipped to 80), an image its thumb_url, the operator\'s a size; ?view=1 on a PDF is inline', async () => {
+    const L = await mediaLimb();
+    await L.asOp('POST', 'chats', { being: 'e' });
+    const long = 'x'.repeat(120);
+    const names = ['20261201-100000-ana-image-m1.jpg', '20261202-100000-ana-document-m2.pdf', '20261203-100000-ana-audio-m3.ogg'];
+    for (const n of names) await writeFile(join(L.root, 'media', n), 'abc');
+    await writeFile(join(L.root, 'media', 'index.md'),
+      line('2026-12-01 10:00', 'image', 'm1', names[0]).replace('\n', ` — first line ${long}\n`)
+      + line('2026-12-02 10:00', 'document', 'm2', names[1]) + line('2026-12-03 10:00', 'audio', null, names[2]));
+    const items = await (await L.asOp('GET', 'chats/app%3Aegpt/media')).json();
+    const [aud, pdf, img] = items;
+    expect(img).toMatchObject({ from: 'Ana', thumb_url: img.url, size: 3 });
+    expect(img.caption).toHaveLength(80);
+    expect(img.caption.startsWith('first line xxx')).toBe(true);
+    expect(pdf).toMatchObject({ from: 'Ana', size: 3 });
+    expect(pdf).not.toHaveProperty('thumb_url');
+    expect(pdf).not.toHaveProperty('caption');
+    expect(aud).not.toHaveProperty('caption');
+    const r = await L.asOp('GET', `${pdf.url.replace('/app/', '')}?view=1`);
+    expect(r.headers.get('content-disposition')).toMatch(/^inline;/);
+    expect((await L.asOp('GET', pdf.url.replace('/app/', ''))).headers.get('content-disposition')).toMatch(/^attachment;/);
+  });
+
   it('links: each url once at its newest message, trailing punctuation off, work lines and other chats not read; newest first, paged', async () => {
     const L = await mediaLimb();
     await L.asOp('POST', 'chats', { being: 'e' });

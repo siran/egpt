@@ -33,8 +33,9 @@
 //                                                    phrase"; case and accents not counted), newest first, limit 20 (at most 100); partial: stopped at its time limit;
 //                                                    {cancelled: true} when a newer search of the device took its place; q under 3 characters 400; operator devices only, else 403
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, wid?, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?, transcript?}]}; wid: the chat's own id of it, in a door
-//   GET  /app/chats/<id>/media?before=<ts>&limit=<n> → [{name, type, mime, ts, msg_id?, url}]: the files of the chat folder's media/ (every node's index), newest first;
-//                                                    before: epoch ms; limit 60 (at most 200); url: GET /app/files/<id>. A guest's: only files its own messages carry
+//   GET  /app/chats/<id>/media?before=<ts>&limit=<n> → [{name, type, mime, ts, msg_id?, url, size?, thumb_url?, from?, caption?}]: the files of the chat folder's media/ (every node's index), newest first;
+//                                                    before: epoch ms; limit 60 (at most 200); url: GET /app/files/<id>; thumb_url: the same, an image's;
+//                                                    from: the sender's name, caption: the message's first line (≤ 80 chars), as the index line or the chat's log has them. A guest's: only files its own messages carry
 //   GET  /app/chats/<id>/links?before=<ts>&limit=<n> → [{url, ts, msg_id, from}]: the http(s) links of the chat's messages, each url once (its newest), newest first
 //   GET  /app/chats/<id>/events?since=<seq>          SSE: each message as it is posted, edited, settled, reacted to
 //   GET  /app/events?since=<cursor>&node_work=1      SSE across every chat (v0.5): {cursor, chat: {id, title, being, emoji}, message, work_done?, ask?}
@@ -95,7 +96,7 @@
 //   POST /app/transcribe (X-Filename, raw audio, up to MAX_FILE_BYTES) → {text, error?}: the node's own transcriber (as a voice note's),
 //                                                    nothing posted to any chat, no model; text '' when it could not (error says why);
 //                                                    501 no transcriber on this node; operator devices only, else 403
-//   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, name?, type?, title?, url?, note?}]: that local day's
+//   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, name?, type?, title?, url?, thumb_url?, from?, caption?, note?}]: that local day's
 //                                                    files, links and changed notes (a diary-* note left out), newest first; operator devices only, else 403
 //   GET  /app/pins                                   → {pins: [key, …]}: the operator's pinned chats (a conversation, else a chat id), in their order
 //   PUT  /app/pins {pins: [key, …]}                  → {pins}: the list replaced (app-pins.json in the state dir); 400 not a list of strings; operator devices only, else 403
@@ -217,7 +218,7 @@ const FILE_CSP = "default-src 'none'; sandbox";
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
 const FOLDER_IDS_MAX = 10_000;
-const MEDIA_PAGE = 60, MEDIA_PAGE_MAX = 200;   // a media or links page
+const MEDIA_PAGE = 60, MEDIA_PAGE_MAX = 200, CAPTION_MAX = 80;   // a media or links page
 const RESOLVE_MAX = 40, RESOLVE_LEN = 300;   // POST /app/folder/resolve: candidates answered, and the longest
 const BARE_DIRS = ['', 'desktop', 'files', 'media', 'handoffs'];   // where a bare file name is looked for, in a folder
 
@@ -1093,11 +1094,13 @@ export async function startAppBridge({
     return serveFile(f, res, view, `file ${id}`);
   }
 
-  // ?view=1 on an HTML file: inline, as UTF-8 unless its first 1024 bytes declare a charset. Any other: an attachment.
+  // ?view=1 on an HTML file: inline, as UTF-8 unless its first 1024 bytes declare a charset; on a PDF: inline (the browser's viewer,
+  // which a sandbox CSP would stop). Any other: an attachment.
   async function serveFile(f, res, view, what) {
     const html = view && (/\.html?$/i.test(f.name) || /^text\/html\b/i.test(f.mime));
     const type = html ? (/<meta[^>]+charset/i.test((await head(f.abs, 1024)).toString('latin1')) ? 'text/html' : 'text/html; charset=utf-8') : f.mime;
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name, html ? 'inline' : 'attachment'), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': html ? VIEW_CSP : FILE_CSP });
+    const pdf = view && f.mime === 'application/pdf';
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name, html || pdf ? 'inline' : 'attachment'), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': html ? VIEW_CSP : pdf ? "default-src 'none'" : FILE_CSP });
     await pipeline(createReadStream(f.abs), res).catch((e) => { if (e?.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(`${what}: ${e?.message ?? e}`); });
   }
 
@@ -1126,8 +1129,11 @@ export async function startAppBridge({
     const items = [];
     for (const e of entries.filter((x) => x.ts < before).sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name))) {
       if (items.length >= limit) break;
-      const id = who.role === 'operator' ? ((await inFolder(conv.dir, `media/${e.name}`)).st?.isFile() ? folderFileId(conv.id, `media/${e.name}`) : null) : sent.get(e.name);
-      if (id) items.push({ name: e.name, type: e.kind, mime: mimeOf(e.name), ts: e.ts, ...(e.msgId ? { msg_id: e.msgId } : {}), url: `/app/files/${encodeURIComponent(id)}` });
+      const st = who.role === 'operator' ? (await inFolder(conv.dir, `media/${e.name}`)).st : null;
+      const id = who.role === 'operator' ? (st?.isFile() ? folderFileId(conv.id, `media/${e.name}`) : null) : sent.get(e.name);
+      if (!id) continue;
+      const url = mediaUrl(id), mime = mimeOf(e.name);
+      items.push({ name: e.name, type: e.kind, mime, ts: e.ts, ...(e.msgId ? { msg_id: e.msgId } : {}), url, ...(/^image\//.test(mime) ? { thumb_url: url } : {}), ...(st ? { size: st.size } : {}), ...labelsOf(e, chat) });
     }
     return json(res, 200, items);
   }
@@ -1157,6 +1163,15 @@ export async function startAppBridge({
     }
     return [...entries.values()];
   }
+  // A media entry's `from` and `caption` (first line, clipped): its index line's, else its message's in the chat's log (by id or wid).
+  function labelsOf(e, chat) {
+    const m = (!e.from || !e.caption) && e.msgId != null && chat ? chat.log.find((x) => x.kind !== 'work' && (x.id === e.msgId || x.wid === e.msgId)) : null;
+    const from = e.from || (typeof m?.from === 'string' ? m.from : '');
+    const line = String(e.caption || m?.text || '').split('\n').map((x) => x.trim().replace(/\s+/g, ' ')).find(Boolean) ?? '';
+    const caption = line.length > CAPTION_MAX ? `${line.slice(0, CAPTION_MAX - 1)}…` : line;
+    return { ...(from ? { from } : {}), ...(caption ? { caption } : {}) };
+  }
+  const mediaUrl = (id) => `/app/files/${encodeURIComponent(id)}`;
   // GET /app/diary/<YYYY-MM-DD>?tz=<minutes east of UTC>: the day's timeline, newest first (operator devices only): files of the
   // folders the app lists (chats with a message that day or a transcript touched since its start, and /app/conversations'), links in
   // those chats' messages, notes changed that day (the diary notes themselves left out).
@@ -1168,14 +1183,16 @@ export async function startAppBridge({
     const from = Date.UTC(+dm[1], +dm[2] - 1, +dm[3]) - tz * 60_000, to = from + 86_400_000;
     if (new Date(from + tz * 60_000).toISOString().slice(0, 10) !== day) return json(res, 400, { error: 'not a date' });
     const out = [], dirs = new Set();
-    const folder = async (id, title) => {
+    const folder = async (id, title, chat = null) => {
       const conv = await folderFor(id, who);
       if (!conv || dirs.has(conv.dir)) return;
       dirs.add(conv.dir);
       for (const e of await mediaEntries(conv.dir)) {
         if (e.ts < from || e.ts >= to) continue;
         const f = (await inFolder(conv.dir, `media/${e.name}`)).st?.isFile();
-        if (f) out.push({ ts: e.ts, kind: e.kind === 'audio' ? 'voice' : 'media', chat: { id, title }, name: e.name, type: e.kind, url: `/app/files/${encodeURIComponent(folderFileId(conv.id, `media/${e.name}`))}` });
+        if (!f) continue;
+        const url = mediaUrl(folderFileId(conv.id, `media/${e.name}`));
+        out.push({ ts: e.ts, kind: e.kind === 'audio' ? 'voice' : 'media', chat: { id, title }, name: e.name, type: e.kind, url, ...(/^image\//.test(mimeOf(e.name)) ? { thumb_url: url } : {}), ...labelsOf(e, chat) });
       }
     };
     for (const c of chats.values()) {
@@ -1184,7 +1201,7 @@ export async function startAppBridge({
       if (c.door && !door) continue;
       const title = cardFor(c, door, who).title;
       for (const l of linksIn(c, to, from).values()) out.push({ ts: l.ts, kind: 'link', chat: { id: c.chatId, title }, title: l.url, url: l.url });
-      if ((c.log.at(-1)?.ts ?? 0) >= from) await folder(c.chatId, title);
+      if ((c.log.at(-1)?.ts ?? 0) >= from) await folder(c.chatId, title, c);
     }
     for (const c of await conversations(null)) if ((c.last_ts ?? 0) >= from) await folder(c.conversation, c.title);
     if (notes) {
