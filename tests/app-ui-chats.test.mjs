@@ -101,6 +101,15 @@ async function show() {
 }
 
 describe('the chats list', () => {
+  it('the sub-line names who spoke last (`speakers`, newest first), not the beings resident; the residents when none', async () => {
+    convs[1] = { ...convs[1], speakers: [{ name: 'wren', emoji: '🐦' }, { name: 'Maria' }] };
+    const { rows } = await show();
+    const sub = (i) => rows()[i].find((k) => k.className === 'sub').text();
+    expect([sub(0), sub(1)]).toEqual(['🐦 wren · Maria', '🐶 e']);
+    convs[1] = { ...convs[1] };
+    delete convs[1].speakers;
+  });
+
   it('one row per conversation, named by its own name, its network told by the icon; the beings on it for a sub-line; two old doors, one row; no <being>. prefix', async () => {
     const { v, names, rows } = await show();
     expect(names()).toEqual(['telegram:Familia', 'whatsapp:Alfa', 'whatsapp:Familia', 'app:Maria', 'other:Zeta', 'app:E', 'matrix:Peña Club', 'whatsapp:Vieja']);

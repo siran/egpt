@@ -37,9 +37,9 @@ export function itemsOf(chats, convs) {
   return [
     ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? null : '•'), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in,
       sub: c.kind === 'dm' ? t('direct message') : t('{being} · own chat', { being: c.being }) })),
-    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in,
-      last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0), sub: c.beings.map((b) => `${b.emoji} ${b.handle}`.trim()).join(' · ') })),
-    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || '•', chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, sub: c.being })),
+    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in, speakers: c.speakers,
+      last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0), sub: (c.speakers?.length ? c.speakers : c.beings.map((b) => ({ name: b.handle, emoji: b.emoji }))).map((b) => `${b.emoji ?? ''} ${b.name}`.trim()).join(' · ') })),
+    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || '•', chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, sub: c.speakers?.length ? c.speakers.map((b) => `${b.emoji ?? ''} ${b.name}`.trim()).join(' · ') : c.being })),
   ];
 }
 

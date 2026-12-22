@@ -147,20 +147,26 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     m.reactions = [...(m.reactions ?? []), ...e];
   };
 
+  // The lines from someone else (see `incoming`): [{ ts, who, being? }].
+  function heardLines(text, at) {
+    const out = [];
+    for (const e of transcriptEntries(text, { at, timeZone })) {
+      const body = e.stage || e.tag || outcome(e) || isOperator(e.sender) ? null : bodyOf(e);
+      if (body == null) continue;
+      const being = keyOf(e.sender), x = { ts: e.ts, who: e.sender, ...(being ? { being } : {}) };
+      if (!being) { if (body.trim()) out.push(x); continue; }
+      const { prose, run } = parseReplyActions(body, { chatId: null });
+      if (prose.trim() || run.some((a) => a.type === 'media' || ((a.type === 'reply' || a.type === 'question') && a.text?.trim()))) out.push(x);
+    }
+    return out;
+  }
+
   return {
     // The times of a transcript's lines that are a message from someone else, a person or a being (not the operator's,
     // this node's own, a stage direction, a stream or withheld block, a voice note's second line, a reply of actions alone).
-    incoming(text, at) {
-      const out = [];
-      for (const e of transcriptEntries(text, { at, timeZone })) {
-        const body = e.stage || e.tag || outcome(e) || isOperator(e.sender) ? null : bodyOf(e);
-        if (body == null) continue;
-        if (!keyOf(e.sender)) { if (body.trim()) out.push(e.ts); continue; }
-        const { prose, run } = parseReplyActions(body, { chatId: null });
-        if (prose.trim() || run.some((a) => a.type === 'media' || ((a.type === 'reply' || a.type === 'question') && a.text?.trim()))) out.push(e.ts);
-      }
-      return out;
-    },
+    incoming(text, at) { return heardLines(text, at).map((x) => x.ts); },
+    // Who said them, in order: [{ who, being? }] (being: the key of one of this node's).
+    speakers(text, at) { return heardLines(text, at).map(({ who, being }) => ({ who, ...(being ? { being } : {}) })); },
     // What a search may find (app-search.mjs): the text of each line the chat shows, as messagesOf gives it, with its time, who
     // said it and its id: [{ ts, wid?, who, mine?, text }]. Not a stage direction, a stream or withheld block, this node's own
     // output, a file's name; a voice note's transcription is on the note (wid: the note's id). want(body): the lines worth reading at all.

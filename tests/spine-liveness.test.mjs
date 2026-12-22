@@ -53,13 +53,13 @@ function heldBrain() {
 
 // `mouth`: the chat is said by a second connection on this node (boot's local mouth): every reply,
 // placeholder and status goes out from ITS bridge in ITS room — never from the ear (`bridge`).
-function build({ stop = { present: false }, mouth = null, timeZone = undefined, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, publicOf, backgroundOutcome = () => ({ status: 'completed', message: null }) } = {}) {
+function build({ turnWork, stop = { present: false }, mouth = null, timeZone = undefined, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, publicOf, backgroundOutcome = () => ({ status: 'completed', message: null }) } = {}) {
   const bridge = fakeBridge();
   const brain = heldBrain();
   const peerMouth = mouth ? { route: async () => ({ bridge: mouth, chatId: 'mouth-room', connection: 'rodz' }) } : null;
   const logged = [], streamed = [], notes = [], group = [], said = [];
   const spine = createSpine({
-    bridge, brain, timeZone, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs,
+    bridge, brain, turnWork, timeZone, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs,
     // every warm session's live tasks with the conversation each would wake in (boot: the pool's)
     allBackground: () => brain.tasks.map((t) => ({ being: 'egpt', surface: 'whatsapp', chatId: CHAT, ...t })),
     // how a finished one ended, as its session's CLI said it (boot: the pool's) — completed, unless a test says otherwise
@@ -91,6 +91,23 @@ const ticks = async (b, from, until, step = 15 * sec) => { for (let t = from; t 
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); at(0); });
 afterEach(() => { vi.useRealTimers(); });
+
+describe('liveness — a turn in flight is node work', () => {
+  it('listed as a running "turn" (being, chat, the line, when it began) while it runs; told at its start and end; gone after', async () => {
+    const told = [];
+    const b = build({ turnWork: (x) => told.push(x) });
+    const done = b.bridge.emit(mention('@e  long   job'));
+    await flush();
+    at(3 * min);
+    expect(b.spine.liveTurns()).toEqual([{ id: expect.any(String), kind: 'turn', being: 'egpt', chat: { surface: 'whatsapp', id: CHAT, title: 'fam' }, title: expect.stringContaining('long job'), state: 'running', started_ts: T0, minutes: 3 }]);
+    expect(told.map((x) => x.state)).toEqual(['running']);
+    b.brain.calls[0].release('ok');
+    await done;
+    expect(b.spine.liveTurns()).toEqual([]);
+    expect(told.map((x) => [x.id, x.state])).toEqual([[told[0].id, 'running'], [told[0].id, 'done']]);
+    expect(told[1].ended_ts).toBe(T0 + 3 * min);
+  });
+});
 
 describe('liveness — a running turn', () => {
   it('(a) the ⏳ placeholder is re-edited every 15 s (the default), alternating ⤴️ / ↪️ before the elapsed time', async () => {
