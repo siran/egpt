@@ -538,5 +538,74 @@ describe('the New chat picker', () => {
     await flush();
     expect(posts).toEqual([{ being: 'e', conversation: WA }]);
     v.dispose();
+    node.mockImplementation(original);
+  });
+});
+
+describe('the list is live: no reload button, no blank on open', () => {
+  const sources = [];
+  class FakeES {
+    constructor(url) { this.url = url; this.readyState = 1; sources.push(this); }
+    close() { this.readyState = 2; }
+  }
+  beforeEach(() => { sources.length = 0; vi.stubGlobal('EventSource', FakeES); });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  it('the header has no reload button', async () => {
+    const { v } = await show();
+    expect(v.el.all((e) => e.tagName === 'button' && /reload/.test(e.className))).toEqual([]);
+    v.dispose();
+  });
+
+  it('an event from the node re-reads the list, once for a burst; the stream asks for conversation ticks (an operator\'s alone)', async () => {
+    const { v, names } = await show();
+    await flush();
+    expect(sources.map((s) => s.url)).toEqual(['/app/events?chats=1']);
+    const before = fetched.filter((u) => u === '/app/chats').length;
+    convs.push({ conversation: 'whatsapp/nueva', title: 'Nueva', surface: 'whatsapp', beings: beings('e'), last_ts: 9500, chat: null });
+    for (let i = 0; i < 3; i++) sources[0].onmessage({ data: '{"chats_changed":1}' });
+    await wait(450);
+    await flush();
+    expect(fetched.filter((u) => u === '/app/chats')).toHaveLength(before + 1);
+    expect(names()[0]).toBe('whatsapp:Nueva');
+    v.dispose();
+    expect(sources[0].readyState).toBe(2);
+  });
+
+  it('a guest\'s stream is the plain one', async () => {
+    role = 'guest';
+    const { v } = await show();
+    await flush();
+    expect(sources.at(-1).url).toBe('/app/events');
+    v.dispose();
+  });
+
+  it('the page shown again and the network back read it again', async () => {
+    const { v } = await show();
+    const n = () => fetched.filter((u) => u === '/app/chats').length, before = n();
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    window.dispatchEvent(new Event('online'));
+    await flush();
+    expect(n()).toBe(before + 2);
+    v.dispose();
+  });
+
+  it('the last list is drawn at once from the phone\'s copy, before the node answers; then the node\'s answer', async () => {
+    const first = await show();
+    first.v.dispose();
+    expect(store.get('egpt-chats-cache')).toContain('Peña Club');
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    node.mockImplementationOnce(async (url, init) => { await gate; return node(url, init); });   // the first read waits
+    const { chatsView } = await import('../src/bridges/app-ui/chats.js');
+    const v = chatsView();
+    const titles = () => v.el.all((e) => e.className === 'title').map((e) => e.text());
+    expect(titles()).toContain('Peña Club');
+    const drawn = titles();
+    release();
+    await flush();
+    expect(titles()).toEqual(drawn);
+    v.dispose();
   });
 });

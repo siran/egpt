@@ -173,7 +173,6 @@ export const ES = {
   "Recent": "Recientes",
   "Record a voice note": "Grabar una nota de voz",
   "Refresh": "Actualizar",
-  "Reload": "Recargar",
   "Remove": "Quitar",
   "Remove {name}": "Quitar {name}",
   "Reorder pinned chats": "Reordenar chats fijados",
