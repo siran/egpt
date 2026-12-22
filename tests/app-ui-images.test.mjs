@@ -43,11 +43,12 @@ const MESSAGES = [
 ];
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+let extra = [];   // messages after MESSAGES, per test
 let win, loc, downloads, streams, uploads, uploadReply, pushes, backs, urls, revoked;
 const node = vi.fn(async (url, init = {}) => {
   if (init.method === 'POST') { uploads.push({ url, headers: init.headers, body: init.body }); return uploadReply(init); }
   if (url === '/app/chats') return json([{ id: 'app:egpt', title: 'E', emoji: '🐶' }]);
-  if (url.startsWith('/app/chats/app%3Aegpt/messages')) return json({ seq: 5, messages: MESSAGES });
+  if (url.startsWith('/app/chats/app%3Aegpt/messages')) return json({ seq: 5, messages: [...MESSAGES, ...extra] });
   if (url === '/app/node/work') return json([]);
   return json({ error: 'not found' }, 404);
 });
@@ -56,6 +57,7 @@ beforeEach(() => {
   vi.resetModules();
   node.mockClear();
   downloads = [];
+  extra = [];
   streams = [];
   uploads = [];
   pushes = 0;
@@ -212,6 +214,41 @@ describe('the image viewer', () => {
     swipe(150);
     expect(shown().img.src).toBe('/app/files/Fa');
     expect(downloads).toEqual([]);
+  });
+
+  it('a counter, ‹ › and the arrow keys walk the chat\'s images and videos in message order, never past the ends; a video plays inline', async () => {
+    extra = [msg(6, { id: 'Fv', name: 'clip.mp4', mime: 'video/mp4' })];
+    const { v, shown } = await open();
+    click(v.el.find((e) => e.className === 'thumb'));
+    const count = () => shown().w.find((e) => e.className === 'count').text();
+    const nav = (c) => shown().w.find((e) => e.className === c);
+    const key = (k) => { const e = new Event('keydown'); e.key = k; win.dispatchEvent(e); };
+    expect(count()).toBe('1 / 3');
+    expect(nav('nav prev').hidden).toBe(true);
+    key('ArrowLeft');
+    expect(count()).toBe('1 / 3');
+    click(nav('nav next'));
+    expect(count()).toBe('2 / 3');
+    expect(shown().img.src).toBe('/app/files/Fb');
+    key('ArrowRight');
+    const video = shown().w.find((e) => e.tagName === 'video');
+    expect(count()).toBe('3 / 3');
+    expect(shown().name).toBe('clip.mp4');
+    expect(video).toMatchObject({ src: '/app/files/Fv', hidden: false, controls: '' });
+    expect(shown().img.hidden).toBe(true);
+    expect(nav('nav next').hidden).toBe(true);
+    key('ArrowRight');
+    expect(count()).toBe('3 / 3');
+    click(nav('nav prev'));
+    expect(shown().img).toMatchObject({ src: '/app/files/Fb', hidden: false });
+    expect(video.hidden).toBe(true);
+    key('ArrowLeft');
+    expect(shown().img.src).toBe('/app/files/Fa');
+    key('Escape');
+    expect(backs).toBe(1);
+    expect(v.el.find((e) => e.className === 'viewer')).toBeNull();
+    key('ArrowRight');
+    expect(v.el.find((e) => e.className === 'viewer')).toBeNull();
   });
 
   it('pinch zooms about the fingers, one finger pans within the picture, a double tap 2× and back to 1×', async () => {

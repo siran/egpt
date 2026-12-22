@@ -8,6 +8,8 @@ import { icon } from './icons.js';
 
 const PAGE = 60, RETRIES = 3;
 const isImage = (it) => /^image\//.test(it.mime ?? '');
+const isVideo = (it) => /^video\//.test(it.mime ?? '');
+const inGallery = (it) => isImage(it) || isVideo(it);   // audio and documents are not in the viewer
 const isAudio = (it) => /^audio\//.test(it.mime ?? '');
 const AUTO = /^\d{8}-\d{6}-/;   // a name the node gave a saved file: nothing to read
 const typeOf = (it) => (isImage(it) ? t('Photo') : isAudio(it) ? t('Voice note') : /^video\//.test(it.mime ?? '') ? t('Video') : /\/pdf$/.test(it.mime ?? '') ? 'PDF' : t('Document'));
@@ -16,11 +18,12 @@ const caption = (it) => [it.from, it.caption].filter(Boolean).join(' — ') || l
 const fileOf = (it) => ({ id: decodeURIComponent(it.url.split('/').pop()), name: it.name, mime: it.mime });
 const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
 
-// view(items, at): the chat's image viewer. onTab(name): the chat's own panes show or hide.
+// view(items, at, more): the chat's gallery viewer; more: { has(), load() } for the pages the Media tab has not read yet. onTab(name): the chat's own panes show or hide.
 export function chatTabs(chatId, { view, onTab }) {
   const tab = { chat: null, media: null, links: null };
   const mediaPane = h('div', { class: 'tabpane', hidden: true });
   const linksPane = h('div', { class: 'tabpane', hidden: true });
+  const pages = {};   // name → { has(), load() } of its paged list
   const panes = { media: mediaPane, links: linksPane };
   const bar = h('nav', { class: 'chat-tabs' });
   let current = 'chat', gone = false;
@@ -47,19 +50,39 @@ export function chatTabs(chatId, { view, onTab }) {
       } catch (e) { showError(e); } finally { busy = false; }
     };
     more.addEventListener('click', next);
+    pages[name] = { has: () => !more.hidden, load: async () => { await next(); }, count: () => all.length };
     return next();
   }
 
+  // The gallery as the viewer takes it: the list's images and videos, in the grid's order, and the pages after them.
+  const galleryItem = (i) => ({ src: i.url, name: caption(i), video: isVideo(i),
+    actions: () => [h('a', { class: 'btn', href: i.url, download: i.name, onclick: (ev) => openInApp(ev, fileOf(i)) }, t('Download'))] });
+  const openGallery = (all, it) => {
+    const list = () => all.filter(inGallery);
+    const more = { has: () => pages.media.has(),
+      async load() {
+        const seen = new Set(list());
+        while (pages.media.has()) {
+          await pages.media.load();
+          const fresh = list().filter((x) => !seen.has(x));
+          if (fresh.length) return fresh.map(galleryItem);
+        }
+        return [];
+      } };
+    view(list().map(galleryItem), list().indexOf(it), more);
+  };
   const drawMedia = (items, list, all) => {
-    const images = () => all.filter(isImage);
     for (const it of items) {
       if (isImage(it)) {
         const src = it.thumb_url ?? it.url;
         let tries = 0;
         const img = h('img', { src, alt: label(it), loading: 'lazy',
           onerror: () => { if (tries < RETRIES) setTimeout(() => { img.src = `${src}?try=${++tries}`; }, 1000 * 2 ** tries); } });
-        list.append(h('a', { class: 'mediacell', href: it.url, title: caption(it), onclick: (e) => { e.preventDefault(); const imgs = images(); view(imgs.map((i) => ({ src: i.url, name: caption(i),
-          actions: () => [h('a', { class: 'btn', href: i.url, download: i.name, onclick: (ev) => openInApp(ev, fileOf(i)) }, t('Download'))] })), imgs.indexOf(it)); } }, img));
+        list.append(h('a', { class: 'mediacell', href: it.url, title: caption(it), onclick: (e) => { e.preventDefault(); openGallery(all, it); } }, img));
+      } else if (isVideo(it)) {
+        list.append(h('a', { class: 'filecard mediarow', href: it.url, download: it.name, onclick: (e) => { e.preventDefault(); openGallery(all, it); } },
+          h('span', { class: 'fileicon' }, icon('file')),
+          h('span', { class: 'grow' }, h('span', { class: 'fname' }, label(it)), h('span', { class: 'sub' }, [typeOf(it), it.size != null ? size(it.size) : null, whenShort(it.ts)].filter(Boolean).join(' · ')))));
       } else if (isAudio(it)) {
         list.append(h('div', { class: 'filecard mediarow' },
           h('span', { class: 'fileicon' }, icon('file')),
