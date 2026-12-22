@@ -2716,6 +2716,7 @@ ${more}`, 'utf8');
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };
     return { spine: 'ok', ...Object.fromEntries(Object.entries(limbs).filter(([, ps]) => ps.length).map(([k, ps]) => [k, ps.every((p) => p.isAlive?.() !== false) ? 'ok' : 'down'])) };
   };
+  let appNotesReplicas = () => null;   // syncthing.notesReplicas, once that exists (below)
   let appUpdatePending = () => null;   // egptUpdate.pending, once that exists (below)
   const serverStats = createServerStats({ home: EGPT_HOME, now, updatePending: () => appUpdatePending() });
   const appStatus = async () => {
@@ -2924,6 +2925,7 @@ ${more}`, 'utf8');
       },
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),
+      notesReplicas: () => appNotesReplicas(),
       plugins: Object.fromEntries(Object.entries(appBlock.plugins ?? {}).map(([name, p]) => [name, { ...p, token: () => readSecret(EGPT_HOME, appPluginTokenFile(name)).token }])),
       phone: appPhone,
       operatorName: appBlock.operator_name,
@@ -2961,6 +2963,7 @@ ${more}`, 'utf8');
   const syncthing = syncMode.on && (syncShares || syncKnowledge || syncNotes) && createSyncthingFn
     ? createSyncthingFn({ egptHome: EGPT_HOME, root: CONVERSATIONS_ROOT, ...syncNamesOf(cfg), chats: cfg.sync.chats, knowledge: syncKnowledge ? knowledgeRoot : null, secrets: syncKnowledge ? join(EGPT_HOME, 'secrets') : null, notes: syncNotes ? join(EGPT_HOME, 'notes') : null, addressed: syncAddressed, content: cfg.sync?.content ?? 'all', ...(syncMinDiskGb ? { minDiskFree: { value: syncMinDiskGb, unit: 'GB' } } : {}), log: (m) => log.line?.(`[sync] ${m}`) })
     : null;
+  if (syncthing) appNotesReplicas = () => syncthing.notesReplicas?.() ?? null;
   syncthing?.start().catch((e) => log.line?.(`[sync] Syncthing not started: ${e?.message ?? e}`));
   const knowledgeMirror = syncKnowledge && createKnowledgeFn
     ? createKnowledgeFn({ root: knowledgeRoot, egptHome: EGPT_HOME, node: syncNamesOf(cfg).node, loadState: _loadState, intervalMs: syncNum('knowledge_interval_min', 60_000), maxFile: syncNum('knowledge_max_file_mb', 1024 * 1024), log: (m) => log.line?.(`[knowledge] ${m}`) })

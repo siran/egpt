@@ -2405,6 +2405,14 @@ describe('notes (v0.9): markdown files on the node, an operator device\'s alone'
   }
   const frontOf = async (path) => YAML.parse((await readFile(path, 'utf8')).split('\n---\n')[0].slice(4));
 
+  it('GET /app/notes: replicas names the other nodes sharing the folder (as the node gives them); absent when it gives none', async () => {
+    const N = await notesLimb({ notesReplicas: () => ['nu', 'do'] });
+    expect(await N.list()).toMatchObject({ notes: [], replicas: ['nu', 'do'] });
+    const alone = await notesLimb({ notesReplicas: () => [] });
+    expect((await alone.list()).replicas).toEqual([]);
+    for (const none of [await notesLimb(), await notesLimb({ notesReplicas: () => null })]) expect(Object.keys(await none.list())).toEqual(['notes', 'now']);
+  });
+
   it('CRUD: PUT creates and updates, DELETE leaves a tombstone (body kept), PUT on it revives; each a plain file, mtime = updated', async () => {
     const N = await notesLimb();
     const [s1, { note: one }] = await N.put('note-0001', { body: '# Compras\n\nleche, pan', base_rev: 0 });
