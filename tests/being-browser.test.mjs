@@ -887,7 +887,7 @@ describe('phone <cap> [json-args]: the wire, the link, the client', () => {
     for (const cap of PHONE_CAPS) {
       expect(await link.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'phone', action: cap, ...(cap === 'notifications' ? { args: { n: 3 } } : {}) }))), cap).toEqual({ ok: true, data: { lat: 10.48, lon: -66.9 }, phone: cap });
     }
-    expect(asked.map((a) => [a.who.being, a.cap, a.args])).toEqual([['e', 'battery', {}], ['e', 'location', {}], ['e', 'notifications', { n: 3 }], ['e', 'ping', {}]]);
+    expect(asked.map((a) => [a.who.being, a.cap, a.args])).toEqual([['e', 'battery', {}], ['e', 'camera', {}], ['e', 'location', {}], ['e', 'notifications', { n: 3 }], ['e', 'ping', {}]]);
     expect(logs).toEqual(PHONE_CAPS.map((cap) => `e (room/acim) asked phone ${cap} → answered`));
     expect(logs.join('\n')).not.toMatch(/10\.48|66\.9/);
   });
@@ -939,7 +939,7 @@ describe('phone <cap> [json-args]: the wire, the link, the client', () => {
       for (const argv of [['phone'], ['phone', 'sms'], ['phone', 'battery', 'x'], ['phone', 'battery', '[1]'], ['phone', 'battery', 'null'], ['phone', 'battery', '{}', '{}']]) {
         const r = await askSpine({ argv, env: { [BEING_TOKEN_ENV]: 'x', [SPINE_PORT_ENV]: '1' }, WebSocket: NeverDial });
         expect(r.code, argv.join(' ')).toBe(1);
-        expect(r.line).toMatch(/^ask-spine: (the spine serves phone battery\|location\|notifications\|ping|phone battery: json-args must be a JSON object)/);
+        expect(r.line).toMatch(/^ask-spine: (the spine serves phone battery\|camera\|location\|notifications\|ping|phone battery: json-args must be a JSON object)/);
       }
       expect(dialled).toBe(0);
     });

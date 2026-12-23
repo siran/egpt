@@ -1430,7 +1430,7 @@ export const CONFIG_SCHEMA = {
                     conversation app:phone (conversations/app/phone/, no being on until conversations.yaml
                     puts one there) as "📱 <app_label>@[phone].app (HH:MM): <title> — <text>". beings: the
                     beings (key or handle) that may run: node "$EGPT_ASK_SPINE" phone
-                    <battery|location|notifications|ping> [json-args], asked of the operator device whose
+                    <battery|camera|location|notifications|ping> [json-args], asked of the operator device whose
                     /app/events?phone=1 opened last (60 s to answer); notifications is the node's own copy
                     (the last 200, {"n": 1-200}, default 20). Default: none. Live. Each ask, refused or
                     answered, is a line of <EGPT_HOME>/state/phone-audit.jsonl (being, cap, ts, ok; no data).
