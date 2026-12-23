@@ -174,6 +174,7 @@ export const ES = {
   "Quote": "Citar",
   "Quote message": "Citar mensaje",
   "Read aloud": "Leer en voz alta",
+  "Call": "Llamar",
   "Read aloud failed": "No se pudo leer en voz alta",
   "Read-only: {reason}": "Solo lectura: {reason}",
   "Recent": "Recientes",
