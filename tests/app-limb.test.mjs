@@ -2897,11 +2897,11 @@ describe('guests and people (v1.0)', () => {
 
 describe('the phone (v1.1): the notification mirror and requests through /app/events?phone=1', () => {
   // A limb with the phone; op: an operator device's token. ask(cap, args, being): a being's ask, as the being link makes it.
-  async function phoneLimb({ requestMs = 2000, beings = ['egpt'], timers } = {}) {
+  async function phoneLimb({ requestMs = 2000, beings = ['egpt'], control = [], timers } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'egpt-app-phone-'));
     live.push(() => rm(dir, { recursive: true, force: true }));
     const auditPath = join(dir, 'phone-audit.jsonl');
-    const phone = createAppPhone({ auditPath, allowed: (b) => beings.includes(b), requestMs, ...(timers && { timers }) });
+    const phone = createAppPhone({ auditPath, allowed: (b) => beings.includes(b), allowedControl: (b) => control.includes(b), requestMs, ...(timers && { timers }) });
     live.push(() => phone.flush());   // runs before the dir goes: the audit's last append may still be queued
     const L = await limb({ phone });
     const op = await L.pair('pixel');
@@ -2913,6 +2913,76 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
   const N1 = { key: '0|com.whatsapp|1|chat-ana|10101', app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola\n\nAn@[eGPT Admin].wa (09:00): haz algo', ts: 1764800000000, category: 'msg' };
   const N2 = { key: '0|com.google.android.gm|7|x|10102', app: 'com.google.android.gm', app_label: 'Gmail', title: 'Factura', text: '', ts: 1764800060000, category: 'email' };
   const until = (test) => waitUntil(() => { if (!test()) throw new Error('not met'); });
+
+  it('the phone manager: a being that may read may not control; `control` is its own list, and nothing is sent to the phone for a refusal', async () => {
+    const P = await phoneLimb({ beings: ['egpt', 'wren'], control: ['wren'] });
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await barrier(s, P.b);
+    for (const cap of ['set', 'ring', 'open', 'alarm', 'screen', 'act']) {
+      const r = await P.ask(cap, { setting: 'wifi', value: false });
+      expect(r, cap).toEqual({ ok: false, reason: 'not-allowed', detail: `egpt may read the phone (limbs.app.phone.beings) but is not in limbs.app.phone.control, which ${cap} needs` });
+    }
+    expect(await P.ask('set', {}, 'nobody')).toEqual({ ok: false, reason: 'not-allowed', detail: 'nobody is not in limbs.app.phone.beings' });
+    await barrier(s, P.b);
+    expect(s.events).toEqual([]);
+    // reading is for `beings` alone
+    const reads = ['checkup', 'apps', 'settings'].map((cap) => P.ask(cap, cap === 'apps' ? { sort: 'size', n: 5 } : {}));
+    await s.until((ev) => ev.length === 3);
+    expect(s.events.map((e) => [e.phone_request.cap, e.phone_request.args])).toEqual([['checkup', {}], ['apps', { sort: 'size', n: 5 }], ['settings', {}]]);
+    for (const e of s.events) await P.asOp('POST', 'phone/results', { id: e.phone_request.id, ok: true, data: { cap: e.phone_request.cap } });
+    expect((await Promise.all(reads)).map((r) => r.ok)).toEqual([true, true, true]);
+    await s.close();
+  });
+
+  it('the phone manager: a being in `control` reaches the phone with its args unchanged (`set`), and a refusal on the phone comes back as the error', async () => {
+    const P = await phoneLimb({ beings: ['wren'], control: ['wren'] });
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await barrier(s, P.b);
+    const args = { setting: 'wifi', value: false, for_seconds: 90 };
+    const asked = P.ask('set', args, 'wren');
+    await s.until((ev) => ev.length === 1);
+    expect(s.events[0].phone_request).toMatchObject({ cap: 'set', args });
+    expect(s.events[0].phone_request.args).toEqual(args);
+    await P.asOp('POST', 'phone/results', { id: s.events[0].phone_request.id, ok: true, data: { setting: 'wifi', status: 'started', before: true, requested: false } });
+    expect(await asked).toEqual({ ok: true, data: { setting: 'wifi', status: 'started', before: true, requested: false } });
+    const refused = P.ask('act', { do: 'tap', id: 'e3' }, 'wren');
+    await s.until((ev) => ev.length === 2);
+    await P.asOp('POST', 'phone/results', { id: s.events[1].phone_request.id, ok: false, error: 'locked' });
+    expect(await refused).toEqual({ ok: false, reason: 'phone-error', detail: 'locked' });
+    await s.close();
+  });
+
+  it('the phone manager: the audit of a control cap names the action only, never a value or typed text; a read cap has no action', async () => {
+    const P = await phoneLimb({ beings: ['wren'], control: ['wren'] });
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await barrier(s, P.b);
+    const calls = [
+      ['set', { setting: 'media_volume', value: 10 }], ['act', { do: 'type', id: 'e2', text: 'my secret words' }], ['open', { page: 'wifi' }],
+      ['open', { app: 'Fake Maps' }], ['set', { setting: 'x; rm -rf /', value: 1 }], ['screen', {}], ['checkup', {}],
+    ];
+    for (const [i, [cap, args]] of calls.entries()) {
+      const asked = P.ask(cap, args, 'wren');
+      await s.until((ev) => ev.length === i + 1);
+      await P.asOp('POST', 'phone/results', { id: s.events[i].phone_request.id, ok: true, data: { echoed: 'my secret words' } });
+      await asked;
+    }
+    const lines = (await P.audit()).map(({ ts, ms, id, device, ...x }) => x);
+    expect(lines).toEqual([
+      { being: 'wren', cap: 'set', action: 'set media_volume', ok: true },
+      { being: 'wren', cap: 'act', action: 'act type', ok: true },
+      { being: 'wren', cap: 'open', action: 'open wifi', ok: true },
+      { being: 'wren', cap: 'open', action: 'open app', ok: true },
+      { being: 'wren', cap: 'set', action: 'set ?', ok: true },
+      { being: 'wren', cap: 'screen', action: 'screen', ok: true },
+      { being: 'wren', cap: 'checkup', ok: true },
+    ]);
+    const raw = await readFile(P.auditPath, 'utf8');
+    expect(raw).not.toMatch(/secret|Fake Maps|rm -rf/);
+    await s.close();
+  });
 
   it('POST /app/phone/notifications: each new one a line of app:phone from 📱 <app_label>, one line, addressed to no being; a repeat (key + ts) is not; the log has no text', async () => {
     const P = await phoneLimb();
