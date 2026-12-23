@@ -54,7 +54,7 @@ export const NATIVE_WS_ENV = 'EGPT_NATIVE_WEBSOCKET';
 
 // THE PHONE (app API v1.1): `phone <cap>` asks the operator's phone through the app limb (src/bridges/app-phone.mjs).
 // It alone may carry `args`, a JSON object; its answer carries `data`. Unanswered, it expires after PHONE_REQUEST_MS.
-export const PHONE_CAPS = ['battery', 'location', 'notifications', 'ping'];
+export const PHONE_CAPS = ['battery', 'camera', 'location', 'notifications', 'ping'];
 export const PHONE_REQUEST_MS = 60_000;
 const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
