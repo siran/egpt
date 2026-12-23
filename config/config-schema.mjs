@@ -1425,15 +1425,23 @@ export const CONFIG_SCHEMA = {
                     passes through to the plugin, sandboxed (opaque origin: relative URLs only, no cookies or storage);
                     GET /app/plugins lists them; /app/events?plugins=1 gives {plugins_changed, name, pending} (polled
                     every 20 s while one such stream is open). Unset: GET /app/plugins is [] and the app shows no tab.
-        phone       optional: { beings: [] } (API v1.1, the phone as a limb, phase 1). An operator device's
+        phone       optional: { beings: [], control: [] } (API v1.1, the phone as a limb, phase 1). An operator device's
                     POST /app/phone/notifications enters each new notification (by key and ts) in the
                     conversation app:phone (conversations/app/phone/, no being on until conversations.yaml
                     puts one there) as "📱 <app_label>@[phone].app (HH:MM): <title> — <text>". beings: the
                     beings (key or handle) that may run: node "$EGPT_ASK_SPINE" phone
-                    <battery|camera|location|notifications|ping> [json-args], asked of the operator device whose
+                    <cap> [json-args] (cap: battery|camera|location|notifications|ping, and the phone manager's
+                    checkup|apps|settings, read, and set|ring|open|alarm|screen|act, which change or operate the phone;
+                    each cap's args are the app's to check, the node only passes them on, at most 4096 characters),
+                    asked of the operator device whose
                     /app/events?phone=1 opened last (60 s to answer); notifications is the node's own copy
                     (the last 200, {"n": 1-200}, default 20). Default: none. Live. Each ask, refused or
-                    answered, is a line of <EGPT_HOME>/state/phone-audit.jsonl (being, cap, ts, ok; no data).
+                    answered, is a line of <EGPT_HOME>/state/phone-audit.jsonl (being, cap, ts, ok; no data; a control cap
+                    adds its action's name, e.g. "set wifi" or "act tap", never a value or typed text).
+                    control: the beings (key or handle) that may also use set, ring, open, alarm, screen and act: they
+                    must be in beings too. A being in beings but not in control gets not-allowed on those six. Default:
+                    none. Live. Each of them also needs its switch on the phone (Changes from the chat, Full control from
+                    the chat), which the operator turns on there, never here.
         public_url  optional: the URL /<handle> pair names. Default with front_door: https://<domain>
                     (:<port> when not 443); else unset.
                     Set explicitly it is also where /<handle> secret's page lives: this limb's server

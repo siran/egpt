@@ -887,9 +887,20 @@ describe('phone <cap> [json-args]: the wire, the link, the client', () => {
     for (const cap of PHONE_CAPS) {
       expect(await link.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'phone', action: cap, ...(cap === 'notifications' ? { args: { n: 3 } } : {}) }))), cap).toEqual({ ok: true, data: { lat: 10.48, lon: -66.9 }, phone: cap });
     }
-    expect(asked.map((a) => [a.who.being, a.cap, a.args])).toEqual([['e', 'battery', {}], ['e', 'camera', {}], ['e', 'location', {}], ['e', 'notifications', { n: 3 }], ['e', 'ping', {}]]);
+    expect(asked.map((a) => [a.who.being, a.cap, a.args])).toEqual(PHONE_CAPS.map((cap) => ['e', cap, cap === 'notifications' ? { n: 3 } : {}]));
+    expect(PHONE_CAPS).toEqual(expect.arrayContaining(['checkup', 'apps', 'settings', 'set', 'ring', 'open', 'alarm', 'screen', 'act']));
     expect(logs).toEqual(PHONE_CAPS.map((cap) => `e (room/acim) asked phone ${cap} → answered`));
     expect(logs.join('\n')).not.toMatch(/10\.48|66\.9/);
+  });
+
+  it('the link: `set` reaches the phone with its args exactly as given, and its answer comes back unchanged', async () => {
+    const asked = [];
+    const answer = { setting: 'media_volume', before: 40, after: 10, requested: 10, took: true };
+    const link = createBeingLink({ port: 1, startBrowser: async () => ({ ok: true }), onLog: () => {}, phone: async (who, cap, args) => { asked.push({ cap, args }); return { ok: true, data: answer }; } });
+    const args = { setting: 'wifi', value: false, for_seconds: 60, extra: { nested: ['x', 1, null] } };
+    expect(await link.ask(E_IN_ACIM, parseAskFrame(askFrame({ ask: 'phone', action: 'set', args })))).toEqual({ ok: true, data: answer, phone: 'set' });
+    expect(asked).toEqual([{ cap: 'set', args }]);
+    expect(asked[0].args).toEqual(args);
   });
 
   it('the link: the phone\'s refusal is the answer; an unknown cap is unknown; args on any other request is refused; no phone wired: said so', async () => {
@@ -927,6 +938,15 @@ describe('phone <cap> [json-args]: the wire, the link, the client', () => {
       port.stop();
     });
 
+    it('`phone set <json>`: the args reach the phone unchanged', async () => {
+      let seen = null;
+      const { port, env } = await spine(async (who, cap, args) => { seen = { cap, args }; return { ok: true, data: { took: true } }; });
+      const json = '{"setting":"media_volume","value":10}';
+      expect(await askSpine({ argv: ['phone', 'set', json], env })).toEqual({ code: 0, line: '{"took":true}' });
+      expect(seen).toEqual({ cap: 'set', args: JSON.parse(json) });
+      port.stop();
+    });
+
     it('refused or failed: exit 1 with the reason and detail', async () => {
       const { port, env } = await spine(async () => ({ ok: false, reason: 'no-phone', detail: 'no phone is connected' }));
       expect(await askSpine({ argv: ['phone', 'battery'], env })).toEqual({ code: 1, line: 'ask-spine: phone battery — no-phone: no phone is connected' });
@@ -939,7 +959,7 @@ describe('phone <cap> [json-args]: the wire, the link, the client', () => {
       for (const argv of [['phone'], ['phone', 'sms'], ['phone', 'battery', 'x'], ['phone', 'battery', '[1]'], ['phone', 'battery', 'null'], ['phone', 'battery', '{}', '{}']]) {
         const r = await askSpine({ argv, env: { [BEING_TOKEN_ENV]: 'x', [SPINE_PORT_ENV]: '1' }, WebSocket: NeverDial });
         expect(r.code, argv.join(' ')).toBe(1);
-        expect(r.line).toMatch(/^ask-spine: (the spine serves phone battery\|camera\|location\|notifications\|ping|phone battery: json-args must be a JSON object)/);
+        expect(r.line).toMatch(new RegExp(`^ask-spine: (the spine serves phone ${PHONE_CAPS.join('\\|')}|phone battery: json-args must be a JSON object)`));
       }
       expect(dialled).toBe(0);
     });

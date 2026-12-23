@@ -2750,6 +2750,7 @@ ${more}`, 'utf8');
   const appPhone = appDevices ? createAppPhone({
     auditPath: join(EGPT_HOME, 'state', 'phone-audit.jsonl'), now, log: (m) => alog(`phone: ${m}`),
     allowed: (being) => { const list = getConfig().limbs?.app?.phone?.beings; return Array.isArray(list) && list.some((w) => appPhoneKey(w) === appPhoneKey(being)); },
+    allowedControl: (being) => { const list = getConfig().limbs?.app?.phone?.control; return Array.isArray(list) && list.some((w) => appPhoneKey(w) === appPhoneKey(being)); },
   }) : null;
   // THE MCP LIMB (limbs.mcp: one entry per connector, { being, copy_to }): the Claude app's voice mode (src/bridges/mcp.mjs). It has no
   // listener: the app limb's port serves its paths (mcpPage, below), so it needs limbs.app (port, public_url). Chat id mcp:<connector>.

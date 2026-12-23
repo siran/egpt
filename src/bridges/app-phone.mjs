@@ -4,12 +4,14 @@
 // app:phone. Requests: a being's ask goes to the operator device whose /app/events?phone=1 opened last (connect), as
 // {phone_request: {id, cap, args}}; held for that device and sent again on each new stream of it, until its POST
 // /app/phone/results answers (result) or PHONE_REQUEST_MS passes. `notifications` is answered from the mirror.
-// Each ask, refused or answered, is one audit line (who, cap, when, ok; never its data) in auditPath.
+// Each ask, refused or answered, is one audit line (who, cap, when, ok; never its data) in auditPath. A control cap (PHONE_CONTROL_CAPS:
+// set, ring, open, alarm, screen, act) needs the being in limbs.app.phone.control as well, and its audit line adds the action's name
+// (set wifi, act tap), never an argument's value or typed text. The node knows no more of the caps than their names: the app validates.
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { stripInvisible } from '../invisible.mjs';
-import { PHONE_REQUEST_MS } from '../shell/being.mjs';
+import { PHONE_REQUEST_MS, PHONE_CONTROL_CAPS } from '../shell/being.mjs';
 
 export const PHONE_KEY = 'phone';
 export const PHONE_CHAT_ID = `app:${PHONE_KEY}`;
@@ -52,8 +54,19 @@ export function mirrorItemsOf(body, now) {
   return { items };
 }
 
-// allowed(being): may that being ask (limbs.app.phone.beings). requestMs: a request's life.
-export function createAppPhone({ auditPath = null, allowed = () => false, now = () => Date.now(), log = () => {}, requestMs = PHONE_REQUEST_MS, timers = { set: setTimeout, clear: clearTimeout } } = {}) {   // timers: seam for the request's life
+// The action's name for the audit: a word or two out of args, only lowercase letters and _, else '?'; never a value or text.
+const word = (v) => (typeof v === 'string' && /^[a-z_]{1,32}$/.test(v) ? v : '?');
+export function actionOf(cap, args) {
+  const a = isMap(args) ? args : {};
+  if (cap === 'set') return `set ${word(a.setting)}`;
+  if (cap === 'act') return `act ${word(a.do)}`;
+  if (cap === 'open') return a.page !== undefined ? `open ${word(a.page)}` : 'open app';
+  return cap;
+}
+
+// allowed(being): may that being ask (limbs.app.phone.beings). allowedControl(being): may it use a control cap (limbs.app.phone.control).
+// requestMs: a request's life.
+export function createAppPhone({ auditPath = null, allowed = () => false, allowedControl = () => false, now = () => Date.now(), log = () => {}, requestMs = PHONE_REQUEST_MS, timers = { set: setTimeout, clear: clearTimeout } } = {}) {   // timers: seam for the request's life
   const recent = [];          // the mirror, oldest first
   const seen = new Set();     // `<key> <ts>` of what was mirrored, oldest first
   const conns = [];           // { device, push }: the open ?phone=1 streams, newest last
@@ -91,12 +104,14 @@ export function createAppPhone({ auditPath = null, allowed = () => false, now = 
   // { ok: true, data } or { ok: false, reason, detail }.
   async function ask({ being, cap, args = {} }) {
     const started = now();
+    const action = PHONE_CONTROL_CAPS.includes(cap) ? actionOf(cap, args) : null;
     const end = (r, more = {}) => {
-      audit({ being, cap, ...more, ok: r.ok, ...(r.ok ? {} : { error: r.reason }), ms: now() - started });
+      audit({ being, cap, ...(action ? { action } : {}), ...more, ok: r.ok, ...(r.ok ? {} : { error: r.reason }), ms: now() - started });
       return r;
     };
     const no = (reason, detail) => end({ ok: false, reason, detail });
     if (!allowed(being)) return no('not-allowed', `${being} is not in limbs.app.phone.beings`);
+    if (action && !allowedControl(being)) return no('not-allowed', `${being} may read the phone (limbs.app.phone.beings) but is not in limbs.app.phone.control, which ${cap} needs`);
     if (!isMap(args) || JSON.stringify(args).length > ARGS_MAX) return no('bad-request', `args: a JSON object, at most ${ARGS_MAX} characters`);
     if (cap === 'notifications') {
       const n = args.n ?? NOTIFICATIONS_N;

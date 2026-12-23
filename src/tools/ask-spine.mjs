@@ -2,7 +2,7 @@
 //
 //     node "$EGPT_ASK_SPINE" browser start
 //     node "$EGPT_ASK_SPINE" browser login [site]
-//     node "$EGPT_ASK_SPINE" phone <battery|camera|location|notifications|ping> [json-args]   (prints the JSON answer)
+//     node "$EGPT_ASK_SPINE" phone <cap> [json-args]   (prints the JSON answer; <cap> is one of PHONE_CAPS: act|alarm|apps|battery|camera|checkup|location|notifications|open|ping|ring|screen|set|settings)
 //
 // The vocabulary is `browser start` (carries NOTHING: the spine decides what is launched, on which
 // port, with which profile) and `browser login` (operator 2026-10-12: a being triggers the SAME
