@@ -120,9 +120,9 @@
 //                                                    operator ↔ guest, app:dm.<guest key>
 //   POST /app/phone/notifications [{key, app, app_label, title, text, ts, category}] → 204 (v1.1, app-phone.mjs): each new one
 //                                                    (key + ts) a line of app:phone, `📱 <app_label>@[phone].app (HH:MM): <title> — <text>`
-//   POST /app/phone/results {id, ok, data | error}   → 204; 404: no such request of this device waiting
+//   POST /app/phone/results {id, ok, data | error}   → 204 (body at most PHONE_RESULT_BYTES, 700 KiB); 404: no such request of this device waiting
 //                                                    /app/phone is an operator device's alone, else 403; /app/events?phone=1 gives
-//                                                    it {phone_request: {id, cap, args}}, no id, when a being asks its phone
+//                                                    it {phone_request: {id, cap, args, max_result}}, no id, when a being asks its phone
 //                                                    /app/events?health=1 (an operator device's alone) gives it {health: {limb, state: down|ok, since, at}}, no id, once
 //                                                    when a network of the node (status.health: beeper, telegram, http, mcp) has been down 5 min, and once when it is back
 //                                                    (and at open, one per limb as it is now: down if said down, else ok; a down not yet 5 min is left out)
@@ -179,7 +179,7 @@ import { SESSION_MS, GUEST_PREFIX, guestKey } from './app-devices.mjs';
 import { HTTP_DEFAULTS } from './http.mjs';
 import { createAppPlugins, PLUGIN_NAME_RE, PLUGIN_PREFIX } from './app-plugins.mjs';
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf, filesDirOf } from './app-notes.mjs';
-import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID } from './app-phone.mjs';
+import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID, PHONE_RESULT_BYTES } from './app-phone.mjs';
 import { createDoorMirror } from './app-door.mjs';
 import { createSearch, parseQuery, MIN_CHARS } from './app-search.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
@@ -208,7 +208,6 @@ const MAX_PINS = 500;
 const MIRROR_BYTES = 1024 * 1024;
 const IN_MAX = 10, SPEAKERS_MAX = 3, IN_TAIL_BYTES = 32 * 1024;   // a list's `in`: the newest lines from others it names, and how much of a transcript's end is read for them
 const SEARCH_PAGE = 20, SEARCH_MAX = 100;
-const RESULT_BYTES = 64 * 1024;
 const MESSAGES_DIR = 'app-messages';
 const OPERATOR = 'operator';
 const COOKIE = 'egpt_app';
@@ -1564,7 +1563,7 @@ export async function startAppBridge({
     if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
     const done = () => { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); };
     if (what === 'results') {
-      const body = await bodyOf(req, res, RESULT_BYTES, { max_bytes: RESULT_BYTES });
+      const body = await bodyOf(req, res, PHONE_RESULT_BYTES, { max_bytes: PHONE_RESULT_BYTES });
       if (!body) return;
       if (typeof body.id !== 'string' || typeof body.ok !== 'boolean' || (!body.ok && typeof body.error !== 'string')) return json(res, 400, { error: '{id, ok: true, data} or {id, ok: false, error}' });
       if (!phone.result(device, body)) return json(res, 404, { error: 'no such request waiting for this device (answered or expired)' });

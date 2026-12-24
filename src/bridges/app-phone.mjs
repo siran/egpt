@@ -3,7 +3,8 @@
 // each one not seen before (its key and ts) kept here, the last MIRROR_MAX, and handed back for app.mjs to enter in
 // app:phone. Requests: a being's ask goes to the operator device whose /app/events?phone=1 opened last (connect), as
 // {phone_request: {id, cap, args}}; held for that device and sent again on each new stream of it, until its POST
-// /app/phone/results answers (result) or PHONE_REQUEST_MS passes. `notifications` is answered from the mirror.
+// /app/phone/results answers (result) or PHONE_REQUEST_MS passes. A screen picture (data.image.data, base64) passes through here
+// in memory only: no audit line, log line or transcript has it, and the being's client turns it into a temp file (ask-spine.mjs). `notifications` is answered from the mirror.
 // Each ask, refused or answered, is one audit line (who, cap, when, ok; never its data) in auditPath. A control cap (PHONE_CONTROL_CAPS:
 // set, ring, open, alarm, screen, act) needs the being in limbs.app.phone.control as well, and its audit line adds the action's name
 // (set wifi, act tap), never an argument's value or typed text. The node knows no more of the caps than their names: the app validates.
@@ -19,6 +20,8 @@ export const MIRROR_MAX = 200;
 export const MIRROR_BATCH_MAX = 100;
 export const NOTIFICATIONS_N = 20;
 export const ARGS_MAX = 4096;
+// A phone result's body limit: room for one JPEG of the screen (screen {image: true}). The phone is told it (max_result) and keeps under it.
+export const PHONE_RESULT_BYTES = 700 * 1024;
 const SEEN_MAX = 2000;
 const FUTURE_MS = 5 * 60_000;
 const ERROR_MAX = 500;
@@ -121,7 +124,7 @@ export function createAppPhone({ auditPath = null, allowed = () => false, allowe
     const to = conns.at(-1);
     if (!to) return no('no-phone', 'no phone is connected (no operator device has /app/events?phone=1 open)');
     const id = randomBytes(16).toString('base64url');
-    const request = { id, cap, args };
+    const request = { id, cap, args, max_result: PHONE_RESULT_BYTES };
     const r = await new Promise((resolve) => {
       const timer = timers.set(() => done({ ok: false, reason: 'timeout', detail: `the phone gave no answer within ${Math.round(requestMs / 1000)}s` }), requestMs);
       timer.unref?.();

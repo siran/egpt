@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES, EVENTS_MAX } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { MAX_NOTE_BYTES } from '../src/bridges/app-notes.mjs';
-import { createAppPhone, MIRROR_BATCH_MAX } from '../src/bridges/app-phone.mjs';
+import { createAppPhone, MIRROR_BATCH_MAX, PHONE_RESULT_BYTES } from '../src/bridges/app-phone.mjs';
 import * as YAML from 'yaml';
 import { createBeeperBridgePort } from '../src/bridges/beeper-port.mjs';
 import { createSender } from '../src/spine/sender.mjs';
@@ -3007,6 +3007,33 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     // no panel: not a chat of the app's
     expect(await (await P.asOp('GET', 'chats')).json()).toEqual([]);
     expect((await P.asOp('GET', 'chats/app%3Aphone/messages')).status).toBe(404);
+  });
+
+  it('a phone result may carry a picture: accepted up to PHONE_RESULT_BYTES, refused above, other routes keep their limits; the picture is in no audit line and no log', async () => {
+    const P = await phoneLimb({ beings: ['wren'], control: ['wren'] });
+    const s = P.stream(P.op);
+    await s.until((_, st) => st.status === 200);
+    await barrier(s, P.b);
+    const PIC = 'FAKEPICTURE'.repeat(1000);   // stands for base64
+    const post = (id, n) => fetch(`${P.base}phone/results`, { method: 'POST', headers: { Authorization: `Bearer ${P.op}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ok: true, data: { image: { data: PIC + 'x'.repeat(n) } } }) });
+    const asked = P.ask('screen', { image: true }, 'wren');
+    await s.until((ev) => ev.length === 1);
+    expect(s.events[0].phone_request).toMatchObject({ cap: 'screen', args: { image: true }, max_result: PHONE_RESULT_BYTES });
+    const id = s.events[0].phone_request.id;
+    expect((await post(id, PHONE_RESULT_BYTES)).status).toBe(413);          // over the limit: refused, the request still waits
+    expect((await post(id, 600 * 1024)).status).toBe(204);                  // a real picture's size: accepted
+    const r = await asked;
+    expect(r.ok).toBe(true);
+    expect(r.data.image.data.length).toBe(PIC.length + 600 * 1024);
+    expect((await P.asOp('POST', 'phone/results', { id, ok: true, data: {} })).status).toBe(404);
+    const big = await fetch(`${P.base}pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: 'x', device: 'y'.repeat(5000) }) });
+    expect(big.status).toBe(413);                                           // pairing: still 4 KiB
+    const huge = await fetch(`${P.base}phone/notifications`, { method: 'POST', headers: { Authorization: `Bearer ${P.op}`, 'Content-Type': 'application/json' }, body: JSON.stringify([{ key: 'k', app: 'a', text: 'x'.repeat(1024 * 1024) }]) });
+    expect(huge.status).toBe(413);                                          // the mirror: still 1 MiB
+    expect(await readFile(P.auditPath, 'utf8')).not.toContain('FAKEPICTURE');
+    expect((await P.audit()).at(-1)).toMatchObject({ being: 'wren', cap: 'screen', action: 'screen', ok: true });
+    expect(P.lines.join('\n')).not.toContain('FAKEPICTURE');
+    await s.close();
   });
 
   it('a notification is checked and cut to size: a bad batch 400, too many 413, too large 413, none with neither title nor text, long text cut', async () => {
