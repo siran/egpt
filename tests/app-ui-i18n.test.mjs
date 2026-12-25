@@ -95,7 +95,7 @@ describe('t()', () => {
     expect(t('Not in the dictionary')).toBe('Not in the dictionary');
   });
 
-  it('{vars} are filled, numbers as the language writes them; an unknown {var} stays; the 1 / many plural of the Saved row', async () => {
+  it('{vars} are filled, numbers as the language writes them; an unknown {var} stays; the 1 / many plural of the Saved tile', async () => {
     const { t } = await lib();
     expect(t('{n} messages', { n: 1234 })).toBe('1,234 messages');
     expect(t('Updated {time}', { time: '10:00' })).toBe('Updated 10:00');
@@ -104,8 +104,8 @@ describe('t()', () => {
     expect(t('{n} messages', { n: 3 })).toBe('3 mensajes');
     expect(t('1 message')).toBe('1 mensaje');
     expect(t('Updated {time}', { time: '10:00' })).toBe('Actualizado a las 10:00');
-    const { savedRow } = await import('../src/bridges/app-ui/saved.js');
-    const sub = (n) => savedRow(n).all((e) => e.className === 'sub')[0].text();
+    const { savedTile } = await import('../src/bridges/app-ui/saved.js');
+    const sub = (n) => savedTile(n).title;
     expect([sub(1), sub(2)]).toEqual(['1 mensaje', '2 mensajes']);
     store.set('egpt-lang', 'en');
     expect([sub(1), sub(2)]).toEqual(['1 message', '2 messages']);

@@ -5,7 +5,7 @@
 // The body reads as markdown (the message quoted, who · chat · when) and ends with a small YAML block, `egpt-saved:` and its
 // flat `  key: value` lines, the reference. Notes saved before it end with ONE line, `egpt-saved: {json}`: still read.
 // Unsave is a DELETE (a tombstone); Save again is a PUT over it with its current rev, which revives it.
-// The row "Saved" of the chats list (savedRow) and the view #/saved (savedView) open a message through find.js (openAt).
+// The tile "Saved" of the chats list (savedTile) and the view #/saved (savedView) open a message through find.js (openAt).
 import { api } from './api.js';
 import { h, header, showError } from './dom.js';
 import { hitRow, openAt } from './find.js';
@@ -139,9 +139,8 @@ export const saved = (() => {
   return s;
 })();
 
-// The row at the top of the chats list.
-export const savedRow = (n) => h('a', { class: 'row saved', href: '#/saved' }, h('span', { class: 'avatar' }, icon('star')),
-  h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, t('Saved'))), h('span', { class: 'sub' }, n === 1 ? t('1 message') : t('{n} messages', { n }))));
+// The first tile of the chats list's strip; its title says how many.
+export const savedTile = (n) => h('a', { class: 'tile saved', href: '#/saved', title: n === 1 ? t('1 message') : t('{n} messages', { n }) }, h('span', { class: 'avatar' }, icon('star')), h('span', { class: 'label' }, t('Saved')));
 
 export function savedView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
