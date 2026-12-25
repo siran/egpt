@@ -562,7 +562,7 @@ export function createWarmCliSession(options = {}) {
       if (ev.type === 'user' && ev.isReplay === true && pending) {
         const echoed = (Array.isArray(ev.message?.content) ? ev.message.content : [])
           .filter((c) => c?.type === 'text').map((c) => c.text).join('').trim();
-        if (!pending.openerReplayed && echoed === pending.openerText.trim()) pending.openerReplayed = true;
+        if (!pending.openerReplayed && echoed === pending.openerText.trim()) pending.openerReplayed = pending.openerEchoed = true;
         else {
           const rec = pending.injections.find((r) => !r.done && r.text.trim() === echoed);
           if (rec) { rec.done = true; rec.settle({ ok: true }); }
@@ -622,7 +622,8 @@ export function createWarmCliSession(options = {}) {
       } else if (ev.type === 'result') {
         // The CLI's own turn on a finished background task, run ahead of this turn's line (it
         // started before its notification reached us). Not this turn's answer: start over.
-        if (ev.origin?.kind === 'task-notification' && pending) {
+        // Unless it echoed this turn's line: it absorbed it, and no other `result` is coming.
+        if (ev.origin?.kind === 'task-notification' && pending && !pending.openerEchoed) {
           onLog('warm-cli: the CLI ran its own turn on a finished background task ahead of this one — discarded, waiting for this turn’s own result');
           finished = [];
           Object.assign(pending, { acc: '', msgBreak: false, verboseBlocks: [] });

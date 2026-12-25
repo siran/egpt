@@ -1146,6 +1146,21 @@ describe('warm-cli-session — a background task finishes', () => {
     s.close();
   });
 
+  it('a line the CLI absorbs into its own turn on a finished task is answered by that turn\'s result', async () => {
+    const f = backgroundClaude();
+    const s = createWarmCliSession({ spawn: f.spawn, onBackgroundDone: () => {} });
+    await s.turn('START BG');
+    f.finishBgUnseen();
+    let got = null;
+    s.turn('Q').then((r) => { got = r.text; });
+    await settle();
+    f.out({ type: 'user', isReplay: true, message: { role: 'user', content: [{ type: 'text', text: 'Q' }] } });
+    f.out({ type: 'result', subtype: 'success', result: 'both answered', origin: ORIGIN, session_id: 'sess-1' });
+    await settle();
+    expect(got).toBe('both answered');
+    s.close();
+  });
+
   // kg 2026-12-02 22:25-22:28: wren's own turn on a finished agent queued /restart and wrote its report after the
   // spine had gone. The daemon handed that report to the next spine, whose session had not seen the turn start.
   describe('the CLI\'s own turn begun under the previous spine (cli-host adoption)', () => {
