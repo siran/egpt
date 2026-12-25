@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request, createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { SPINE_VOICE } from '../src/bridges/limb-panel.mjs';
+import { makeOutbound } from '../src/spine/sender.mjs';
 import { startAppBridge, isAppChatId, APP_NOTE, MAX_FILE_BYTES, EVENTS_MAX } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { MAX_NOTE_BYTES } from '../src/bridges/app-notes.mjs';
@@ -424,6 +426,7 @@ describe('files (v0.2)', () => {
       return dest;
     };
     const L = await limb({ folderOf: async (chatId) => folder(chatId.slice(4)), onMedia, mediaDir: join(root, 'uploads'), ...extra }, how);
+    if (how.viaPort) L.b.onMedia(onMedia);   // the port's own registration, as boot's
     const token = await L.pair();
     const upload = (chatId, body, headers = {}) => fetch(`${L.base}chats/${encodeURIComponent(chatId)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, ...headers }, body });
     return { ...L, root, folder, saves, entered, token, upload };
@@ -477,6 +480,72 @@ describe('files (v0.2)', () => {
     const { file } = (await messagesOf(L, 'app:egpt')).at(-1);
     await unlink(join(L.folder('egpt'), 'tmp.txt'));
     expect((await L.call('GET', `files/${file.id}`)).status).toBe(404);
+  });
+
+  it('the spine\'s voice reply (SPINE_VOICE, a temp file): kept under the chat\'s media/, a reply to the text, served once the temp file is gone; a guest\'s chat too', async () => {
+    const L = await filesLimb({}, { viaPort: true });
+    await L.call('POST', 'chats', { being: 'e' });
+    const text = await L.b.send('app:egpt', 'claro');
+    const tmp = join(L.root, 'egpt-voice-reply-0011.ogg');
+    await writeFile(tmp, 'OggS reply');
+    const sent = await L.b.sendMedia('app:egpt', tmp, { replyTo: text.confirmedId, persona: 'egpt', [SPINE_VOICE]: true });
+    await unlink(tmp);
+    const m = (await messagesOf(L, 'app:egpt')).at(-1);
+    expect(m).toMatchObject({ id: sent.confirmedId, from: 'e', text: '', done: true, reply_to: { id: text.confirmedId, from: 'e', text: 'claro' }, file: { name: `saved-${sent.confirmedId}-egpt-voice-reply-0011.ogg`, mime: 'audio/ogg', ready: true } });
+    expect(await readdir(join(L.folder('egpt'), 'media'))).toEqual([m.file.name]);
+    expect(await (await L.call('GET', `files/${m.file.id}`)).text()).toBe('OggS reply');
+    expect(L.saves).toEqual([expect.objectContaining({ chatID: 'app:egpt', network: 'app', kind: 'audio', isVoiceNote: true, isSender: true, senderName: 'E' })]);
+  });
+
+  it('a guest\'s chat gets the voice reply, and the guest is served it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-guest-voice-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'media'));
+    const onMedia = async (meta) => { const dest = join(root, 'media', meta.fileName); await copyFile(meta.localPath, dest); return dest; };
+    const L = await limb({ folderOf: async () => root }, { viaPort: true });
+    L.b.onMedia(onMedia);
+    await L.pairGuest();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e' })).json();
+    await writeFile(join(root, 'tmp.ogg'), 'OggS guest');
+    await L.b.sendMedia(id, join(root, 'tmp.ogg'), { [SPINE_VOICE]: true });
+    const [m] = await messagesOf(L, id);
+    expect(await (await L.call('GET', `files/${m.file.id}`)).text()).toBe('OggS guest');
+  });
+
+  it('a being\'s own path outside its folder stays refused, named like a voice reply too: no option it can spell lets it through', async () => {
+    const L = await filesLimb({}, { viaPort: true });
+    await L.call('POST', 'chats', { being: 'e' });
+    const outside = join(L.root, 'egpt-voice-reply-0011.ogg');
+    await writeFile(outside, 'no');
+    const spelled = JSON.parse(JSON.stringify({ caption: 'x', 'spine voice-out': true, 'Symbol(spine voice-out)': true, SPINE_VOICE: true, [SPINE_VOICE]: true }));
+    expect(await L.b.sendMedia('app:egpt', outside, spelled)).toBeFalsy();
+    expect(L.b.sendFailure('app:egpt')).toMatch(/not a file of this conversation's folder/);
+    expect(await messagesOf(L, 'app:egpt')).toEqual([]);
+    expect(L.saves).toEqual([]);
+  });
+
+  it('a voice note: 🎧 on it through the placement the limb is handed, while the transcriber still holds it, off after', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-listening-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'media'));
+    const onMedia = async (meta) => { const dest = join(root, 'media', meta.fileName); await copyFile(meta.localPath, dest); return dest; };
+    let release;
+    const hold = new Promise((r) => { release = r; });
+    const transcribe = async (path, cfg, log, meta, listening) => { const end = await listening?.(); try { await hold; return 'hola'; } finally { await end?.(); } };
+    let port = null;
+    const outboundFor = (chatId) => makeOutbound({ bridge: { ...port, beingAccount: true } })(null, chatId);
+    const L = await limb({ folderOf: async () => root, mediaDir: join(root, 'uploads'), transcribe, outboundFor,
+      resolveTranscriptionService: async () => ({ enabled: true, postsBack: false, listeningReaction: 'operator' }) }, { viaPort: true });
+    port = L.b;
+    L.b.onMedia(onMedia);
+    const token = await L.pair();
+    await L.call('POST', 'chats', { being: 'wren' });
+    const { message } = await (await fetch(`${L.base}chats/app:wren/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/ogg', 'X-Filename': 'voice-1.ogg', 'X-Voice': '1' }, body: 'opus' })).json();
+    const note = async () => (await messagesOf(L, 'app:wren')).find((m) => m.id === message.id);
+    await waitUntil(async () => expect((await note()).reactions).toEqual([{ emoji: '🎧', by: 'wren' }]));
+    expect((await note()).transcript).toBeUndefined();
+    release();
+    await waitUntil(async () => expect(await note()).toMatchObject({ transcript: true, text: 'hola', reactions: [] }));
   });
 
   it('a file\'s id survives a restart: kept in the message log', async () => {

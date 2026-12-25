@@ -178,7 +178,7 @@ import { savedEntry, withMediaLines, startVoiceNote } from './limb-intake.mjs';
 import { transcribeVoiceNote } from '../incoming-media.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
 import { createHealthWatch } from './app-health.mjs';
-import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS } from './limb-panel.mjs';
+import { json, readBody, sinceOf, openStream, startServer, createRetries, createPanels, windowWait, ID_RE, PING_MS, SPINE_VOICE } from './limb-panel.mjs';
 import { SESSION_MS, GUEST_PREFIX, guestKey } from './app-devices.mjs';
 import { HTTP_DEFAULTS } from './http.mjs';
 import { createAppPlugins, PLUGIN_NAME_RE, PLUGIN_PREFIX } from './app-plugins.mjs';
@@ -376,6 +376,7 @@ export async function startAppBridge({
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   transcribe = null,          // the node's transcriber, resolveTranscriptionService(chatId) its verdict for a chat, transcribeCfg its config: a voice note's transcription, as every limb's (limb-intake startVoiceNote)
   transcribeCfg = null,
+  outboundFor = null,         // boot's one placement of a reaction, as the other limbs': the 🎧 on a voice note while it is transcribed
   resolveTranscriptionService = async () => ({ enabled: false, postsBack: false }),
   postsBackDelayMs = 0,
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
@@ -1048,7 +1049,7 @@ export async function startAppBridge({
       const started = await startVoiceNote({
         path: tmp, chatId: chat.chatId, title: nameOf(chat, null), msgId: m.id, tsMs: m.ts, author: who.name, operatorSent: () => who.role === 'operator',
         svc, echoPlan: () => ({ rank: 0, winner: false }), echoMaxAgeMs: 0, echoTimeoutMs: 0, postsBackDelayMs, audioCfg: transcribeCfg ?? {},
-        transcribe, outboundFor: null, reply: async () => {}, serial: transcribing, onLog: log,
+        transcribe, outboundFor: chat.being ? outboundFor : null, reply: async () => {}, serial: transcribing, onLog: log, onlyHere: true,
       });
       pending = started.pending;
       const text = pending ? started.text : await save(started.text, null);
@@ -1322,8 +1323,22 @@ export async function startAppBridge({
     return json(res, 200, { versionName: u.versionName, versionCode: u.versionCode, size: u.size, file_id: u.file_id });
   }
 
+  // The spine's voice reply (SPINE_VOICE), a temp file: saved under the chat's media/ by the host's onMedia, as its other
+  // audio is, then sent from there as a reply to the text it speaks.
+  async function keepVoice(chat, path, { persona = null, replyTo = null }) {
+    const id = String(panels.nextTick()), name = basename(path);
+    const r = await onMedia?.({
+      chatID: chat.chatId, chatName: nameOf(chat, null), chatType: 'private', network: 'app', msgId: id, senderName: titleOf(persona ?? chat.being),
+      isSender: true, ts: now(), kind: 'audio', mime: mimeOf(name), fileName: name, caption: null, isVoiceNote: true, backlog: false, localPath: path,
+    });
+    if (!r) { log(`media for ${chat.chatId}: the voice reply was not saved`); return { why: `${name}: not saved` }; }
+    const f = await fileOf(chat, savedEntry(r, { kind: 'audio', localPath: path }).savedPath);
+    return f.file ? { ...f, own: { id, ...(replyTo != null ? { reply: String(replyTo) } : {}) } } : f;
+  }
+
   // A being's file (/media): one of its chat's folder, under a new id.
-  async function fileOf(chat, path) {
+  async function fileOf(chat, path, opts = {}) {
+    if (opts[SPINE_VOICE]) return keepVoice(chat, path, opts);
     const f = await inChat(chat, path);
     if (f.why) { log(`media for ${chat.chatId}: ${f.why}`); return { why: `${basename(String(path))}: not a file of this conversation's folder` }; }
     return { file: { id: newFileId(), name: basename(f.abs), size: f.size, mime: mimeOf(f.abs), path: f.rel } };

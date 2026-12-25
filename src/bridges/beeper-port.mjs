@@ -21,6 +21,7 @@ import { makeWrapPersona } from './persona-wrap.mjs';
 // observing peer classifies a streaming frame by this token's PRESENCE, so a private copy would
 // drift the mesh mirror out of that classification the moment either literal changed.
 import { LIVE_FRAME_MARK } from '../dispatch-line.mjs';
+import { SPINE_VOICE } from './limb-panel.mjs';
 
 // The SETTLED counterpart of LIVE_FRAME_MARK for a showThink stream (operator 2026-08-31: "instead
 // of 'done' please use an emoji"). ✅ is the very check the retired "✅ Done" carried — kept so the
@@ -269,7 +270,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // every other outbound (C13, 2026-07-26 — both used to stamp without wrapping).
     sendMedia(chat, filePath, opts = {}) {
       const caption = opts.caption != null ? wrapPersona(opts, opts.caption) : null;
-      return real.sendMedia?.(chat, filePath, { caption, persona: opts.persona, replyTo: opts.replyTo ?? null, ...(opts.own === false ? { own: false } : {}) });
+      return real.sendMedia?.(chat, filePath, { caption, persona: opts.persona, replyTo: opts.replyTo ?? null, ...(opts.own === false ? { own: false } : {}), ...(opts[SPINE_VOICE] ? { [SPINE_VOICE]: true } : {}) });
     },
     editOwn(chat, msgId, text, opts = {}) { return real.editMessage?.(chat, msgId, wrapPersona(opts, text)); },
     // An app door's line into a Telegram bot chat, posted by the bot and taken as the operator's own (telegram.mjs postAsOperator); null elsewhere.
