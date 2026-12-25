@@ -6,10 +6,13 @@ import { icon } from './icons.js';
 import { t } from './i18n.js';
 
 const PROBE_MS = 10_000;
+export const WAIT_MS = 8000;   // with nothing to show, how long before a view says so
 const QUEUE_DAYS = 7;
 let offline = false, synced = 0, probing = null;
 
 export const isOffline = () => offline;
+// A failed read that the node did not answer: nothing came, or a gateway said it is not there (502 and up).
+export const unanswered = (e) => e.status === 0 || e.status >= 502;
 
 const clock = (ts) => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const label = () => (synced ? t('Offline — last synced {time}', { time: clock(synced) }) : t('Offline'));
@@ -63,7 +66,8 @@ function goOffline(at) {
 // A read the worker cannot stand in for (X-Egpt-Live): ok only if the node itself answered.
 async function probe() {
   try {
-    const r = await fetch('/app/status', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Egpt-Live': '1' } });
+    // Timed out: probes of a node that never answers must not pile up on the connections.
+    const r = await fetch('/app/status', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Egpt-Live': '1' }, signal: AbortSignal.timeout(PROBE_MS) });
     if (r.ok) return back();
     if (r.status === 401) window.egptNative?.renewSession?.();
   } catch { /* still no answer */ }
@@ -83,6 +87,27 @@ export function register() {
     .then(() => navigator.serviceWorker.ready)
     .then(() => { try { window.egptNative?.offlineReady?.(); } catch { /* an older app */ } })
     .catch(() => {});
+}
+
+// The worker's copy of a read, straight from its cache (no wait for the node): its JSON, or null.
+export async function savedCopy(path) {
+  try { return (await (await caches.match(`/app/${path}`))?.json()) ?? null; } catch { return null; }
+}
+// The chats' messages the phone has: [{ chatId, messages }].
+export async function savedMessages() {
+  const out = [];
+  try {
+    for (const name of await caches.keys()) {
+      if (!name.startsWith('egpt-ui-')) continue;
+      const cache = await caches.open(name);
+      for (const key of await cache.keys()) {
+        const m = /^\/app\/chats\/([^/]+)\/messages$/.exec(new URL(key.url).pathname);
+        const r = m && await (await cache.match(key))?.json().catch(() => null);
+        if (r?.messages) out.push({ chatId: decodeURIComponent(m[1]), messages: r.messages });
+      }
+    }
+  } catch { /* no cache storage */ }
+  return out;
 }
 
 const qkey = (chatId) => `egpt-queued:${chatId}`;

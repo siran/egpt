@@ -18,6 +18,7 @@ import { searcher, hitRow, filterChips, openAt, MIN_CHARS } from './find.js';
 import { saved, savedTile } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
+import { isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
 import { t } from './i18n.js';
 
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
@@ -116,6 +117,7 @@ export function chatsView() {
   let guest = false, items = [], last = null, gone = false, busy = false, ordering = false, shown = [];   // shown: the pinned keys on screen, in order
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   const strip = h('div', { class: 'strip', onscroll: holding.stop });
+  let silent = false;   // nothing to show and the node does not answer
   let beings = [], stripAt = 0;   // stripAt: its sideways scroll, lost when the list's children are replaced
   // The strip goes away with the list and comes back, wherever the list is, as soon as it is scrolled back up.
   let scrolledTo = 0, hiddenBy = 0;
@@ -133,6 +135,7 @@ export function chatsView() {
   saved.load().then(() => { if (!gone && last) draw(); });
   async function open(i) {
     if (busy) return;
+    if (isOffline()) return showError(new Error(t('This chat has not been saved on this phone.')));   // no chat of it yet: nothing of it here
     busy = true;
     try {
       const href = i.being ? chatHref((await api('chats', { method: 'POST', body: { being: i.being } })).id) : await doorOf(i);
@@ -153,6 +156,7 @@ export function chatsView() {
     if (s.off || guest || s.q !== q || q.length < MIN_CHARS || s.status === 'wait') return [];   // none while the typing goes on
     const mine = s.status === 'busy', said = (t) => h('p', { class: 'muted pad' }, t);
     return [h('div', { class: 'group' }, t('Messages')),
+      ...(s.local ? [said(t('Searched only what is saved on this phone.'))] : []),
       ...s.results.map((r) => hitRow(r, openHit, !guest && archive.has(r.conversation ?? r.chat))),
       ...(s.more ? [h('button', { type: 'button', class: 'row more', disabled: mine, onclick: () => finder.more() }, t('More'))] : []),
       ...(mine ? [said(t('Searching…'))] : s.error ? [said(t('Search failed: {error}', { error: s.error }))] : !s.results.length ? [said(t('No message matches.'))] : []),
@@ -299,8 +303,9 @@ export function chatsView() {
       nodes.push(h('button', { type: 'button', class: 'row archived', onclick: () => view(true) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Archived ({n})', { n: away.length }))),
         unreadMark(away.reduce((n, i) => n + freshCount(marks, i.key, i.in), 0))));
     }
+    if (last === null) nodes.length = 0;   // no list yet: not "no chats"
     const messages = messageNodes(search.value.trim()), filtered = drawFilters(search.value.trim());
-    if (!nodes.length && !messages.length) nodes.push(items.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
+    if (!nodes.length && !messages.length) nodes.push(last === null ? h('p', { class: 'muted pad' }, silent ? t('Nothing saved on this phone yet. The node is not answering.') : t('Loading…')) : items.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
     list.replaceChildren(...(filtered ? [] : nodes), ...messages);   // filtered: only the messages
     strip.scrollLeft = stripAt;
   }
@@ -323,17 +328,28 @@ export function chatsView() {
       items = itemsOf(chats, convs);
       firstUse(marks, items);
       draw();
-    } catch (e) { if (!gone) showError(e); }
+    } catch (e) {
+      if (gone) return;
+      showError(e);
+      if (unanswered(e)) nothing();
+    }
   }
-  // The last list on this phone is drawn at once; the node's replaces it when it answers.
-  const cached = stored(CACHE_KEY, (v) => { const c = JSON.parse(v); if (!Array.isArray(c?.chats)) throw new Error('chats cache: not a list'); return c; }, null);
-  if (cached) {
-    ({ guest, beings = [] } = cached);
-    last = JSON.stringify([cached.chats, cached.convs, beings]);
-    items = itemsOf(cached.chats, cached.convs);
+  function nothing() { if (!gone && last === null) { silent = true; draw(); } }
+  const waited = setTimeout(nothing, WAIT_MS);
+  // The last list on this phone is drawn at once (else the one in the worker's copies); the node's replaces it when it answers.
+  function show(c) {
+    guest = !!c.guest;
+    beings = c.beings ?? [];
+    last = JSON.stringify([c.chats, c.convs, beings]);
+    items = itemsOf(c.chats, c.convs);
     if (guest) { work.remove(); today.remove(); } else controls.hidden = false;
     draw();
   }
+  const cached = stored(CACHE_KEY, (v) => { const c = JSON.parse(v); if (!Array.isArray(c?.chats)) throw new Error('chats cache: not a list'); return c; }, null);
+  if (cached) show(cached);
+  else Promise.all(['status', 'chats', 'conversations'].map(savedCopy)).then(([s, chats, convs]) => {
+    if (!gone && last === null && Array.isArray(chats)) show({ chats, convs, guest: s?.you?.role === 'guest', beings: s?.beings });
+  });
 
   // Live: an event from the node (a message, a conversation's last line moving) reads the list again, debounced; so does
   // the page shown again and the network back. A stream the browser gave up on is opened again later.
@@ -358,7 +374,7 @@ export function chatsView() {
   window.addEventListener('online', onShow);
   load();
   const stop = () => { clearTimeout(soon); clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('online', onShow); };
-  return { el, dispose() { gone = true; stop(); finder.stop(); holding.stop(); menu.close(); window.removeEventListener('egpt-count', draw); window.removeEventListener('egpt-beings', nodesChanged); } };
+  return { el, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); window.removeEventListener('egpt-count', draw); window.removeEventListener('egpt-beings', nodesChanged); } };
 }
 
 export function newChatView(handle) {

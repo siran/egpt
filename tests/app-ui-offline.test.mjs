@@ -1,6 +1,7 @@
 // app-ui-offline.test.mjs — the web UI offline: the service worker (sw.js) keeps the page's files and the last answer of
 // each read and serves them when the node does not answer; the page shows a struck-out cloud (offline.js) and reloads
-// when the node is back; in the app, a line that cannot be sent is queued in the phone (egptNative.queueSend).
+// when the node is back; in the app, a line that cannot be sent is queued in the phone (egptNative.queueSend). With the
+// node refusing or never answering, the list and the chats opened before are drawn from the worker's copies.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
@@ -16,22 +17,28 @@ function worker(network) {
     put: async (url, r) => { store.set(String(url), r); },
     match: async (url) => store.get(String(url))?.clone(),
     keys: async () => [...store.keys()].map((url) => ({ url })),
-    delete: async (url) => store.delete(url),
+    delete: async (key) => store.delete(key.url ?? key),
   };
   const self = { location: new URL(`${ORIGIN}/app/ui/sw.js`), registration: { scope: `${ORIGIN}/app/ui/` }, clients: { claim: async () => {} }, skipWaiting: async () => {},
     addEventListener: (type, f) => { listeners[type] = f; } };
-  const ctx = vm.createContext({ self, caches: { open: async () => cache, keys: async () => ['egpt-ui-v0', 'other'], delete: async (k) => { store.set(`deleted ${k}`, 1); } },
+  // As in a browser: the cache opens after the page has had the chance to read the answer it was given.
+  const ctx = vm.createContext({ self, caches: { open: async () => { await new Promise((r) => setImmediate(r)); return cache; }, keys: async () => ['egpt-ui-v0', 'other'], delete: async (k) => { store.set(`deleted ${k}`, 1); } },
     fetch: network, URL, Response, Headers, Promise, setTimeout, clearTimeout, Error, Number, Set, Math, String, Array, Object });
   vm.runInContext(SW, ctx);
-  const ask = async (path, { method = 'GET', headers = {} } = {}) => {
-    const req = new Request(`${ORIGIN}${path}`, { method, headers });
+  const send = (req) => {
     let reply, waits = [];
     listeners.fetch({ request: req, respondWith: (p) => { reply = p; }, waitUntil: (p) => waits.push(p) });
+    return { reply, waits };
+  };
+  const ask = async (path, { method = 'GET', headers = {} } = {}) => {
+    const { reply, waits } = send(new Request(`${ORIGIN}${path}`, { method, headers }));
     const r = reply ? await reply : null;
     await Promise.all(waits);
     return r;
   };
-  return { listeners, store, ask };
+  // A page being opened (a Request cannot be made with that mode outside a browser).
+  const open = (path) => send({ url: `${ORIGIN}${path}`, method: 'GET', mode: 'navigate', headers: new Headers() }).reply;
+  return { listeners, store, ask, send, open };
 }
 const down = async () => { throw new TypeError('network down'); };
 const page = (extra = {}) => async (req) => {
@@ -92,6 +99,55 @@ describe('sw.js', () => {
     expect([...w.store.keys()].map((u) => new URL(u).pathname + new URL(u).search)).toEqual(['/app/chats/x/messages?since=0']);
   });
 
+  it('an answer the page reads at once is still kept, a read and a file of the page alike', async () => {
+    let n = 0;
+    const w = worker(async () => new Response(`v${++n}`));
+    for (const path of ['/app/chats', '/app/ui/theme.js', '/app/ui/theme.js']) {
+      const { reply, waits } = w.send(new Request(`${ORIGIN}${path}`));
+      await (await reply).text();
+      await Promise.all(waits);
+    }
+    expect(await w.store.get(`${ORIGIN}/app/chats`).text()).toBe('v1');
+    expect(await w.store.get(`${ORIGIN}/app/ui/theme.js`).text()).toBe('v3');
+  });
+
+  it('a node that never answers: the page comes from its copy after 2 s and its other files at once; data still waits 6 s; the next opening asks the node again', async () => {
+    let up = false;
+    const w = worker(async () => (up ? new Response('new') : new Promise(() => {})));
+    for (const p of ['/app/ui/', '/app/ui/app.js', '/app/status']) w.store.set(`${ORIGIN}${p}`, new Response('old'));
+    const got = [];
+    const note = (name, reply) => reply.then(async (r) => got.push(`${name} ${await r.text()}`));
+    note('page', w.open('/app/ui/'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(got).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    note('file', w.send(new Request(`${ORIGIN}/app/ui/app.js`)).reply);
+    note('data', w.send(new Request(`${ORIGIN}/app/status`)).reply);
+    await flush();
+    expect(got).toEqual(['page old', 'file old']);
+    await vi.advanceTimersByTimeAsync(6000);
+    await flush();
+    expect(got).toEqual(['page old', 'file old', 'data old']);
+    up = true;
+    note('page', w.open('/app/ui/'));
+    await flush();
+    note('file', w.send(new Request(`${ORIGIN}/app/ui/app.js`)).reply);
+    await flush();
+    expect(got.slice(3)).toEqual(['page new', 'file new']);
+  });
+
+  it('searches and catch-ups are not kept; chats\' messages are counted apart from every other read', async () => {
+    const w = worker(page());
+    for (const p of ['/app/search?q=abc', '/app/notes?since=9']) expect(await w.ask(p), p).toBeNull();
+    await w.ask('/app/chats/x/messages?since=0');
+    for (let i = 0; i < 301; i++) await w.ask(`/app/folder?path=${i}`);
+    expect(w.store.has(`${ORIGIN}/app/chats/x/messages?since=0`)).toBe(true);
+    expect(w.store.has(`${ORIGIN}/app/folder?path=0`)).toBe(false);
+    expect(w.store.size).toBe(301);
+  });
+
   it('activation drops the caches of an older version', async () => {
     const w = worker(page());
     let done;
@@ -106,9 +162,10 @@ describe('sw.js', () => {
 class El extends EventTarget {
   constructor(tag) { super(); Object.assign(this, { tagName: tag, kids: [], style: {}, value: '', hidden: false, className: '', textContent: '', innerHTML: '' }); this.classList = { add: (c) => { this.className += ` ${c}`; }, remove() {}, toggle() {}, contains: (c) => this.className.split(' ').includes(c) }; }
   setAttribute(k, v) { this[k] = v; }
-  append(...k) { this.kids.push(...k); }
-  replaceChildren(...k) { this.kids = k; }
-  remove() {}
+  append(...k) { for (const x of k) if (x instanceof El) x.parentNode = this; this.kids.push(...k); }
+  replaceChildren(...k) { this.kids = []; this.append(...k); }
+  remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); }
+  getBoundingClientRect() { return { top: 0 }; }
   focus() {}
   find(p) { for (const k of this.kids) { if (!(k instanceof El)) continue; if (p(k)) return k; const f = k.find(p); if (f) return f; } return null; }
 }
@@ -251,6 +308,131 @@ describe('a line sent offline', () => {
     expect(queued).toEqual([]);
     expect(status(v)).toContain('queued, sends when back online');
     v.dispose();
+  });
+});
+
+describe('the node refusing or never answering: what the phone has', () => {
+  const WA = 'whatsapp/x';
+  const COPIES = {
+    '/app/status': { you: { name: 'An', role: 'operator' } },
+    '/app/chats': [{ id: 'app:e.1', title: 'Huerta', being: 'e', conversation: WA, surface: 'whatsapp', last_ts: 2 }],
+    '/app/conversations': [{ conversation: WA, title: 'Huerta', surface: 'whatsapp', beings: [{ handle: 'e' }], last_ts: 2, chat: 'app:e.1' }, { conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: [{ handle: 'e' }], last_ts: 1, chat: null }],
+    '/app/chats/app%3Ae.1/messages?since=0': { seq: 1, messages: [{ seq: 1, id: 'm1', from: 'Maria', text: 'regar temprano', ts: 1, done: true }] },
+  };
+  const never = () => new Promise(() => {});
+  const refused = async () => { throw new TypeError('refused'); };
+  const answers = async (url) => (url in COPIES ? json(COPIES[url]) : json({}, 404));
+  const saved = (copies) => vi.stubGlobal('caches', { match: async (url) => { const k = Object.keys(copies).find((p) => p === url); return k ? json(copies[k]) : undefined; } });
+  // The worker's part for a path with no copy: the request is the node's.
+  const node = (how) => vi.stubGlobal('fetch', vi.fn(how));
+  const shown = (e) => (typeof e === 'string' ? e : [e.textContent, ...e.kids.map(shown)].join(' '));
+  const all = (e, p) => (e instanceof El ? [...(p(e) ? [e] : []), ...e.kids.flatMap((k) => all(k, p))] : []);
+  async function list() {
+    const { chatsView } = await import('../src/bridges/app-ui/chats.js');
+    const v = chatsView();
+    await flush();
+    return v;
+  }
+  async function chat(id = 'app:e.1') {
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView(id);
+    await flush();
+    return v;
+  }
+  const UNSAVED = 'This chat has not been saved on this phone.', NOTHING = 'Nothing saved on this phone yet. The node is not answering.';
+
+  it('the list is drawn at once from the worker\'s copies when localStorage has none, with no wait for the node', async () => {
+    for (const how of [never, refused]) {
+      saved(COPIES);
+      node(how);
+      store.clear();
+      const v = await list();
+      expect(shown(v.el)).toContain('Huerta');
+      expect(shown(v.el)).not.toContain('Loading…');
+      v.dispose();
+    }
+  });
+
+  it('nothing saved: said in plain words, at once when refused, after 8 s when nothing answers; a list that comes later replaces it', async () => {
+    saved({});
+    node(refused);
+    let v = await list();
+    expect(shown(v.el)).toContain(NOTHING);
+    v.dispose();
+    let release;
+    const held = new Promise((r) => { release = r; });
+    node(async (url) => { await held; return answers(url); });
+    v = await list();
+    expect(shown(v.el)).toContain('Loading…');
+    const sorter = all(v.el, (e) => e.tagName === 'select')[0];
+    sorter.dispatchEvent(new Event('change'));
+    expect(shown(v.el)).not.toContain('No chats yet.');
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(shown(v.el)).toContain(NOTHING);
+    release();
+    await flush();
+    expect(shown(v.el)).toContain('Huerta');
+    expect(shown(v.el)).not.toContain(NOTHING);
+    v.dispose();
+  });
+
+  it('a chat opened before shows its messages at once; the node\'s answer adds what is new without doubling anything', async () => {
+    saved(COPIES);
+    let release;
+    const held = new Promise((r) => { release = r; });
+    const more = { seq: 2, messages: [...COPIES['/app/chats/app%3Ae.1/messages?since=0'].messages, { seq: 2, id: 'm2', from: 'Maria', text: 'y podar', ts: 2, done: true }] };
+    node(async (url) => { await held; return url.endsWith('since=0') ? json(more) : answers(url); });
+    const v = await chat();
+    const rows = () => all(v.el, (e) => /^msg/.test(e.className)).length;
+    expect(rows()).toBe(1);
+    expect(shown(v.el)).toContain('Huerta');
+    release();
+    await flush();
+    expect(rows()).toBe(2);
+    expect(all(v.el, (e) => e.className.startsWith('net '))).toHaveLength(1);
+    v.dispose();
+  });
+
+  it('a chat never opened says it is not saved here: at once when refused, after 8 s when nothing answers; the node\'s messages replace the line', async () => {
+    saved({ '/app/chats': COPIES['/app/chats'] });
+    let release;
+    const held = new Promise((r) => { release = r; });
+    node(async (url) => { await held; return answers(url); });
+    let v = await chat();
+    expect(shown(v.el)).not.toContain(UNSAVED);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(shown(v.el)).toContain(UNSAVED);
+    release();
+    await flush();
+    expect(shown(v.el)).not.toContain(UNSAVED);
+    expect(all(v.el, (e) => /^msg/.test(e.className))).toHaveLength(1);
+    v.dispose();
+    node(refused);
+    v = await chat();
+    expect(shown(v.el)).toContain(UNSAVED);
+    v.dispose();
+  });
+
+  it('offline, a tap on a conversation with no chat says it is not saved here and sends nothing', async () => {
+    saved(COPIES);
+    node(refused);
+    const v = await list();
+    const row = all(v.el, (e) => e.tagName === 'button' && e.className === 'row').find((e) => shown(e).includes('Zeta'));
+    fetch.mockClear();
+    row.dispatchEvent(new Event('click'));
+    await flush();
+    expect(document.getElementById('error').textContent).toBe(UNSAVED);
+    expect(fetch).not.toHaveBeenCalled();
+    v.dispose();
+  });
+
+  it('a probe that gets no answer is given up, not left to pile up', async () => {
+    node(refused);
+    const { api } = await import('../src/bridges/app-ui/api.js');
+    await api('chats').catch(() => {});
+    fetch.mockClear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
 });
 
