@@ -63,8 +63,16 @@ applyTheme();
 if (document.documentElement) document.documentElement.lang = lang();
 document.getElementById('disconnected').textContent = t('Disconnected, tap to reconnect');
 document.getElementById('error').addEventListener('click', clearError);
-// The session not renewed (api.js): a reload only on a tap, the view disposed first (a chat saves its draft).
-document.getElementById('disconnected').addEventListener('click', () => { current?.dispose?.(); location.reload(); });
+// A reload only on a tap, the view disposed first (a chat saves its draft).
+const reload = () => { current?.dispose?.(); location.reload(); };
+// The session not renewed (api.js).
+document.getElementById('disconnected').addEventListener('click', reload);
+// The node serves a newer UI (offline.js).
+const update = document.getElementById('update');
+if (update) {
+  update.textContent = t('New version, tap to update');
+  update.addEventListener('click', reload);
+}
 window.addEventListener('unhandledrejection', (e) => showError(e.reason));
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', tellViewing);

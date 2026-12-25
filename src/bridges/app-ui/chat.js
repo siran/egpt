@@ -87,7 +87,7 @@ export function chatView(chatId) {
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [call, folder, badge] }), tabs.bar, ...tabs.panes, found, pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
-  let seq = 0, last = null, es = null, retry = null, fails = 0, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve(), ready = false;
+  let seq = 0, last = null, es = null, retry = null, fails = 0, dropped = false, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve(), ready = false;
   // Seen, in the list's own key, up to what the node's card of this chat says now (read again: its `in` is the node's word).
   const seeing = (card) => { if (!document.hidden && !gone) markSeen(card?.conversation ?? chatId, card?.in); };
   const seeAgain = () => api('chats').then((cs) => seeing(cs.find((c) => c.id === chatId))).catch(showError);
@@ -374,10 +374,15 @@ export function chatView(chatId) {
     clearTimeout(retry);
     es?.close();
     es = new EventSource(`${BASE}${chatPath(chatId)}/events?since=${seq}`);
-    es.onopen = () => { fails = 0; live.classList.add('on'); };
+    es.onopen = () => {
+      fails = 0; live.classList.add('on');
+      if (dropped && !document.hidden) seeAgain();   // the node may have restarted: a read says which UI it serves now
+      dropped = false;
+    };
     es.onmessage = (e) => { const m = JSON.parse(e.data); seq = Math.max(seq, m.seq); upsert(m); };
     es.onerror = () => {
       live.classList.remove('on');
+      dropped = true;
       if (es?.readyState !== EventSource.CLOSED) return;   // the browser reconnects by itself, from the last id
       es = null;
       later();

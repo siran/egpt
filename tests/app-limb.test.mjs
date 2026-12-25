@@ -7,7 +7,7 @@
 // a failed upload. v0.9: update channels; the operator's notes, /app/notes (files under notes/), {notes_changed} on ?notes=1.
 // v1.1: the phone, /app/phone/* (an operator device's alone): the notification mirror into app:phone; {phone_request} on ?phone=1.
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink, stat, utimes } from 'node:fs/promises';
+import { rename, mkdtemp, rm, mkdir, writeFile, readFile, readdir, copyFile, symlink, unlink, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request, createServer } from 'node:http';
@@ -1866,6 +1866,39 @@ describe('web UI (v0.4)', () => {
     expect(next.status).toBe(200);
     expect(await next.text()).toBe('<p>2</p>');
     expect(next.headers.get('etag')).not.toBe(etag);
+  });
+
+  it('the UI version: a hash of the served files, on every paired device\'s answers and in index.html\'s meta; the ETag follows it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-ui-version-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'index.html'), '<meta name="egpt-ui" content="">');
+    await writeFile(join(root, 'app.js'), 'one');
+    const seen = async () => {
+      const L = await uiLimb({ uiDir: root });
+      const r = await L.byCookie('GET', 'chats');
+      const version = r.headers.get('x-egpt-ui');
+      expect((await L.call('GET', 'status')).headers.get('x-egpt-ui')).toBe(version);
+      expect((await fetch(`${L.base}status`)).headers.has('x-egpt-ui')).toBe(false);
+      const page = await L.byCookie('GET', 'ui/');
+      expect(await page.text()).toBe(`<meta name="egpt-ui" content="${version}">`);
+      return { version, etag: page.headers.get('etag') };
+    };
+    const first = await seen();
+    expect(first.version).toMatch(/^[A-Za-z0-9_-]{16}$/);
+    await writeFile(join(root, 'notes.txt'), 'not served');
+    expect(await seen()).toEqual(first);
+    await writeFile(join(root, 'app.js'), 'two');
+    const changed = await seen();
+    expect(changed.version).not.toBe(first.version);
+    expect(changed.etag).not.toBe(first.etag);
+    await rename(join(root, 'app.js'), join(root, 'b.js'));
+    expect((await seen()).version).not.toBe(changed.version);
+  });
+
+  it('the page it ships has the meta the node fills', async () => {
+    const L = await uiLimb();
+    const version = (await L.byCookie('GET', 'chats')).headers.get('x-egpt-ui');
+    expect(await (await L.byCookie('GET', 'ui/')).text()).toContain(`<meta name="egpt-ui" content="${version}">`);
   });
 });
 

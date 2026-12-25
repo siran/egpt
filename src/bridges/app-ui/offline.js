@@ -35,10 +35,17 @@ export function offlineBadge() {
   return el;
 }
 
+// The node's UI (X-Egpt-Ui) against the one this page runs (index.html's meta): another one shows the "New version"
+// pill (app.js). No meta or no header: no check.
+function noteUi(r) {
+  const running = document.querySelector?.('meta[name="egpt-ui"]')?.content, served = r.headers?.get?.('x-egpt-ui');
+  if (running && served) document.getElementById('update').hidden = served === running;
+}
+
 // The node answered (a response), or did not (noteLost).
 export function noteResponse(r) {
   const at = Number(r.headers?.get?.('x-egpt-cached-at'));
-  if (!at) { synced = Date.now(); if (offline) back(); return; }
+  if (!at) { noteUi(r); synced = Date.now(); if (offline) back(); return; }
   goOffline(at);
 }
 // With no worker (a plain browser without one) a failure is just an error, as before.

@@ -10,6 +10,7 @@
 // port adapter (beeper-port.mjs), as http.mjs is, so replies leave through the one sender path.
 //   POST /app/pair {code, device}                    → {token, node: {name, version}}; every other call: Authorization: Bearer <token>
 //   GET  /app/status                                 → status()
+//                                                    every answer to a paired device carries X-Egpt-Ui: the web UI's version (uiVersionOf)
 //                                                    an operator device's also has server: {disk?: {free_bytes, total_bytes} (EGPT_HOME's volume), memory?: {free_bytes, total_bytes},
 //                                                    process?: {rss_bytes, heap_used_bytes}, load?: [1m, 5m, 15m] (not on Windows), last_upgrade?: {at, from, to, kind}
 //                                                    (commits), update?: {waiting, behind?, to?} (the 6-hourly look at upstream)}; a field the node cannot give is left out; a guest's has no server
@@ -220,6 +221,7 @@ const UI_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const UI_TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png' };
 const UI_CSP = "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const FILE_CSP = "default-src 'none'; sandbox";
+const UI_META = '<meta name="egpt-ui" content="';   // index.html's, filled by ui() with the version the page then runs
 // The reader's frame: still no script and no request; the page's own styles and data: images, framed by the UI alone.
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
 const FOLDER_IDS_MAX = 10_000;
@@ -310,6 +312,18 @@ const bodyToFile = (req, path, max) => new Promise((resolve, reject) => {
   req.on('error', (e) => { out?.destroy(); reject(e); });
   req.on('close', () => { if (!req.complete) { out?.destroy(); reject(new Error('upload cut short')); } });
 });
+
+// The web UI's version: a hash of the names and contents of the files ui() serves; null with none. Read once, at the
+// limb's start: they change on an upgrade, which restarts the node.
+async function uiVersionOf(dir) {
+  const hash = createHash('sha256');
+  let files = 0;
+  for (const name of (await readdir(dir).catch(() => [])).sort()) {
+    const body = UI_FILE_RE.test(name) && UI_TYPES[extname(name).slice(1)] ? await readFile(join(dir, name)).catch(() => null) : null;
+    if (body) { hash.update(`${name}\0${body.length}\0`).update(body); files++; }
+  }
+  return files ? hash.digest('base64url').slice(0, 16) : null;
+}
 
 export async function startAppBridge({
   bind = '127.0.0.1',
@@ -1345,7 +1359,8 @@ export async function startAppBridge({
     const type = UI_TYPES[extname(file).slice(1)];
     const f = type && UI_FILE_RE.test(file) ? await inDir(uiDir, file) : null;
     if (!f || f.why) return json(res, 404, { error: 'not found' });
-    const body = await readFile(f.abs);
+    let body = await readFile(f.abs);
+    if (file === 'index.html' && uiVersion) body = Buffer.from(body.toString('utf8').replace(`${UI_META}"`, `${UI_META}${uiVersion}"`));
     const etag = `"${createHash('sha256').update(body).digest('base64url').slice(0, 27)}"`;
     const headers = { ETag: etag, 'Cache-Control': 'no-cache', 'Content-Security-Policy': UI_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
     if (String(req.headers['if-none-match'] ?? '').split(',').some((t) => t.trim().replace(/^W\//, '') === etag)) { res.writeHead(304, headers); return res.end(); }
@@ -1618,6 +1633,7 @@ export async function startAppBridge({
     if (!device) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
     if (!['operator', 'guest'].includes(devices.roleOf(device))) return json(res, 403, { error: 'a connector token works on /mcp only' });
     if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
+    if (uiVersion) res.setHeader('X-Egpt-Ui', uiVersion);
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
@@ -1690,6 +1706,7 @@ export async function startAppBridge({
     return json(res, known ? 405 : 404, { error: known ? 'method not allowed' : 'not found' });
   }
 
+  const uiVersion = await uiVersionOf(uiDir);
   let stopped = false;
   const { server, ready: startupReady, alive } = startServer({ bind, port, serve, log, listening: () => `listening on http://${bind}:${port}/app/ — ${chats.size} chat(s)` });
   server.on('upgrade', (req, socket, head) => {   // only the browser screen's WebSocket; anything else is refused
