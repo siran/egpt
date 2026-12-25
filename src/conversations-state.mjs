@@ -16,7 +16,7 @@
 
 import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir, open } from 'node:fs/promises';
 import { existsSync, openSync, readSync, closeSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import { join, dirname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -507,8 +507,9 @@ export async function findChatFolder({ dir, ids, skip = () => false }) {
 
 // (dir, chatId, node) → the live transcripts node `node` writes for the chat, in `dir` or any sibling folder (a folder's
 // name may differ between nodes): transcript.<node>.md, a side group's transcript-<name>.<node>.md, by the chat_id in
-// each one's head. One walk per surface and node, kept everyMs: a caller that polls costs no more.
-export function createTranscriptsOf({ now = Date.now, everyMs = 60_000 } = {}) {
+// each one's head, or, an older file with none, by that node's own conversations.yaml (stateOf(node), as sync.knowledge
+// shares it). One walk per surface and node, kept everyMs: a caller that polls costs no more.
+export function createTranscriptsOf({ now = Date.now, everyMs = 60_000, stateOf = async () => null } = {}) {
   const walks = new Map();   // `${root}\0${node}` → { at, files: Promise<Map<chatId, path[]>> }
   const headOf = async (path) => {
     let fh;
@@ -517,13 +518,20 @@ export function createTranscriptsOf({ now = Date.now, everyMs = 60_000 } = {}) {
     finally { await fh?.close(); }
   };
   async function walk(root, node) {
-    const files = new Map();
+    const files = new Map(), bare = new Map();   // bare: folder -> its transcript.<node>.md with no chat_id
+    const add = (id, path) => files.set(shortChatId(id), [...(files.get(shortChatId(id)) ?? []), path]);
     for (const d of await readdir(root, { withFileTypes: true }).catch(() => [])) {
       if (!d.isDirectory() || ARCHIVED.test(d.name)) continue;
       for (const name of await readdir(join(root, d.name)).catch(() => [])) {
         if (name !== transcriptFile(null, node) && sideTranscriptKey(name, node) == null) continue;
         const path = join(root, d.name, name), id = parseFrontMatter(await headOf(path)).chat_id;
-        if (id) files.set(shortChatId(id), [...(files.get(shortChatId(id)) ?? []), path]);
+        if (id) add(id, path); else if (name === transcriptFile(null, node)) bare.set(d.name, path);
+      }
+    }
+    if (bare.size) {
+      for (const [id, e] of Object.entries((await stateOf(node))?.contacts?.[basename(root)] ?? {})) {
+        const path = !e?.transcript && e?.conversation_path && bare.get(basename(e.conversation_path));
+        if (path) add(id, path);
       }
     }
     return files;

@@ -32,6 +32,16 @@ const put = (path, text, at = T0) => { mkdirSync(dirname(path), { recursive: tru
 const theirText = (audio, text) => line(voiceTranscriptBody(text, { durationSec: 11, audioHash: sha(audio) }), { replyToId: 'n' });
 
 describe('createTranscriptsOf — a chat\'s transcripts by chat id', () => {
+  it('an older file with no chat_id: by the folder that node\'s own conversations.yaml gives the chat', async () => {
+    const root = join(home(), 'whatsapp');
+    const there = put(join(root, 'Fulano-aB3xYz', 'transcript.do.md'), line('hola'));
+    put(join(root, 'Mengano', 'transcript.do.md'), line('hola'));
+    const stateOf = async (node) => (node === 'do' ? { contacts: { whatsapp: { [CHAT]: { conversation_path: '.egpt/conversations/whatsapp/Fulano-aB3xYz' }, [SIDE]: { conversation_path: '.egpt/conversations/whatsapp/Fulano-aB3xYz', transcript: 'Side' } } } } : null);
+    const of = createTranscriptsOf({ now: () => 0, stateOf });
+    expect(await of(join(root, 'Fulano'), CHAT, 'do')).toEqual([there]);
+    expect(await of(join(root, 'Fulano'), SIDE, 'do')).toEqual([]);
+  });
+
   it('finds a folder of another name and a side group\'s file, never another chat\'s, another node\'s or an archived one', async () => {
     const root = home(), of = createTranscriptsOf({ now: () => 0 });
     const there = put(join(root, 'Fulano-aB3xYz', 'transcript.do.md'), doc(CHAT, line('hola')));

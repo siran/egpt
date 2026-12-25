@@ -5194,7 +5194,7 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
     await waitFor(() => fake.accountsGets() > 0 && mouth.accountsGets() > 0);
     const transcriptWith = (needle) => [...io.files].find(([p, t]) => /transcript\.kg\.md$/.test(p) && t.includes(needle))?.[1] ?? null;
     const close = async () => { app.stop(); transcriptor.close(); synthesizer.close(); await mouth.close(); };
-    return { mouth, lines, heard, spoken, transcriptWith, close };
+    return { mouth, lines, heard, spoken, transcriptWith, contacts: () => convState.contacts, close };
   }
 
   // boot's bridges keep their seen-ids in the profile's state/, which outlives a run: ids are unique per run.
@@ -5265,6 +5265,23 @@ describe('the whole node — replying `e` reads the message back (ear, mouth, re
       expect(reveal[0].replyToMessageID).toBe(I('sh-note-ear'));
       expect(node.mouth.posts).toEqual([]);   // the mouth's copy has no record under ITS id, and says nothing
       expect(node.heard).toHaveLength(1);     // one decode for both arrivals
+    } finally { await node.close(); }
+  });
+
+  it('a group BOTH accounts are in, never seen before, the MOUTH\'s copy of the note first: the mouth registers nothing, the ear\'s chat keeps its own transcript', BOOTS_A_NODE, async () => {
+    const node = await bootKg();
+    try {
+      const ts = Date.now();
+      const att = voiceAtt('bytes of the shared note, mouth first');
+      upsert(node.mouth, voiceNote(I('mf-note-mouth'), SHARED_ON_MOUTH, att, ts, { senderID: 'fiona-as-rodz-sees-her' }));
+      await waitFor(() => node.lines.some((l) => /voice transcribed \[shared-as-rodz-sees-it\]/.test(l)));
+      expect(node.contacts()).toEqual({});
+      upsert(fake, voiceNote(I('mf-note-ear'), SHARED_ON_EAR, att, ts));
+      await waitFor(() => node.lines.some((l) => /voice transcribed \[shared-as-an-sees-it\]/.test(l)));
+      await waitFor(() => node.transcriptWith(`[re #${D('mf-note-ear')}] (voice transcription`));
+      expect(Object.keys(node.contacts().whatsapp)).toEqual(['shared-as-an-sees-it']);
+      expect(node.contacts().whatsapp['shared-as-an-sees-it'].slug).toBe('Familia');
+      expect(node.heard).toHaveLength(1);
     } finally { await node.close(); }
   });
 

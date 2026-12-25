@@ -300,6 +300,14 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     const slug = getContact(state, surface, current(surface, chatId))?.slug;
     return slug ? Room.forChat(surface, slug).transcriptPathFor(transcriptKeyOf(state, surface, chatId)) : null;
   }
+  // …and the folder it files into, registered or not: a read too. A mouth's copy of a chat the ear is in asks this, and
+  // registering that second id would make the ear's chat its alias (ensureContact's same-title merge).
+  async function folderOf(surface, chatId, { chatName } = {}) {
+    if (!chatId) return null;
+    const ens = ensureContact(await loadState(), surface, current(surface, chatId), ctxOf(surface, chatName, undefined, chatId));
+    const slug = ens.renamedTo && held(surface, ens) ? ens.renamedFrom : ens.slug;
+    return slug ? slugDir(surface, slug) : null;
+  }
   // aliasTargetOf non-null ⇒ a side-room ⇒ transcript-<key>.md, key = its stored title (else the
   // short chatId); a /split fork ⇒ its own key; a primary/standalone chat ⇒ null ⇒ transcript.md.
   const transcriptKeyOf = (state, surface, chatId) => (aliasTargetOf(state, surface, chatId)
@@ -324,5 +332,5 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     return [{ chatId, ...own }, ...others.map((id) => ({ chatId: id, slug: own.slug, room: own.room, path: own.room.transcriptPathFor(transcriptKeyOf(state, surface, id)) }))];
   }
 
-  return { resolve, transcriptTarget, transcriptPathOf, accumTargets, moved: (surface, from, to) => movedTo.set(`${surface}\0${from}`, to) };
+  return { resolve, transcriptTarget, transcriptPathOf, folderOf, accumTargets, moved: (surface, from, to) => movedTo.set(`${surface}\0${from}`, to) };
 }

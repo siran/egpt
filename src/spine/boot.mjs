@@ -2238,10 +2238,7 @@ export async function boot({
     if (!t) return null;
     return await (io.readFile ?? readFile)(t.path, 'utf8').catch(() => null);
   };
-  const roomDirOf = async (chatID, { chatName, network } = {}) => {
-    const t = await contacts.transcriptTarget(surfaceOf(network), chatID, { chatName });
-    return t ? dirname(t.path) : null;
-  };
+  const roomDirOf = (chatID, { chatName, network } = {}) => contacts.folderOf(surfaceOf(network), chatID, { chatName });
   // …EXCEPT THE SI+ SIDE GROUP (operator 2026-11-20): it is the SAME conversation replying in another group
   // (reply_in_side_group), so mode:accum there and in its original reads both transcripts, joined in time
   // order (src/spine/accum.mjs). A /split (another thread) and a /join room keep the per-surface rule above:
