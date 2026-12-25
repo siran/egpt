@@ -1,7 +1,7 @@
 // app-ui-chats.test.mjs — the chats list of the web UI (src/bridges/app-ui/chats.js), on a small fake DOM: every conversation
 // with a being on it, once, by its own name with its network's icon; the three sorts (recent, A–Z, network), the search
 // (accents folded), the pins (on top, in the operator's own order, kept in localStorage); a tap on a conversation with no door makes it;
-// a chat with something new since it was last opened on this phone is marked; the strip of Saved and the beings; a guest sees its own chats alone, with none of those controls.
+// a chat with something new since it was last opened on this phone is marked; the strip of Saved and the beings (of every linked node, in the app); a guest sees its own chats alone, with none of those controls.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -669,6 +669,133 @@ describe('the strip: Saved and the beings, the list\'s first item', () => {
   });
 
   it('a guest has no strip: its own chats are rows', async () => {
+    role = 'guest';
+    chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000 }];
+    const { v, names } = await show();
+    expect(strip(v)).toBeNull();
+    expect(names()).toEqual(['null:E']);
+    v.dispose();
+  });
+});
+
+describe('the strip in an app linked to several nodes', () => {
+  // Times are relative to a fixed local noon, so "today" and the hour read the same in every time zone.
+  const NOW = new Date(2001, 4, 10, 23, 0).getTime(), TODAY = new Date(2001, 4, 10, 21, 5).getTime(), BEFORE = new Date(2001, 4, 7, 12, 0).getTime();
+  const LINKED = () => [
+    { node: 'n1', name: 'kg', here: true, up: true, seen: TODAY, beings: [{ handle: 'e', name: 'E', emoji: '🐶' }] },
+    { node: 'n2', name: 'do', here: false, up: null, seen: 0, beings: [{ handle: 'wren', name: 'wren', emoji: '🐦' }, { handle: 'e', name: 'E', emoji: '🐶' }] },
+    { node: 'n3', name: 'nu', here: false, up: false, seen: TODAY, beings: [{ handle: 'n', name: 'Nube', emoji: '☁️' }] },
+  ];
+  let answer, openBeing;
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    nodeBeings = [{ handle: 'e', name: 'E', emoji: '🐶' }, { handle: 'meca', name: 'meca', emoji: '🔧' }];
+    answer = JSON.stringify(LINKED());
+    openBeing = vi.fn();
+    window.egptNative = { nodeBeings: () => answer, openBeing };
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+  const strip = (v) => v.el.find((e) => e.classList.contains('strip'));
+  const part = (x, c) => x.find((k) => k.className === c)?.text() ?? null;
+  const tiles = (v) => strip(v).kids.map((x) => [part(x, 'label'), part(x, 'where'), part(x, 'since')]);
+  const tileAt = (v, label, where) => strip(v).kids.find((x) => part(x, 'label') === label && part(x, 'where') === where);
+  const changed = (list) => { answer = typeof list === 'string' ? list : JSON.stringify(list); window.dispatchEvent(new Event('egpt-beings')); };
+  const PLAIN = [['E', null, null], ['meca', null, null]];
+
+  it('this node\'s beings as ever, then the other nodes\' in the app\'s order, each with its node; "here" is not drawn twice', async () => {
+    const { v } = await show();
+    expect(tiles(v)).toEqual([['E', 'kg', null], ['meca', 'kg', null], ['wren', 'do', null], ['E', 'do', null], ['Nube', 'nu', 'last seen 21:05']]);
+    expect([tileAt(v, 'E', 'kg').href, strip(v).className]).toEqual(['#/chat/app%3Aegpt', 'strip named']);
+    expect(fetched.filter((u) => !['/app/status', '/app/chats', '/app/conversations', '/app/pending', '/app/pins', '/app/notes?since=0'].includes(u))).toEqual([]);
+    v.dispose();
+  });
+
+  it('a tap on another node\'s being asks the app for it, and makes nothing here', async () => {
+    const { v } = await show();
+    tileAt(v, 'E', 'do').dispatchEvent(new Event('click'));
+    tileAt(v, 'Nube', 'nu').dispatchEvent(new Event('click'));
+    await flush();
+    expect(openBeing.mock.calls).toEqual([['n2', 'e'], ['n3', 'n']]);
+    expect(posts).toEqual([]);
+    v.dispose();
+  });
+
+  it('a node not answering: dimmed, its name and since when as the title; one not known yet is not', async () => {
+    const { v } = await show();
+    const down = tileAt(v, 'Nube', 'nu');
+    expect([down.tagName, down.className, down.title, down['aria-label']]).toEqual(['button', 'tile down', 'Nube · nu, last seen 21:05', 'Nube · nu, last seen 21:05']);
+    expect([tileAt(v, 'wren', 'do').className, tileAt(v, 'wren', 'do').title]).toEqual(['tile', undefined]);
+    v.dispose();
+  });
+
+  it('last seen another day: the date; never: no time; in Spanish', async () => {
+    store.set('egpt-lang', 'es');
+    const list = LINKED();
+    list[1] = { ...list[1], up: false, seen: BEFORE };
+    list[2] = { ...list[2], seen: 0 };
+    answer = JSON.stringify(list);
+    const { v } = await show();
+    expect(part(tileAt(v, 'wren', 'do'), 'since')).toBe(`visto ${new Date(BEFORE).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}`);
+    expect([part(tileAt(v, 'Nube', 'nu'), 'since'), tileAt(v, 'Nube', 'nu').title]).toEqual([null, 'Nube · nu']);
+    v.dispose();
+  });
+
+  it('this node said to be down: its own tiles dimmed too, an unread one still told', async () => {
+    store.set('egpt-chats-seen', JSON.stringify({ init: true, seen: {} }));
+    chats.find((c) => c.id === 'app:egpt').in = [1500];
+    const list = LINKED();
+    list[0].up = false;
+    answer = JSON.stringify(list);
+    const { v } = await show();
+    const e = tileAt(v, 'E', 'kg');
+    expect([e.className, e['aria-label']]).toEqual(['tile new down', 'E · kg, last seen 21:05, New']);
+    v.dispose();
+  });
+
+  it.each([
+    ['one node', () => { answer = JSON.stringify(LINKED().slice(0, 1).map((n) => ({ ...n, up: false }))); }],
+    ['an older app (no function)', () => { window.egptNative = {}; }],
+    ['a browser', () => { delete window.egptNative; }],
+    ['a page that may not know ("")', () => { answer = ''; }],
+    ['not JSON', () => { answer = '[{'; }],
+    ['not a list', () => { answer = '{"node":"n2"}'; }],
+    ['entries that are no nodes', () => { answer = '[null, 3, {"node":"n2"}]'; }],
+    ['a function that throws', () => { window.egptNative.nodeBeings = () => { throw new Error('gone'); }; }],
+  ])('%s: the strip as with one node, and the list whole', async (_, set) => {
+    set();
+    const { v, names } = await show();
+    expect(tiles(v)).toEqual(PLAIN);
+    expect(strip(v).className).toBe('strip');
+    expect(strip(v).all((k) => k.title || k['aria-label']?.includes('·'))).toEqual([]);
+    expect(names()).toHaveLength(7);
+    expect(err.textContent).toBeUndefined();
+    v.dispose();
+  });
+
+  it('egpt-beings draws it again, the sideways scroll kept; not after dispose', async () => {
+    const { v } = await show();
+    const el = strip(v), replace = el.replaceChildren.bind(el);
+    el.replaceChildren = (...k) => { el.scrollLeft = 0; replace(...k); };
+    el.scrollLeft = 90;
+    const list = LINKED();
+    list[2].up = true;
+    changed(list);
+    expect([strip(v), el.scrollLeft, tileAt(v, 'Nube', 'nu').className]).toEqual([el, 90, 'tile']);
+    changed('');
+    expect(tiles(v)).toEqual(PLAIN);
+    v.dispose();
+    changed(LINKED());
+    expect(tiles(v)).toEqual(PLAIN);
+  });
+
+  it('no strip in a search', async () => {
+    const { v, type } = await show();
+    await type('alfa');
+    expect(strip(v)).toBeNull();
+    v.dispose();
+  });
+
+  it('a guest page is as it was', async () => {
     role = 'guest';
     chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000 }];
     const { v, names } = await show();
