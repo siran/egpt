@@ -147,7 +147,7 @@ export async function startVoiceNote({
   const syncedDir = roomDirOf ? await Promise.resolve(roomDirOf(chatId, { chatName: title })).catch(() => null) : null;
   const mark = svc.enabled && onlyHere && listens ? listening().catch((e) => { onLog(`🎧 #${msgId}: ${e?.message ?? e}`); return null; }) : null;
   const transcription = serial('whisper', () => transcribeVoiceNote({
-    localPath: path, audioCfg: syncedDir ? { ...audioCfg, synced_dir: syncedDir } : audioCfg,
+    localPath: path, audioCfg: syncedDir ? { ...audioCfg, synced_dir: syncedDir, synced_chat: chatId } : audioCfg,
     transcribe: (p, c, l, m) => transcribe(p, c, l, m, listens && !onlyHere ? listening : null),
     reply,
     enabled: svc.enabled,

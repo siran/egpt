@@ -462,8 +462,8 @@ export function bodyForMessageId(text, msgId) {
       if (v) editBody = v;
     }
   }
-  // A voice note's arrival says "being transcribed" until its outcome is on the record.
-  if (voiceBody != null && VOICE_ARRIVAL_MARK.test(entryBody ?? '')) return voiceBody;
+  // A voice note's arrival says "being transcribed" until its outcome is on the record; a backlog one's failure, until its late text is.
+  if (voiceBody != null && (VOICE_ARRIVAL_MARK.test(entryBody ?? '') || VOICE_FAILED_MARK.test(entryBody ?? ''))) return voiceBody;
   return editBody ?? entryBody;
 }
 
@@ -537,6 +537,21 @@ export function transcriptEntries(text, { at = Date.now(), timeZone = null, last
     });
   }
   return out;
+}
+
+/**
+ * The voice notes a transcript records without a text: arrived and never settled, failed, or backlog.
+ * @returns {Array<{id: string, sender: string, ts: number, saved: string|null}>}  saved: the file its line names in media/
+ */
+export function untranscribedNotes(text, opts) {
+  const open = new Map();
+  for (const e of transcriptEntries(text, opts)) {
+    const first = e.body.split('\n')[0];
+    if (e.id && (VOICE_ARRIVAL_MARK.test(first) || VOICE_FAILED_MARK.test(first))) {
+      open.set(e.id, { id: e.id, sender: e.sender, ts: e.ts, saved: /\[saved: media\/([^\]/\\]+)\]/.exec(e.body)?.[1] ?? null });
+    } else if (!e.id && e.replyTo && VOICE_MARK.test(first)) open.delete(e.replyTo);
+  }
+  return [...open.values()];
 }
 
 /**

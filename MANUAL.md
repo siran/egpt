@@ -939,6 +939,7 @@ system_messages:
 | `config_refused` | `{node} · config.yaml change refused, the running config stays: {error}` | `{node}` this node's name (node_name), `{error}` why the new config.yaml was refused |
 | `sync_refused` | `{node} · sync stays off: {why}` | `{node}` this node's name (node_name), `{why}` what keeps sync off (config sync) |
 | `folder_mixed` | `{node} · ⚠ two chats in one folder, {folder}: {chat} and {other}. Nothing was moved; separate them by hand.` | `{node}` this node's name (node_name), `{folder}` <surface>/<folder>, `{chat}` the chat whose folder it is, `{other}` the other chat its transcripts name |
+| `untranscribed_notes` | `{node} · voice notes still without a text (last 7 days): {count}, in {chats}` | `{node}` this node's name (node_name), `{count}` how many voice notes of the last 7 days have no text, `{chats}` the chats they are in, with how many when more than one. Once a day, only on a node with a `synced` transcription rung |
 | `background_unanswered` | `{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed.` | `{node}` this node's name (node_name), `{being}` the being's name, `{chat}` the conversation, `{what}` the background work, `{elapsed}` how long it has run |
 | `login_captcha` | `login {site}: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login {site}. (screenshot {bytes}B captured; image delivery pending)` | `{site}` the site, `{bytes}` the screenshot size |
 | `compacted` | `🗜️ {who}{where} compacted its context{was}. The full history stays in its {transcript}.` | `{node}` this node's name (node_name), `{label}` the being's display name, `{chat}` the conversation; may be empty, `{tokens}` the size it was decided at, in tokens; may be empty, `{who}` '{node} · {label}', or {label} alone, `{where}` ' in {chat}', or empty, `{was}` ' (was Nk tokens)', or empty, `{transcript}` this node's transcript file: transcript.md, with sync on transcript.<node>.md |
@@ -1307,6 +1308,12 @@ differs machine-to-machine). Engine `type`s:
   line 2 secret; needs ecs:UpdateService/DescribeServices on the service and
   ecs:ListTasks/DescribeTasks in the cluster). Its `language` wins over the cli's.
   Optional: `poll_ms` (5000), `connect_timeout_ms` (3000), `timeout_ms` (decode, 120000).
+- `synced` — another node's transcription of the same note, read from its
+  `transcript.<from>.md` in the shared conversation folders (`from`, `wait_s` 120,
+  `poll_ms` 2000), found by chat id when the folder has another name there. A text that
+  arrives after the wait is recorded within the hour, for notes of the last 7 days: no
+  being is woken and nothing is posted in the chat. Once a day, from 09:00, the notes
+  still without a text are listed in `log_to_group`.
 - `whisper-cli` — per-note binary; the always-available floor.
 
 A change of *winning* engine posts one `⚠️`/`✅` to the operator Self-DM

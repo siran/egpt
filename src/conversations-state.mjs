@@ -14,7 +14,7 @@
 // explicit read/write helpers at the bottom that take paths. Easy to
 // test, easy to call from any host.
 
-import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir, open } from 'node:fs/promises';
 import { existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -503,6 +503,37 @@ export async function findChatFolder({ dir, ids, skip = () => false }) {
   try { names = (await readdir(dir, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name); } catch { return null; }
   const seen = names.filter((n) => !ARCHIVED.test(n) && sanitizeSlug(n, SLUG_MAX) === n && !skip(n)).map((n) => [n, folderChatIds(join(dir, n))]);
   return (seen.find(([, c]) => ids.has(c.own)) ?? seen.find(([, c]) => c.others.some((id) => ids.has(id))))?.[0] ?? null;
+}
+
+// (dir, chatId, node) → the live transcripts node `node` writes for the chat, in `dir` or any sibling folder (a folder's
+// name may differ between nodes): transcript.<node>.md, a side group's transcript-<name>.<node>.md, by the chat_id in
+// each one's head. One walk per surface and node, kept everyMs: a caller that polls costs no more.
+export function createTranscriptsOf({ now = Date.now, everyMs = 60_000 } = {}) {
+  const walks = new Map();   // `${root}\0${node}` → { at, files: Promise<Map<chatId, path[]>> }
+  const headOf = async (path) => {
+    let fh;
+    try { fh = await open(path, 'r'); const { buffer, bytesRead } = await fh.read(Buffer.alloc(4096), 0, 4096, 0); return buffer.toString('utf8', 0, bytesRead); }
+    catch { return ''; }
+    finally { await fh?.close(); }
+  };
+  async function walk(root, node) {
+    const files = new Map();
+    for (const d of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (!d.isDirectory() || ARCHIVED.test(d.name)) continue;
+      for (const name of await readdir(join(root, d.name)).catch(() => [])) {
+        if (name !== transcriptFile(null, node) && sideTranscriptKey(name, node) == null) continue;
+        const path = join(root, d.name, name), id = parseFrontMatter(await headOf(path)).chat_id;
+        if (id) files.set(shortChatId(id), [...(files.get(shortChatId(id)) ?? []), path]);
+      }
+    }
+    return files;
+  }
+  return async (dir, chatId, node) => {
+    const root = dirname(dir), key = `${root}\0${node}`;
+    let w = walks.get(key);
+    if (!w || now() - w.at >= everyMs) walks.set(key, (w = { at: now(), files: walk(root, node) }));
+    return (await w.files).get(shortChatId(chatId)) ?? [];
+  };
 }
 
 // The per-CONTACT stats file under state/stats/<surface>/ — one file per sender holding that

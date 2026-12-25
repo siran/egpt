@@ -96,13 +96,13 @@ async function arriveThenDie(dir, audio, { from = {}, mode = 'on' } = {}) {
 }
 // boot's lists for the persona: handles e/egpt, and `e` among its voice_handles (a spoken name wakes only through those).
 const WAKE = { wakeWords: ['e', 'egpt'], voiceWakeWords: ['e'], addressWithoutAt: true };
-async function restart(dir, files, { transcribe, at = T(16, 20), mode = 'on', saveAudio = null, unlisten = null } = {}) {
+async function restart(dir, files, { transcribe, at = T(16, 20), mode = 'on', saveAudio = null, unlisten = null, roomDirOf = null } = {}) {
   const { reg, lines } = registry(dir);
   await reg.load();
   const next = buildSpine({ files, background: reg, at, mode });
   const order = [];
   await reg.resume({
-    transcribe, audioCfg: { model: 'large-v3' }, wake: WAKE,
+    transcribe, audioCfg: { model: 'large-v3' }, roomDirOf, wake: WAKE,
     deliver: (body, from) => { order.push('outcome'); return next.spine.handleInbound({ body, from }); },
     saveAudio: saveAudio && (async (m, f) => { order.push('media'); return saveAudio(m, f); }),
     unlisten: unlisten && (async (f) => { order.push('unlisten'); return unlisten(f); }),
@@ -130,6 +130,15 @@ describe('a voice note pending across a spine restart', () => {
     expect(after.slice(before.length)).toContain(`Diego Pruéba@[Diego Pruéba].wa (16:20): [re #31503] (voice transcription, 11s, audio ${OGGS}) Mira marico…`);
     expect(tx.calls).toEqual([{ path: audio, cfg: { model: 'large-v3' } }]);   // THE transcription service, the same file
     expect(readReg(dir).transcriptions).toEqual([]);
+  });
+
+  it('REPRODUCE: the resumed note carries its chat and folder, so a `synced` rung can look (only then)', async () => {
+    const dir = home(), audio = join(dir, 'note.ogg');
+    writeFileSync(audio, 'OggS');
+    const { files } = await arriveThenDie(dir, audio);
+    const tx = fakeTranscriber('hola');
+    await restart(dir, files, { transcribe: tx.transcribe, roomDirOf: async (id, o) => `/conv/${o.network}/${o.chatName}` });
+    expect(tx.calls).toEqual([{ path: audio, cfg: { model: 'large-v3', synced_dir: `/conv/whatsapp/${CHAT}`, synced_chat: FROM.chatId } }]);
   });
 
   it('REPRODUCE: the resumed transcription is dispatched like a fresh one — it was in flight, not old', async () => {

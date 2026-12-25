@@ -36,6 +36,7 @@ const LOCKED = {
   config_refused: [{ node: N, error: 'bad yaml' }, 'HQ · config.yaml change refused, the running config stays: bad yaml'],
   sync_refused: [{ node: N, why: 'node_name "HQ" is not in sync.nodes' }, 'HQ · sync stays off: node_name "HQ" is not in sync.nodes'],
   folder_mixed: [{ node: N, folder: 'whatsapp/Team', chat: '!a:beeper.com', other: '!b:beeper.com' }, 'HQ · ⚠ two chats in one folder, whatsapp/Team: !a:beeper.com and !b:beeper.com. Nothing was moved; separate them by hand.'],
+  untranscribed_notes: [{ node: N, count: 3, chats: 'Team (2), Ana' }, 'HQ · voice notes still without a text (last 7 days): 3, in Team (2), Ana'],
   background_unanswered: [{ node: N, being: 'E', chat: 'Team', what: 'build', elapsed: '40m' }, 'HQ · E in Team: background task(s) build running 40m, the being did not answer whether they are still needed.'],
   login_captcha: [{ site: 'x.com', bytes: 12 }, 'login x.com: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login x.com. (screenshot 12B captured; image delivery pending)'],
   compacted: [{ node: N, label: 'E', chat: 'Team', tokens: 150000, who: 'HQ · E', where: ' in Team', was: ' (was 150k tokens)', transcript: 'transcript.md' }, '🗜️ HQ · E in Team compacted its context (was 150k tokens). The full history stays in its transcript.md.'],

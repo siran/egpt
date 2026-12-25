@@ -106,7 +106,8 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
   // its audio saved first (saveAudio: the bridge's onMedia meta, caption = transcription), its outcome
   // dispatched with the bridge's mention read (it was in flight, not old: backlog only if its arrival was),
   // then the stale 🎧 taken off (unlisten, best-effort, never awaited) — only where one could be up (`listening`).
-  async function resume({ transcribe, audioCfg = {}, wake = null, deliver, saveAudio = null, unlisten = null }) {
+  // roomDirOf: the chat's folder, for the `synced` rung (limb-intake.mjs hands a live note the same).
+  async function resume({ transcribe, audioCfg = {}, roomDirOf = null, wake = null, deliver, saveAudio = null, unlisten = null }) {
     const notes = previous;
     previous = [];
     for (const n of notes) {
@@ -119,7 +120,8 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
       } else {
         const meta = {};
         // A backlog note is never transcribed (operator 2026-11-05); an older spine may have left one here.
-        const text = n.from.backlog ? null : await transcribeVoiceNote({ localPath: n.file, audioCfg, transcribe, onLog: (m) => onLog(`${where}: ${m}`), meta });
+        const dir = n.from.backlog ? null : await Promise.resolve(roomDirOf?.(n.chatId, { chatName: n.chatName, network: n.from.network })).catch(() => null);
+        const text = n.from.backlog ? null : await transcribeVoiceNote({ localPath: n.file, audioCfg: dir ? { ...audioCfg, synced_dir: dir, synced_chat: n.chatId } : audioCfg, transcribe, onLog: (m) => onLog(`${where}: ${m}`), meta });
         const audioHash = text ? await fsReadFile(n.file).then(sha256Hex, () => null) : null;
         body = n.from.backlog ? voiceFailedBody('backlog') : text ? voiceTranscriptBody(text, { durationSec: meta.durationSec, audioHash }) : voiceFailedBody(meta.error ?? 'no transcript');
         onLog(`${where}: resumed after the restart — ${n.from.backlog ? 'backlog, not transcribed' : text ? 'transcribed' : 'no transcript'}`);
@@ -186,5 +188,7 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     await chain;
   }
 
-  return { load, noteVoice, resume, reconcile, sync, status, work, flush };
+  const transcribing = () => doc.transcriptions;   // the notes whose outcome is still coming
+
+  return { load, noteVoice, transcribing, resume, reconcile, sync, status, work, flush };
 }
