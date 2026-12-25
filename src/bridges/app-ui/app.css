@@ -59,7 +59,8 @@ button { font: inherit; color: inherit; }
 .bar .offline[hidden] { display: none; }
 @media (max-width: 380px) { .bar { gap: 4px; padding-inline: 8px; } .bar .actions { gap: 4px; } .bar .btn { padding: 6px 6px; font-size: 0.78rem; white-space: nowrap; } .bar h1 { font-size: 1rem; } }
 .icon { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; border: 0; background: none; border-radius: 50%; font-size: 1.3rem; text-decoration: none; color: var(--text); cursor: pointer; }
-.icon.back { line-height: 1; }
+.icon.back { flex: none; width: 56px; height: 52px; margin: -8px -8px -8px -12px; line-height: 1; }   /* the bar's full height, from the screen's edge */
+@media (max-width: 380px) { .icon.back { margin-inline: -8px -4px; } }
 /* The UI icons (icons.js): drawn in the text's colour, 1.15em of the font-size around them. */
 .ico { flex: none; width: 1.15em; height: 1.15em; vertical-align: -0.2em; pointer-events: none; }
 .icon .ico { width: 1.25rem; height: 1.25rem; }
@@ -87,6 +88,7 @@ button { font: inherit; color: inherit; }
 .tab.on { background: var(--code); color: var(--text); font-weight: 600; }
 @media (max-width: 380px) { .tabs { gap: 2px; padding-inline: 4px; } .tab { padding: 6px 7px; font-size: 0.8rem; white-space: nowrap; } }
 .surface { padding: 0 6px; border-radius: 6px; background: var(--code); font-size: 0.75rem; font-weight: 500; }
+.beat .meta { white-space: normal; overflow-wrap: anywhere; }
 .beat .tag { margin-left: 6px; font-size: 0.75rem; }
 .beat .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .editor .field { display: block; margin-bottom: 8px; }
