@@ -338,7 +338,7 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .chatmenu { position: fixed; bottom: 16px; z-index: 5; }
 .chatmenu button { min-height: 44px; min-width: 44px; }
 /* the chats list's first item: Saved and the beings, sideways */
-.strip { display: flex; gap: 4px; padding: 0 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; border-bottom: 1px solid var(--border); }
+.strip { position: sticky; top: 0; z-index: 1; background: var(--panel); display: flex; gap: 4px; padding: 0 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; border-bottom: 1px solid var(--border); }
 .tile {
   position: relative; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 64px; min-height: 64px; padding: 4px 2px;
   border: 0; background: none; color: var(--text); text-decoration: none; cursor: pointer; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none;

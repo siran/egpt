@@ -668,6 +668,18 @@ describe('the strip: Saved and the beings, the list\'s first item', () => {
     again.v.dispose();
   });
 
+  it('it leaves with the list scrolled down and comes back on the way up, from anywhere', async () => {
+    nodeBeings = [{ handle: 'e', name: 'E', emoji: '🐶' }];
+    const { v } = await show();
+    const scroller = list(v).parentNode, el = strip(v);
+    el.offsetHeight = 60;
+    const at = (top) => { scroller.scrollTop = top; scroller.dispatchEvent(new Event('scroll')); return el.style.top; };
+    expect([at(25), at(400), at(900)]).toEqual(['-25px', '-60px', '-60px']);
+    expect([at(880), at(890), at(800), at(810)]).toEqual(['-40px', '-50px', '0px', '-10px']);
+    expect(at(0)).toBe('0px');
+    v.dispose();
+  });
+
   it('a guest has no strip: its own chats are rows', async () => {
     role = 'guest';
     chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000 }];
