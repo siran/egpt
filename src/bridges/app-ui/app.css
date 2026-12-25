@@ -354,6 +354,11 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .workbar { padding: 6px 8px; align-items: center; }
 .chip { border: 0; cursor: pointer; font: inherit; font-size: 0.85rem; color: inherit; }
 .chip.on { background: var(--accent); color: var(--accent-text); }
+.chips.searchchips { flex: none; flex-wrap: nowrap; overflow-x: auto; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.chips.searchchips[hidden] { display: none; }
+.searchchips .chip { flex: none; max-width: 70%; min-height: 36px; padding: 3px 12px; }
+.searchchips .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.searchchips .chip.on .net { color: inherit; }
 .work .tag.being { font-weight: 700; color: var(--text); }
 .work.bad { border-left: 3px solid var(--bad); padding-left: 8px; background: var(--bad-bg); }
 .work.slow { border-left: 3px solid var(--accent-2); padding-left: 8px; }

@@ -4,11 +4,13 @@
 // Bounded, never one long step: a transcript is read in CHUNK bytes cut at an entry's start, each chunk is searched
 // whole only when it holds every term, and the loop is given back between chunks. It stops at BUDGET_MS (partial) or
 // when it is cancelled; conversations are taken newest first and it stops, exactly, once none older can reach the page.
+// Filters (one conversation, one speaker) apply inside the scan, so they reach past the first page; facets: the chats and
+// speakers of every match the scan saw, most recent first.
 import { isDayBoundary } from '../dispatch-line.mjs';
 import { isEntryHead } from '../transcript-log.mjs';
 
 export const MIN_CHARS = 3;
-const MAX_TERMS = 6, MAX_Q = 200;
+const MAX_TERMS = 6, MAX_Q = 200, FACETS_MAX = 12;
 const CHUNK = 256 * 1024, BUDGET_MS = 6000, SLACK_MS = 36 * 3600_000;   // slack: an entry's day is worked out, so its time may sit a little past its file's
 const CARRY_MAX = 8 * CHUNK, KEEP_CHARS = 2000, BEFORE_CHARS = 300, MARKS_MAX = 20;
 
@@ -79,8 +81,10 @@ function shape(c, hit, terms) {
 
 // transcripts: the service (stat, bytes(path, from, length), archives(path)); visible(text, at, want(raw body) → bool) → [{ ts, wid?, who, mine?, text }].
 export function createSearch({ transcripts, visible, now = Date.now, chunk = CHUNK, budgetMs = BUDGET_MS, slackMs = SLACK_MS, yieldFn = () => new Promise((r) => setImmediate(r)) }) {
-  // conversations: [{ conversation, title, surface, transcript, last_ts }]. → { results, more, partial, scanned, total } | { cancelled: true }
-  async function run({ q, conversations, limit = 20, signal = null }) {
+  // conversations: [{ conversation, title, surface, transcript, last_ts }]; within: only that conversation; who: only that
+  // speaker's lines; mine: only the operator's.
+  // → { results, more, partial, scanned, total, facets: { chats: [{ conversation, title, surface }], people: [{ who, mine? }] } } | { cancelled: true }
+  async function run({ q, conversations, limit = 20, signal = null, within = null, who = null, mine = false }) {
     const terms = parseQuery(q);
     if (!terms) throw new Error(`the search is too short (${MIN_CHARS} characters at least)`);
     const deadline = now() + budgetMs;
@@ -94,9 +98,15 @@ export function createSearch({ transcripts, visible, now = Date.now, chunk = CHU
     };
     const room = (bound) => !full() || hits[limit].hit.ts < bound + slackMs;   // an entry no newer than `bound` could still enter the page
     const has = (f) => terms.every((t) => f.includes(t)), like = matcher(terms);
+    const chats = new Map(), people = new Map();   // key → { ts: its newest match, facet }; the operator's key is null
+    const note = (map, key, ts, facet) => { if (!(map.get(key)?.ts >= ts)) map.set(key, { ts, facet }); };
+    const newest = (map) => [...map.values()].sort((a, b) => b.ts - a.ts).slice(0, FACETS_MAX).map((x) => x.facet);
+    const said = (l) => (who == null || (!l.mine && l.who === who)) && (!mine || !!l.mine);
     const take = (c, lines) => {
       for (const l of lines) {
-        if (!has(fold(l.text))) continue;
+        if (!said(l) || !has(fold(l.text))) continue;
+        note(chats, c.conversation, l.ts, { conversation: c.conversation, title: c.title, surface: c.surface });
+        note(people, l.mine ? null : l.who, l.ts, { who: l.who, ...(l.mine ? { mine: true } : {}) });
         hits.push({ c, hit: l });
         hits.sort((a, b) => b.hit.ts - a.hit.ts);
         hits.length = Math.min(hits.length, limit + 1);
@@ -144,7 +154,8 @@ export function createSearch({ transcripts, visible, now = Date.now, chunk = CHU
       return true;
     }
 
-    const list = [...conversations].sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
+    const scope = within == null ? conversations : conversations.filter((c) => c.conversation === within);
+    const list = [...scope].sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
     for (const c of list) {
       if (stop() || !room(c.last_ts ?? 0)) break;
       if (c.transcript) {
@@ -159,7 +170,7 @@ export function createSearch({ transcripts, visible, now = Date.now, chunk = CHU
       scanned++;
     }
     if (over === 'cancelled') return { cancelled: true };
-    return { results: hits.slice(0, limit).map(({ c, hit }) => shape(c, hit, terms)), more: full(), partial, scanned, total: conversations.length };
+    return { results: hits.slice(0, limit).map(({ c, hit }) => shape(c, hit, terms)), more: full(), partial, scanned, total: scope.length, facets: { chats: newest(chats), people: newest(people) } };
   }
   return { run };
 }

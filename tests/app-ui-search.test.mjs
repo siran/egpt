@@ -67,10 +67,15 @@ async function show() {
   const search = v.el.find((e) => e.tagName === 'input');
   const type = (q) => { search.value = q; search.dispatchEvent(new Event('input')); };
   const rows = () => v.el.all((e) => e.classList.contains('row') && !e.classList.contains('hit') && !e.classList.contains('more')).map((r) => r.find((k) => k.className === 'title').text());
+  const bar = () => v.el.find((e) => e.classList.contains('searchchips'));
+  const chips = () => (bar().hidden ? [] : bar().kids);
+  const names = () => chips().map((c) => c.text());
+  const on = () => chips().filter((c) => c['aria-pressed'] === 'true' && c.classList.contains('on')).map((c) => c.text());
+  const tap = async (name) => { chips().find((c) => c.text() === name).dispatchEvent(new Event('click')); await flush(); };
   const hits = () => v.el.all((e) => e.classList.contains('hit'));
   const heads = () => v.el.all((e) => e.className === 'group').map((g) => g.text());
   const pause = async (ms = 400) => { await vi.advanceTimersByTimeAsync(ms); await flush(); };
-  return { v, type, rows, hits, heads, pause, text: () => v.el.text() };
+  return { v, type, rows, hits, heads, pause, bar, chips, names, on, tap, text: () => v.el.text() };
 }
 
 describe('the chats list: messages under the chats', () => {
@@ -185,6 +190,109 @@ describe('the chats list: messages under the chats', () => {
     expect(calls.find((c) => c.init.method === 'POST')?.init.body).toBe(JSON.stringify({ conversation: 'signal/z' }));
     expect(loc.assign).toHaveBeenLastCalledWith('#/chat/app%3Ae.dddddddddddd');
     expect(session.has('egpt-goto:app:e.dddddddddddd')).toBe(true);
+  });
+});
+
+describe('the chips over the results', () => {
+  const facets = {
+    chats: [{ conversation: 'signal/z', title: 'Zeta', surface: 'signal' }, { conversation: WA, title: 'Familia', surface: 'whatsapp' }, { conversation: 'whatsapp/f', title: 'Fulana', surface: 'whatsapp' }],
+    people: [{ who: 'Mengano' }, { who: 'Fulana' }, { who: 'Zutana', mine: true }],
+  };
+  const answer = (o = {}) => ({ results: [hit()], more: true, partial: false, scanned: 3, total: 3, facets, ...o });
+  // A filtered search has facets of its own: they must not replace the chips.
+  beforeEach(() => { found = (url) => json(answer(/&(in|who|mine)=/.test(url) ? { facets: { chats: [], people: [] } } : {})); });
+  const last = () => searches.at(-1).url;
+  async function searched(q = 'zet') {
+    const s = await show();
+    s.type(q);
+    await s.pause();
+    return s;
+  }
+
+  it('chats (network and title) then speakers, the operator as You; a 1:1 has its chat chip only', async () => {
+    const s = await show();
+    expect(s.bar().hidden).toBe(true);
+    s.type('zet');
+    expect(s.names()).toEqual([]);
+    await s.pause();
+    expect(s.names()).toEqual(['Zeta', 'Familia', 'Fulana', 'Mengano', 'You']);
+    expect(s.chips()[1].find((k) => k.className.startsWith('net ')).className).toBe('net whatsapp');
+    expect(s.on()).toEqual([]);
+    expect(s.rows()).toEqual(['Zeta']);
+  });
+
+  it('a tap searches at once, the chips stay, the title rows go; another tap ends the filter', async () => {
+    const s = await searched();
+    s.bar().scrollLeft = 120;
+    await s.tap('Familia');
+    expect(last()).toBe(`/app/search?q=zet&limit=20&in=${encodeURIComponent(WA)}`);
+    expect(s.on()).toEqual(['Familia']);
+    expect(s.names()).toEqual(['Zeta', 'Familia', 'Fulana', 'Mengano', 'You']);
+    expect(s.bar().scrollLeft).toBe(120);
+    expect(s.rows()).toEqual([]);
+    expect(s.hits()).toHaveLength(1);
+    await s.tap('Familia');
+    expect(last()).toBe('/app/search?q=zet&limit=20');
+    expect(s.on()).toEqual([]);
+    expect(s.rows()).toEqual(['Zeta']);
+  });
+
+  it('a chat and a speaker together; one of each at most; More keeps them', async () => {
+    const s = await searched();
+    await s.tap('Familia');
+    await s.tap('Mengano');
+    expect(last()).toBe(`/app/search?q=zet&limit=20&in=${encodeURIComponent(WA)}&who=Mengano`);
+    expect(s.on()).toEqual(['Familia', 'Mengano']);
+    s.v.el.find((e) => e.classList.contains('more')).dispatchEvent(new Event('click'));
+    await flush();
+    expect(last()).toBe(`/app/search?q=zet&limit=40&in=${encodeURIComponent(WA)}&who=Mengano`);
+    await s.tap('You');
+    expect(last()).toBe(`/app/search?q=zet&limit=20&in=${encodeURIComponent(WA)}&mine=1`);
+    expect(s.on()).toEqual(['Familia', 'You']);
+    await s.tap('Zeta');
+    await s.tap('You');
+    expect(last()).toBe('/app/search?q=zet&limit=20&in=signal%2Fz');
+    expect(s.on()).toEqual(['Zeta']);
+  });
+
+  it('changing the text drops the filters; a space typed does not; clearing it leaves no chips', async () => {
+    const s = await searched();
+    await s.tap('Mengano');
+    const n = searches.length;
+    s.type('zet ');
+    await s.pause();
+    expect(searches).toHaveLength(n);
+    expect(s.on()).toEqual(['Mengano']);
+    s.type('zeta');
+    expect(s.names()).toEqual([]);
+    await s.pause();
+    expect(last()).toBe('/app/search?q=zeta&limit=20');
+    expect(s.on()).toEqual([]);
+    s.type('');
+    expect(s.bar().hidden).toBe(true);
+    expect(s.rows()).toEqual(['Familia', 'Zeta']);
+  });
+
+  it('no message result, no chips; a node whose answer has no facets shows none', async () => {
+    found = { status: 200, body: answer({ results: [], more: false, facets: { chats: [], people: [] } }) };
+    const s = await searched();
+    expect(s.bar().hidden).toBe(true);
+    found = { status: 200, body: answer({ facets: undefined }) };
+    s.type('zeta');
+    await s.pause();
+    expect(s.hits()).toHaveLength(1);
+    expect(s.bar().hidden).toBe(true);
+  });
+});
+
+describe('the excerpt', () => {
+  it('a mark at its end is shown whole', async () => {
+    const { excerpt } = await import('../src/bridges/app-ui/find.js');
+    const text = `mira ${'x '.repeat(65)}mira y sigue`;
+    const marks = [[0, 4], [135, 139]];
+    const out = excerpt(text, marks, 136);
+    expect(out.filter((x) => x instanceof El).map((m) => m.text())).toEqual(['mira', 'mira']);
+    expect(out.at(-1)).toBe('…');
   });
 });
 

@@ -7,7 +7,7 @@ import { transcriptEntries } from '../src/transcript-log.mjs';
 
 const DAY = Date.UTC(2026, 11, 4);   // the day every fake file was last written on
 const visible = (text, at) => transcriptEntries(text, { at }).filter((e) => !e.stage && !e.tag)
-  .map((e) => ({ ts: e.ts, ...(e.id ? { wid: e.id } : {}), who: e.sender, text: e.body }));
+  .map((e) => ({ ts: e.ts, ...(e.id ? { wid: e.id } : {}), who: e.sender, ...(e.sender === 'Yo' ? { mine: true } : {}), text: e.body }));
 const line = (who, hh, mm, id, text) => `${who}@[Fam].wa (${hh}:${mm}) #${id}: ${text}`;
 
 // Files by path: { text, mtimeMs }; every read is recorded.
@@ -129,6 +129,46 @@ describe('order, limit and the early stop', () => {
     const t = disk({ '/n': files['/n'] });
     const r = await make(t).run({ q: 'zeta', conversations: [{ ...conv(9, null, 5) }, conv(8, '/gone', at(11)), conv(1, '/n', at(10))], limit: 5 });
     expect(texts(r)).toEqual(['zeta nuevo']);
+  });
+});
+
+describe('facets and filters', () => {
+  const at = (n) => DAY + n * 3600_000;
+  const f = {
+    '/a': file([line('Yo', '01', '00', 'y1', 'zeta mia'), line('Fulana', '02', '00', 'f1', 'zeta vieja'), line('Mengano', '10', '00', 'g1', 'zeta nueva'), line('Mengano', '11', '00', 'g2', 'zeta ultima')], at(11)),
+    '/b': file([line('Zutana', '03', '00', 'z1', 'zeta otra'), line('Fulana', '04', '00', 'f2', 'zeta en b'), line('Perencejo', '04', '30', 'p1', 'nada')], at(5)),
+  };
+  const convs = [conv(1, '/a', at(11)), conv(2, '/b', at(5))];
+  const run = (o) => make(disk(f)).run({ q: 'zeta', conversations: convs, limit: 1, ...o });
+  const chatOf = (n) => ({ conversation: `whatsapp/c${n}`, title: `Chat ${n}`, surface: 'whatsapp' });
+
+  it('the chats and speakers of every match seen, beyond the page, most recent first; the operator is one entry', async () => {
+    const r = await run();
+    expect(texts(r)).toEqual(['zeta ultima']);
+    expect(r.facets.chats).toEqual([chatOf(1), chatOf(2)]);
+    expect(r.facets.people).toEqual([{ who: 'Mengano' }, { who: 'Fulana' }, { who: 'Zutana' }, { who: 'Yo', mine: true }]);
+  });
+  it('each list is bounded', async () => {
+    const many = file(Array.from({ length: 20 }, (_, i) => line(`Persona${i}`, '09', String(i).padStart(2, '0'), `i${i}`, 'zeta')));
+    const r = await make(disk({ '/m': many })).run({ q: 'zeta', conversations: [conv(1, '/m', DAY)], limit: 1 });
+    expect(r.facets.people).toHaveLength(12);
+    expect(r.facets.people[0]).toEqual({ who: 'Persona19' });
+  });
+  it('within: that conversation alone, past what the first page held; an unknown one gives nothing', async () => {
+    const t = disk(f);
+    const r = await make(t).run({ q: 'zeta', conversations: convs, limit: 1, within: 'whatsapp/c2' });
+    expect(texts(r)).toEqual(['zeta en b']);
+    expect(r).toMatchObject({ more: true, total: 1 });
+    expect(new Set(t.reads)).toEqual(new Set(['/b']));
+    expect(await run({ within: 'whatsapp/none' })).toMatchObject({ results: [], more: false, partial: false, total: 0, facets: { chats: [], people: [] } });
+  });
+  it('who and mine: only that speaker\'s lines, applied before the limit', async () => {
+    const r = await run({ who: 'Fulana' });
+    expect(texts(r)).toEqual(['zeta en b']);
+    expect(r.more).toBe(true);
+    expect(texts(await run({ who: 'Fulana', within: 'whatsapp/c1' }))).toEqual(['zeta vieja']);
+    expect(texts(await run({ mine: true }))).toEqual(['zeta mia']);
+    expect(texts(await run({ who: 'Yo' }))).toEqual([]);   // the operator's lines are `mine`, not a name
   });
 });
 
