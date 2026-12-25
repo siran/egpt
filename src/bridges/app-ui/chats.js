@@ -104,7 +104,7 @@ export function chatsView() {
   const menu = rowMenu(), holding = press();   // the row menu (a hold, ⋯) and its hold; archived chats: archive.js
   const el = h('section', { class: 'view' },
     header(node ?? t('Chats'), { actions: [today, work, h('a', { class: 'btn', href: '#/status' }, t('Status')), h('a', { class: 'btn primary', href: '#/new' }, t('New chat'))] }),
-    controls, filters, h('div', { class: 'scroll', onscroll: holding.stop }, list), menu.el);
+    controls, filters, h('div', { class: 'scroll', onscroll: (e) => { holding.stop(); quickReturn(e.currentTarget.scrollTop); } }, list), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
   const folded = stored(FOLDED_KEY, foldedOf, new Set());
@@ -117,6 +117,13 @@ export function chatsView() {
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   const strip = h('div', { class: 'strip', onscroll: holding.stop });
   let beings = [], stripAt = 0;   // stripAt: its sideways scroll, lost when the list's children are replaced
+  // The strip goes away with the list and comes back, wherever the list is, as soon as it is scrolled back up.
+  let scrolledTo = 0, hiddenBy = 0;
+  function quickReturn(top) {
+    hiddenBy = Math.min(Math.max(hiddenBy + top - scrolledTo, 0), strip.offsetHeight || 0, Math.max(top, 0));
+    scrolledTo = top;
+    strip.style.top = `${-hiddenBy}px`;
+  }
   const seen = api('status').then((s) => {
     guest = s?.you?.role === 'guest';
     beings = Array.isArray(s?.beings) ? s.beings : [];

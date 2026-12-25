@@ -205,7 +205,7 @@ describe('admin_chat_ids: the lifecycle lines reach the Telegram admin chat', ()
   const NU = (tg = { admin_chat_ids: [TOPIC], allowed_users: [42] }) => ({ ...TELEGRAM_ONLY(), networks: { whatsapp: { admin_chat_ids: [] }, telegram: tg } });
   const inTopic = { ...tgFrom, chatId: TOPIC, chatName: 'admin', chatType: 'supergroup', msgKey: '9' };
   afterEach(async () => {
-    await fs.rm(join(_HOME, 'state'), { recursive: true, force: true });
+    await fs.rm(join(_HOME, 'state'), { recursive: true, force: true, maxRetries: 10 });
     await fs.rm(join(_HOME, 'STOP'), { force: true });
   });
 
