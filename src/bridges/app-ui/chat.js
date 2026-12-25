@@ -13,7 +13,7 @@
 // a bubble held offers a quick row of reactions (👍 👎 ❓ ❤️ 😂 🙏 and any other), yours again takes it off.
 // 🎤 (voice.js) records a voice note and sends it as a file with X-Voice: 1: in a being's chat the node transcribes it for the being,
 // in a door it is posted on the real chat as audio.
-// 📞 (the app's, egptNative.startCall) opens the call screen: talk with the chat's being hands-free (the app listens, sends what is said as a voice note, reads the answer aloud).
+// 📞 (the app's, egptNative.startCall) opens the call screen: talk with the chat's being, in its own chat, hands-free (the app listens, sends what is said as a voice note, reads the answer aloud).
 // Chat · Media · Links under the header (chat-tabs.js): the chat's files and links, by node request. 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
 // Audio (a voice note) plays inline, one <audio> per file kept across redraws, its transcript open under it (a tap folds it).
 // One ending starts the next below: its audio, else its text read aloud (Read aloud in the menu starts the chain from a text
@@ -60,9 +60,16 @@ export function chatView(chatId) {
   const netEl = h('span');
   const badge = h('a', { class: 'btn badge', href: `#/work/${encodeURIComponent(chatId)}` });
   const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': t('Folder'), title: t('Folder'), hidden: true }, icon('folder'));
-  // A call with the chat's being: only in an app that has egptNative.startCall (the call screen is the app's), never in a DM, a guest's chat or a door (what is said would go to the real chat, by itself).
+  // A call with the chat's being: only in an app that has egptNative.startCall (the call screen is the app's), never in a DM or a guest's chat. A door's opens the being's own chat and calls there: nothing said is posted on the real chat.
   const call = h('button', { type: 'button', class: 'icon', 'aria-label': t('Call'), title: t('Call'), hidden: true,
-    onclick: () => window.egptNative.startCall(chatId, chat.title ?? '', chat.being ?? '', chat.emoji ?? '', false) }, icon('phone'));
+    onclick: async () => {
+      try {
+        const own = chat.conversation ? await api('chats', { method: 'POST', body: { being: chat.being } }) : chat;
+        if (gone) return;
+        if (own !== chat) location.assign(`#/chat/${encodeURIComponent(own.id)}`);
+        window.egptNative.startCall(own.id, own.title ?? '', own.being ?? '', own.emoji ?? '', false);
+      } catch (e) { showError(e); }
+    } }, icon('phone'));
   const list = h('div', { class: 'messages' });
   const pendingBox = h('div', {});
   const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
@@ -533,7 +540,8 @@ export function chatView(chatId) {
       chat = chats.find((c) => c.id === chatId) ?? chat;
       me = status?.you?.name ?? null;
       if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links = pathLinks(chatId); }
-      call.hidden = !(typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !chat.conversation && !!chat.being);
+      call.hidden = !(typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being);
+      if (chat.conversation) call.title = t('Call {name} in your own chat', { name: chat.being });
       titleEl.textContent = chat.title ?? chatId;
       avatarEl.textContent = chat.emoji || '•';
       netEl.append(netIcon(chat.surface ?? 'app'));

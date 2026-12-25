@@ -1,5 +1,5 @@
-// app-ui-call.test.mjs — the chat header's call button (src/bridges/app-ui/chat.js): shown only in an app that has egptNative.startCall, only for a being's own chat (not a DM,
-// a guest's or a door), and a tap hands the app the chat, its name, the being and its emoji.
+// app-ui-call.test.mjs — the chat header's call button (src/bridges/app-ui/chat.js): shown only in an app that has egptNative.startCall, for a being (not in a DM or
+// a guest's chat), and a tap hands the app the chat, its name, the being and its emoji; in a door, those of the being's own chat, opened first.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -70,7 +70,7 @@ async function open({ native, card = {}, role = 'operator' }) {
   const { chatView } = await import('../src/bridges/app-ui/chat.js');
   const v = chatView(CHAT);
   await flush();
-  return { v, call: v.el.find((e) => e.tagName === 'button' && e.title === 'Call') };
+  return { v, call: v.el.find((e) => e.tagName === 'button' && String(e.title).startsWith('Call')) };
 }
 const shown = (b) => !!b && !b.hidden;
 
@@ -92,12 +92,39 @@ describe('the call button', () => {
     }
   });
 
-  it('is not there in a DM, for a guest, or in a door', async () => {
+  it('is not there in a DM, for a guest, or in a door with no being', async () => {
     const native = { startCall: vi.fn() };
-    for (const o of [{ card: { kind: 'dm', being: null } }, { role: 'guest' }, { card: { conversation: 'whatsapp/grp@g.us' } }]) {
+    for (const o of [{ card: { kind: 'dm', being: null } }, { role: 'guest' }, { card: { conversation: 'whatsapp/grp@g.us', being: null } }]) {
       const { v, call } = await open({ native, ...o });
       expect(shown(call)).toBe(false);
       v.dispose();
     }
+  });
+
+  const DOOR = { id: CHAT, title: 'Test group', being: 'egpt', conversation: 'whatsapp/grp@g.us' };
+  it('in a door: the being\'s own chat is opened and called, never the door', async () => {
+    const startCall = vi.fn();
+    const { v, call } = await open({ native: { startCall }, card: DOOR });
+    expect(shown(call)).toBe(true);
+    expect(call.title).toBe('Call egpt in your own chat');
+    fetch.mockImplementation(async () => json({ id: 'app:own', title: 'E', being: 'egpt', emoji: '🐙' }));
+    call.dispatchEvent(new Event('click'));
+    await flush();
+    const [url, req] = fetch.mock.calls.at(-1);
+    expect([url, req.method, JSON.parse(req.body)]).toEqual(['/app/chats', 'POST', { being: 'egpt' }]);
+    expect(location.assign).toHaveBeenCalledWith('#/chat/app%3Aown');
+    expect(startCall.mock.calls).toEqual([['app:own', 'E', 'egpt', '🐙', false]]);
+    v.dispose();
+  });
+
+  it('in a door whose own chat cannot be opened: no call', async () => {
+    const startCall = vi.fn();
+    const { v, call } = await open({ native: { startCall }, card: DOOR });
+    fetch.mockImplementation(async () => json({ error: 'no such being on this node' }, 404));
+    call.dispatchEvent(new Event('click'));
+    await flush();
+    expect(startCall).not.toHaveBeenCalled();
+    expect(location.assign).not.toHaveBeenCalled();
+    v.dispose();
   });
 });
