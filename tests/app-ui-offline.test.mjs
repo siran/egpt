@@ -253,3 +253,84 @@ describe('a line sent offline', () => {
     v.dispose();
   });
 });
+
+describe('a newer UI on the node', () => {
+  const served = (version, extra = {}) => new Response('[]', { headers: { 'Content-Type': 'application/json', ...(version ? { 'x-egpt-ui': version } : {}), ...extra } });
+  let pill, meta;
+  beforeEach(() => {
+    pill = Object.assign(new El('button'), { hidden: true });
+    meta = 'v-old';
+    const byId = document.getElementById, view = new El('main');
+    document.getElementById = (id) => ({ update: pill, view })[id] ?? byId(id);
+    document.querySelector = (q) => (q === 'meta[name="egpt-ui"]' && meta != null ? { content: meta } : null);
+  });
+  async function answered(...answers) {
+    const { api } = await import('../src/bridges/app-ui/api.js');
+    for (const a of answers) { fetch.mockResolvedValueOnce(a); await api('chats'); }
+  }
+
+  it('another version shows the pill; the same one, or an answer without one, does not', async () => {
+    await answered(served('v-old'), served(null));
+    expect(pill.hidden).toBe(true);
+    await answered(served('v-new'));
+    expect(pill.hidden).toBe(false);
+    await answered(served(null));
+    expect(pill.hidden).toBe(false);
+    await answered(served('v-old'));
+    expect(pill.hidden).toBe(true);
+    expect(loc.reload).not.toHaveBeenCalled();
+  });
+
+  it('an answer from the worker\'s copy is not the node\'s word', async () => {
+    await answered(served('v-new', { 'x-egpt-cached-at': '1' }));
+    expect(pill.hidden).toBe(true);
+  });
+
+  it('a page without the version (the meta empty or absent) checks nothing', async () => {
+    meta = '';
+    await answered(served('v-new'));
+    meta = null;
+    await answered(served('v-new'));
+    expect(pill.hidden).toBe(true);
+  });
+
+  it('a tap disposes the view, then reloads', async () => {
+    net.up = true;
+    loc.hash = '#/chat/app%3Aegpt';
+    vi.stubGlobal('navigator', {});
+    await import('../src/bridges/app-ui/app.js');
+    await flush();
+    expect(pill.textContent).toBe('New version, tap to update');
+    const removed = vi.spyOn(document, 'removeEventListener');
+    let disposed = false;
+    loc.reload.mockImplementation(() => { disposed = removed.mock.calls.some(([type]) => type === 'visibilitychange'); });
+    pill.dispatchEvent(new Event('click'));
+    expect(loc.reload).toHaveBeenCalledTimes(1);
+    expect(disposed).toBe(true);
+  });
+
+  it('the disconnected pill wins: the stylesheet hides this one while that one shows, which comes first in the page', async () => {
+    const file = (name) => readFile(new URL(`../src/bridges/app-ui/${name}`, import.meta.url), 'utf8');
+    expect(await file('app.css')).toContain('#disconnected:not([hidden]) ~ #update { display: none; }');
+    expect(await file('index.html')).toMatch(/id="disconnected"[^\n]*\n<button id="update" class="disconnected"/);
+  });
+
+  it('a chat whose stream dropped reads again when it reopens, so a restarted node is noticed', async () => {
+    net.up = true;
+    let es;
+    vi.stubGlobal('EventSource', class extends FakeEventSource { constructor() { super(); es = this; } });
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView('app:egpt');
+    await flush();
+    es.onopen();
+    fetch.mockClear();
+    es.onerror();
+    fetch.mockResolvedValueOnce(served('v-new'));
+    es.onopen();
+    await flush();
+    expect(fetch.mock.calls.map(([u]) => u)).toEqual(['/app/chats']);
+    expect(pill.hidden).toBe(false);
+    v.dispose();
+  });
+});
+

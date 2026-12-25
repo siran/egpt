@@ -95,6 +95,7 @@ export const ES = {
   "Discard": "Descartar",
   "Discard recording": "Descartar grabación",
   "Disconnected, tap to reconnect": "Sin conexión, toca para reconectar",
+  "New version, tap to update": "Versión nueva, toca para actualizar",
   "Disk": "Disco",
   "Download": "Descargar",
   "Edit": "Editar",
