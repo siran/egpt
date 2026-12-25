@@ -268,6 +268,7 @@ export const ES = {
   "failed — sent again": "falló: enviado otra vez",
   "failed — tap to retry": "falló: toca para reintentar",
   "just you and {name}": "solo tú y {name}",
+  "last seen {time}": "visto {time}",
   "last used {when}": "último uso {when}",
   "last: not run yet": "última: aún no se ha ejecutado",
   "last: {result} {when} · {took}": "última: {result} {when} · {took}",

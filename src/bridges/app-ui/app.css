@@ -346,6 +346,13 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .tile:active { background: var(--code); }
 .tile .label { max-width: 100%; font-size: 0.75rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile.new .label { font-weight: 700; }
+/* several linked nodes: each being's node under it; a node not answering is dimmed (its text muted, never faded) */
+.strip.named .tile { justify-content: flex-start; width: 72px; }
+.tile .where, .tile .since { max-width: 100%; font-size: 0.68rem; color: var(--muted); text-align: center; }
+.tile .where { line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .since { line-height: 1.2; }
+.tile.down .label { color: var(--muted); }
+.tile.down .avatar { opacity: 0.55; filter: grayscale(1); }
 .tile .unread { position: absolute; top: 3px; left: calc(50% + 9px); box-shadow: 0 0 0 2px var(--panel); }
 /* Saved messages (saved.js): its tile; the star that unsaves, beside a saved row */
 .tile.saved .avatar { color: var(--accent-2); }
