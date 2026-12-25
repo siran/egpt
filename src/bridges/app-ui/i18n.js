@@ -177,6 +177,7 @@ export const ES = {
   "Quote message": "Citar mensaje",
   "Read aloud": "Leer en voz alta",
   "Call": "Llamar",
+  "Call {name} in your own chat": "Llamar a {name} en su chat privado contigo",
   "Read aloud failed": "No se pudo leer en voz alta",
   "Read-only: {reason}": "Solo lectura: {reason}",
   "Recent": "Recientes",
