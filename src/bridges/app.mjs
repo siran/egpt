@@ -376,7 +376,7 @@ export async function startAppBridge({
   onMedia = null,             // the host's save of an incoming file (media.mjs), as every limb's: meta → the saved path
   transcribe = null,          // the node's transcriber, resolveTranscriptionService(chatId) its verdict for a chat, transcribeCfg its config: a voice note's transcription, as every limb's (limb-intake startVoiceNote)
   transcribeCfg = null,
-  outboundFor = null,         // boot's one placement of a reaction, as the other limbs': the 🎧 on a voice note this node decodes
+  outboundFor = null,         // boot's one placement of a reaction, as the other limbs': the 🎧 on a voice note while it is transcribed
   resolveTranscriptionService = async () => ({ enabled: false, postsBack: false }),
   postsBackDelayMs = 0,
   mediaDir = join(tmpdir(), 'egpt-app'),   // an upload until it is saved
@@ -1049,7 +1049,7 @@ export async function startAppBridge({
       const started = await startVoiceNote({
         path: tmp, chatId: chat.chatId, title: nameOf(chat, null), msgId: m.id, tsMs: m.ts, author: who.name, operatorSent: () => who.role === 'operator',
         svc, echoPlan: () => ({ rank: 0, winner: false }), echoMaxAgeMs: 0, echoTimeoutMs: 0, postsBackDelayMs, audioCfg: transcribeCfg ?? {},
-        transcribe, outboundFor: chat.being ? outboundFor : null, reply: async () => {}, serial: transcribing, onLog: log,
+        transcribe, outboundFor: chat.being ? outboundFor : null, reply: async () => {}, serial: transcribing, onLog: log, onlyHere: true,
       });
       pending = started.pending;
       const text = pending ? started.text : await save(started.text, null);

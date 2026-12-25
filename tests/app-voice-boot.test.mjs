@@ -1,5 +1,5 @@
-// app-voice-boot.test.mjs — a voice note in the app's own chat through a real boot: the 🎧 on it while this node decodes
-// it, before there is a transcript; and the being's voice reply, kept in the chat folder's media/ and served. The
+// app-voice-boot.test.mjs — a voice note in the app's own chat through a real boot: the 🎧 on it from its
+// arrival, before there is a transcript; and the being's voice reply, kept in the chat folder's media/ and served. The
 // transcriber is a fake held open; the piper worker is a fake on loopback.
 import { describe, it, expect, afterAll, vi } from 'vitest';
 
@@ -10,17 +10,14 @@ const _T = vi.hoisted(() => {
   return { home: dir, decode: null };
 });
 
-// As the pipeline does: the decode-start hook (`listening`) awaited, the decode, its end.
+// As the pipeline with a remote worker: the decode-start hook is never called.
 vi.mock('../src/spine/transcription.mjs', async (importOriginal) => {
   const real = await importOriginal();
   return {
     ...real,
     createTranscription: (opts) => ({
       ...real.createTranscription(opts),
-      transcribe: async (path, cfg, log, meta, listening) => {
-        const end = await listening?.();
-        try { return await _T.decode(path); } finally { await end?.(); }
-      },
+      transcribe: async (path) => _T.decode(path),
       resolveTranscriptionService: async () => ({ enabled: true, postsBack: false, listeningReaction: 'operator' }),
     }),
   };

@@ -90,12 +90,13 @@ export function transcriptionForNoteId(doc, noteId) {
  * { rank }), ownEcho(audioHash) (true = our own voice reply re-entered), reply (the 👂 send),
  * checkCovered, outboundFor (the one placement), serial (the whisper slot), and the note's facts.
  * `roomDirOf(chatId, { chatName })`: the chat's conversation folder (the `synced` rung reads another node's transcript there); omit and that rung declines.
+ * `onlyHere`: no other node gets this note (an app's own chat): the 🎧 goes on at its arrival, wherever it is decoded.
  * `backlog`: never transcribed (operator 2026-11-05) — one line saying so, nothing pending; the limb names the saved audio.
  */
 export async function startVoiceNote({
   path, chatId, title, msgId, tsMs, durationSec, author, muted = false, operatorSent = () => false, backlog = false,
   svc, echoPlan, ownEcho = () => false, echoMaxAgeMs, echoTimeoutMs, postsBackDelayMs, audioCfg, roomDirOf = null,
-  transcribe, outboundFor, reply, checkCovered, scheduler, serial = (k, fn) => fn(), onLog = () => {},
+  transcribe, outboundFor, reply, checkCovered, scheduler, serial = (k, fn) => fn(), onLog = () => {}, onlyHere = false,
 }) {
   if (backlog) { onLog(`backlog voice note [${title}] #${msgId ?? '?'} — saved, not transcribed`); return { text: voiceFailedBody('backlog'), pending: null, listening: false }; }
   const vmeta = {};
@@ -144,9 +145,10 @@ export async function startVoiceNote({
   const listens = svc.listeningReaction === true || (svc.listeningReaction === 'operator' && !!operatorSent());
   // The chat's folder rides with the note for the `synced` rung (the audio's cache path says nothing of it).
   const syncedDir = roomDirOf ? await Promise.resolve(roomDirOf(chatId, { chatName: title })).catch(() => null) : null;
+  const mark = svc.enabled && onlyHere && listens ? listening().catch((e) => { onLog(`🎧 #${msgId}: ${e?.message ?? e}`); return null; }) : null;
   const transcription = serial('whisper', () => transcribeVoiceNote({
     localPath: path, audioCfg: syncedDir ? { ...audioCfg, synced_dir: syncedDir } : audioCfg,
-    transcribe: (p, c, l, m) => transcribe(p, c, l, m, listens ? listening : null),
+    transcribe: (p, c, l, m) => transcribe(p, c, l, m, listens && !onlyHere ? listening : null),
     reply,
     enabled: svc.enabled,
     // rank 1 → post now (immediate/debounced); rank>1 → HOLD + arm a promotion at
@@ -165,6 +167,7 @@ export async function startVoiceNote({
     onLog,
     meta: vmeta,
   }));
+  if (mark) { const off = async () => { try { await (await mark)?.(); } catch (e) { onLog(`🎧 off #${msgId}: ${e?.message ?? e}`); } }; transcription.then(off, off); }
   // A VOICE NOTE IS TWO LINES (operator 2026-10-16): its ARRIVAL is delivered now, and the
   // transcription — or why there is none — follows as its own line once whisper is done. A chat
   // with transcription off has nothing pending: one `[voice note]` line, as before.
