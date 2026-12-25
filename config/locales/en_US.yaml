@@ -25,6 +25,7 @@ system_messages:
   config_refused: "{node} · config.yaml change refused, the running config stays: {error}"
   sync_refused: "{node} · sync stays off: {why}"
   folder_mixed: "{node} · ⚠ two chats in one folder, {folder}: {chat} and {other}. Nothing was moved; separate them by hand."
+  untranscribed_notes: "{node} · voice notes still without a text (last 7 days): {count}, in {chats}"
   background_unanswered: "{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed."
   login_captcha: "login {site}: a CAPTCHA is blocking sign-in — solve it in the brain Chrome, then re-run /login {site}. (screenshot {bytes}B captured; image delivery pending)"
   compacted: "🗜️ {who}{where} compacted its context{was}. The full history stays in its {transcript}."

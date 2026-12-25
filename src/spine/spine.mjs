@@ -186,6 +186,7 @@ export function createSpine({
   background = null,                   // optional registry (src/spine/background.mjs): pending voice notes at the ingestion point, agents mirrored on the tick
   beeperUpdate = null,                 // optional (src/tools/beeper-update.mjs): its 6-hourly Beeper check rides the tick
   egptUpdate = null,                   // optional (src/tools/egpt-update.mjs): its 6-hourly look at the checkout's upstream rides the tick
+  lateTranscripts = null,              // optional (src/spine/late-transcripts.mjs): the other node's late voice transcriptions, recorded here; rides the tick
   sandboxPins = null,                  // optional (src/spine/sandbox-pins.mjs): releasing pins whose conversations.yaml sandbox_pin is gone rides the tick
   warmPool = null,                     // optional (src/warm-sessions.mjs): its memory-pressure eviction rides the tick
   remindClosed = null,                 // optional (ev) => Promise — closed_chats' reminder (src/spine/closed-chats.mjs remind)
@@ -1936,6 +1937,7 @@ export function createSpine({
     beeperUpdate?.tick(clock.now());
     egptUpdate?.tick(clock.now());
     sandboxPins?.tick(clock.now());
+    lateTranscripts?.tick();
     ingestAsk?.tick?.(clock.now());
     warmPool?.tick();
     heartbeats.runDue(clock.now());

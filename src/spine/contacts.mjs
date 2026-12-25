@@ -295,8 +295,8 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     return { slug, room, path: room.transcriptPathFor(transcriptKeyOf(await loadState(), surface, chatId)) };
   }
   // …its path as state has it now, never resolved: a read (no write, no folder rename) for a reader that polls (an app door).
-  async function transcriptPathOf(surface, chatId) {
-    const state = await loadState();
+  async function transcriptPathOf(surface, chatId, loaded = null) {
+    const state = loaded ?? await loadState();
     const slug = getContact(state, surface, current(surface, chatId))?.slug;
     return slug ? Room.forChat(surface, slug).transcriptPathFor(transcriptKeyOf(state, surface, chatId)) : null;
   }

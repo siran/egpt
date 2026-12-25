@@ -2392,7 +2392,15 @@ export const CONFIG_SCHEMA = {
             ANOTHER node's transcription of the same note, read from the shared
             conversation folder: its transcript.<from>.md, matched by the audio
             hash on the (voice transcription, Ns, audio <hash>) line. No model,
-            no network. Declines when from is this node.
+            no network. Declines when from is this node. When the chat's folder
+            has another name on that node, its transcript (or a side group's
+            transcript-<name>.<from>.md) is found by the chat_id in its head.
+            LATE TEXTS: each hour a node with this rung looks again for its voice
+            notes of the last 7 days that have no text (the wait ran out, the
+            node was asleep) and records what it finds as the note's outcome
+            line; no being is woken, nothing is posted in the chat. Once a day,
+            from 09:00, the notes still without a text go to log_to_group
+            (system_messages.untranscribed_notes); none, no line.
               from      node name whose transcript to read (required)
               wait_s    wait at most this long for the line, then the next
                         engine. DEFAULT: 120
@@ -4540,6 +4548,12 @@ export const CONFIG_SCHEMA = {
         {folder}  <surface>/<folder>
         {chat}  the chat whose folder it is
         {other}  the other chat its transcripts name
+      untranscribed_notes
+        "{node} · voice notes still without a text (last 7 days): {count}, in {chats}"
+        (once a day, only on a node with a synced transcription rung)
+        {node}  this node's name (node_name)
+        {count}  how many voice notes of the last 7 days have no text
+        {chats}  the chats they are in, with how many when more than one
       background_unanswered
         "{node} · {being} in {chat}: background task(s) {what} running {elapsed}, the being did not answer whether they are still needed."
         {node}  this node's name (node_name)

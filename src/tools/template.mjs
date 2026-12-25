@@ -55,6 +55,7 @@ export const SYSTEM_MESSAGES = {
   config_refused: { vars: { node: NODE, error: 'why the new config.yaml was refused' } },
   sync_refused: { vars: { node: NODE, why: 'what keeps sync off (config sync)' }, note: 'goes to admin_channel, once at start' },
   folder_mixed: { vars: { node: NODE, folder: '<surface>/<folder>', chat: 'the chat whose folder it is', other: 'the other chat its transcripts name' }, note: 'goes to admin_channel, once per pair of chats while the node runs' },
+  untranscribed_notes: { vars: { node: NODE, count: 'how many voice notes of the last 7 days have no text', chats: 'the chats they are in, with how many when more than one' }, note: 'once a day, only on a node with a `synced` transcription rung' },
   background_unanswered: { vars: { node: NODE, being: "the being's name", chat: 'the conversation', what: 'the background work', elapsed: 'how long it has run' } },
   login_captcha: { vars: { site: 'the site', bytes: 'the screenshot size' }, note: 'goes to captcha_channel (default admin_channel)' },
   compacted: { vars: { node: NODE, label: "the being's display name", chat: 'the conversation; may be empty', tokens: 'the size it was decided at, in tokens; may be empty', who: "'{node} · {label}', or {label} alone", where: "' in {chat}', or empty", was: "' (was Nk tokens)', or empty", transcript: "this node's transcript file: transcript.md, with sync on transcript.<node>.md" } },

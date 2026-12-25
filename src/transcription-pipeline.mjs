@@ -18,8 +18,10 @@
 //                           nodes share: { from: <node>, wait_s: 120, poll_ms: 2000 }. Waits up to wait_s for
 //                           that node's transcript.<from>.md to hold a `(voice transcription, …, audio <hash>)`
 //                           line for these bytes, then yields it; none in time → the next rung. No model, no
-//                           network (stat every poll, read only when the file changed). It declines when the
-//                           caller gave no folder (cfg.synced_dir) or `from` is this node.
+//                           network (stat every poll, read only when the file changed). The folder's name may differ
+//                           there: when this folder's file is not of the chat (cfg.synced_chat), its other transcripts
+//                           are looked for by chat id. It declines when the caller gave no folder (cfg.synced_dir) or
+//                           `from` is this node.
 //   whisper-cli           — per-note binary spawn; the floor — EXCEPT while a resident
 //                           whisper-server is serving on this node (see tryCli).
 //
@@ -37,6 +39,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { voiceTranscriptionForAudio } from './transcript-log.mjs';
+import { parseFrontMatter } from './transcript-meta.mjs';
 import { residentWhisperServer } from './tools/whisper-server.mjs';
 import { createDecodeOnce, sha256Hex } from './tools/decode-once.mjs';
 
@@ -60,6 +63,7 @@ export function buildTranscriptionPipeline({
   sleep = (ms) => sleepMs(ms),    // the `synced` rung's poll wait (tests drive it with the injected `now`)
   statFile = (p) => stat(p),      // async (path) -> { mtimeMs, size } (throws when absent)
   readText = (p) => readFile(p, 'utf8'),
+  transcriptsOf = async () => [],  // (dir, chatId, node) -> that node's transcripts of the chat, in any sibling folder (conversations-state createTranscriptsOf)
   makeEcsWaker = null,            // (eng) -> { acquire, release, boot, stop } (src/tools/whisper-ecs.mjs); null skips the type
   now = () => Date.now(),
   onTransition = () => {},        // ({from, to, recovered}) -> void
@@ -237,20 +241,28 @@ export function buildTranscriptionPipeline({
     if (!sha || !cfg?.synced_dir) return fail('no audio hash or conversation folder to look in');
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(eng.from ?? ''))) return fail(`"from" is not a node name: ${eng.from}`);
     if (eng.from === ownNode) return fail('"from" is this node');
-    const file = join(cfg.synced_dir, `transcript.${eng.from}.md`);
+    const own = join(cfg.synced_dir, `transcript.${eng.from}.md`);
     const deadline = now() + (eng.wait_s ?? 120) * 1000, pollMs = eng.poll_ms ?? 2000;
-    let seen = null;
-    for (;;) {
+    const seen = new Map();   // file -> its stamp when last read
+    let ownChat = null;       // the chat id in this folder's file
+    const look = async (file) => {
       const st = await statFile(file).catch(() => null);
       const stamp = st ? `${st.mtimeMs}:${st.size}` : null;
-      if (stamp && stamp !== seen) {
-        seen = stamp;
-        const hit = voiceTranscriptionForAudio(await readText(file).catch(() => ''), sha);
-        if (hit) {
-          if (meta && hit.durationSec) meta.durationSec = hit.durationSec;
-          failReason.delete(eng.name);
-          return hit.text;
-        }
+      if (!stamp || stamp === seen.get(file)) return null;
+      seen.set(file, stamp);
+      const text = await readText(file).catch(() => '');
+      if (file === own) ownChat = parseFrontMatter(text).chat_id ?? null;
+      return voiceTranscriptionForAudio(text, sha);
+    };
+    for (;;) {
+      let hit = await look(own);
+      if (!hit && cfg.synced_chat && ownChat !== cfg.synced_chat) {
+        for (const file of await transcriptsOf(cfg.synced_dir, cfg.synced_chat, eng.from)) if (file !== own && (hit = await look(file))) break;
+      }
+      if (hit) {
+        if (meta && hit.durationSec) meta.durationSec = hit.durationSec;
+        failReason.delete(eng.name);
+        return hit.text;
       }
       if (now() + pollMs > deadline) return fail(`no transcription from ${eng.from} within ${eng.wait_s ?? 120}s`);
       await sleep(pollMs);

@@ -42,6 +42,7 @@ import { crossAccountChatKey, LISTENING_REACTION, _msgTimestampMs } from '../bri
 import { createBeeperUpdate, holdLine } from '../tools/beeper-update.mjs';
 import { createEgptUpdate } from '../tools/egpt-update.mjs';
 import { createSandboxPinReleaser } from './sandbox-pins.mjs';
+import { createLateTranscripts } from './late-transcripts.mjs';
 import { htmlToMarkdown } from '../html-to-markdown.mjs';
 import { mergeAudit } from './audit-merge.mjs';
 import { createWarmPool } from '../warm-sessions.mjs';
@@ -4812,7 +4813,22 @@ ${more}`, 'utf8');
   let asking = null;                  // the tick's pass over them, while it runs (declared here: the spine's first tick is below)
   // Pins whose conversations.yaml sandbox_pin is gone are released on the tick (src/spine/sandbox-pins.mjs). Real node only.
   const sandboxPins = ingest ? createSandboxPinReleaser({ loadState: _loadState, evictWarm: (being, ev) => brain.evict(being, ev), onLog: (m) => log.line?.(`[sandbox-pins] ${m}`) }) : null;
-  const spine = createSpine({ timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
+  // Only where the transcription profile has a `synced` rung: the voice notes its wait missed, and the daily line about those left.
+  const lateTranscripts = tx.syncedFrom.length ? createLateTranscripts({
+    nodes: tx.syncedFrom, transcriptsOf: tx.transcriptsOf, now, timeZone: transcriptTimeZone,
+    statePath: join(EGPT_HOME, 'state', 'late-transcripts.json'),
+    chats: async () => {
+      const state = await _loadState();
+      const all = Object.entries(state.contacts ?? {}).flatMap(([surface, m]) => Object.entries(m ?? {}).map(([chatId, e]) => ({ surface, chatId, chatName: e?.pushedName || chatId })));
+      return Promise.all(all.map(async (c) => ({ ...c, path: await contacts.transcriptPathOf(c.surface, c.chatId, state) })));
+    },
+    platformIdOf: (chatId, id) => msgIds.resolve(chatId, id),
+    pending: (chatId, id) => (background?.transcribing() ?? []).some((t) => t.chatId === chatId && (msgIds.displayOf(chatId, t.msgId) ?? String(t.msgId)) === id),
+    deliver: (body, from) => spineLate.handleInbound({ body, from }),
+    report: async (r) => { const line = logMsg('untranscribed_notes', r); if (line) { log.line?.(`[late-transcripts] ${line}`); await logToGroup(line); } },
+    onLog: (m) => log.line?.(`[late-transcripts] ${m}`),
+  }) : null;
+  const spine = createSpine({ lateTranscripts, timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
   appLiveTurns = spine.liveTurns;
   // Bind the advice service's answer-routing dispatch now that the spine exists: an
   // operator answer in the advice channel re-enters the pipe as a turn in the origin chat.
@@ -4842,7 +4858,7 @@ ${more}`, 'utf8');
     if (!background) return;
     background.reconcile();
     background.resume({
-      transcribe: tx.transcribe, audioCfg: tx.cliCfg,
+      transcribe: tx.transcribe, audioCfg: tx.cliCfg, roomDirOf,
       wake: { wakeWords, voiceWakeWords, addressWithoutAt },
       deliver: (body, from) => spine.handleInbound({ body, from }),
       saveAudio: (m, from) => ((from.connection ?? null) === null || inboundConnections.includes(from.connection) ? onMediaSaved(m) : null),

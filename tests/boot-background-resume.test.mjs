@@ -129,3 +129,38 @@ describe('boot — a voice note pending across the restart', () => {
     app.stop();
   });
 });
+
+describe('boot — a profile with a `synced` rung', () => {
+  it('records the other node\'s late text on the tick, waking nobody; without that rung nothing looks', async () => {
+    const { createHash } = await import('node:crypto');
+    const { voiceTranscriptBody, voiceFailedBody } = await import('../src/incoming-media.mjs');
+    const AT = Date.UTC(2026, 9, 18, 14, 0), head = `---\nname: fam\nchat_id: ${CHAT}\n---\n\n`;
+    for (const synced of [true, false]) {
+      const surface = join(_PRIVATE_HOME, 'conversations', 'whatsapp'), mine = join(surface, 'fam', 'transcript.kg.md');
+      mkdirSync(join(surface, 'fam', 'media'), { recursive: true });
+      mkdirSync(join(surface, 'fam-aB3xYz'), { recursive: true });
+      writeFileSync(join(surface, 'fam', 'media', 'n.ogg'), 'OggS');
+      writeFileSync(mine, `${head}An@[fam].wa (13:00) #1018-130000: ${voiceFailedBody('backlog')}\n(audio) [saved: media/n.ogg]\n\n`);
+      writeFileSync(join(surface, 'fam-aB3xYz', 'transcript.do.md'), `${head}An@[fam].wa (13:20): [re #1018-130000] ${voiceTranscriptBody('egpt, hola', { durationSec: 4, audioHash: createHash('sha256').update('OggS').digest('hex') })}\n\n`);
+      await fs.utimes(mine, AT / 1000, AT / 1000);
+      let clock = AT, convState = seedOn();
+      const sessions = [], { start, built } = fakeTransport();
+      const app = await boot({
+        readConfig: () => ({ ...CONFIG(), ...(synced ? { transcription_service: { use_config: 'p', p: { fallback_order: ['do'], do: { type: 'synced', from: 'do' } } } } : {}) }),
+        startBridge: start, makeSession: (opts) => { sessions.push(opts); return { async turn() { return { text: 'x' }; }, close() {} }; },
+        probeEndpoint: async () => ({ ok: false, status: 0 }),
+        loadState: async () => convState, writeState: async (s) => { convState = s; },
+        spawn: () => { const c = { on: () => c, stdout: { on() {} }, stderr: { on() {} }, unref() {} }; return c; },
+        ingest: false, tickMs: 0, now: () => clock, log: { line: () => {} },
+      });
+      clock += 5 * 60_000;
+      app.spine.tick();
+      const text = () => readFileSync(mine, 'utf8');
+      if (synced) await vi.waitFor(() => expect(text()).toMatch(/\[re #1018-130000\] \(voice transcription, 4s, audio [0-9a-f]{8}\) egpt, hola\n\n$/), { timeout: 5000 });
+      else expect(text()).not.toContain('hola');
+      expect(sessions).toEqual([]);
+      expect(built[0].streams).toEqual([]);
+      await app.stop();
+    }
+  });
+});
