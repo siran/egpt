@@ -23,7 +23,7 @@
 // Opened, and with each line from another while it is shown, the chat is seen (unread.js): up to the newest line its card, in the chats
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, upload, sendText, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
-import { queueSend, queuedFor, unqueue } from './offline.js';
+import { queueSend, queuedFor, unqueue, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
 import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
@@ -532,34 +532,67 @@ export function chatView(chatId) {
     try { if (!stick && /^#\/(?:view|folder|file)\//.test(location.hash)) sessionStorage.setItem(scrollKey, String(scroller.scrollTop)); } catch (e) { showError(e); }
   }
 
+  // The chat's header, from its card in the chats list and the node's status.
+  function describe(chats, status) {
+    chat = chats.find((c) => c.id === chatId) ?? chat;
+    me = status?.you?.name ?? null;
+    if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links ??= pathLinks(chatId); }
+    call.hidden = !(typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being);
+    if (chat.conversation) call.title = t('Call {name} in your own chat', { name: chat.being });
+    titleEl.textContent = chat.title ?? chatId;
+    avatarEl.textContent = chat.emoji || '•';
+    netEl.replaceChildren(netIcon(chat.surface ?? 'app'));
+    if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
+    drawBadge();
+  }
+  let placed = false;
+  // The messages (the copy's, then the node's: only what differs is redrawn), and on the first ones where to stand.
+  function lay(first) {
+    none.remove();
+    for (const m of first.messages) if (JSON.stringify(shown.get(m.id)?.m) !== JSON.stringify(m)) upsert(m);
+    seq = first.seq;
+    if (placed) return;
+    placed = true;
+    follow = null;
+    const back = scrolled(), goto = takeGoto(chatId), at = goto && shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id);
+    if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); at.el.classList.add('found'); }   // a search result: that message
+    else if (back == null) toBottom();
+    else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
+    if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
+  }
+  // No copy of it and no answer: said, until the node's messages come.
+  const none = h('p', { class: 'muted pad' }, t('This chat has not been saved on this phone.'));
+  const unsaved = () => { if (!gone && !placed) list.replaceChildren(none); };
+  let waited = null;
+
   (async () => {
+    let answered = false;
+    // What the phone has, at once: a node that does not answer is not waited for.
+    Promise.all(['chats', `${chatPath(chatId)}/messages?since=0`, 'status'].map(savedCopy)).then(([chats, first, status]) => {
+      if (gone || answered) return;
+      if (chats) describe(chats, status);
+      if (first) lay(first);
+      else if (isOffline()) unsaved();
+      else waited = setTimeout(unsaved, WAIT_MS);
+    });
     try {
       saved.load();   // Save / Unsave in the menu, once it knows
       const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
+      answered = true;
+      clearTimeout(waited);
       if (gone) return;
-      chat = chats.find((c) => c.id === chatId) ?? chat;
-      me = status?.you?.name ?? null;
-      if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links = pathLinks(chatId); }
-      call.hidden = !(typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being);
-      if (chat.conversation) call.title = t('Call {name} in your own chat', { name: chat.being });
-      titleEl.textContent = chat.title ?? chatId;
-      avatarEl.textContent = chat.emoji || '•';
-      netEl.append(netIcon(chat.surface ?? 'app'));
-      if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
-      drawBadge();
-      for (const m of first.messages) upsert(m);
-      follow = null;
-      seq = first.seq;
-      const back = scrolled(), goto = takeGoto(chatId), at = goto && shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id);
-      if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); at.el.classList.add('found'); }   // a search result: that message
-      else if (back == null) toBottom();
-      else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
-      if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
+      describe(chats, status);
+      lay(first);
       ready = true;
       for (const q of queuedFor(chatId)) deliver({ text: q.text, id: q.id, queued: q });
       seeing(chat);
       connect();
-    } catch (e) { showError(e); titleEl.textContent = chatId; }
+    } catch (e) {
+      if (gone) return;
+      showError(e);
+      if (unanswered(e)) unsaved();
+      titleEl.textContent = chat.title ?? chatId;
+    }
   })();
 
   return {
@@ -568,7 +601,7 @@ export function chatView(chatId) {
     onResize: keep,
     dispose() {
       keepScroll();
-      gone = true; clearTimeout(retry); clearTimeout(tick); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      gone = true; clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       stopSpeech(); delete window.egptSpoken; stopPress(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();

@@ -1,7 +1,8 @@
 // app-ui-search.test.mjs — message search in the web UI (app-ui/find.js, chats.js, chat.js), on a small fake DOM: the box still
 // filters titles at once; from 3 characters and after a pause it asks GET /app/search (one at a time, the last cancelled) and
 // shows a "Messages" group under the chats; More, the partial notice; an older node or a guest: titles alone; a tap opens the
-// chat at the message, or, when the chat's list does not hold it, shows it in full over the list.
+// chat at the message, or, when the chat's list does not hold it, shows it in full over the list. With no answer from the
+// node it searches the messages the phone has (the worker's copies), by the node's own rules (app-ui/match.js).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -282,6 +283,99 @@ describe('the chips over the results', () => {
     await s.pause();
     expect(s.hits()).toHaveLength(1);
     expect(s.bar().hidden).toBe(true);
+  });
+});
+
+describe('the node not answering: the messages the phone has', () => {
+  const ONLY = 'Searched only what is saved on this phone.';
+  const msg = (seq, id, text, o = {}) => ({ seq, id: `w${id}`, wid: id, from: 'Maria', name: 'Maria', text, ts: T - 1000 + seq, done: true, ...o });
+  const door = (id) => `/app/chats/${encodeURIComponent(id)}/messages?since=0`;
+  const two = [msg(1, 'a', 'la Canción del árbol'), msg(2, 'b', 'canción sin más', { from: 'operator', name: undefined }), msg(3, 'c', 'árbol en el trabajo', { kind: 'work' })];
+  const COPIES = {
+    '/app/chats': [{ id: 'app:wren.b', title: 'Familia', conversation: WA, surface: 'whatsapp' }, { id: 'app:egpt.a', title: 'Familia', conversation: WA, surface: 'whatsapp' }, { id: 'app:e.z', title: 'Zeta', conversation: 'signal/z', surface: 'signal' }],
+    [door('app:wren.b')]: { seq: 3, messages: two },
+    [door('app:egpt.a')]: { seq: 3, messages: two },   // a second door of the same conversation
+    [door('app:e.z')]: { seq: 1, messages: [msg(1, 'z', 'un arbol viejo', { from: 'Juan', name: 'Juan', ts: T - 5000 })] },
+  };
+  beforeEach(() => {
+    const at = (url) => (url.startsWith('http') ? url.slice('https://node.example'.length) : url);
+    const match = async (k) => { const p = at(k.url ?? k); return p in COPIES ? json(COPIES[p]) : undefined; };
+    vi.stubGlobal('caches', { match, keys: async () => ['egpt-ui-v1'], open: async () => ({ match, keys: async () => Object.keys(COPIES).map((p) => ({ url: `https://node.example${p}` })) }) });
+  });
+  const excerpts = (s) => s.hits().map((r) => r.find((k) => k.className === 'excerpt').text());
+  const marked = (s) => s.hits().map((r) => r.all((e) => e.tagName === 'mark').map((m) => m.text()));
+  async function searched(q) {
+    const s = await show();
+    s.type(q);
+    await s.pause();
+    return s;
+  }
+
+  it('refused: all the words, accents and case folded, newest first, marked, each line once, work lines left out, said so', async () => {
+    found = () => { throw new TypeError('refused'); };
+    const s = await searched('ARBOL');
+    expect(excerpts(s)).toEqual(['la Canción del árbol', 'un arbol viejo']);
+    expect(marked(s)).toEqual([['árbol'], ['arbol']]);
+    expect(s.text()).toContain(ONLY);
+    expect(s.text()).not.toContain('Search failed');
+    s.type('"cancion del" arbol');
+    await s.pause();
+    expect(excerpts(s)).toEqual(['la Canción del árbol']);
+    s.type('cancion arbolito');
+    await s.pause();
+    expect(s.hits()).toHaveLength(0);
+    expect(s.text()).toContain('No message matches.');
+  });
+
+  it('the chips narrow those results by chat and by person', async () => {
+    found = () => { throw new TypeError('refused'); };
+    const s = await searched('arbol');
+    expect(s.names()).toEqual(['Familia', 'Zeta', 'Maria', 'Juan']);
+    await s.tap('Zeta');
+    await s.pause(0);
+    expect(excerpts(s)).toEqual(['un arbol viejo']);
+    await s.tap('Zeta');
+    await s.tap('Maria');
+    await s.pause(0);
+    expect(excerpts(s)).toEqual(['la Canción del árbol']);
+  });
+
+  it('a tap opens the chat that has it, at that message, with nothing sent', async () => {
+    found = () => { throw new TypeError('refused'); };
+    const s = await searched('viejo');
+    fetch.mockClear();
+    s.hits()[0].dispatchEvent(new Event('click'));
+    await flush();
+    expect(loc.assign).toHaveBeenCalledWith('#/chat/app%3Ae.z');
+    expect(JSON.parse(session.get('egpt-goto:app:e.z'))).toMatchObject({ wid: 'z', who: 'Juan', text: 'un arbol viejo' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('no answer yet: the saved ones after 8 s, then the node\'s take over', async () => {
+    let answer;
+    found = () => new Promise((r) => { answer = r; });
+    const s = await searched('arbol');
+    await s.pause(7999);
+    expect(s.hits()).toHaveLength(0);
+    await s.pause(1);
+    expect(s.hits()).toHaveLength(2);
+    expect(s.text()).toContain(ONLY);
+    answer(json({ results: [hit({ text: 'árbol del nodo', marks: [[0, 5]] })], more: false, partial: false, scanned: 1, total: 1 }));
+    await flush();
+    expect(excerpts(s)).toEqual(['árbol del nodo']);
+    expect(s.text()).not.toContain(ONLY);
+  });
+
+  it('a gateway saying the node is not there (502) is no answer too', async () => {
+    found = { status: 502, body: {} };
+    const s = await searched('viejo');
+    expect(excerpts(s)).toEqual(['un arbol viejo']);
+    expect(s.text()).toContain(ONLY);
+  });
+
+  it('the node reads a query and marks a text with the same functions', async () => {
+    const node = await import('../src/bridges/app-search.mjs'), page = await import('../src/bridges/app-ui/match.js');
+    for (const name of ['fold', 'parseQuery', 'marksOf', 'MIN_CHARS']) expect(node[name], name).toBe(page[name]);
   });
 });
 

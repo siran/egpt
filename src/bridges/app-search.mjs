@@ -8,14 +8,13 @@
 // speakers of every match the scan saw, most recent first.
 import { isDayBoundary } from '../dispatch-line.mjs';
 import { isEntryHead } from '../transcript-log.mjs';
+import { MIN_CHARS, fold, parseQuery, marksOf } from './app-ui/match.js';
 
-export const MIN_CHARS = 3;
-const MAX_TERMS = 6, MAX_Q = 200, FACETS_MAX = 12;
+export { MIN_CHARS, fold, parseQuery, marksOf };
+
+const FACETS_MAX = 12;
 const CHUNK = 256 * 1024, BUDGET_MS = 6000, SLACK_MS = 36 * 3600_000;   // slack: an entry's day is worked out, so its time may sit a little past its file's
-const CARRY_MAX = 8 * CHUNK, KEEP_CHARS = 2000, BEFORE_CHARS = 300, MARKS_MAX = 20;
-
-const ASCII = /^[\x00-\x7f]*$/;
-export const fold = (s) => { const t = String(s ?? ''); return ASCII.test(t) ? t.toLowerCase() : t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); };
+const CARRY_MAX = 8 * CHUNK, KEEP_CHARS = 2000, BEFORE_CHARS = 300;
 
 // Each plain letter → the letters that fold to it (á à ä … → a), from the Latin, Greek and Cyrillic blocks.
 const LIKE = new Map();
@@ -31,40 +30,6 @@ const esc = (c) => c.replace(/[.*+?^${}()|[\]\\\-]/g, '\\$&');
 export function matcher(terms) {
   const rx = [...terms].sort((a, b) => b.length - a.length).map((t) => new RegExp([...t].map((c) => (c === ' ' ? '\\s+' : LIKE.has(c) ? `[${c}${LIKE.get(c)}][\\u0300-\\u036f]*` : esc(c))).join(''), 'i'));
   return (text) => rx.every((r) => r.test(text));
-}
-
-// The folded terms of a query, or null when it has under MIN_CHARS characters.
-export function parseQuery(q) {
-  const terms = [...String(q ?? '').slice(0, MAX_Q).matchAll(/"([^"]*)"|(\S+)/g)].map((m) => fold(m[1] ?? m[2]).trim()).filter(Boolean);
-  return terms.join('').length < MIN_CHARS ? null : [...new Set(terms)].slice(0, MAX_TERMS);
-}
-
-// The folded text with, for each of its characters, where it was in the original.
-function foldMap(text) {
-  let f = '';
-  const at = [];
-  for (let i = 0; i < text.length;) {
-    const ch = String.fromCodePoint(text.codePointAt(i)), g = fold(ch);
-    for (let k = 0; k < g.length; k++) at.push(i);
-    f += g;
-    i += ch.length;
-  }
-  at.push(text.length);
-  return { f, at };
-}
-
-// Where the terms are in the text as written: [[start, end)] sorted, touching ones joined, MARKS_MAX at most.
-export function marksOf(text, terms) {
-  const { f, at } = foldMap(text), found = [];
-  for (const t of terms) {
-    let n = 0;
-    for (let i = f.indexOf(t); i >= 0 && n < MARKS_MAX; i = f.indexOf(t, i + t.length), n++) found.push([at[i], at[i + t.length]]);
-  }
-  const out = [];
-  for (const m of found.sort((a, b) => a[0] - b[0])) {
-    if (out.length && m[0] <= out.at(-1)[1]) out.at(-1)[1] = Math.max(out.at(-1)[1], m[1]); else out.push([...m]);
-  }
-  return out.slice(0, MARKS_MAX);
 }
 
 // A hit as the API gives it: the text cut to KEEP_CHARS around the first match (trunc), the marks in it.

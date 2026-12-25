@@ -2,38 +2,84 @@
 // a result to its chat. searcher(): one search at a time, started after a pause in typing and from MIN_CHARS characters; a new
 // one, stop() or leaving ends the last. An older node (no route: 404) or a guest (403) turns it off: the box filters titles alone.
 // The chips over the results (filterChips) narrow the search itself to one chat and/or one speaker, at once.
+// With no answer from the node (or none yet) it searches the messages the phone has (s.local), until the node's arrive.
 // A tap on a result keeps it for the chat (keepGoto); the chat shows the message in its list when it holds it (takeGoto), else
 // the result in full in a card over the list (foundCard).
 import { api } from './api.js';
 import { h, dayLabel, hhmm } from './dom.js';
 import { netIcon } from './net.js';
 import { t } from './i18n.js';
+import { isOffline, unanswered, savedCopy, savedMessages, WAIT_MS } from './offline.js';
+import { MIN_CHARS, fold, parseQuery, marksOf } from './match.js';
 
-export const MIN_CHARS = 3, PAUSE_MS = 400, PAGE = 20;
+export { MIN_CHARS };
+export const PAUSE_MS = 400, PAGE = 20;
+const FACETS_MAX = 12;
 const EXCERPT = 140, LEAD = 40;
 const GOTO = 'egpt-goto:';
 const ALL = { in: null, who: null, mine: false };
 
+// The node's search (app-search.mjs), over the worker's copies of the chats' messages.
+async function searchSaved(q, limit, filter) {
+  const terms = parseQuery(q) ?? [];
+  const [copies, chats, convs] = await Promise.all([savedMessages(), savedCopy('chats'), savedCopy('conversations')]);
+  const hits = new Map();   // a line kept by two doors of a conversation: once
+  for (const { chatId, messages } of terms.length ? copies : []) {
+    const chat = chats?.find((c) => c.id === chatId);
+    const conversation = chat?.conversation ?? chatId;
+    if (filter.in != null && filter.in !== conversation) continue;
+    const title = convs?.find((c) => c.conversation === conversation)?.title ?? chat?.title ?? chatId;
+    for (const m of messages) {
+      const text = String(m.text ?? ''), mine = m.from === 'operator', who = String(m.name ?? m.from);
+      if (m.kind === 'work' || (filter.mine && !mine) || (filter.who != null && (mine || who !== filter.who))) continue;
+      const folded = fold(text);
+      if (!terms.every((x) => folded.includes(x))) continue;
+      hits.set(`${conversation}\n${m.wid ?? `${m.ts}\n${text}`}`, { conversation, chat: chatId, title, surface: chat?.surface ?? 'app', who, ...(mine ? { mine } : {}), ts: m.ts, ...(m.wid ? { wid: m.wid } : {}), text, marks: marksOf(text, terms) });
+    }
+  }
+  const all = [...hits.values()].sort((a, b) => b.ts - a.ts);
+  const newest = (key, facet) => [...new Map(all.map((x) => [key(x), facet(x)])).values()].slice(0, FACETS_MAX);
+  return { results: all.slice(0, limit), more: all.length > limit, partial: false, scanned: copies.length, total: copies.length,
+    facets: { chats: newest((x) => x.conversation, (x) => ({ conversation: x.conversation, title: x.title, surface: x.surface })), people: newest((x) => (x.mine ? null : x.who), (x) => ({ who: x.who, ...(x.mine ? { mine: true } : {}) })) } };
+}
+
 export function searcher({ onChange, enabled = () => true }) {
   // facets: of the search with no filter, kept while one is on
-  const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false, filter: ALL, facets: null };
-  let timer = null, ctl = null, limit = PAGE;
-  const end = () => { clearTimeout(timer); timer = null; ctl?.abort(); ctl = null; };
+  const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false, filter: ALL, facets: null, local: false };
+  let timer = null, fallback = null, ctl = null, limit = PAGE;
+  const end = () => { clearTimeout(timer); clearTimeout(fallback); timer = null; ctl?.abort(); ctl = null; };
+  function take(r, f, local) {
+    Object.assign(s, { status: 'done', error: null, local, results: r.results, more: r.more, partial: r.partial, scanned: r.scanned, total: r.total });
+    if (f.in == null && f.who == null && !f.mine) s.facets = r.facets ?? null;
+  }
   async function run() {
     timer = null;
     ctl = new AbortController();
     const mine = ctl;
     s.status = 'busy';
     onChange();
+    const f = s.filter, q = s.q;
+    let answered = false;
+    const here = async () => {
+      const r = await searchSaved(q, limit, f);
+      if (mine.signal.aborted || answered) return;
+      take(r, f, true);
+      onChange();
+    };
+    fallback = setTimeout(here, isOffline() ? 0 : WAIT_MS);
     try {
-      const f = s.filter;
       const only = `${f.in == null ? '' : `&in=${encodeURIComponent(f.in)}`}${f.who == null ? '' : `&who=${encodeURIComponent(f.who)}`}${f.mine ? '&mine=1' : ''}`;
       const r = await api(`search?q=${encodeURIComponent(s.q)}&limit=${limit}${only}`, { signal: mine.signal });
-      if (mine.signal.aborted || r?.cancelled) return;
-      Object.assign(s, { status: 'done', error: null, results: r.results, more: r.more, partial: r.partial, scanned: r.scanned, total: r.total });
-      if (f.in == null && f.who == null && !f.mine) s.facets = r.facets ?? null;
+      if (mine.signal.aborted) return;
+      answered = true;
+      clearTimeout(fallback);
+      if (r?.cancelled) return;
+      take(r, f, false);
     } catch (e) {
       if (mine.signal.aborted) return;
+      clearTimeout(fallback);
+      if (unanswered(e)) return here();
+      answered = true;
       if (e.status === 404 || e.status === 403) Object.assign(s, { off: true, status: 'idle', results: [], filter: ALL, facets: null });
       else if (e.status === 400) Object.assign(s, { status: 'idle', results: [] });
       else Object.assign(s, { status: 'error', error: e.message });
@@ -44,7 +90,7 @@ export function searcher({ onChange, enabled = () => true }) {
   const narrow = (change) => {
     end();
     limit = PAGE;
-    Object.assign(s, { filter: { ...s.filter, ...change }, results: [], more: false, partial: false, error: null });
+    Object.assign(s, { filter: { ...s.filter, ...change }, results: [], more: false, partial: false, error: null, local: false });
     run();
   };
   return {
@@ -61,8 +107,9 @@ export function searcher({ onChange, enabled = () => true }) {
       end();
       limit = PAGE;
       if (t !== s.q) Object.assign(s, { filter: ALL, facets: null });
-      if (s.off || !enabled() || t.length < MIN_CHARS) { Object.assign(s, { q: '', status: 'idle', results: [], more: false, partial: false, error: null }); return; }
+      if (s.off || !enabled() || t.length < MIN_CHARS) { Object.assign(s, { q: '', status: 'idle', results: [], more: false, partial: false, error: null, local: false }); return; }
       s.q = t;
+      s.local = false;
       s.status = 'wait';
       timer = setTimeout(run, PAUSE_MS);
     },

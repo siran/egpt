@@ -1,10 +1,11 @@
 // sw.js — the web UI's offline copy: the page's files and the last answer of every GET under /app/, served when the node
-// does not answer. Network first, always: a cached answer only stands in for a failed (or slow) one, and carries the
-// time it was fetched in X-Egpt-Cached-At (offline.js shows it). Not kept: event streams, files, anything but GET.
+// does not answer. Network first: a cached answer only stands in for a failed (or slow) one, and carries the time it was
+// fetched in X-Egpt-Cached-At (offline.js shows it). Not kept: event streams, files, searches, anything but GET.
+// A page opened from the copy (the node did not answer in NAV_MS) takes its other files from the copy at once.
 const VERSION = 'v1';
 const CACHE = `egpt-ui-${VERSION}`;
-const SLOW_MS = 6000;
-const KEEP = 300;
+const SLOW_MS = 6000, NAV_MS = 2000;
+const KEEP = 300;   // of each: chats' messages, and every other read
 const AT = 'x-egpt-cached-at';
 
 const kept = (url) => {
@@ -12,7 +13,8 @@ const kept = (url) => {
   if (!u.pathname.startsWith('/app/') || u.pathname === '/app/ui/session') return null;
   if (u.pathname.startsWith('/app/ui/')) return 'shell';
   if (/\/events$/.test(u.pathname) || u.pathname.startsWith('/app/files/') || u.pathname === '/app/folder/file') return null;
-  if (/\/messages$/.test(u.pathname) && Number(u.searchParams.get('since') ?? 0) > 0) return null;   // catch-ups: nothing to show offline
+  if (u.pathname === '/app/search') return null;   // offline, the page searches the messages it has
+  if (Number(u.searchParams.get('since') ?? 0) > 0) return null;   // catch-ups: nothing to show offline
   return 'data';
 };
 
@@ -36,31 +38,40 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('egpt-ui-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
+const isMessages = (url) => new URL(url).pathname.endsWith('/messages');
+
+// r: a clone taken before the page got the answer (a body the page has read cannot be cloned).
 async function store(req, r, kind) {
-  if (!r.ok) return;
   const cache = await caches.open(CACHE);
   if (kind === 'data') {
     const headers = new Headers(r.headers);
     headers.set(AT, String(Date.now()));
-    await cache.put(req.url, new Response(await r.clone().blob(), { status: r.status, headers }));
-    const old = (await cache.keys()).filter((k) => !new URL(k.url).pathname.startsWith('/app/ui/'));
+    await cache.put(req.url, new Response(await r.blob(), { status: r.status, headers }));
+    const old = (await cache.keys()).filter((k) => !new URL(k.url).pathname.startsWith('/app/ui/') && isMessages(k.url) === isMessages(req.url));
     for (const k of old.slice(0, Math.max(0, old.length - KEEP))) await cache.delete(k);
-  } else await cache.put(req.url, r.clone());
+  } else await cache.put(req.url, r);
 }
+
+let fromCopy = false;   // the page on screen was opened from the copy
 
 async function answer(e, kind) {
   const req = e.request;
   const cache = await caches.open(CACHE);
   const had = await cache.match(req.url);
   const live = req.headers.has('x-egpt-live');
-  const net = fetch(req).then((r) => { e.waitUntil(store(req, r, kind)); return r; });
+  const page = req.mode === 'navigate';
+  if (page) fromCopy = false;
+  let storing;
+  const net = fetch(req).then((r) => { if (r.ok) storing = store(req, r.clone(), kind); return r; });
+  e.waitUntil(net.then(() => storing, () => {}));
   if (!had || live) return net;
-  const slow = new Promise((resolve) => setTimeout(() => resolve(null), SLOW_MS));
+  if (fromCopy && kind === 'shell') return had;
+  const slow = new Promise((resolve) => setTimeout(() => resolve(null), page ? NAV_MS : SLOW_MS));
   try {
     const r = await Promise.race([net, slow]);
     if (r && r.status < 500) return r;
   } catch { /* no answer: the copy */ }
-  net.catch(() => {});
+  if (page) fromCopy = true;
   return had;
 }
 
