@@ -26,6 +26,7 @@
 // rung order now, nearest the room wins, and the folder's `posts_back: false` beats a
 // registry delay. What SURVIVES is the value semantics, which were never a precedence
 // rule: a NEGATIVE delay is a hard mute (HEARD, never SPOKEN).
+import { join } from 'node:path';
 import { buildTranscriptionPipeline } from '../transcription-pipeline.mjs';
 import { transcribeAudioFile } from '../tools/transcribe.mjs';
 import { transcribeViaEndpoint, publishTranscript } from '../tools/transcriptor.mjs';
@@ -62,7 +63,7 @@ export function createTranscription({
 
   // The nodes whose transcriptions this one reads (its `synced` rungs), and the finder of their transcripts.
   const syncedFrom = [...new Set((profile.fallback_order ?? []).map((n) => profile[n]).filter((e) => e?.type === 'synced' && e.from && e.from !== roomNode()).map((e) => String(e.from)))];
-  const transcriptsOf = createTranscriptsOf();
+  const transcriptsOf = createTranscriptsOf({ stateOf: (node) => readState(join(home, 'knowledge', node, 'node', 'config', 'conversations.yaml')) });
 
   const { transcribe, stop, boot } = buildTranscriptionPipeline({
     profile,
