@@ -1,6 +1,6 @@
 // app-ui-saved.test.mjs — "Saved messages" in the web UI (app-ui/saved.js): a message starred from the long-press menu is a note
 // of the node's notes store (PUT /app/notes/saved-<hash>), its reference a small YAML block at the end of the body (the one-line JSON of older notes is still read). Ids, body
-// round-trip, the Saved row of the chats list (only with a saved note), the Saved view, save/unsave/save again, a guest.
+// round-trip, the Saved tile of the chats list (only with a saved note), the Saved view, save/unsave/save again, a guest.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -191,51 +191,58 @@ async function savedNote(chat = chatWa, m = msg(), o = {}) {
   return id;
 }
 
-describe('the Saved row of the chats list', () => {
-  const rowsOf = async () => {
+describe('the Saved tile of the chats list', () => {
+  const tileOf = async () => {
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     const v = chatsView();
     await flush();
-    return { v, row: () => v.el.find((e) => e.className === 'row saved') };
+    return { v, tile: () => v.el.find((e) => e.className === 'tile saved') };
   };
   it('is not there with no saved note, nor with only an unsaved one', async () => {
-    expect((await rowsOf()).row()).toBeNull();
+    expect((await tileOf()).tile()).toBeNull();
     const id = await savedNote();
     notes.set(id, { ...notes.get(id), deleted: true, rev: 2 });
     vi.resetModules();
-    expect((await rowsOf()).row()).toBeNull();
+    expect((await tileOf()).tile()).toBeNull();
   });
-  it('is there with one: at the top, a link to #/saved with the count', async () => {
+  it('is there with one: the strip\'s first tile, the list\'s first item, a link to #/saved with the count in its title', async () => {
     await savedNote();
-    const { v, row } = await rowsOf();
-    expect(row().href).toBe('#/saved');
-    expect(row().text()).toContain('Saved');
-    expect(row().text()).toContain('1');
-    expect(v.el.find((e) => e.className === 'list').kids[0]).toBe(row());
+    const { v, tile } = await tileOf();
+    expect(tile().href).toBe('#/saved');
+    expect(tile().text()).toContain('Saved');
+    expect(tile().title).toBe('1 message');
+    expect(v.el.find((e) => e.className === 'list').kids[0].kids[0]).toBe(tile());
+  });
+  it('comes before the beings\' tiles', async () => {
+    await savedNote();
+    const other = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, init) => (url === '/app/status' ? json({ node: nodeName, you: { role }, beings: [{ handle: 'n', name: 'Nube', emoji: '☁️' }] }) : other(url, init)));
+    const { v } = await tileOf();
+    expect(v.el.find((e) => e.className === 'strip').kids.map((e) => e.className)).toEqual(['tile saved', 'tile']);
   });
   it('is not in the archived chats, only on the list itself', async () => {
     await savedNote();
     vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-chats-archived' ? JSON.stringify([WA]) : null), setItem() {} });
     const other = fetch.getMockImplementation();
     fetch.mockImplementation(async (url, init) => (url === '/app/conversations' ? json([{ conversation: WA, title: 'Familia', surface: 'whatsapp', beings: [], last_ts: T, chat: null }]) : other(url, init)));
-    const { v, row } = await rowsOf();
-    expect(row()).not.toBeNull();
+    const { v, tile } = await tileOf();
+    expect(tile()).not.toBeNull();
     v.el.find((e) => e.className === 'row archived').dispatchEvent(new Event('click'));
     expect(v.el.find((e) => e.className === 'row back')).not.toBeNull();
-    expect(row()).toBeNull();
+    expect(tile()).toBeNull();
   });
   it('a conflict copy of a saved note (<id>-conflict-…) is no second saved message', async () => {
     const id = await savedNote();
     const copy = `${id.slice(0, 40)}-conflict-phone-20261220191500`;
     notes.set(copy, { ...notes.get(id), id: copy });
-    const { row } = await rowsOf();
-    expect(row().text()).toContain('1 message');
+    const { tile } = await tileOf();
+    expect(tile().title).toBe('1 message');
   });
   it('a guest has none (and its notes are not even asked)', async () => {
     await savedNote();
     role = 'guest';
-    const { row } = await rowsOf();
-    expect(row()).toBeNull();
+    const { tile } = await tileOf();
+    expect(tile()).toBeNull();
     expect(calls.some((c) => c.url.startsWith('/app/notes'))).toBe(false);
   });
 });

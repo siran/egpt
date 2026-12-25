@@ -1,7 +1,7 @@
 // app-ui-chats.test.mjs — the chats list of the web UI (src/bridges/app-ui/chats.js), on a small fake DOM: every conversation
 // with a being on it, once, by its own name with its network's icon; the three sorts (recent, A–Z, network), the search
 // (accents folded), the pins (on top, in the operator's own order, kept in localStorage); a tap on a conversation with no door makes it;
-// a chat with something new since it was last opened on this phone is marked; a guest sees its own chats alone, with none of those controls.
+// a chat with something new since it was last opened on this phone is marked; the strip of Saved and the beings; a guest sees its own chats alone, with none of those controls.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -42,7 +42,7 @@ const CONVS = () => [
   { conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: beings('e'), last_ts: 3000, chat: null },
   { conversation: 'whatsapp/alfa', title: 'Alfa', surface: 'whatsapp', beings: beings('e'), last_ts: 7000, chat: null },
 ];
-let nodePins, nodeDown, pinPuts, pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc, focused;
+let nodeBeings, statusDown, nodePins, nodeDown, pinPuts, pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc, focused;
 const node = vi.fn(async (url, init = {}) => {
   fetched.push(url);
   if (url === '/app/pins') {
@@ -51,7 +51,7 @@ const node = vi.fn(async (url, init = {}) => {
     return json({ pins: nodePins });
   }
   if (init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ id: 'app:e.dddddddddddd' }); }
-  if (url === '/app/status') return json({ you: { name: 'x', role } });
+  if (url === '/app/status') return statusDown ? json({ error: 'boom' }, 500) : json({ you: { name: 'x', role }, beings: nodeBeings });
   if (url === '/app/pending') return json(pendingQs);
   if (url === '/app/chats') return json(chats);
   if (url === '/app/conversations') return json(convs);
@@ -62,7 +62,7 @@ beforeEach(() => {
   vi.resetModules();
   node.mockClear();
   store = new Map();
-  focused = null; nodePins = []; nodeDown = false; pinPuts = []; pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
+  nodeBeings = undefined; statusDown = false; focused = null; nodePins = []; nodeDown = false; pinPuts = []; pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
   err = new El('div');
   const ids = { error: err, disconnected: new El('button') };
   doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] });
@@ -112,9 +112,9 @@ describe('the chats list', () => {
 
   it('one row per conversation, named by its own name, its network told by the icon; the beings on it for a sub-line; two old doors, one row; no <being>. prefix', async () => {
     const { v, names, rows } = await show();
-    expect(names()).toEqual(['telegram:Familia', 'whatsapp:Alfa', 'whatsapp:Familia', 'app:Maria', 'other:Zeta', 'app:E', 'matrix:Peña Club', 'whatsapp:Vieja']);
+    expect(names()).toEqual(['telegram:Familia', 'whatsapp:Alfa', 'whatsapp:Familia', 'app:Maria', 'other:Zeta', 'matrix:Peña Club', 'whatsapp:Vieja']);   // e's own chat is in the strip
     const sub = (i) => rows()[i].find((k) => k.className === 'sub').text();
-    expect([sub(0), sub(2), sub(3), sub(5), sub(7)]).toEqual(['🐶 e', '🐶 e · 🐦 wren', 'direct message', 'e · own chat', 'e']);
+    expect([sub(0), sub(2), sub(3), sub(6)]).toEqual(['🐶 e', '🐶 e · 🐦 wren', 'direct message', 'e']);
     expect(rows()[2].href).toBe('#/chat/app%3Awren.bbbbbbbbbbbb');   // the door the node says is the open one
     expect(rows()[0].tagName).toBe('button');   // no door yet: a tap makes it
     expect(fetched.filter((u) => u === '/app/conversations')).toHaveLength(1);
@@ -148,11 +148,11 @@ describe('the chats list', () => {
   it('the sorts: recent (the default), A–Z, and by network under headings, recent first inside; the choice is kept', async () => {
     const { v, names, groups, sortBy } = await show();
     sortBy('name');
-    expect(names()).toEqual(['whatsapp:Alfa', 'app:E', 'telegram:Familia', 'whatsapp:Familia', 'app:Maria', 'matrix:Peña Club', 'whatsapp:Vieja', 'other:Zeta']);
+    expect(names()).toEqual(['whatsapp:Alfa', 'telegram:Familia', 'whatsapp:Familia', 'app:Maria', 'matrix:Peña Club', 'whatsapp:Vieja', 'other:Zeta']);
     expect(store.get('egpt-chats-sort')).toBe('name');
     sortBy('network');
     expect(groups()).toEqual(['App', 'Matrix', 'Signal', 'Telegram', 'WhatsApp']);
-    expect(names()).toEqual(['app:Maria', 'app:E', 'matrix:Peña Club', 'other:Zeta', 'telegram:Familia', 'whatsapp:Alfa', 'whatsapp:Familia', 'whatsapp:Vieja']);
+    expect(names()).toEqual(['app:Maria', 'matrix:Peña Club', 'other:Zeta', 'telegram:Familia', 'whatsapp:Alfa', 'whatsapp:Familia', 'whatsapp:Vieja']);
     v.dispose();
     const again = await show();
     expect(again.sorter.value).toBe('network');
@@ -254,14 +254,14 @@ describe('the chats list', () => {
     store.set('egpt-chats-pins', '{"no":1}');
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
     const { v, names, click } = await show();
-    expect(names()).toHaveLength(8);
+    expect(names()).toHaveLength(7);
     expect(err.textContent).toBe('blocked');
     click('Pin Alfa');
     expect(names()[0]).toBe('whatsapp:Alfa');
     v.dispose();
     vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-chats-pins' ? 'not json' : 'sideways'), setItem() {} });
     const bad = await show();
-    expect(bad.names()).toHaveLength(8);
+    expect(bad.names()).toHaveLength(7);
     expect(bad.sorter.value).toBe('recent');
     bad.v.dispose();
   });
@@ -336,7 +336,7 @@ describe('the pins, in the operator\'s own order', () => {
     const { v, names, sortBy } = await show();
     expect(topOf(names, 4)).toEqual(['Vieja', 'Zeta', 'Alfa', 'Familia']);
     sortBy('name');
-    expect(topOf(names, 4)).toEqual(['Vieja', 'Zeta', 'Alfa', 'E']);
+    expect(topOf(names, 4)).toEqual(['Vieja', 'Zeta', 'Alfa', 'Familia']);
     sortBy('network');
     expect(topOf(names, 4)).toEqual(['Vieja', 'Zeta', 'Alfa', 'Maria']);
     v.dispose();
@@ -447,9 +447,10 @@ describe('what is new since a chat was last opened on this phone', () => {
     withIn('whatsapp/alfa', Array.from({ length: 10 }, (_, i) => 100 + i));
     chats.find((c) => c.id === 'app:egpt').in = [1000, 1500];
     const { v, marked, badge } = await show();
-    expect(marked().sort()).toEqual(['Alfa', 'E', 'Familia']);
+    expect(marked().sort()).toEqual(['Alfa', 'Familia']);
     expect([badge('Alfa').text(), badge('Alfa')['aria-label']]).toEqual(['9+', '9+ new']);
-    expect([badge('E').text(), badge('E')['aria-label']]).toEqual(['1', '1 new']);
+    const own = v.el.find((e) => e.className === 'tile new').find((k) => k.className === 'unread n');   // e's own chat
+    expect([own.text(), own['aria-label']]).toEqual(['1', '1 new']);
     expect(badge('Familia').text()).toBe('2');
     expect(badge('Maria')).toBeNull();
     v.dispose();
@@ -522,9 +523,157 @@ describe('what is new since a chat was last opened on this phone', () => {
     store.set(SEEN, 'not json');
     withIn(TG, [9000]);
     const { v, names, marked } = await show();
-    expect(names()).toHaveLength(8);
+    expect(names()).toHaveLength(7);
     expect(marked()).toEqual([]);
     expect(err.textContent).toMatch(/JSON|Unexpected/);
+    v.dispose();
+  });
+});
+
+describe('the strip: Saved and the beings, the list\'s first item', () => {
+  const NODE = () => [{ handle: 'n', name: 'Nube', emoji: '☁️' }, { handle: 'e', name: 'E', emoji: '🐶' }, { handle: 'meca', name: 'meca', emoji: '🔧' }];
+  beforeEach(() => {
+    nodeBeings = NODE();
+    chats.push({ id: 'app:meca', title: 'meca', being: 'meca', emoji: '🔧', conversation: null, last_ts: 9999 });
+  });
+  const list = (v) => v.el.find((e) => e.className === 'list');
+  const strip = (v) => v.el.find((e) => e.className === 'strip');
+  const tiles = (v) => strip(v)?.kids ?? [];
+  const labels = (v) => tiles(v).map((x) => x.find((k) => k.className === 'label').text());
+  const tileOf = (v, name) => tiles(v).find((x) => x.find((k) => k.className === 'label').text() === name);
+  const tap = (e) => e.dispatchEvent(new Event('click'));
+  const refresh = async () => { doc.dispatchEvent(new Event('visibilitychange')); await flush(); };
+
+  it('first in the list, above the pins, in the node\'s order whatever the sort or the activity; no own chat is a row below', async () => {
+    store.set('egpt-chats-pins', JSON.stringify(['signal/z', 'app:meca']));
+    const { v, names, sortBy, pin } = await show();
+    for (const sort of ['recent', 'name', 'network']) {
+      sortBy(sort);
+      expect(list(v).kids[0]).toBe(strip(v));
+      expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+      expect(names()).toHaveLength(7);
+      expect(names().filter((n) => /:(E|meca)$/.test(n))).toEqual([]);
+      expect(names()).toContain('app:Maria');   // a DM with a person stays a row
+    }
+    expect(pin('Reorder pinned chats').hidden).toBe(true);   // the pinned own chat is no pinned row
+    v.dispose();
+  });
+
+  it('a being\'s own chat: a link with its emoji and unread mark, no network icon; a being without one: a button that makes it, once', async () => {
+    store.set('egpt-chats-seen', JSON.stringify({ init: true, seen: {} }));
+    chats.find((c) => c.id === 'app:egpt').in = [1000, 1500];
+    const { v } = await show();
+    const e = tileOf(v, 'E');
+    expect([e.tagName, e.href, e.find((k) => k.className === 'avatar').text()]).toEqual(['a', '#/chat/app%3Aegpt', '🐶']);
+    expect(e.find((k) => k.className === 'unread n')['aria-label']).toBe('2 new');
+    expect(strip(v).all((k) => k.className.startsWith('net '))).toEqual([]);
+    const made = tileOf(v, 'Nube');
+    expect(made.tagName).toBe('button');
+    tap(made); tap(made);
+    await flush();
+    expect(posts).toEqual([{ being: 'n' }]);
+    expect(loc.assign).toHaveBeenCalledWith('#/chat/app%3Ae.dddddddddddd');
+    v.dispose();
+  });
+
+  it('a being that cannot be made: the error is shown', async () => {
+    const { v } = await show();
+    node.mockImplementationOnce(async () => json({ error: 'no such being on this node' }, 404));
+    tap(tileOf(v, 'Nube'));
+    await flush();
+    expect(err.textContent).toContain('no such being');
+    expect(loc.assign).not.toHaveBeenCalled();
+    v.dispose();
+  });
+
+  it('a search has rows and no strip, own chats found among them', async () => {
+    const { v, names, type } = await show();
+    await type('meca');
+    expect(strip(v)).toBeNull();
+    expect(names()).toEqual(['app:meca']);
+    await type('');
+    expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+    v.dispose();
+  });
+
+  it('a hold on a tile: Archive, no Pin; archived, it has no tile and is in Archived; unarchived it is back', async () => {
+    const { v, names } = await show();
+    const menu = () => v.el.find((e) => e.className === 'pressmenu chatmenu');
+    const entry = (label) => menu().find((e) => e.tagName === 'button' && e.text() === label);
+    tileOf(v, 'E').dispatchEvent(new Event('contextmenu', { cancelable: true }));
+    expect(menu().all((e) => e.tagName === 'button').map((b) => b.text())).toEqual(['Archive']);
+    tap(entry('Archive'));
+    expect(labels(v)).toEqual(['Nube', 'meca']);
+    tap(v.el.find((e) => e.className === 'row archived'));
+    expect(strip(v)).toBeNull();
+    expect(names().slice(1)).toEqual(['app:E']);   // after the way back
+    tap(v.el.find((e) => e['aria-label'] === 'Options for E'));
+    tap(entry('Unarchive'));
+    expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+    v.dispose();
+  });
+
+  it('the sideways scroll is kept through a redraw', async () => {
+    const { v, sortBy } = await show();
+    const el = strip(v), replace = list(v).replaceChildren.bind(list(v));
+    list(v).replaceChildren = (...k) => { el.scrollLeft = 0; replace(...k); };   // a browser forgets it when the element is taken out
+    el.scrollLeft = 120;
+    sortBy('name');
+    expect(strip(v)).toBe(el);
+    expect(el.scrollLeft).toBe(120);
+    v.dispose();
+  });
+
+  it('drawn at once from the phone\'s copy, beings too; a status that then fails keeps them and the list', async () => {
+    (await show()).v.dispose();
+    statusDown = true;
+    const { chatsView } = await import('../src/bridges/app-ui/chats.js');
+    const v = chatsView();
+    expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+    await flush();
+    expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+    expect(list(v).all((e) => e.className === 'title').length).toBeGreaterThan(0);
+    v.dispose();
+  });
+
+  it('a copy from before the beings were kept: its own chats, then the node\'s beings', async () => {
+    store.set('egpt-chats-cache', JSON.stringify({ chats, convs, guest: false }));
+    const { chatsView } = await import('../src/bridges/app-ui/chats.js');
+    const v = chatsView();
+    expect(labels(v)).toEqual(['E', 'meca']);
+    await flush();
+    expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+    expect(JSON.parse(store.get('egpt-chats-cache')).beings).toEqual(NODE());
+    await refresh();
+    expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+    v.dispose();
+  });
+
+  it.each([['fails', () => { statusDown = true; }], ['names no beings', () => { nodeBeings = undefined; }]])('a status that %s: the own chats there are stay in the strip', async (_, set) => {
+    set();
+    const { v, names } = await show();
+    expect(labels(v)).toEqual(['E', 'meca']);
+    expect(names()).toHaveLength(7);
+    v.dispose();
+  });
+
+  it('an own chat of a being the node does not list goes last', async () => {
+    nodeBeings = NODE().slice(0, 2);
+    const { v } = await show();
+    expect(labels(v)).toEqual(['Nube', 'E', 'meca']);
+    nodeBeings = NODE().slice(2);
+    v.dispose();
+    const again = await show();
+    expect(labels(again.v)).toEqual(['meca', 'E']);
+    again.v.dispose();
+  });
+
+  it('a guest has no strip: its own chats are rows', async () => {
+    role = 'guest';
+    chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000 }];
+    const { v, names } = await show();
+    expect(strip(v)).toBeNull();
+    expect(names()).toEqual(['null:E']);
     v.dispose();
   });
 });
