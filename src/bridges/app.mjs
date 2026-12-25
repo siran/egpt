@@ -28,10 +28,13 @@
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface, beings, last_ts}]: where the being is resident, newest first
 //   GET  /app/conversations                          → the same for every conversation with a being on it (beings: [{handle, emoji}], the default
 //                                                    first; last_ts: its transcript's mtime) + chat: the id of the door open on it, or null; + in, as /app/chats
-//   GET  /app/search?q=<text>&limit=<n>             → {results: [{conversation, chat, title, surface, who, mine?, ts, wid?, text, marks: [[from, to]], trunc?}], more, partial, scanned, total}:
+//   GET  /app/search?q=<text>&limit=<n>[&in=<conversation>][&who=<name>|&mine=1]
+//                                                    → {results: [{conversation, chat, title, surface, who, mine?, ts, wid?, text, marks: [[from, to]], trunc?}], more, partial, scanned, total, facets}:
 //                                                    the messages of those conversations (the live transcript and its archives) with every word of q (or "the
 //                                                    phrase"; case and accents not counted), newest first, limit 20 (at most 100); partial: stopped at its time limit;
 //                                                    {cancelled: true} when a newer search of the device took its place; q under 3 characters 400; operator devices only, else 403
+//                                                    facets: {chats: [{conversation, title, surface}], people: [{who, mine?}]}, of every match seen, newest first, 12 each;
+//                                                    in: that conversation only (an unknown one: no result); who: that speaker's lines only; mine=1: the operator's only
 //   GET  /app/chats/<id>/messages?since=<seq>        → {seq, messages: [{seq, id, wid?, from, emoji?, text, ts, edited, done, note?, kind?, work?, reactions?, transcript?}]}; wid: the chat's own id of it, in a door
 //   GET  /app/chats/<id>/media?before=<ts>&limit=<n> → [{name, type, mime, ts, msg_id?, url, size?, thumb_url?, from?, caption?}]: the files of the chat folder's media/ (every node's index), newest first;
 //                                                    before: epoch ms; limit 60 (at most 200); url: GET /app/files/<id>; thumb_url: the same, an image's;
@@ -495,7 +498,8 @@ export async function startAppBridge({
     res.on('close', () => ctl.abort());
     try {
       const open = await openDoors();
-      const r = await search.run({ q, conversations: await conversations(null), limit: Number.isInteger(asked) && asked > 0 ? Math.min(asked, SEARCH_MAX) : SEARCH_PAGE, signal: ctl.signal });
+      const r = await search.run({ q, conversations: await conversations(null), limit: Number.isInteger(asked) && asked > 0 ? Math.min(asked, SEARCH_MAX) : SEARCH_PAGE, signal: ctl.signal,
+        within: url.searchParams.get('in'), who: url.searchParams.get('who'), mine: url.searchParams.get('mine') === '1' });
       if (r.cancelled) return res.writableEnded || res.destroyed ? null : json(res, 200, r);
       return json(res, 200, { ...r, results: r.results.map((x) => ({ ...x, chat: open.get(x.conversation)?.chat.chatId ?? null })) });
     } finally { if (searching.get(device) === ctl) searching.delete(device); }

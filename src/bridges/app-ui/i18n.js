@@ -102,6 +102,7 @@ export const ES = {
   "Every": "Cada",
   "Every day at": "Cada día a las",
   "File": "Archivo",
+  "Filter results": "Filtrar resultados",
   "Folder": "Carpeta",
   "Go to folder": "Ir a la carpeta",
   "Head": "Revisión",

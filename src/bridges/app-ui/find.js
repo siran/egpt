@@ -1,6 +1,7 @@
 // find.js — searching the messages of the conversations (GET /app/search, app-search.mjs) from the Chats list, and the way from
 // a result to its chat. searcher(): one search at a time, started after a pause in typing and from MIN_CHARS characters; a new
 // one, stop() or leaving ends the last. An older node (no route: 404) or a guest (403) turns it off: the box filters titles alone.
+// The chips over the results (filterChips) narrow the search itself to one chat and/or one speaker, at once.
 // A tap on a result keeps it for the chat (keepGoto); the chat shows the message in its list when it holds it (takeGoto), else
 // the result in full in a card over the list (foundCard).
 import { api } from './api.js';
@@ -11,9 +12,11 @@ import { t } from './i18n.js';
 export const MIN_CHARS = 3, PAUSE_MS = 400, PAGE = 20;
 const EXCERPT = 140, LEAD = 40;
 const GOTO = 'egpt-goto:';
+const ALL = { in: null, who: null, mine: false };
 
 export function searcher({ onChange, enabled = () => true }) {
-  const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false };
+  // facets: of the search with no filter, kept while one is on
+  const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false, filter: ALL, facets: null };
   let timer = null, ctl = null, limit = PAGE;
   const end = () => { clearTimeout(timer); timer = null; ctl?.abort(); ctl = null; };
   async function run() {
@@ -23,25 +26,41 @@ export function searcher({ onChange, enabled = () => true }) {
     s.status = 'busy';
     onChange();
     try {
-      const r = await api(`search?q=${encodeURIComponent(s.q)}&limit=${limit}`, { signal: mine.signal });
+      const f = s.filter;
+      const only = `${f.in == null ? '' : `&in=${encodeURIComponent(f.in)}`}${f.who == null ? '' : `&who=${encodeURIComponent(f.who)}`}${f.mine ? '&mine=1' : ''}`;
+      const r = await api(`search?q=${encodeURIComponent(s.q)}&limit=${limit}${only}`, { signal: mine.signal });
       if (mine.signal.aborted || r?.cancelled) return;
       Object.assign(s, { status: 'done', error: null, results: r.results, more: r.more, partial: r.partial, scanned: r.scanned, total: r.total });
+      if (f.in == null && f.who == null && !f.mine) s.facets = r.facets ?? null;
     } catch (e) {
       if (mine.signal.aborted) return;
-      if (e.status === 404 || e.status === 403) Object.assign(s, { off: true, status: 'idle', results: [] });
+      if (e.status === 404 || e.status === 403) Object.assign(s, { off: true, status: 'idle', results: [], filter: ALL, facets: null });
       else if (e.status === 400) Object.assign(s, { status: 'idle', results: [] });
       else Object.assign(s, { status: 'error', error: e.message });
     }
     if (ctl === mine) ctl = null;
     onChange();
   }
+  const narrow = (change) => {
+    end();
+    limit = PAGE;
+    Object.assign(s, { filter: { ...s.filter, ...change }, results: [], more: false, partial: false, error: null });
+    run();
+  };
   return {
     state: s,
+    pickChat(conversation) { narrow({ in: s.filter.in === conversation ? null : conversation }); },
+    pickPerson(p) {
+      const on = personOn(s.filter, p);
+      narrow({ who: on || p.mine ? null : p.who, mine: !on && !!p.mine });
+    },
     // The box changed: the query now. Results of an older one stay until the new answer, but are not shown for it (s.q).
     ask(q) {
-      end();
       const t = q.trim();
+      if (s.q && t === s.q && s.status !== 'error') return;   // a space typed: the same search
+      end();
       limit = PAGE;
+      if (t !== s.q) Object.assign(s, { filter: ALL, facets: null });
       if (s.off || !enabled() || t.length < MIN_CHARS) { Object.assign(s, { q: '', status: 'idle', results: [], more: false, partial: false, error: null }); return; }
       s.q = t;
       s.status = 'wait';
@@ -55,7 +74,8 @@ export function searcher({ onChange, enabled = () => true }) {
 // The text from where its first mark is, MARKED: nodes (strings and <mark>); a gap is shown by …
 export function excerpt(text, marks, max = EXCERPT) {
   const flat = text.replace(/\s/g, ' ');   // one for one: the marks stay where they are
-  const from = Math.max(0, (marks[0]?.[0] ?? 0) - LEAD), to = Math.min(flat.length, from + max);
+  const from = Math.max(0, (marks[0]?.[0] ?? 0) - LEAD), end = Math.min(flat.length, from + max);
+  const to = marks.find(([s, e]) => s < end && e > end)?.[1] ?? end;   // a mark is never cut
   const out = from > 0 ? ['…'] : [];
   let pos = from;
   for (const [s, e] of marks) {
@@ -71,6 +91,20 @@ export function excerpt(text, marks, max = EXCERPT) {
 
 const whenOf = (hit) => `${dayLabel(hit.ts)} ${hhmm(hit.ts)}`;
 const whoOf = (hit) => (hit.mine ? t('You') : hit.who);
+
+const personOn = (filter, p) => (p.mine ? filter.mine : filter.who === p.who);
+
+// The chips of a search: its chats, then its speakers (one named as a chat is, a 1:1, is that chat's chip).
+export function filterChips(finder) {
+  const { facets, filter } = finder.state;
+  if (!facets) return [];
+  const chip = (on, pick, ...kids) => h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: pick }, ...kids);
+  const titles = new Set(facets.chats.map((c) => c.title));
+  return [
+    ...facets.chats.map((c) => chip(filter.in === c.conversation, () => finder.pickChat(c.conversation), netIcon(c.surface), h('span', { class: 'label' }, c.title))),
+    ...facets.people.filter((p) => p.mine || !titles.has(p.who)).map((p) => chip(personOn(filter, p), () => finder.pickPerson(p), h('span', { class: 'label' }, whoOf(p)))),
+  ];
+}
 
 // A result as a row: its chat's name and network (and "archived", when it is), who and when, the excerpt.
 export const hitRow = (hit, open, archived = false) => h('button', { type: 'button', class: 'row hit', onclick: () => open(hit) },

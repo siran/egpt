@@ -1263,6 +1263,18 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       expect(await hits(call, 'buenos')).toEqual([['Maria', 'buenos días'], ['Maria', 'buenos días de antes']]);
     });
 
+    it('in, who and mine narrow it; facets name the chats and speakers found', async () => {
+      const { call } = await searchable();
+      const all = await (await find(call, 'pagina')).json();
+      expect(all.facets.chats.map((c) => c.conversation)).toContain('telegram/tg:7');
+      expect(await hits(call, 'pagina', '&in=telegram%2Ftg%3A7')).toEqual([['Ana', 'la reunión de PAGINA nueva']]);
+      expect(await hits(call, 'pagina', '&in=telegram%2Fnone')).toEqual([]);
+      expect((await hits(call, 'buenos', '&who=Maria')).map(([who]) => who)).toEqual(['Maria']);
+      expect(await hits(call, 'buenos', '&who=Ana')).toEqual([]);
+      expect((await (await find(call, '"que tal"', '&mine=1')).json()).results.map((r) => r.mine)).toEqual([true]);
+      expect(await hits(call, 'buenos', '&mine=1')).toEqual([]);
+    });
+
     it('limit and more; a bad limit is the default', async () => {
       const { call } = await searchable();
       const r = await (await find(call, 'buenos', '&limit=1')).json();

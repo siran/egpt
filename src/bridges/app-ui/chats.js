@@ -11,7 +11,7 @@ import { h, header, whenShort, showError } from './dom.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
 import { loadSeen, firstUse, freshCount, unreadMark, markSeen } from './unread.js';
-import { searcher, hitRow, openAt, MIN_CHARS } from './find.js';
+import { searcher, hitRow, filterChips, openAt, MIN_CHARS } from './find.js';
 import { saved, savedRow } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
@@ -80,10 +80,11 @@ export function chatsView() {
   const reorder = h('button', { type: 'button', class: 'reorder', 'aria-label': t('Reorder pinned chats'), 'aria-pressed': 'false', title: t('Reorder pinned chats'), hidden: true, onclick: () => { ordering = !ordering; draw(); } }, icon('arrow-up-down'));
   const controls = h('div', { class: 'controls', hidden: true }, search, sorter, reorder);
   const node = nodeTitle();
+  const filters = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter results'), hidden: true });   // outside the list: stays put, keeps its scroll
   const menu = rowMenu(), holding = press();   // the row menu (a hold, ⋯) and its hold; archived chats: archive.js
   const el = h('section', { class: 'view' },
     header(node ?? t('Chats'), { actions: [today, work, h('a', { class: 'btn', href: '#/status' }, t('Status')), h('a', { class: 'btn primary', href: '#/new' }, t('New chat'))] }),
-    controls, h('div', { class: 'scroll', onscroll: holding.stop }, list), menu.el);
+    controls, filters, h('div', { class: 'scroll', onscroll: holding.stop }, list), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
   const folded = stored(FOLDED_KEY, foldedOf, new Set());
@@ -126,6 +127,15 @@ export function chatsView() {
       ...(s.more ? [h('button', { type: 'button', class: 'row more', disabled: mine, onclick: () => finder.more() }, t('More'))] : []),
       ...(mine ? [said(t('Searching…'))] : s.error ? [said(t('Search failed: {error}', { error: s.error }))] : !s.results.length ? [said(t('No message matches.'))] : []),
       ...(s.partial && !mine ? [said(t('Partial: stopped at its time limit, {scanned} of {total} chats searched.', { scanned: s.scanned, total: s.total }))] : [])];
+  }
+  // The chips under the search box, while the typed search has results or a filter: whether one is on.
+  function drawFilters(q) {
+    const s = finder.state, live = !guest && s.q === q && q.length >= MIN_CHARS && s.status !== 'wait';
+    const chips = live ? filterChips(finder) : [], at = filters.scrollLeft;
+    filters.replaceChildren(...chips);
+    filters.hidden = !chips.length;
+    filters.scrollLeft = at;
+    return live && !!(s.filter.in != null || s.filter.who != null || s.filter.mine);
   }
   // The node holds the pins; localStorage is the cache for when it cannot be reached.
   let pinsEdited = false;
@@ -221,9 +231,9 @@ export function chatsView() {
       nodes.push(h('button', { type: 'button', class: 'row archived', onclick: () => view(true) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Archived ({n})', { n: away.length }))),
         unreadMark(away.reduce((n, i) => n + freshCount(marks, i.key, i.in), 0))));
     }
-    const messages = messageNodes(search.value.trim());
+    const messages = messageNodes(search.value.trim()), filtered = drawFilters(search.value.trim());
     if (!nodes.length && !messages.length) nodes.push(items.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
-    list.replaceChildren(...nodes, ...messages);
+    list.replaceChildren(...(filtered ? [] : nodes), ...messages);   // filtered: only the messages
   }
   search.addEventListener('input', () => { finder.ask(search.value); draw(); });
   sorter.addEventListener('change', () => { sort = sorter.value; keep(SORT_KEY, sort); draw(); });
