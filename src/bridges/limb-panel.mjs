@@ -68,6 +68,10 @@ export function createRetries() {
   };
 }
 
+// A sendMedia option only the spine's voice-out sets: the file is the node's own synthesized audio, not a being's path.
+// A Symbol, so nothing read from a being or a request can carry it.
+export const SPINE_VOICE = Symbol('spine voice-out');
+
 // view(m, panel): a message as the client reads it. A panel is { key, log, subs, ...own }.
 // onSettled(panel, m): once per message settles(panel, m) names (default: a being's), when it is first done; m.settled
 // (kept in the log) is the seq it settled at.
@@ -131,7 +135,7 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
   const ping = (chats) => { for (const chat of chats) for (const res of chat.subs) put(res, ': ping\n\n'); };
 
   // The port's outbound (the real-bridge side of beeper-port.mjs, as telegram.mjs): chatOf(chatId) → its panel or null;
-  // missing: why a send to no panel fails. fileOf (a limb that serves files): (panel, path) → { file } or { why }.
+  // missing: why a send to no panel fails. fileOf (a limb that serves files): (panel, path, opts) → { file, own?: the message's other fields } or { why }.
   // A send's persona (the being key the port is handed) is kept on its message as `being`; a background status's
   // `work` (sender.post) as kind: 'work' with it.
   function outbound(chatOf, missing, { fileOf = null } = {}) {
@@ -193,11 +197,12 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
       return h;
     }
     // A file on a message of its own, the caption as its text.
-    async function sendMedia(chatId, filePath, { caption = null, persona = null } = {}) {
+    async function sendMedia(chatId, filePath, opts = {}) {
+      const { caption = null, persona = null } = opts;
       const chat = chatOf(chatId);
-      const f = chat ? await fileOf(chat, filePath) : { why: missing };
+      const f = chat ? await fileOf(chat, filePath, opts) : { why: missing };
       if (!f.file) { failures.set(chatId, f.why); log(`media refused — ${chatId}: ${f.why}`); return null; }
-      const m = append(chat, 'being', stripInvisible(caption ?? ''), true, { file: f.file, ...whose(persona) });
+      const m = append(chat, 'being', stripInvisible(caption ?? ''), true, { file: f.file, ...whose(persona), ...f.own });
       failures.delete(chatId);
       return { messageId: m.id, confirmedId: m.id };
     }

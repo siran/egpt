@@ -2924,6 +2924,7 @@ ${more}`, 'utf8');
         },
         create: async (spec) => { const s = await scriptStore.create(spec); return s && withChat(await _loadState(), s); },
       },
+      outboundFor: (chatId) => outbound(null, chatId),   // the 🎧, read at call time (built below)
       apkDir: appBlock.apk_dir ? (isAbsolute(String(appBlock.apk_dir)) ? String(appBlock.apk_dir) : join(EGPT_HOME, String(appBlock.apk_dir))) : null,
       notesDir: join(EGPT_HOME, 'notes'),
       notesReplicas: () => appNotesReplicas(),

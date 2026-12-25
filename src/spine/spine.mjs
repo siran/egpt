@@ -37,6 +37,7 @@ import { mentionHits, withoutAddress, isDeliberateSilence, isSilenceReply } from
 import { lifecycleExit } from './ingest.mjs';
 import { isLiveStreamFrame } from '../dispatch-line.mjs';
 import { cleanForSpeech } from '../speech-clean.mjs';
+import { SPINE_VOICE } from '../bridges/limb-panel.mjs';
 
 // ---------------------------------------------------------------------------
 // Ports — the interfaces the loop depends on (injected, never global). §2b.
@@ -1880,7 +1881,7 @@ export function createSpine({
               // connection), so its key is read off that copy and the id itself is handed on only there.
               const o = outbound(to, await replyChatOf(d, ev));   // the chat the text went to
               const heldBy = out.confirmedIn ?? null;
-              try { await o.say((on, room, replyTo) => on.sendMedia(room, tmpPath, { replyTo }), { msgId: heldBy ? null : textId, keyOf: o.keyOf(textId, 'voice', heldBy), what: 'voice' }); }
+              try { await o.say((on, room, replyTo) => on.sendMedia(room, tmpPath, { replyTo, persona: to, [SPINE_VOICE]: true }), { msgId: heldBy ? null : textId, keyOf: o.keyOf(textId, 'voice', heldBy), what: 'voice' }); }
               catch (e) { note(`voice-send ${to}/${ev.chatId}: ${e?.message ?? e}`); }
             } finally { try { await unlink(tmpPath); } catch {} }
           }
