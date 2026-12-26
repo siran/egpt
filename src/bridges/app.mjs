@@ -26,10 +26,10 @@
 //   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation, read_only?}: get-or-create that door
 //   POST /app/chats {conversation}                   → as {being, conversation}, no being: the door already open on it (the most recently
 //                                                    used), else a new one with the conversation's default being, else its first; 404 none on it
-//   GET  /app/people?q=<2 characters at least>       → {people: [{contact, name, network, phone?, username?, conversation?}], unanswered: [network]}: the contacts
-//                                                    of every network of the primary account (app-people.mjs); operator devices only, else 403; 404 on a node
+//   GET  /app/people?q=<2 characters at least>       → {people: [{contact, name, network, phone?, username?, kind?, conversation?}], unanswered: [network]}: the contacts
+//                                                    of every network of the primary account and its chats of that title (app-people.mjs); operator devices only, else 403; 404 on a node
 //                                                    with none (its status then has no people: true)
-//   POST /app/chats {contact}                        → as a door, being: null: the 1:1 with that contact, started (nothing sent) if there is none;
+//   POST /app/chats {contact}                        → as a door, being: null: the 1:1 with that contact, started (nothing sent) if there is none, or that chat;
 //                                                    operator devices only; 404 no such contact; 502 not opened
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface, beings, last_ts}]: where the being is resident, newest first
 //   GET  /app/conversations                          → the same for every conversation with a being on it (beings: [{handle, emoji}], the default

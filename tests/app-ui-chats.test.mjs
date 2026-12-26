@@ -896,6 +896,119 @@ describe('New chat: searching a person', () => {
   });
 });
 
+describe('New chat with an empty box: previous searches and recent chats', () => {
+  let asked, people, status;
+  const chat = (n) => ({ conversation: `whatsapp/g${n}`, title: `Group ${n}`, surface: 'whatsapp', beings: beings('e'), last_ts: n, chat: null });
+  const copy = (more = {}) => store.set('egpt-chats-cache', JSON.stringify({ chats: CHATS(), convs: [...CONVS(), ...Array.from({ length: 9 }, (_, n) => chat(n + 1))], guest: false, beings: NODE_E, ...more }));
+  const NODE_E = [{ handle: 'e', name: 'E' }];
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    asked = []; status = { you: { role: 'operator' }, people: true, beings: NODE_E };
+    people = [{ contact: 'ref1', name: 'Test Person', network: 'whatsapp', phone: '+15550100' }];
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ id: 'app:~.aaaaaaaaaaaa' }); }
+      asked.push(url);
+      if (url === '/app/status') return json(status);
+      if (url.startsWith('/app/people')) return json({ people, unanswered: [] });
+      return json([]);
+    }));
+    loc.replace = vi.fn();
+    copy();
+  });
+  afterEach(() => { vi.useRealTimers(); });
+  async function page() {
+    const { newChatView } = await import('../src/bridges/app-ui/chats.js');
+    const v = newChatView(null);
+    const first = v.el.text();
+    await flush();
+    const box = v.el.find((e) => e.className === 'people'), input = box.find((e) => e.tagName === 'input');
+    const body = v.el.find((e) => e.className === 'list');
+    const chips = () => box.find((e) => e.className === 'chips');
+    const past = () => (chips().hidden ? [] : chips().all((e) => e.tagName === 'button').map((e) => e.text()));
+    const chip = (label) => chips().all((e) => e.tagName === 'button').find((e) => e.text() === label);
+    const titles = (root) => root.all((e) => e.classList.contains('row')).map((r) => r.find((k) => k.className === 'title').text());
+    const type = async (q) => { input.value = q; input.dispatchEvent(new Event('input')); await vi.advanceTimersByTimeAsync(400); await flush(); };
+    const tap = async (e) => { e.dispatchEvent(new Event('click')); await flush(); };
+    const row = (title) => v.el.all((e) => e.classList.contains('row')).find((r) => r.find((k) => k.className === 'title')?.text() === title);
+    return { v, first, box, input, body, past, chip, titles, type, tap, row };
+  }
+  const RECENT = ['Familia', 'Alfa', 'Familia', 'Maria', 'Zeta', 'Peña Club', ...[9, 8, 7, 6].map((n) => `Group ${n}`)];
+
+  it('the 10 newest chats with people and groups, from the phone\'s copy in the first frame, no own chat, none archived, with no request of their own', async () => {
+    store.set('egpt-chats-archived', JSON.stringify(['whatsapp/gone']));
+    const p = await page();
+    expect(p.first).toContain('Recent chats');
+    expect(p.first).toContain('Group 9');
+    expect(p.titles(p.body)).toEqual(['E', ...RECENT]);
+    expect(asked.sort()).toEqual(['/app/contacts', '/app/status']);
+    expect(p.row('Maria').href).toBe('#/chat/app%3Adm.maria');
+    await p.tap(p.row('Group 9'));
+    expect(posts).toEqual([{ conversation: 'whatsapp/g9' }]);
+    p.v.dispose();
+  });
+
+  it('a guest has none', async () => {
+    copy({ guest: true });
+    status = { you: { role: 'guest' }, beings: NODE_E };
+    const p = await page();
+    expect(p.v.el.text()).not.toContain('Recent chats');
+    p.v.dispose();
+  });
+
+  it('a search that led to opening someone is kept, newest first, once, 8 at most; a tap on it searches at once; Clear forgets them', async () => {
+    store.set('egpt-chats-found', JSON.stringify(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']));
+    let p = await page();
+    await p.type('nobody opened');
+    await p.type('');
+    await p.type('Three');
+    await p.tap(p.row('Test Person'));
+    expect(JSON.parse(store.get('egpt-chats-found'))).toEqual(['Three', 'one', 'two', 'four', 'five', 'six', 'seven', 'eight']);
+    await p.type('new one');
+    await p.tap(p.row('Test Person'));
+    p.v.dispose();
+    p = await page();
+    expect(p.past()).toEqual(['new one', 'Three', 'one', 'two', 'four', 'five', 'six', 'seven', 'Clear']);
+    asked = [];
+    await p.tap(p.chip('one'));
+    expect(p.input.value).toBe('one');
+    expect(asked).toEqual(['/app/people?q=one']);
+    expect(focused).toBeNull();
+    await p.type('');
+    await p.tap(p.chip('Clear'));
+    expect(p.past()).toEqual([]);
+    expect(JSON.parse(store.get('egpt-chats-found'))).toEqual([]);
+    p.v.dispose();
+  });
+
+  it('with no storage there are none, and no error', async () => {
+    vi.stubGlobal('localStorage', { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } });
+    const p = await page();
+    await p.type('test');
+    await p.tap(p.row('Test Person'));
+    await p.type('');
+    expect(p.past()).toEqual([]);
+    p.v.dispose();
+  });
+
+  it('a search hides both: the chats of that title first, accents folded, then the node\'s people and groups, none of them twice; emptied, all is back', async () => {
+    store.set('egpt-chats-found', JSON.stringify(['old']));
+    people = [{ contact: 'g1', name: 'Peña Club', network: 'matrix', kind: 'group', conversation: 'matrix/!p' }, { contact: 'g2', name: 'Pena Norte', network: 'whatsapp', kind: 'group' }];
+    const p = await page();
+    await p.type('pena');
+    expect([p.body.hidden, p.past()]).toEqual([true, []]);
+    expect(p.box.all((e) => e.className === 'group').map((e) => e.text())).toEqual(['Chats', 'People and groups']);
+    expect(p.titles(p.box)).toEqual(['Peña Club', 'Pena Norte']);
+    const group = p.row('Pena Norte');
+    expect([group.find((k) => k.className === 'sub').text(), group.find((k) => k['data-icon'])['data-icon']]).toEqual(['group', 'users']);
+    await p.tap(p.row('Peña Club'));
+    expect(posts).toEqual([{ conversation: 'matrix/!p' }]);
+    expect(JSON.parse(store.get('egpt-chats-found'))).toEqual(['pena', 'old']);
+    await p.type('');
+    expect([p.body.hidden, p.past(), p.titles(p.box)]).toEqual([false, ['pena', 'old', 'Clear'], []]);
+    p.v.dispose();
+  });
+});
+
 describe('the list is live: no reload button, no blank on open', () => {
   const sources = [];
   class FakeES {
