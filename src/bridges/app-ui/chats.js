@@ -10,7 +10,7 @@
 // into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person (GET /app/contacts,
 // v1.0), a DM. A guest's being is its own chat at once: a guest has no doors.
 import { api, BASE } from './api.js';
-import { h, header, whenShort, showError } from './dom.js';
+import { h, header, whenShort, dayKey, showError } from './dom.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
 import { loadSeen, firstUse, freshCount, unreadMark, markSeen } from './unread.js';
@@ -118,6 +118,9 @@ export function chatsView() {
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   const strip = h('div', { class: 'strip', onscroll: holding.stop });
   let silent = false;   // nothing to show and the node does not answer
+  const counts = { saved: 0, work: 0 };   // as last known: the Saved tile and the number on Work, before the node says
+  const savedCount = () => (saved.loaded ? saved.count() : counts.saved);
+  let known = false;   // whose page this is (guest or not): from the copy, else once status answers
   let beings = [], stripAt = 0;   // stripAt: its sideways scroll, lost when the list's children are replaced
   // The strip goes away with the list and comes back, wherever the list is, as soon as it is scrolled back up.
   let scrolledTo = 0, hiddenBy = 0;
@@ -128,12 +131,13 @@ export function chatsView() {
   }
   const readStatus = () => api('status').then((s) => {
     guest = s?.you?.role === 'guest';
+    known = true;
     beings = Array.isArray(s?.beings) ? s.beings : [];
     if (guest) { work.remove(); today.remove(); } else controls.hidden = false;   // the node's work, and the controls, are no guest's
   }).catch(() => { controls.hidden = false; });
   let seen = readStatus();
 
-  const readSaved = () => saved.load().then(() => { if (!gone && last) draw(); });
+  const readSaved = () => saved.load().then(() => { if (!gone && last) { store(); draw(); } });
   readSaved();
   async function open(i) {
     if (busy) return;
@@ -252,7 +256,7 @@ export function chatsView() {
   function tiles(nodes) {
     const own = items.filter((i) => i.own), here = nodes.find((n) => n.here);
     return [
-      ...(saved.count() ? [savedTile(saved.count())] : []),
+      ...(savedCount() ? [savedTile(savedCount())] : []),
       ...beings.flatMap((b) => {
         const i = own.find((x) => x.own === b.handle);
         return i && archived(i) ? [] : [tile(b.name || b.handle, b.emoji, i, b.handle, here)];
@@ -268,7 +272,7 @@ export function chatsView() {
     name: (a, b) => fold(a.title).localeCompare(fold(b.title)) || byRecent(a, b),
     network: (a, b) => netLabel(a.surface).localeCompare(netLabel(b.surface)) || byRecent(a, b),
   };
-  let drawn = '';   // of a search: what is on screen
+  let drawn = '';   // what is on screen
   function draw() {
     const q = fold(search.value.trim());
     const away = items.filter((i) => archived(i));   // a search looks in them too, labelled
@@ -279,18 +283,19 @@ export function chatsView() {
     const top = [...pins].flatMap((k) => byKey.get(k) ?? []), rest = hits.filter((i) => !pins.has(i.key));
     const head = (...kids) => h('div', { class: 'group' }, ...kids);
     let label = null;
-    movers.clear();
-    shown = top.map((i) => i.key);
     const pinned = items.filter((i) => pins.has(i.key) && !inStrip(i)).length;
     ordering &&= pinned > 1;
     reorder.hidden = guest || pinned < 2;
     reorder.setAttribute('aria-pressed', String(ordering));
     remember();
-    // While searching, a redraw that shows nothing else is none: the rows stay (a tap on one is not lost).
-    const showing = q && JSON.stringify([search.value, sort, guest, ordering, silent, last === null, [...pins], hits.map((i) => [i, archived(i), freshCount(marks, i.key, i.in)]), finder.state]);
-    if (showing && showing === drawn) return;
-    drawn = showing;
     const linked = !q && !guest && !viewing ? linkedNodes() : [];
+    // A redraw that shows nothing else is none: the rows stay (a tap on one is not lost).
+    const showing = JSON.stringify([search.value, sort, guest, viewing, ordering, silent, last === null, [...pins], [...folded], beings, savedCount(), linked, dayKey(Date.now()),
+      items.map((i) => [i, archived(i), freshCount(marks, i.key, i.in)]), finder.state]);
+    if (showing === drawn) return;
+    drawn = showing;
+    movers.clear();
+    shown = top.map((i) => i.key);
     const several = linked.length > 1;
     const faces = !q && !guest && !viewing ? tiles(several ? linked : []) : [];
     strip.className = several ? 'strip named' : 'strip';
@@ -335,16 +340,26 @@ export function chatsView() {
   const nodesChanged = () => { if (last) draw(); };   // the linked nodes' beings changed (the app says so); before the list: drawn with it
   window.addEventListener('egpt-beings', nodesChanged);
 
+  const sayWork = () => work.replaceChildren(counts.work ? t('Work {n}', { n: counts.work }) : t('Work'));
+  let kept = null;   // the list as stored: { chats, convs, guest, beings, counts }
+  function store() {
+    if (!kept) return;
+    Object.assign(counts, { saved: savedCount() });
+    keep(CACHE_KEY, JSON.stringify({ ...kept, counts }));
+  }
   async function load() {
     try {
-      await seen;
-      if (!guest) api('pending').then((q) => { if (!gone) work.replaceChildren(q.length ? t('Work {n}', { n: q.length }) : t('Work')); }).catch(() => {});   // the open questions: a count on Work, none when zero
-      const [chats, convs] = await Promise.all([api('chats'), guest ? null : api('conversations')]);
+      if (!known) await seen;   // else the list is asked with status, not after it
+      seen.then(() => (guest ? null : api('pending'))).then((q) => { if (gone || !q) return; counts.work = q.length; sayWork(); store(); }).catch(() => {});   // the open questions: a count on Work, none when zero
+      const [chats, all] = await Promise.all([api('chats'), guest ? null : api('conversations').catch((e) => seen.then(() => { if (guest) return null; throw e; }))]);
+      await seen;   // the beings
       if (gone) return;
+      const convs = guest ? null : all;
       const now = JSON.stringify([chats, convs, beings]);
       if (now === last) return;
       last = now;
-      keep(CACHE_KEY, JSON.stringify({ chats, convs, guest, beings }));
+      kept = { chats, convs, guest, beings };
+      store();
       items = itemsOf(chats, convs);
       firstUse(marks, items);
       draw();
@@ -359,6 +374,10 @@ export function chatsView() {
   // The last list on this phone is drawn at once (else the one in the worker's copies); the node's replaces it when it answers.
   function show(c) {
     guest = !!c.guest;
+    known = true;
+    kept = { chats: c.chats, convs: c.convs, guest, beings: c.beings ?? [] };
+    Object.assign(counts, c.counts);
+    sayWork();
     beings = c.beings ?? [];
     last = JSON.stringify([c.chats, c.convs, beings]);
     items = itemsOf(c.chats, c.convs);

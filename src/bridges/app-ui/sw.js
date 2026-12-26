@@ -1,10 +1,13 @@
-// sw.js — the web UI's offline copy: the page's files and the last answer of every GET under /app/, served when the node
-// does not answer. Network first: a cached answer only stands in for a failed (or slow) one, and carries the time it was
-// fetched in X-Egpt-Cached-At (offline.js shows it). Not kept: event streams, files, searches, anything but GET.
-// A page opened from the copy (the node did not answer in NAV_MS) takes its other files from the copy at once.
+// sw.js — the web UI's offline copy. The page's files are served from the phone's copy at once, one version's set at a time
+// (cache egpt-shell-<X-Egpt-Ui>, used only when complete); the node is asked behind it. A version it serves that differs is
+// downloaded whole into its own set, and the next opening of the page takes it. The last answer of every GET under /app/ is
+// kept too: network first, it only stands in for a failed (or slow) one, and carries the time it was fetched in
+// X-Egpt-Cached-At (offline.js shows it). Not kept: event streams, files, searches, anything but GET.
 const VERSION = 'v1';
-const CACHE = `egpt-ui-${VERSION}`;
-const SLOW_MS = 6000, NAV_MS = 2000;
+const CACHE = `egpt-ui-${VERSION}`;   // the answers
+const SHELL = 'egpt-shell';   // { use: the set pages are served from, latest: the version the node last said }
+const SLOW_MS = 6000, NAV_MS = 2000, TAP_MS = 10_000, RETRY_MS = 30_000;
+const FILE_MS = 60_000;   // one file of a set: generous, or a slow link would never complete one
 const KEEP = 300;   // of each: chats' messages, and every other read
 const AT = 'x-egpt-cached-at';
 
@@ -18,60 +21,144 @@ const kept = (url) => {
   return 'data';
 };
 
-// The files the page loads: index.html, then every module it imports, found in the source.
-async function precache() {
-  const cache = await caches.open(CACHE);
-  const todo = ['./', './app.css', './app.js'], seen = new Set();
-  while (todo.length) {
-    const path = todo.pop(), url = new URL(path, self.registration.scope).href;
-    if (seen.has(url)) continue;
-    seen.add(url);
-    const r = await fetch(url, { cache: 'no-store' });
-    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-    await cache.put(url, r.clone());
-    if (url.endsWith('.js')) for (const m of (await r.text()).matchAll(/(?:from|import)\s*\(?\s*['"]\.\/([\w.-]+\.js)['"]/g)) todo.push(`./${m[1]}`);
+const at = (path) => new URL(path, self.registration.scope).href;
+const setOf = (version) => `${SHELL}-${version}`;
+const complete = async (name) => !!name && (await caches.keys()).includes(name) && !!(await (await caches.open(name)).match(at('__complete')));
+
+let state = null;
+async function read() {
+  if (!state) {
+    const r = await (await caches.open(SHELL)).match(at('__state'));
+    const s = r ? await r.json() : { use: null, latest: null };
+    state ??= s;
   }
+  return state;
+}
+const write = async () => (await caches.open(SHELL)).put(at('__state'), new Response(JSON.stringify(state)));
+async function note(version) {
+  const s = await read();
+  if (!version || s.latest === version) return;
+  s.latest = version;
+  await write();
+}
+// Pages are served from `name` from now on; the other sets go.
+async function use(name) {
+  (await read()).use = name;
+  await write();
+  if (!building) await Promise.all((await caches.keys()).filter((k) => k.startsWith(`${SHELL}-`) && k !== name).map((k) => caches.delete(k)));
 }
 
-self.addEventListener('install', (e) => { e.waitUntil(precache().then(() => self.skipWaiting())); });
+async function file(path) {
+  const r = await fetch(at(path), { cache: 'no-store', signal: AbortSignal.timeout(FILE_MS) });
+  if (!r.ok) throw new Error(`${at(path)}: HTTP ${r.status}`);
+  return r;
+}
+// The node's page as one set: index.html, then every module it imports, found in the source, each of the same version.
+// Marked complete last; { answered: the node gave index.html, done: the set's name }. One download at a time.
+let building = null, failed = 0;
+function build() {
+  if (building) return building;
+  const root = file('./');
+  const done = (async () => { try {
+    const page = await root;
+    const version = page.headers.get('x-egpt-ui'), name = setOf(version ?? `at-${Date.now()}`);
+    await note(name.slice(SHELL.length + 1));
+    if (await complete(name)) return name;
+    await caches.delete(name);
+    const cache = await caches.open(name);
+    await cache.put(at('./'), page);
+    const seen = new Set();
+    for (let todo = ['./app.css', './app.js']; todo.length;) {
+      todo.forEach((p) => seen.add(p));
+      const found = await Promise.all(todo.map(async (path) => {
+        const r = await file(path);
+        if (r.headers.get('x-egpt-ui') !== version) throw new Error(`${at(path)}: another version`);
+        await cache.put(at(path), r.clone());
+        return path.endsWith('.js') ? [...(await r.text()).matchAll(/(?:from|import)\s*\(?\s*['"]\.\/([\w.-]+\.js)['"]/g)].map((m) => `./${m[1]}`) : [];
+      }));
+      todo = [...new Set(found.flat())].filter((p) => !seen.has(p));
+    }
+    await cache.put(at('__complete'), new Response(name));
+    return name;
+  } catch (e) { failed = Date.now(); throw e; } finally { building = null; } })();
+  building = { answered: root.then(() => true, () => false), done };
+  return building;
+}
+const quietly = () => build().done.catch(() => {});
+
+self.addEventListener('install', (e) => { e.waitUntil(build().done.then(use).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('egpt-ui-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil((async () => {
+    await Promise.all((await caches.keys()).filter((k) => k.startsWith('egpt-ui-') && k !== CACHE).map((k) => caches.delete(k)));
+    const cache = await caches.open(CACHE);   // an older worker kept the page's files among the answers
+    for (const k of await cache.keys()) if (new URL(k.url).pathname.startsWith('/app/ui/')) await cache.delete(k);
+    await self.clients.claim();
+  })());
 });
+
+// The page being opened: the set of the node's latest version. Not downloaded yet: downloaded now, if the node answers in
+// NAV_MS and the files arrive in TAP_MS (else it goes on behind); else the set in use, whole. With no set, the node's page.
+async function openPage(e) {
+  const s = await read();
+  let name = s.latest ? setOf(s.latest) : s.use;
+  if (!await complete(name)) {
+    name = await complete(s.use) ? s.use : null;
+    if (name) {
+      const b = build();
+      const within = (p, ms, late) => Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(late), ms))]);
+      const done = b.done.catch(() => name);
+      e.waitUntil(done);
+      if (await within(b.answered, NAV_MS, false)) name = await within(done, TAP_MS, name);
+    }
+  }
+  if (!name) {
+    if (s.use) { s.use = null; await write(); }
+    e.waitUntil(quietly());
+    return fetch(e.request);
+  }
+  if (name !== s.use) await use(name);
+  e.waitUntil(quietly());   // is this still the node's version?
+  return (await caches.open(name)).match(at('./'));
+}
+
+// A file of the page on screen: from the same set as its index.html.
+async function pageFile(req) {
+  const { use: name } = await read();
+  return (name && await (await caches.open(name)).match(req.url)) || fetch(req);
+}
 
 const isMessages = (url) => new URL(url).pathname.endsWith('/messages');
 
 // r: a clone taken before the page got the answer (a body the page has read cannot be cloned).
-async function store(req, r, kind) {
+async function store(req, r) {
   const cache = await caches.open(CACHE);
-  if (kind === 'data') {
-    const headers = new Headers(r.headers);
-    headers.set(AT, String(Date.now()));
-    await cache.put(req.url, new Response(await r.blob(), { status: r.status, headers }));
-    const old = (await cache.keys()).filter((k) => !new URL(k.url).pathname.startsWith('/app/ui/') && isMessages(k.url) === isMessages(req.url));
-    for (const k of old.slice(0, Math.max(0, old.length - KEEP))) await cache.delete(k);
-  } else await cache.put(req.url, r);
+  const headers = new Headers(r.headers);
+  headers.set(AT, String(Date.now()));
+  await cache.put(req.url, new Response(await r.blob(), { status: r.status, headers }));
+  const old = (await cache.keys()).filter((k) => isMessages(k.url) === isMessages(req.url));
+  for (const k of old.slice(0, Math.max(0, old.length - KEEP))) await cache.delete(k);
 }
 
-let fromCopy = false;   // the page on screen was opened from the copy
-
-async function answer(e, kind) {
+async function answer(e) {
   const req = e.request;
-  const cache = await caches.open(CACHE);
-  const had = await cache.match(req.url);
+  const had = await (await caches.open(CACHE)).match(req.url);
   const live = req.headers.has('x-egpt-live');
-  const page = req.mode === 'navigate';
-  if (page) fromCopy = false;
   let storing;
-  const net = fetch(req).then((r) => { if (r.ok) storing = store(req, r.clone(), kind); return r; });
+  const net = fetch(req).then(async (r) => {
+    if (r.ok) storing = store(req, r.clone());
+    const version = r.headers.get('x-egpt-ui');
+    await note(version);
+    const s = await read();
+    if (version && s.use !== setOf(version) && !await complete(setOf(version)) && Date.now() - failed > RETRY_MS) e.waitUntil(quietly());
+    return r;
+  });
   e.waitUntil(net.then(() => storing, () => {}));
   if (!had || live) return net;
-  if (fromCopy && kind === 'shell') return had;
-  const slow = new Promise((resolve) => setTimeout(() => resolve(null), page ? NAV_MS : SLOW_MS));
+  const slow = new Promise((resolve) => setTimeout(() => resolve(null), SLOW_MS));
   try {
     const r = await Promise.race([net, slow]);
     if (r && r.status < 500) return r;
   } catch { /* no answer: the copy */ }
-  if (page) fromCopy = true;
   return had;
 }
 
@@ -79,5 +166,10 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || req.headers.has('range') || new URL(req.url).origin !== self.location.origin) return;
   const kind = kept(req.url);
-  if (kind) e.respondWith(answer(e, kind));
+  if (kind === 'data') e.respondWith(answer(e));
+  else if (kind === 'shell' && !/\/sw\.js$/.test(new URL(req.url).pathname)) {
+    const page = req.mode === 'navigate' && /\/app\/ui\/(?:index\.html)?$/.test(new URL(req.url).pathname);
+    if (page) e.respondWith(openPage(e));
+    else if (req.mode !== 'navigate') e.respondWith(pageFile(req));
+  }
 });

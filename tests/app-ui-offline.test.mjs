@@ -1,5 +1,5 @@
-// app-ui-offline.test.mjs — the web UI offline: the service worker (sw.js) keeps the page's files and the last answer of
-// each read and serves them when the node does not answer; the page shows a struck-out cloud (offline.js); when the node
+// app-ui-offline.test.mjs — the web UI from the phone's copies: the service worker (sw.js) serves the page's files from one
+// version's complete set at once, and the last answer of each read when the node does not answer; the page shows a struck-out cloud (offline.js); when the node
 // is back the views read again in place (egpt-back), with no reload; in the app, a line that cannot be sent is queued in the phone (egptNative.queueSend). With the
 // node refusing or never answering, the list and the chats opened before are drawn from the worker's copies.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -10,21 +10,24 @@ const SW = await readFile(new URL('../src/bridges/app-ui/sw.js', import.meta.url
 const ORIGIN = 'https://node.example';
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
 
-// sw.js in a sandbox with a map for its cache and a fake network.
-function worker(network) {
-  const store = new Map(), listeners = {};
-  const cache = {
-    put: async (url, r) => { store.set(String(url), r); },
-    match: async (url) => store.get(String(url))?.clone(),
-    keys: async () => [...store.keys()].map((url) => ({ url })),
-    delete: async (key) => store.delete(key.url ?? key),
+// sw.js in a sandbox with maps for its caches and a fake network. store: the answers' cache.
+function worker(network, boxes = new Map()) {
+  const listeners = {};
+  const box = (name) => {
+    if (!boxes.has(name)) boxes.set(name, new Map());
+    const m = boxes.get(name), key = (k) => String(k.url ?? k);
+    return { put: async (k, r) => { m.set(key(k), r); }, match: async (k) => m.get(key(k))?.clone(), keys: async () => [...m.keys()].map((url) => ({ url })), delete: async (k) => m.delete(key(k)) };
   };
+  box('egpt-ui-v1');
+  const store = boxes.get('egpt-ui-v1');
   const self = { location: new URL(`${ORIGIN}/app/ui/sw.js`), registration: { scope: `${ORIGIN}/app/ui/` }, clients: { claim: async () => {} }, skipWaiting: async () => {},
     addEventListener: (type, f) => { listeners[type] = f; } };
   // As in a browser: the cache opens after the page has had the chance to read the answer it was given.
-  const ctx = vm.createContext({ self, caches: { open: async () => { await new Promise((r) => setImmediate(r)); return cache; }, keys: async () => ['egpt-ui-v0', 'other'], delete: async (k) => { store.set(`deleted ${k}`, 1); } },
-    fetch: network, URL, Response, Headers, Promise, setTimeout, clearTimeout, Error, Number, Set, Math, String, Array, Object });
+  const open_ = async (name) => { await new Promise((r) => setImmediate(r)); return box(name); };
+  const ctx = vm.createContext({ self, caches: { open: open_, keys: async () => [...boxes.keys()], delete: async (k) => boxes.delete(k) },
+    fetch: network, URL, Response, Headers, Promise, AbortSignal, setTimeout, clearTimeout, Error, Number, Date, JSON, Set, Map, Math, String, Array, Object });
   vm.runInContext(SW, ctx);
+  const wait = async (name) => { let done; listeners[name]({ waitUntil: (p) => { done = p; } }); await done; };
   const send = (req) => {
     let reply, waits = [];
     listeners.fetch({ request: req, respondWith: (p) => { reply = p; }, waitUntil: (p) => waits.push(p) });
@@ -37,8 +40,11 @@ function worker(network) {
     return r;
   };
   // A page being opened (a Request cannot be made with that mode outside a browser).
-  const open = (path) => send({ url: `${ORIGIN}${path}`, method: 'GET', mode: 'navigate', headers: new Headers() }).reply;
-  return { listeners, store, ask, send, open };
+  const open = (path) => send({ url: `${ORIGIN}${path}`, method: 'GET', mode: 'navigate', headers: new Headers() });
+  // The page opened, all it left running done: its text.
+  const visit = async (path = '/app/ui/') => { const { reply, waits } = open(path); const text = await (await reply).text(); await Promise.all(waits); return text; };
+  const get = async (path) => (await ask(path)).text();
+  return { listeners, store, boxes, ask, send, open, visit, get, wait };
 }
 const down = async () => { throw new TypeError('network down'); };
 const page = (extra = {}) => async (req) => {
@@ -51,16 +57,124 @@ const page = (extra = {}) => async (req) => {
   return extra[p]?.() ?? new Response(JSON.stringify({ at: p }), { headers: { 'Content-Type': 'application/json' } });
 };
 
+// A node serving one version's page: `n.v` it, `n.cut` a file it does not answer for, `n.down` none.
+function node() {
+  const n = { v: 'A', down: false, cut: null, asked: [] };
+  n.fetch = async (req) => {
+    const p = new URL(req.url ?? req).pathname;
+    n.asked.push(p);
+    if (n.down || p === n.cut) throw new TypeError('network down');
+    const body = p === '/app/ui/' ? `page ${n.v}` : p === '/app/ui/app.js' ? `import './a.js'; // ${n.v}` : `${p.split('/').pop()} ${n.v}`;
+    return new Response(body, { headers: { 'x-egpt-ui': n.v } });
+  };
+  return n;
+}
+const FILES = ['app.js', 'a.js', 'app.css'];
+// A phone with version A installed; the node `n`.
+async function installed() {
+  const n = node(), w = worker(n.fetch);
+  await w.wait('install');
+  return { n, w };
+}
+const whole = async (w, v) => {
+  for (const f of FILES) expect(await w.get(`/app/ui/${f}`), f).toContain(v);
+};
+
+describe('sw.js, the page\'s files', () => {
+  it('come from the copy at once, without waiting for the node', async () => {
+    const { n, w } = await installed();
+    n.fetch = null;
+    const hang = worker(() => new Promise(() => {}), w.boxes);
+    expect(await (await hang.open('/app/ui/').reply).text()).toBe('page A');
+    await whole(hang, 'A');
+  });
+
+  it('another version is downloaded whole behind the page, which stays on its own; the next opening has all of the new one', async () => {
+    const { n, w } = await installed();
+    n.v = 'B';
+    await w.ask('/app/status');
+    await flush();
+    await whole(w, 'A');
+    expect(await w.visit()).toBe('page B');
+    await whole(w, 'B');
+    expect([...w.boxes.keys()].filter((k) => k.startsWith('egpt-shell-'))).toEqual(['egpt-shell-B']);
+  });
+
+  it('a tap before the new version is complete waits for it', async () => {
+    const { n, w } = await installed();
+    n.v = 'B';
+    let release;
+    const held = new Promise((r) => { release = r; });
+    const slow = worker(async (req) => { if (String(req.url ?? req).endsWith('a.js')) await held; return n.fetch(req); }, w.boxes);
+    await slow.send(new Request(`${ORIGIN}/app/status`)).reply;
+    await flush();
+    const { reply } = slow.open('/app/ui/');
+    let got = null;
+    reply.then(async (r) => { got = await r.text(); });
+    await flush();
+    expect(got).toBeNull();
+    release();
+    await flush();
+    expect(got).toBe('page B');
+    await whole(slow, 'B');
+  });
+
+  it('a node lost halfway through the new version leaves the old one whole; it comes complete once the node is back', async () => {
+    const { n, w } = await installed();
+    n.v = 'B';
+    n.cut = '/app/ui/a.js';
+    await w.ask('/app/status');
+    await flush();
+    expect(await w.visit()).toBe('page A');
+    await whole(w, 'A');
+    n.cut = null;
+    expect(await w.visit()).toBe('page B');
+    await whole(w, 'B');
+  });
+
+  it('a file of another version makes no set', async () => {
+    const { n, w } = await installed();
+    n.v = 'B';
+    const mixed = worker(async (req) => (String(req.url ?? req).endsWith('a.js') ? new Response('c', { headers: { 'x-egpt-ui': 'C' } }) : n.fetch(req)), w.boxes);
+    await mixed.ask('/app/status');
+    expect(await mixed.visit()).toBe('page A');
+    await whole(mixed, 'A');
+  });
+
+  it('what the worker knows outlives it: a restarted one opens the newest', async () => {
+    const { n, w } = await installed();
+    n.v = 'B';
+    n.cut = '/app/ui/a.js';
+    await w.ask('/app/status');
+    n.cut = null;
+    expect(await worker(n.fetch, w.boxes).visit()).toBe('page B');
+  });
+
+  it('a phone with no copy gets the node\'s page, and keeps a set for the next time', async () => {
+    const n = node(), w = worker(n.fetch);
+    expect(await w.visit()).toBe('page A');
+    n.down = true;
+    expect(await w.visit()).toBe('page A');
+    await whole(w, 'A');
+  });
+
+  it('an older worker\'s copy of the page goes from the answers, the answers stay', async () => {
+    const { w } = await installed();
+    w.store.set(`${ORIGIN}/app/ui/app.js`, new Response('old'));
+    w.store.set(`${ORIGIN}/app/chats`, new Response('kept'));
+    await w.wait('activate');
+    expect([...w.store.keys()]).toEqual([`${ORIGIN}/app/chats`]);
+  });
+});
+
 describe('sw.js', () => {
   it('installs by fetching the page and every module it imports, and fails when one is missing', async () => {
     const w = worker(page());
-    let done;
-    w.listeners.install({ waitUntil: (p) => { done = p; } });
-    await done;
-    expect([...w.store.keys()].map((u) => new URL(u).pathname).sort()).toEqual(['/app/ui/', '/app/ui/a.js', '/app/ui/app.css', '/app/ui/app.js', '/app/ui/b.js', '/app/ui/c.js']);
-    const bad = worker(async (u) => (String(u).endsWith('c.js') ? new Response('no', { status: 404 }) : page()(u)));
-    bad.listeners.install({ waitUntil: (p) => { done = p; } });
-    await expect(done).rejects.toThrow(/404/);
+    await w.wait('install');
+    const set = [...w.boxes].find(([k]) => k.startsWith('egpt-shell-'))[1];
+    expect([...set.keys()].map((u) => new URL(u).pathname).sort()).toEqual(['/app/ui/', '/app/ui/__complete', '/app/ui/a.js', '/app/ui/app.css', '/app/ui/app.js', '/app/ui/b.js', '/app/ui/c.js']);
+    const bad = worker(async (u) => (String(u.url ?? u).endsWith('c.js') ? new Response('no', { status: 404 }) : page()(u)));
+    await expect(bad.wait('install')).rejects.toThrow(/404/);
   });
 
   it('a read is network first and kept with its time; when the node does not answer the copy comes, with that time', async () => {
@@ -85,12 +199,6 @@ describe('sw.js', () => {
     expect((await w.ask('/app/status', { headers: { 'X-Egpt-Live': '1' } })).status).toBe(502);
   });
 
-  it('the page is served from its copy when the node is gone', async () => {
-    const off = worker(down);
-    off.store.set(`${ORIGIN}/app/ui/`, new Response('<p>shell</p>'));
-    expect(await (await off.ask('/app/ui/')).text()).toBe('<p>shell</p>');
-  });
-
   it('leaves alone: writes, event streams, files, catch-up reads, the session, other origins and other paths', async () => {
     const w = worker(page());
     for (const p of ['/app/chats/x/events?since=3', '/app/files/f1', '/app/folder/file?conversation=a&path=b', '/app/chats/x/messages?since=7', '/app/ui/session', '/other']) expect(await w.ask(p), p).toBeNull();
@@ -99,43 +207,37 @@ describe('sw.js', () => {
     expect([...w.store.keys()].map((u) => new URL(u).pathname + new URL(u).search)).toEqual(['/app/chats/x/messages?since=0']);
   });
 
-  it('an answer the page reads at once is still kept, a read and a file of the page alike', async () => {
+  it('an answer the page reads at once is still kept', async () => {
     let n = 0;
     const w = worker(async () => new Response(`v${++n}`));
-    for (const path of ['/app/chats', '/app/ui/theme.js', '/app/ui/theme.js']) {
-      const { reply, waits } = w.send(new Request(`${ORIGIN}${path}`));
-      await (await reply).text();
-      await Promise.all(waits);
-    }
+    const { reply, waits } = w.send(new Request(`${ORIGIN}/app/chats`));
+    await (await reply).text();
+    await Promise.all(waits);
     expect(await w.store.get(`${ORIGIN}/app/chats`).text()).toBe('v1');
-    expect(await w.store.get(`${ORIGIN}/app/ui/theme.js`).text()).toBe('v3');
   });
 
-  it('a node that never answers: the page comes from its copy after 2 s and its other files at once; data still waits 6 s; the next opening asks the node again', async () => {
-    let up = false;
-    const w = worker(async () => (up ? new Response('new') : new Promise(() => {})));
-    for (const p of ['/app/ui/', '/app/ui/app.js', '/app/status']) w.store.set(`${ORIGIN}${p}`, new Response('old'));
+  it('a node that never answers: the page and its files come from the copy at once, data after 6 s; a newer version known and not downloaded waits 2 s', async () => {
+    const { w } = await installed();
+    w.store.set(`${ORIGIN}/app/status`, new Response('old'));
+    const hang = worker(() => new Promise(() => {}), w.boxes);
     const got = [];
     const note = (name, reply) => reply.then(async (r) => got.push(`${name} ${await r.text()}`));
-    note('page', w.open('/app/ui/'));
+    note('page', hang.open('/app/ui/').reply);
+    note('data', hang.send(new Request(`${ORIGIN}/app/status`)).reply);
     await flush();
-    await vi.advanceTimersByTimeAsync(1999);
-    expect(got).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    await flush();
-    note('file', w.send(new Request(`${ORIGIN}/app/ui/app.js`)).reply);
-    note('data', w.send(new Request(`${ORIGIN}/app/status`)).reply);
-    await flush();
-    expect(got).toEqual(['page old', 'file old']);
+    expect(got).toEqual(['page page A']);
     await vi.advanceTimersByTimeAsync(6000);
     await flush();
-    expect(got).toEqual(['page old', 'file old', 'data old']);
-    up = true;
-    note('page', w.open('/app/ui/'));
+    expect(got).toEqual(['page page A', 'data old']);
+    await (await hang.boxes.get('egpt-shell')).set(`${ORIGIN}/app/ui/__state`, new Response(JSON.stringify({ use: 'egpt-shell-A', latest: 'B' })));
+    const again = worker(() => new Promise(() => {}), w.boxes);
+    note('newer', again.open('/app/ui/').reply);
     await flush();
-    note('file', w.send(new Request(`${ORIGIN}/app/ui/app.js`)).reply);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(got).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
     await flush();
-    expect(got.slice(3)).toEqual(['page new', 'file new']);
+    expect(got[2]).toBe('newer page A');
   });
 
   it('searches and catch-ups are not kept; chats\' messages are counted apart from every other read', async () => {
@@ -149,12 +251,9 @@ describe('sw.js', () => {
   });
 
   it('activation drops the caches of an older version', async () => {
-    const w = worker(page());
-    let done;
-    w.listeners.activate({ waitUntil: (p) => { done = p; } });
-    await done;
-    expect(w.store.has('deleted egpt-ui-v0')).toBe(true);
-    expect(w.store.has('deleted other')).toBe(false);
+    const w = worker(page(), new Map([['egpt-ui-v0', new Map()], ['other', new Map()]]));
+    await w.wait('activate');
+    expect([...w.boxes.keys()].sort()).toEqual(['egpt-ui-v1', 'other']);
   });
 });
 
@@ -423,6 +522,70 @@ describe('the node refusing or never answering: what the phone has', () => {
     await flush();
     expect(document.getElementById('error').textContent).toBe(UNSAVED);
     expect(fetch).not.toHaveBeenCalled();
+    v.dispose();
+  });
+
+  // What the phone kept of the list: COPIES, and the two counts.
+  const keepList = () => store.set('egpt-chats-cache', JSON.stringify({ chats: COPIES['/app/chats'], convs: COPIES['/app/conversations'], guest: false, beings: [], counts: { saved: 1, work: 2 } }));
+
+  it('the list kept on the phone paints whole in one go: the Saved tile and the number on Work with it', async () => {
+    keepList();
+    saved({});
+    node(never);
+    const { chatsView } = await import('../src/bridges/app-ui/chats.js');
+    const v = chatsView();   // no flush: the first frame
+    expect(shown(v.el)).toContain('Work 2');
+    expect(all(v.el, (e) => e.className === 'tile saved')).toHaveLength(1);
+    expect(shown(v.el)).toContain('Huerta');
+    v.dispose();
+  });
+
+  it('the chats and conversations are asked without waiting for status; an answer that shows nothing else keeps the rows', async () => {
+    keepList();
+    saved({});
+    let release;
+    const held = new Promise((r) => { release = r; });
+    node(async (url) => {
+      if (url === '/app/status') { await held; return json(COPIES['/app/status']); }
+      if (url === '/app/pending') return json([1, 2]);
+      if (url.startsWith('/app/notes')) return json({ notes: [], now: 1 }, 500);
+      return answers(url);
+    });
+    const v = await list();
+    const asked = fetch.mock.calls.map(([u]) => u);
+    expect(asked).toEqual(expect.arrayContaining(['/app/chats', '/app/conversations']));
+    const rows = () => all(v.el, (e) => e.className.startsWith('row'));
+    const before = rows();
+    expect(before.length).toBeGreaterThan(0);
+    release();
+    await flush();
+    expect(rows()).toHaveLength(before.length);
+    rows().forEach((r, i) => expect(r).toBe(before[i]));
+    v.dispose();
+  });
+
+  it('a chat names itself in the first frame, from the list the phone kept', async () => {
+    keepList();
+    saved(COPIES);
+    node(never);
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView('app:e.1');   // no flush
+    expect(shown(v.el)).toContain('Huerta');
+    v.dispose();
+  });
+
+  it('a chat\'s copy paints with its queued lines, the work running and the room of an image seen before', async () => {
+    store.set('egpt-queued:app:e.1', JSON.stringify([{ id: 'ob-1', text: 'pendiente', ts: Date.now() }]));
+    store.set('egpt-img-sizes', JSON.stringify({ F1: [272, 177] }));
+    const path = '/app/chats/app%3Ae.1/messages?since=0';
+    saved({ ...COPIES, [path]: { seq: 1, messages: [{ seq: 1, id: 'm1', from: 'Maria', text: '', ts: 1, done: true, file: { id: 'F1', name: 'a.png', mime: 'image/png', size: 3, ready: true } }] },
+      '/app/node/work': [{ id: 't1', chat: { id: 'app:e.1' }, being: 'e', title: 'regar', state: 'running', started_ts: Date.now() }] });
+    node(never);
+    const v = await chat();
+    console.log('DEBUG', all(v.el, (e) => /sending/.test(e.className)).length, JSON.stringify(all(v.el, (e) => e.className === 'md').map((e) => e.innerHTML)));
+    expect(all(v.el, (e) => e.className === 'md').map((e) => e.innerHTML)).toEqual(['<p>pendiente</p>']);
+    expect(shown(v.el)).toContain('1 running');
+    expect(all(v.el, (e) => e.tagName === 'img')[0]).toMatchObject({ width: '272', height: '177' });
     v.dispose();
   });
 
