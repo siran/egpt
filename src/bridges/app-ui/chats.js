@@ -73,7 +73,11 @@ export function nodeTitle() {
     ? h('button', { type: 'button', class: 'node', 'aria-label': t('Node {name}: switch', { name }), onclick: () => n.pickNode() }, h('span', { class: 'grow' }, name), h('span', { 'aria-hidden': 'true' }, icon('chevron-down')))
     : h('span', { class: 'grow' }, name);
 }
-if (nodeTitle()) window.egptNative.headerHasNode?.(true);   // once per page load, whatever view it opens on: the app hides its own node row
+// The app hides its own node row, whatever view the page opens on. Said again once loaded: the app forgets it when a page
+// starts, and one opened from the phone's copy can say it before that.
+const sayNode = () => { if (nodeTitle()) window.egptNative.headerHasNode?.(true); };
+sayNode();
+window.addEventListener?.('load', sayNode);
 
 // The phone's linked nodes and their beings, as the app last saw them; none in a browser, an older app, a guest's page ('') or
 // a malformed answer.

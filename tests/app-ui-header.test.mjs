@@ -80,6 +80,15 @@ describe('the chats list header and the app\'s node selector', () => {
     expect(native.headerHasNode).toHaveBeenCalledTimes(2);
   });
 
+  it('told again once the page has loaded: an app that forgot it at the page\'s start shows no second selector', async () => {
+    const { v } = await show();
+    let shown = true;   // the app's own row, back on at the page's start
+    native.headerHasNode.mockImplementation((on) => { shown = !on; });
+    win.dispatchEvent(new Event('load'));
+    expect(shown).toBe(false);
+    v.dispose();
+  });
+
   it('no egptNative (a browser): "Chats", no selector, nothing told', async () => {
     win.egptNative = undefined;
     const { v, title, pick } = await show();
