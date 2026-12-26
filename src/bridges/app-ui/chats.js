@@ -43,7 +43,7 @@ export function itemsOf(chats, convs) {
       sub: c.kind === 'dm' ? t('direct message') : t('{being} · own chat', { being: c.being }) })),
     ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in, speakers: c.speakers,
       last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0), sub: (c.speakers?.length ? c.speakers : c.beings.map((b) => ({ name: b.handle, emoji: b.emoji }))).map((b) => `${b.emoji ?? ''} ${b.name}`.trim()).join(' · ') })),
-    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || '•', chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, sub: c.speakers?.length ? c.speakers.map((b) => `${b.emoji ?? ''} ${b.name}`.trim()).join(' · ') : c.being })),
+    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || (c.being ? '•' : null), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, sub: c.speakers?.length ? c.speakers.map((b) => `${b.emoji ?? ''} ${b.name}`.trim()).join(' · ') : c.being ?? t('direct message') })),
   ];
 }
 
@@ -423,10 +423,12 @@ export function chatsView() {
   return { el, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
 }
 
+const PEOPLE_PAUSE_MS = 400;
 export function newChatView(handle) {
   const body = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const title = h('span', {}, t('New chat'));
-  const el = h('section', { class: 'view' }, header(title, { back: handle ? '#/new' : '#/' }), h('div', { class: 'scroll' }, body));
+  const seek = h('div', { class: 'people', hidden: true });
+  const el = h('section', { class: 'view' }, header(title, { back: handle ? '#/new' : '#/' }), h('div', { class: 'scroll' }, seek, body));
   let gone = false, busy = false;
 
   async function open(req) {
@@ -439,6 +441,31 @@ export function newChatView(handle) {
     } catch (e) { showError(e); }
     finally { busy = false; el.classList.remove('busy'); }
   }
+
+  // A person to talk to (GET /app/people; only a node whose status says people), searched after a pause in typing. Kept
+  // outside `body`, so a reload of the list takes neither the focus nor a row under a finger.
+  const who = handle ? null : h('input', { type: 'search', class: 'search', placeholder: t('Search a person: name, number or @username'), 'aria-label': t('Search a person: name, number or @username') });
+  const found = h('div', {});
+  if (who) seek.append(who, found);
+  let typed = null, asked = 0;
+  const said = (s) => h('p', { class: 'muted pad' }, s);
+  const person = (p) => h('button', { type: 'button', class: 'row', onclick: () => open({ contact: p.contact }) },
+    h('span', { class: 'avatar' }, icon('user')),
+    h('span', { class: 'grow' }, h('span', { class: 'name' }, netIcon(p.network), h('span', { class: 'title' }, p.name)), h('span', { class: 'sub' }, p.phone ?? p.username ?? netLabel(p.network))));
+  async function ask(q, n) {
+    try {
+      const r = await api(`people?q=${encodeURIComponent(q)}`);
+      if (gone || n !== asked) return;
+      const silent = r.unanswered.map(netLabel).join(', ');
+      found.replaceChildren(...r.people.map(person), ...(r.people.length ? [] : [said(t('No one matches.'))]), ...(silent ? [said(t('No answer from {networks}.', { networks: silent }))] : []));
+    } catch (e) { if (!gone && n === asked) found.replaceChildren(said(t('Search failed: {error}', { error: e.message }))); }
+  }
+  who?.addEventListener('input', () => {
+    clearTimeout(typed);
+    const q = who.value.trim(), n = ++asked;
+    if ([...q].length < 2) return found.replaceChildren();
+    typed = setTimeout(() => ask(q, n), PEOPLE_PAUSE_MS);
+  });
 
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search conversations'), 'aria-label': t('Search conversations') });
   const list = h('div', {});
@@ -460,6 +487,7 @@ export function newChatView(handle) {
       beings = status.beings ?? [];
       const you = status.you;
       if (!handle) {
+        seek.hidden = !status.people || you?.role === 'guest';
         const guest = you?.role === 'guest', people = contacts.filter((c) => c.kind === 'person');
         const being = (b) => [h('span', { class: 'avatar' }, b.emoji || '•'), h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))];
         body.replaceChildren(h('p', { class: 'muted pad' }, t('Who do you want to talk to?')),
@@ -489,5 +517,5 @@ export function newChatView(handle) {
   }
   load();
   window.addEventListener('egpt-back', load);
-  return { el, dispose() { gone = true; window.removeEventListener('egpt-back', load); } };
+  return { el, dispose() { gone = true; clearTimeout(typed); window.removeEventListener('egpt-back', load); } };
 }

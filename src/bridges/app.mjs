@@ -26,6 +26,11 @@
 //   POST /app/chats {being, conversation}            → {id, title, being, emoji, conversation, read_only?}: get-or-create that door
 //   POST /app/chats {conversation}                   → as {being, conversation}, no being: the door already open on it (the most recently
 //                                                    used), else a new one with the conversation's default being, else its first; 404 none on it
+//   GET  /app/people?q=<2 characters at least>       → {people: [{contact, name, network, phone?, username?, conversation?}], unanswered: [network]}: the contacts
+//                                                    of every network of the primary account (app-people.mjs); operator devices only, else 403; 404 on a node
+//                                                    with none (its status then has no people: true)
+//   POST /app/chats {contact}                        → as a door, being: null: the 1:1 with that contact, started (nothing sent) if there is none;
+//                                                    operator devices only; 404 no such contact; 502 not opened
 //   GET  /app/conversations?being=<handle>           → [{conversation, title, surface, beings, last_ts}]: where the being is resident, newest first
 //   GET  /app/conversations                          → the same for every conversation with a being on it (beings: [{handle, emoji}], the default
 //                                                    first; last_ts: its transcript's mtime) + chat: the id of the door open on it, or null; + in, as /app/chats
@@ -203,6 +208,7 @@ const REPLY_CLIP = 120;   // a quoted message's first line, as the panel shows i
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // a door's key: <being key>.<12 hex of its conversation>
 const GUEST_RE = /^g\.([a-z0-9_-]+)\.([a-z0-9][a-z0-9_-]*)$/;   // a guest's chat with a being: g.<guest key>.<being key>
 const DM_RE = /^dm\.([a-z0-9_-]+)$/;                            // a DM: dm.<guest key> (never 12 hex: guestKey)
+const PERSON_RE = /^~\.[0-9a-f]{12}$/;                           // a door with no being, the operator's: ~.<12 hex>
 const HOUR_MS = 3600_000;
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BEAT_ACTIONS = ['pause', 'resume', 'run'];
@@ -234,6 +240,7 @@ const chatKind = (key) => {
   if (key === PHONE_KEY) return { being: null, phone: true };
   if (KEY_RE.test(key)) return { being: key };
   if (DOOR_RE.test(key)) return { being: key.split('.')[0], door: true };
+  if (PERSON_RE.test(key)) return { being: null, door: true };
   const g = GUEST_RE.exec(key);
   if (g) return { being: g[2], guest: `${GUEST_PREFIX}${g[1]}` };
   const d = DM_RE.exec(key);
@@ -336,6 +343,7 @@ export async function startAppBridge({
   restart = null,             // async (device) → asks the node's /restart (the spine's one lifecycle exit); null: POST /app/node/restart is 404
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
   beingsFor = async () => [], // (guest id | null) → [{ key, handle, name, emoji }]: the beings that take that guest; null: every one
+  people = null,              // app-people.mjs createAppPeople: { search(q), start(contact) → conversation | null }; null: /app/people 404
   onChat = async () => {},    // ({ chatId, chatName, being }), awaited by POST /app/chats: the conversation, that being resident
   conversations = async () => [],   // (being key, or null: every being) → [{ conversation, title, surface, beings, last_ts, transcript (its path) }] a door may open, newest first
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
@@ -623,7 +631,9 @@ export async function startAppBridge({
   const chatsLook = () => {
     chatsBusy = chatsBusy.then(async () => {
       if (!chatsWatching()) return chatsReset();
-      const sig = JSON.stringify((await conversations(null)).map((c) => [c.conversation, c.last_ts ?? 0]));
+      // …and the chats with a person, which /app/conversations does not list.
+      const persons = await Promise.all([...chats.values()].filter((c) => c.door && !c.being && c.path).map(async (c) => [c.key, (await transcripts?.stat?.(c.path))?.mtimeMs ?? 0]));
+      const sig = JSON.stringify([(await conversations(null)).map((c) => [c.conversation, c.last_ts ?? 0]), persons]);
       const changed = chatsSig !== null && sig !== chatsSig;
       chatsSig = sig;
       if (changed) inFeed(() => { for (const s of feeds) if (s.chats) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ chats_changed: now() })}\n\n`); } });
@@ -728,6 +738,7 @@ export async function startAppBridge({
     const body = await bodyOf(req, res, 4096);
     if (!body) return;
     if (body.person != null) return newDm(res, who, String(body.person).trim().toLowerCase());
+    if (body.contact != null) return who.role !== 'operator' ? json(res, 403, { error: 'operator devices only' }) : newContact(res, who, String(body.contact));
     if (body.conversation != null && body.being == null) return who.role !== 'operator' ? json(res, 403, { error: 'operator devices only' }) : doorOnConversation(res, String(body.conversation));
     const b = beingOf(String(body.being ?? '').trim());
     const guest = who.role !== 'operator';
@@ -746,12 +757,27 @@ export async function startAppBridge({
     return json(res, 200, cardFor(chat, null, who));
   }
 
-  // A door: its id fixed by the being and the conversation, so asking again gets the same one.
+  // The chat with a contact: the door already open on their conversation, else one with no being.
+  async function newContact(res, who, contact) {
+    if (!people) return json(res, 404, { error: 'not found' });
+    let conversation;
+    try { conversation = await people.start(contact); }
+    catch (e) { log(`contact: not opened — ${e?.message ?? e}`); return json(res, e.status ?? 502, { error: `not opened: ${e?.message ?? e}` }); }
+    if (!conversation) return json(res, 404, { error: 'no such contact on this node' });
+    const open = (await openDoors()).get(conversation)?.chat;
+    return open ? openedDoor(res, open) : newDoor(res, null, conversation);
+  }
+  async function openedDoor(res, chat) {
+    const door = await doorNow(chat);
+    return json(res, 200, { ...cardFor(chat, door, { role: 'operator' }), conversation: door.conversation });
+  }
+
+  // A door: its id fixed by the being (none: the operator's chat with a person) and the conversation, so asking again gets the same one.
   async function newDoor(res, b, conversation) {
-    const key = `${b.key}.${createHash('sha256').update(conversation).digest('hex').slice(0, 12)}`;
+    const key = `${b?.key ?? '~'}.${createHash('sha256').update(conversation).digest('hex').slice(0, 12)}`;
     const chatId = `${APP_PREFIX}${key}`;
-    const door = await onDoor({ chatId, being: b.key, conversation });
-    if (!door) return json(res, 404, { error: `no such conversation for ${b.handle} on this node` });
+    const door = await onDoor({ chatId, being: b?.key ?? null, conversation });
+    if (!door) return json(res, 404, { error: `no such conversation for ${b?.handle ?? 'a person'} on this node` });
     let chat = chats.get(key);
     if (!chat) {
       chat = openChat(key, []);
@@ -761,7 +787,7 @@ export async function startAppBridge({
     }
     if (!chat.seeded) await openDoor(chat);
     chat.title = nameOf(chat, door);
-    return json(res, 200, { id: chatId, title: chat.title, being: b.handle, emoji: b.emoji ?? '', conversation: door.conversation, ...(door.readOnly ? { read_only: door.readOnly } : {}) });
+    return json(res, 200, { id: chatId, title: chat.title, being: b?.handle ?? null, emoji: b?.emoji ?? '', conversation: door.conversation, ...(door.readOnly ? { read_only: door.readOnly } : {}) });
   }
 
   // The door open on each conversation now: the most recently used (its last line; the first made on a tie).
@@ -778,6 +804,7 @@ export async function startAppBridge({
   // A conversation with no being named: its open door, else one with its default (first listed) being.
   async function doorOnConversation(res, conversation) {
     const open = (await openDoors()).get(conversation)?.chat;
+    if (open && !open.being) return openedDoor(res, open);
     const handle = open ? handleOf(open.being) : (await conversations(null)).find((c) => c.conversation === conversation)?.beings?.[0]?.handle;
     const b = beingOf(handle ?? '');
     return b ? newDoor(res, b, conversation) : json(res, 404, { error: 'no being on that conversation on this node' });
@@ -807,7 +834,7 @@ export async function startAppBridge({
 
   // GET /app/status: the operator's, as the spine assembles it; a guest's, its name, the beings that take it, the operator's name.
   async function statusOf(who) {
-    if (who.role === 'operator') return { ...(await status()), you: { name: operator, role: 'operator' } };
+    if (who.role === 'operator') return { ...(await status()), ...(people ? { people: true } : {}), you: { name: operator, role: 'operator' } };
     const { name, version } = node();
     const beings = (await reachable(who)).map(({ handle, emoji, name: n }) => ({ handle, emoji, name: n }));
     return { node: name, version, you: { name: who.name, role: who.role }, beings, operator: { name: operator } };
@@ -1682,6 +1709,14 @@ export async function startAppBridge({
     if (what === 'search' && id == null && search) {
       if (route !== 'GET search') return json(res, 405, { error: 'method not allowed' });
       return who.role === 'operator' ? searchCall(res, device, url) : json(res, 403, { error: 'operator devices only' });
+    }
+    if (what === 'people' && id == null && people) {
+      if (route !== 'GET people') return json(res, 405, { error: 'method not allowed' });
+      if (who.role !== 'operator') return json(res, 403, { error: 'operator devices only' });
+      const q = String(url.searchParams.get('q') ?? '').trim();
+      if ([...q].length < 2) return json(res, 400, { error: 'q: 2 characters at least' });
+      try { return json(res, 200, await people.search(q)); }
+      catch (e) { log(`people: ${e?.message ?? e}`); return json(res, 502, { error: `not searched: ${e?.message ?? e}` }); }
     }
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });

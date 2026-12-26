@@ -556,7 +556,8 @@ export function chatView(chatId) {
     call.hidden = !(typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being);
     if (chat.conversation) call.title = t('Call {name} in your own chat', { name: chat.being });
     titleEl.textContent = chat.title ?? chatId;
-    avatarEl.textContent = chat.emoji || '•';
+    if (chat.conversation && !chat.being) avatarEl.replaceChildren(icon('user'));
+    else avatarEl.textContent = chat.emoji || '•';
     netEl.replaceChildren(netIcon(chat.surface ?? 'app'));
     if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
     drawBadge();

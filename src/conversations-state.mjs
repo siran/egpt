@@ -2069,8 +2069,9 @@ export function ensureContact(state, surface, jid, ctx = {}) {
   const baseSlug = sanitizeSlug(ctx.pushedName, _capOf(surface))
     || sanitizeSlug(ctx.slugHint, _capOf(surface))
     || 'contact';
-  // two nameless chats are never one; nor are two chatbox chats (one id per chat: no second id to merge, and a title can repeat)
-  const holder = !fixed && surface !== 'http' && baseSlug !== 'contact' && _slugHolder(state, surface, baseSlug, jid);
+  // two nameless chats are never one; nor are two chatbox chats (one id per chat: no second id to merge, and a title can repeat);
+  // ctx.ownChat: the caller knows this id is a chat of its own (a contact's 1:1), whatever its name
+  const holder = !fixed && ctx.ownChat !== true && surface !== 'http' && baseSlug !== 'contact' && _slugHolder(state, surface, baseSlug, jid);
   const same = holder && holder[1].slug.replace(LEGACY_SUFFIX, '') === baseSlug ? holder[0] : null;
   const seen = same ? _firstSeenMs(same, holder[1], ctx.firstSeenOf) : null;
   if (seen != null && (ctx.now ?? Date.now()) - seen <= MERGE_WINDOW_MS) {

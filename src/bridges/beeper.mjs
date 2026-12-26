@@ -1539,12 +1539,16 @@ export async function startBeeperBridge(opts = {}) {
   // onLog, unchanged.
   async function createGroup({ accountID, participantIDs, type = 'group', title, messageText } = {}) {
     if (!accountID || !Array.isArray(participantIDs) || !participantIDs.length) return null;
+    return postChat('/v1/chats', { accountID, participantIDs, type, title, messageText }, `createGroup [${accountID}]`);
+  }
+  // A POST that makes a chat → its body; the asynchronous 404 above resolves to { success, chatID }. Failure: logged, null.
+  async function postChat(path, body, what) {
     await beeperRestartOver();
     try {
-      const res = await fetch(baseUrl + '/v1/chats', {
+      const res = await fetch(baseUrl + path, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountID, participantIDs, type, title, messageText }),
+        body: JSON.stringify(body),
       });
       const text = await res.text();
       if (res.ok) return text ? JSON.parse(text) : null;   // 2xx — body carries chatID (returned verbatim)
@@ -1552,18 +1556,23 @@ export async function startBeeperBridge(opts = {}) {
       const asyncId = (res.status === 404 && parsed?.code === 'NOT_FOUND')
         ? (/Chat not found:\s*(\S+)/.exec(String(parsed.message ?? ''))?.[1] ?? null)
         : null;
-      if (!asyncId) { onLog(`beeper: createGroup failed [${accountID}] — ${res.status} ${text.slice(0, 200)}`); return null; }
-      // The group IS created; wait for it to sync, then hand the caller the real id.
+      if (!asyncId) { onLog(`beeper: ${what} failed — ${res.status} ${text.slice(0, 200)}`); return null; }
+      // The chat IS created; wait for it to sync, then hand the caller the real id.
       for (let i = 1; i <= CREATE_GROUP_POLL_ATTEMPTS; i++) {
         const info = await chatInfo(asyncId, { refresh: true });   // raw non-null ⇒ the GET 200'd
-        if (info?.raw) { onLog(`beeper: createGroup async-created [${accountID}] — ${asyncId} synced after ${i} GET(s)`); return { success: true, chatID: asyncId }; }
+        if (info?.raw) { onLog(`beeper: ${what} async-created — ${asyncId} synced after ${i} GET(s)`); return { success: true, chatID: asyncId }; }
         if (i < CREATE_GROUP_POLL_ATTEMPTS) await sleep(CREATE_GROUP_POLL_MS);
       }
-      onLog(`beeper: createGroup [${accountID}] — POST 404 NOT_FOUND ${asyncId} but it never synced after ${CREATE_GROUP_POLL_ATTEMPTS} GETs`);
+      onLog(`beeper: ${what} — POST 404 NOT_FOUND ${asyncId} but it never synced after ${CREATE_GROUP_POLL_ATTEMPTS} GETs`);
       return null;
     }
-    catch (e) { onLog(`beeper: createGroup failed [${accountID}] — ${e?.message ?? e}`); return null; }
+    catch (e) { onLog(`beeper: ${what} failed — ${e?.message ?? e}`); return null; }
   }
+  // PEOPLE (the app's New chat): this install's accounts, a search of one account's contacts, and the 1:1 with one of
+  // them, reused or made with no message (POST /v1/chats/start). The reads throw.
+  const listAccounts = async () => { const a = await api('GET', '/v1/accounts'); return Array.isArray(a) ? a : []; };
+  const searchContacts = async (accountID, query) => (await api('GET', `/v1/accounts/${encodeURIComponent(accountID)}/contacts?query=${encodeURIComponent(query)}`))?.items ?? [];
+  const startChat = (accountID, user) => postChat('/v1/chats/start', { accountID, user }, `startChat [${String(accountID).split('.')[0]}]`);
   // ARCHIVE: POST /v1/chats/{id}/archive { archived } — the documented archive operation
   // (developers.beeper.com, chats resource; the `archived` boolean is optional and defaults to
   // archiving). One-shot, used by /end to put the fork group away once its chosen message has gone
@@ -2607,6 +2616,7 @@ export async function startBeeperBridge(opts = {}) {
     // POST /v1/chats (the documented create-chat op; returns { success, chatID }); archiveChat is
     // POST /v1/chats/{id}/archive. Thin wrappers over the closures above, like editMessage.
     createGroup:   (opts)                    => createGroup(opts),
+    listAccounts, searchContacts, startChat,
     archiveChat:   (chatId, opts)            => archiveChat(chatId, opts),
     // Conversation-E limbs (ROADMAP §3): send a reaction / a media file; and the
     // fail-closed ownership probe (also drives inbound replyToBot). Reply-to already

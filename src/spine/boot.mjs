@@ -26,6 +26,7 @@ import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
+import { createAppPeople } from './app-people.mjs';
 import { startMcpBridge, isMcpChatId, isOpenConnector, isSignedInConnector, connectorsOf } from '../bridges/mcp.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { createAppPhone } from '../bridges/app-phone.mjs';
@@ -2826,18 +2827,34 @@ ${more}`, 'utf8');
       answerPending,
       // The door's alias, written as a side room's is (createAliasedSideGroup): under the registry's lock, its own log beside the chat's.
       onDoor: async ({ chatId, being, conversation }) => {
-        const at = appConversations(await _loadState(), being).find((c) => c.conversation === conversation);
+        // No being: the operator's chat with a person, any conversation the registry has.
+        const known = being == null && getContact(await _loadState(), conversation.slice(0, conversation.indexOf('/')), conversation.slice(conversation.indexOf('/') + 1));
+        const at = being == null ? known && { surface: known.surface, title: known.entry.pushedName || known.slug } : appConversations(await _loadState(), being).find((c) => c.conversation === conversation);
         if (!at) return null;
         const to = conversation.slice(at.surface.length + 1);
         await mutateState(_writeState, async () => {
           const state = await _loadState();
           if (state.contacts?.[at.surface]?.[chatId]?.aliasOf === to) return;
-          await _writeState(aliasContact(state, at.surface, chatId, to, { transcript: sanitizeSlug(`${appBeingOf(being).handle}.${at.title}`) }));
+          await _writeState(aliasContact(state, at.surface, chatId, to, { transcript: sanitizeSlug(`${being == null ? 'app' : appBeingOf(being).handle}.${at.title}`) }));
           alog(`door ${chatId}: an alias of ${conversation}`);
         });
         return appDoorNow(chatId);
       },
       doorOf: appDoorNow,
+      // New chat with a person (app-people.mjs): the primary account's contacts, over the connection a door posts with.
+      people: (declaredConnections.length || tokenFor(null)) && createAppPeople({
+        bridge: () => postBridgeFor('primary'),
+        reaches: (surface) => !appDoorReadOnly({ surface, to: '' }),
+        loadState: _loadState,
+        resolve: (surface, chatId, opts) => contacts.resolve(surface, chatId, opts),
+        // No being answers there unless named: one whose default mode takes every line starts as mention.
+        seed: () => {
+          const config = getConfig();
+          const every = Object.entries(agents()).filter(([k, a]) => isLocalAgent(k, a) && ['on', 'auto'].includes(resolveMode(null, k, config).mode));
+          return every.length ? { agents: Object.fromEntries(every.map(([k]) => [k, { mode: 'mention' }])) } : null;
+        },
+        log: alog,
+      }) || null,
       transcripts: {
         read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; },
         stat: (path) => stat(path).then((s) => ({ size: s.size, mtimeMs: s.mtimeMs }), () => null),

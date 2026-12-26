@@ -42,7 +42,7 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
   // id), else, when ensureContact asks, the holder's stats first_seen, which survives a restart.
   const firstSeen = new Map();
   const statsFirstSeen = io.statsFirstSeen ?? ((surface, id, name) => chatFirstSeen(surface, id, { name, io }));
-  const ctxOf = (surface, chatName, seed, chatId) => ({ pushedName: chatName, slugHint: chatName, seed, uniqueTitle: uniqueTitleOf(surface, chatId), firstSeenOf: (id) => firstSeen.get(`${surface}\0${id}`), folderHeld: (slug, ids) => folderHeld(surface, chatId, slug, ids) });
+  const ctxOf = (surface, chatName, seed, chatId, ownChat = false) => ({ pushedName: chatName, ownChat, slugHint: chatName, seed, uniqueTitle: uniqueTitleOf(surface, chatId), firstSeenOf: (id) => firstSeen.get(`${surface}\0${id}`), folderHeld: (slug, ids) => folderHeld(surface, chatId, slug, ids) });
   // `${surface}\0${chat id}\0${slug}` → until: that folder held another chat's transcript; not read again till then.
   const heldFolders = new Map();
   const folderHeld = (surface, chatId, slug, ids) => {
@@ -146,13 +146,13 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
    */
   // A unique_title chatbox's title another chat already holds is refused, not suffixed (the template must name a unique claim).
   const refusal = (ens) => onLog(`chatbox: chat_title "${ens.refused.title}" is already ${ens.refused.holder}'s folder — the template must name a unique claim (e.g. {username}); ${ens.slug ? 'this chat keeps its folder' : 'this visitor is refused'}`);
-  async function resolve(surface, chatId, { chatName, seed } = {}) {
+  async function resolve(surface, chatId, { chatName, seed, ownChat } = {}) {
       // A known chat with nothing to change is a READ: answered without the node-wide lock. So is one whose only
       // change is a folder rename held back (renameHeld).
       if (chatId) {
         try {
           const st = await loadState();
-          const seen = ensureContact(st, surface, current(surface, chatId), ctxOf(surface, chatName, seed, chatId));
+          const seen = ensureContact(st, surface, current(surface, chatId), ctxOf(surface, chatName, seed, chatId, ownChat));
           if (!seen.changed) {
             const at = await foundAt(st, surface, seen.jid, seen.slug);
             const leftovers = !!seen.entry?.leftovers_from && !heldAt(surface, seen.jid, seen.slug);
@@ -169,11 +169,11 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
         if (!chatId) return null;
         chatId = current(surface, chatId);   // again under the lock: a move may have landed meanwhile
         const state = await loadState();
-        let ens = ensureContact(state, surface, chatId, ctxOf(surface, chatName, seed, chatId));
+        let ens = ensureContact(state, surface, chatId, ctxOf(surface, chatName, seed, chatId, ownChat));
         if (ens.needsFirstSeen) {
           const holder = ens.needsFirstSeen;
           const ms = await statsFirstSeen(surface, holder, getContact(state, surface, holder)?.entry?.pushedName);
-          if (ms != null) { firstSeen.set(`${surface}\0${holder}`, ms); ens = ensureContact(state, surface, chatId, ctxOf(surface, chatName, seed, chatId)); }
+          if (ms != null) { firstSeen.set(`${surface}\0${holder}`, ms); ens = ensureContact(state, surface, chatId, ctxOf(surface, chatName, seed, chatId, ownChat)); }
         }
 
         // Rename: the chat's TITLE changed (a group renamed, or a placeholder
