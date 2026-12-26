@@ -363,6 +363,10 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     async resolveUserIdByPhone(phoneDigits, opts) {
       return real.resolveUserIdByPhone ? await real.resolveUserIdByPhone(phoneDigits, opts) : null;
     },
+    // The app's New chat with a person (app-people.mjs): reads, and a 1:1 made with no message. A transport without them: none.
+    async listAccounts() { return real.listAccounts ? await real.listAccounts() : []; },
+    async searchContacts(accountID, query) { return real.searchContacts ? await real.searchContacts(accountID, query) : []; },
+    async startChat(accountID, user) { return real.startChat ? await real.startChat(accountID, user) : null; },
     async archiveChat(chat, opts) {
       return real.archiveChat ? await real.archiveChat(chat, opts) : false;
     },

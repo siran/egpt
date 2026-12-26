@@ -557,7 +557,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     async listChatsRaw() { return [{ id: '!familia-s:beeper.com', type: 'group', participants: roster(['an', AN], ['maria', MARIA], ['pedro', PEDRO]) }]; },
     recentMessages: () => spy.copies,
   });
-  function beepers({ mouth = false } = {}) {
+  function beepers({ mouth = false, primary = {} } = {}) {
     const spies = {};
     const start = async (opts) => {
       const spy = spies[opts.beeperToken] = { onIncoming: opts.onIncoming, onMedia: opts.onMedia, sent: [], media: [], streams: [], ids: new Set(), reactions: [], copies: [], outboundFor: opts.outboundFor };
@@ -571,13 +571,14 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
         async sendReaction(chatId, msgId, key) { spy.reactions.push(`+${key} ${chatId} #${msgId}`); return true; },
         async removeReaction(chatId, msgId, key) { spy.reactions.push(`-${key} ${chatId} #${msgId}`); return true; },
         ...(mouth ? worldOf(opts.beeperToken, spy) : {}),
+        ...(opts.beeperToken === 'P' ? primary : {}),
         isAlive: () => true, stop() {},
       };
     };
     return { spies, start };
   }
-  async function bootDoors({ agents = AGENTS, networks = null, state = seeded(), io, session = threadBrain, mouth = false, cfg = {}, telegram = null } = {}) {
-    const { spies, start } = beepers({ mouth });
+  async function bootDoors({ agents = AGENTS, networks = null, state = seeded(), io, session = threadBrain, mouth = false, cfg = {}, telegram = null, primary = {} } = {}) {
+    const { spies, start } = beepers({ mouth, primary });
     const n = await bootApp({ state, session, startBridge: start, telegram, app: { operator_name: 'An' }, io,
       cfg: { agents, beeper: { primary: { account: 'you@example.com', token: 'P', ...(networks ? { networks } : {}) }, secondary: { account: 'rodz@example.com', token: 'S' } }, ...cfg } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
@@ -588,6 +589,95 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
   const folderOf = (surface, id, state) => Room.forChat(surface, getContact(state, surface, id).slug).baseDir();
   const transcriptOf = (n, surface, id) => Room.forChat(surface, getContact(n.state(), surface, id).slug).transcriptPath;
   const transcriptAt = async (path, mtime) => { await fs.mkdir(dirname(path), { recursive: true }); await fs.writeFile(path, 'x'); await fs.utimes(path, mtime, mtime); };
+
+  // New chat with a person: the primary account's contacts and its 1:1 with one, over a fake Beeper.
+  const person = (id, fullName, phoneNumber) => ({ id, fullName, phoneNumber });
+  const DIRECT = '!test-person:beeper.local';
+  function people({ users = { 'whatsapp.test': [person('@wa-1', 'Test Person', '+15550100')] }, chats = [] } = {}) {
+    const calls = [];
+    return { calls, primary: {
+      async listAccounts() { return ['whatsapp.test', 'telegram', 'matrix'].map((accountID) => ({ accountID })); },
+      async searchContacts(accountID, q) { calls.push(['search', accountID, q]); if (accountID === 'telegram') throw new Error('down'); return users[accountID] ?? []; },
+      async startChat(accountID, user) { calls.push(['start', accountID, user.id]); return { id: DIRECT, accountID, title: 'Test Person' }; },
+      async listChatsRaw() { return chats; },
+    } };
+  }
+  const found = async (n, q = 'test') => (await n.call('GET', `people?q=${q}`)).json();
+
+  it('a chat with a contact: searched on the networks the ear hears, started once, the operator\'s line sent by the primary as written, the reply live in it and in Chats, no turn', async () => {
+    const f = people();
+    const n = await bootDoors({ primary: f.primary, networks: ['whatsapp', 'telegram'], io: () => ({}) });   // real files: the list's `speakers` and its live tick read them
+    expect((await (await n.call('GET', 'status')).json()).people).toBe(true);
+    expect((await n.call('GET', 'people?q=t')).status).toBe(400);
+    const r = await found(n);
+    expect(r).toEqual({ people: [{ contact: expect.any(String), name: 'Test Person', network: 'whatsapp', phone: '+15550100' }], unanswered: ['telegram'] });
+    expect(f.calls.map((c) => c[1])).toEqual(['whatsapp.test', 'telegram']);
+
+    const open = async () => (await n.call('POST', 'chats', { contact: r.people[0].contact })).json();
+    const chat = await open();
+    expect(chat).toEqual({ id: expect.stringMatching(/^app:~\.[0-9a-f]{12}$/), title: 'Test Person', being: null, emoji: '', conversation: `whatsapp/${DIRECT.slice(1, -13)}` });
+    expect((await open()).id).toBe(chat.id);
+    const id = DIRECT.slice(1, -13);
+    expect(getContact(n.state(), 'whatsapp', id).entry.agents).toBeUndefined();
+    expect((await found(n)).people[0].conversation).toBeUndefined();   // the fake lists no chats
+
+    const stream = sse(`${n.base}chats/${encodeURIComponent(chat.id)}/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+    const auth = { Authorization: `Bearer ${n.token()}` };
+    const list = sse(`${n.base}events?chats=1`, auth);
+    expect((await n.call('POST', `chats/${encodeURIComponent(chat.id)}/messages`, { text: 'hello there' })).status).toBe(200);
+    expect(n.spies.P.sent).toEqual([{ text: 'hello there', chatId: id }]);
+    expect(n.spies.S.sent).toEqual([]);
+    const line = { chatId: id, chatName: 'Test Person', network: 'whatsapp', chatType: 'private' };
+    await n.spies.P.onIncoming('hello there', { ...line, userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: 'P1', displayId: await shownAs(id, 'P1') });
+    await n.spies.P.onIncoming('hi back', { ...line, userId: '@wa-1', senderName: 'Test Person', authorized: false, msgKey: 'T1' });
+    await until(() => expect(stream.events.some((e) => e.text === 'hi back')).toBe(true));
+    await idle(n);
+    stream.close();
+    const again = sse(`${n.base}events?chats=1`, auth);   // a stream opening looks at once
+    await until(() => expect(list.events.some((e) => e.chats_changed)).toBe(true));
+    list.close();
+    again.close();
+    expect((await n.messages(encodeURIComponent(chat.id))).map((m) => [m.from, m.text])).toEqual([['operator', 'hello there'], ['Test Person', 'hi back']]);
+    expect((await (await n.call('GET', 'chats')).json()).find((c) => c.id === chat.id)).toMatchObject({ title: 'Test Person', being: null, surface: 'whatsapp', speakers: [{ name: 'Test Person' }] });
+    expect((await (await n.call('POST', 'chats', { conversation: chat.conversation })).json()).id).toBe(chat.id);
+    expect(n.turns).toEqual([]);
+    await n.node.stop();
+  });
+
+  it('a contact whose chat the node already has: the search names the conversation; the door already open on it is the chat', async () => {
+    const f = people({ users: { 'whatsapp.test': [person('@wa-2', 'Maria Test', '+15550101')] }, chats: [{ id: GROUP, accountID: 'whatsapp.test', type: 'single', participants: { items: [{ id: 'me', isSelf: true }, { id: '@wa-2' }] } }] });
+    f.primary.startChat = async (accountID) => ({ id: GROUP, accountID, title: 'Familia' });
+    const n = await bootDoors({ primary: f.primary, networks: ['whatsapp'] });
+    const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const [hit] = (await found(n)).people;
+    expect(hit.conversation).toBe(`whatsapp/${GROUP}`);
+    expect((await (await n.call('POST', 'chats', { contact: hit.contact })).json())).toMatchObject({ id: door.id, being: 'e' });
+    await n.node.stop();
+  });
+
+  it('a node whose default mode takes every line: the chat with a contact starts each being as mention', async () => {
+    const f = people();
+    const n = await bootDoors({ primary: f.primary, cfg: { dispatch: { auto_default_mode: 'on' } } });
+    const [hit] = (await found(n)).people;
+    expect((await n.call('POST', 'chats', { contact: hit.contact })).status).toBe(200);
+    const id = DIRECT.slice(1, -13);
+    expect(getContact(n.state(), 'whatsapp', id).entry.agents).toEqual({ egpt: { mode: 'mention' }, wren: { mode: 'mention' } });
+    await n.spies.P.onIncoming('anyone?', { chatId: id, chatName: 'Test Person', network: 'whatsapp', chatType: 'private', userId: '@wa-1', senderName: 'Test Person', authorized: false, msgKey: 'T1' });
+    await idle(n);
+    expect(n.turns).toEqual([]);
+    await n.node.stop();
+  });
+
+  it('a guest is refused both; a ref that names no account here is 404', async () => {
+    const f = people();
+    const n = await bootDoors({ primary: f.primary });
+    expect((await n.call('POST', 'chats', { contact: Buffer.from(JSON.stringify(['other', { id: 'x' }])).toString('base64url') })).status).toBe(404);
+    await n.pairWith(n.node.appDevices.issue('ana phone', { guest: 'ana' }).code);
+    expect((await n.call('GET', 'people?q=test')).status).toBe(403);
+    expect((await n.call('POST', 'chats', { contact: 'x' })).status).toBe(403);
+    expect(f.calls).toEqual([]);
+    await n.node.stop();
+  });
 
   it('GET /app/conversations: where the being is resident and not off, newest transcript first; a /split by its own transcript; not its own app chat, an off or foreign one', async () => {
     const n = await bootDoors();

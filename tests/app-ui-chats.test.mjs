@@ -841,6 +841,61 @@ describe('the New chat picker', () => {
   });
 });
 
+describe('New chat: searching a person', () => {
+  let answers, asked, statusSays;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    asked = []; statusSays = { you: { role: 'operator' }, people: true, beings: [{ handle: 'e', name: 'E' }] };
+    answers = { people: [{ contact: 'ref1', name: 'Test Person', network: 'whatsapp', phone: '+15550100' }], unanswered: ['telegram'] };
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ id: 'app:~.aaaaaaaaaaaa' }); }
+      if (url === '/app/status') return json(statusSays);
+      if (url.startsWith('/app/people')) { asked.push(url); return json(answers); }
+      return json([]);
+    }));
+    loc.replace = vi.fn();
+  });
+  afterEach(() => { vi.useRealTimers(); });
+  async function page() {
+    const { newChatView } = await import('../src/bridges/app-ui/chats.js');
+    const v = newChatView(null);
+    await flush();
+    const box = v.el.find((e) => e.className === 'people');
+    const input = box.find((e) => e.tagName === 'input');
+    const type = async (q) => { input.value = q; input.dispatchEvent(new Event('input')); await vi.advanceTimersByTimeAsync(400); await flush(); };
+    return { v, box, input, type };
+  }
+
+  it('asks after a pause, once; a result opens the chat by its ref; a silent network is said; nothing matching too', async () => {
+    const { v, box, input, type } = await page();
+    expect(box.hidden).toBe(false);
+    for (const q of ['t', 'te']) { input.value = q; input.dispatchEvent(new Event('input')); }
+    await type('test p');
+    expect(asked).toEqual(['/app/people?q=test%20p']);
+    const row = box.find((e) => e.classList.contains('row'));
+    expect([row.find((k) => k.className === 'title').text(), row.find((k) => k.className === 'sub').text(), row.find((k) => k.className.startsWith('net ')).className]).toEqual(['Test Person', '+15550100', 'net whatsapp']);
+    expect(box.text()).toContain('No answer from Telegram.');
+    expect(focused).toBeNull();
+    window.dispatchEvent(new Event('egpt-back'));
+    await flush();
+    expect(box.find((e) => e.classList.contains('row'))).toBe(row);
+    row.dispatchEvent(new Event('click'));
+    await flush();
+    expect(posts).toEqual([{ contact: 'ref1' }]);
+    answers = { people: [], unanswered: [] };
+    await type('nobody');
+    expect(box.text()).toBe('No one matches.');
+    v.dispose();
+  });
+
+  it.each([['an older node', { you: { role: 'operator' }, beings: [] }], ['a guest', { you: { role: 'guest' }, people: true, beings: [] }]])('%s: no box', async (_, status) => {
+    statusSays = status;
+    const { v, box } = await page();
+    expect(box.hidden).toBe(true);
+    v.dispose();
+  });
+});
+
 describe('the list is live: no reload button, no blank on open', () => {
   const sources = [];
   class FakeES {
