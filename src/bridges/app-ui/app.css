@@ -124,6 +124,9 @@ button { font: inherit; color: inherit; }
 .section { display: flex; flex-direction: column; gap: 8px; padding: 16px 16px 8px; color: var(--muted); font-size: 0.85rem; border-bottom: 1px solid var(--border); }
 .search { font: inherit; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
 .people > .search { box-sizing: border-box; width: calc(100% - 32px); margin: 12px 16px 4px; }
+.people > .chips { padding: 6px 16px; }
+.people > .chips[hidden] { display: none; }
+.people .chip.clear { background: none; color: var(--muted); text-decoration: underline; }
 .controls { display: flex; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .controls[hidden] { display: none; }
 .controls .search { flex: 1; min-width: 0; }

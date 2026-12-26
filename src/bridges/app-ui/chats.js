@@ -7,8 +7,9 @@
 // node's name, one of a node not answering dimmed with when it was last seen. A chat with lines from others since it was last opened on this phone is
 // marked: its title bold, a dot or the number (unread.js; the node's `in`). A conversation opens its door, made
 // by POST /app/chats {conversation} when it has none. New chat: a being (GET /app/status), then its own chat or a door
-// into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person (GET /app/contacts,
-// v1.0), a DM. A guest's being is its own chat at once: a guest has no doors.
+// into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person or a group (GET
+// /app/people); or a DM contact (GET /app/contacts, v1.0). A guest's being is its own chat at once: a guest has no doors. An operator's picker also has the recent chats,
+// and under the person search the ones that led to opening someone (localStorage).
 import { api, BASE } from './api.js';
 import { h, header, whenShort, dayKey, showError } from './dom.js';
 import { netIcon, netLabel } from './net.js';
@@ -24,7 +25,7 @@ import { t } from './i18n.js';
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
-const SORT_KEY = 'egpt-chats-sort', CACHE_KEY = 'egpt-chats-cache', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded', SEARCH_KEY = 'egpt-chats-search';
+const SORT_KEY = 'egpt-chats-sort', CACHE_KEY = 'egpt-chats-cache', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded', SEARCH_KEY = 'egpt-chats-search', FOUND_KEY = 'egpt-chats-found';
 
 function stored(key, parse, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : parse(v); } catch (e) { showError(e); return fallback; }
@@ -423,7 +424,10 @@ export function chatsView() {
   return { el, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
 }
 
-const PEOPLE_PAUSE_MS = 400;
+const PEOPLE_PAUSE_MS = 400, FOUND_MAX = 8, RECENT_MAX = 10;
+// The person searches that led to opening someone, newest first; with no storage, none.
+const searches = () => { try { const a = JSON.parse(localStorage.getItem(FOUND_KEY)); return Array.isArray(a) ? a : []; } catch { return []; } };
+const keepSearches = (a) => { try { localStorage.setItem(FOUND_KEY, JSON.stringify(a.slice(0, FOUND_MAX))); } catch { /* not kept */ } };
 export function newChatView(handle) {
   const body = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const title = h('span', {}, t('New chat'));
@@ -438,34 +442,87 @@ export function newChatView(handle) {
     try {
       const c = await api('chats', { method: 'POST', body: req });
       if (!gone) location.replace(chatHref(c.id));
+      return true;
     } catch (e) { showError(e); }
     finally { busy = false; el.classList.remove('busy'); }
   }
 
   // A person to talk to (GET /app/people; only a node whose status says people), searched after a pause in typing. Kept
-  // outside `body`, so a reload of the list takes neither the focus nor a row under a finger.
-  const who = handle ? null : h('input', { type: 'search', class: 'search', placeholder: t('Search a person: name, number or @username'), 'aria-label': t('Search a person: name, number or @username') });
-  const found = h('div', {});
-  if (who) seek.append(who, found);
-  let typed = null, asked = 0;
-  const said = (s) => h('p', { class: 'muted pad' }, s);
-  const person = (p) => h('button', { type: 'button', class: 'row', onclick: () => open({ contact: p.contact }) },
-    h('span', { class: 'avatar' }, icon('user')),
-    h('span', { class: 'grow' }, h('span', { class: 'name' }, netIcon(p.network), h('span', { class: 'title' }, p.name)), h('span', { class: 'sub' }, p.phone ?? p.username ?? netLabel(p.network))));
+  // outside `body`, so a reload of the list takes neither the focus nor a row under a finger. With the box empty: the
+  // previous searches, and `body` with its recent chats; with a search in it: the chats of that title, then the people.
+  const who = handle ? null : h('input', { type: 'search', class: 'search', placeholder: t('Name, number or @username'), 'aria-label': t('Search a person: name, number or @username') });
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': t('Previous searches'), hidden: true });
+  const mine = h('div', {}), found = h('div', {}), recent = h('div', {});
+  if (who) seek.append(who, chips, mine, found);
+  const marks = who && loadSeen(), archive = who && archiveStore();
+  let typed = null, asked = 0, items = [], guest = false;   // items: the chats with people and groups, newest first
+  let matched = new Set();   // the conversations among "your chats that match": not listed again among the node's
+  const said = (s) => h('p', { class: 'muted pad' }, s), head = (s) => h('div', { class: 'group' }, s);
+  const remember = () => { const q = who.value.trim(); keepSearches([q, ...searches().filter((s) => fold(s) !== fold(q))]); };
+  const person = (p) => h('button', { type: 'button', class: 'row', onclick: async () => { if (await open({ contact: p.contact })) remember(); } },
+    h('span', { class: 'avatar' }, icon(p.kind === 'group' ? 'users' : 'user')),
+    h('span', { class: 'grow' }, h('span', { class: 'name' }, netIcon(p.network), h('span', { class: 'title' }, p.name)), h('span', { class: 'sub' }, p.kind === 'group' ? t('group') : p.phone ?? p.username ?? netLabel(p.network))));
+  const chat = (i, then) => chatRow(i, marks, { tag: archive.has(i.key), open: async () => { if (await open({ conversation: i.conversation })) then?.(); } });
+  function under() {
+    const q = who.value.trim(), searching = [...q].length >= 2, past = searches();
+    body.hidden = searching;
+    chips.hidden = searching || !past.length;
+    chips.replaceChildren(...(chips.hidden ? [] : [...past.map((s) => h('button', { type: 'button', class: 'chip', onclick: () => { who.value = s; look(0); } }, s)),
+      h('button', { type: 'button', class: 'chip clear', onclick: () => { keepSearches([]); under(); } }, t('Clear'))]));
+    const hits = searching ? items.filter((i) => fold(i.title).includes(fold(q))) : [];
+    matched = new Set(hits.map((i) => i.key));
+    mine.replaceChildren(...(hits.length ? [head(t('Chats'))] : []), ...hits.map((i) => {
+      const row = chat(i, remember);
+      if (i.chat) row.addEventListener('click', remember);
+      return row;
+    }));
+  }
   async function ask(q, n) {
     try {
       const r = await api(`people?q=${encodeURIComponent(q)}`);
       if (gone || n !== asked) return;
       const silent = r.unanswered.map(netLabel).join(', ');
-      found.replaceChildren(...r.people.map(person), ...(r.people.length ? [] : [said(t('No one matches.'))]), ...(silent ? [said(t('No answer from {networks}.', { networks: silent }))] : []));
+      const more = r.people.filter((p) => !matched.has(p.conversation));
+      found.replaceChildren(...(more.length ? [head(t('People and groups')), ...more.map(person)] : r.people.length ? [] : [said(t('No one matches.'))]), ...(silent ? [said(t('No answer from {networks}.', { networks: silent }))] : []));
     } catch (e) { if (!gone && n === asked) found.replaceChildren(said(t('Search failed: {error}', { error: e.message }))); }
   }
-  who?.addEventListener('input', () => {
+  // What is in the box, searched after `pause` ms.
+  function look(pause) {
     clearTimeout(typed);
     const q = who.value.trim(), n = ++asked;
+    under();
     if ([...q].length < 2) return found.replaceChildren();
-    typed = setTimeout(() => ask(q, n), PEOPLE_PAUSE_MS);
-  });
+    if (pause) typed = setTimeout(() => ask(q, n), pause); else ask(q, n);
+  }
+  who?.addEventListener('input', () => look(PEOPLE_PAUSE_MS));
+
+  // The picker: the beings, the recent chats, the app's DM contacts. The same again is not redrawn.
+  let picked = '', live = false;
+  function pick(people) {
+    const now = JSON.stringify([beings, people, guest]);
+    if (now === picked) return;
+    picked = now;
+    const being = (b) => [h('span', { class: 'avatar' }, b.emoji || '•'), h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))];
+    body.replaceChildren(said(t('Who do you want to talk to?')),
+      ...beings.map((b) => (guest
+        ? h('button', { type: 'button', class: 'row', onclick: () => open({ being: b.handle }) }, ...being(b))
+        : h('a', { class: 'row', href: `#/new/${encodeURIComponent(b.handle)}` }, ...being(b)))),
+      recent,
+      ...people.map((p) => h('button', { type: 'button', class: 'row', onclick: () => open({ person: p.id }) },
+        h('span', { class: 'avatar' }, icon('user')),
+        h('span', { class: 'grow' }, h('span', { class: 'title' }, p.name), h('span', { class: 'sub' }, t('{id} · direct message', { id: p.id }))))));
+    if (!beings.length && !people.length) body.append(said(t('No one to talk to on this node.')));
+  }
+  // Before the node answers: the chats and beings this phone already has (the Chats list's copy, else the worker's).
+  function fromCopy(c) {
+    if (!live) guest = !!c.guest;
+    if (guest) return;
+    items = itemsOf(c.chats, c.convs).filter((i) => !i.own).sort((a, b) => b.last_ts - a.last_ts);
+    const last = items.filter((i) => !archive.has(i.key)).slice(0, RECENT_MAX);
+    recent.replaceChildren(...(last.length ? [head(t('Recent chats')), ...last.map((i) => chat(i))] : []));
+    if (!live && c.beings?.length) { beings = c.beings; pick([]); }
+    under();
+  }
 
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search conversations'), 'aria-label': t('Search conversations') });
   const list = h('div', {});
@@ -487,17 +544,11 @@ export function newChatView(handle) {
       beings = status.beings ?? [];
       const you = status.you;
       if (!handle) {
-        seek.hidden = !status.people || you?.role === 'guest';
-        const guest = you?.role === 'guest', people = contacts.filter((c) => c.kind === 'person');
-        const being = (b) => [h('span', { class: 'avatar' }, b.emoji || '•'), h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))];
-        body.replaceChildren(h('p', { class: 'muted pad' }, t('Who do you want to talk to?')),
-          ...beings.map((b) => (guest
-            ? h('button', { type: 'button', class: 'row', onclick: () => open({ being: b.handle }) }, ...being(b))
-            : h('a', { class: 'row', href: `#/new/${encodeURIComponent(b.handle)}` }, ...being(b)))),
-          ...people.map((p) => h('button', { type: 'button', class: 'row', onclick: () => open({ person: p.id }) },
-            h('span', { class: 'avatar' }, icon('user')),
-            h('span', { class: 'grow' }, h('span', { class: 'title' }, p.name), h('span', { class: 'sub' }, t('{id} · direct message', { id: p.id }))))));
-        if (!beings.length && !people.length) body.append(h('p', { class: 'muted pad' }, t('No one to talk to on this node.')));
+        live = true;
+        guest = you?.role === 'guest';
+        seek.hidden = !status.people || guest;
+        if (guest) { items = []; recent.replaceChildren(); under(); }
+        pick(contacts.filter((c) => c.kind === 'person'));
         return;
       }
       b = beings.find((x) => x.handle === handle) ?? { handle, name: handle, emoji: '' };
@@ -513,7 +564,18 @@ export function newChatView(handle) {
         h('div', { class: 'section' }, h('span', {}, t('Or a door into a conversation')), search),
         list);
       draw();
-    } catch (e) { if (!gone) { showError(e); if (!doors) body.replaceChildren(h('p', { class: 'muted pad' }, e.message)); } }
+    } catch (e) { if (!gone) { showError(e); if (!doors && !picked) body.replaceChildren(h('p', { class: 'muted pad' }, e.message), recent); } }
+  }
+  if (who) {
+    body.append(recent);
+    const cached = stored(CACHE_KEY, (v) => { const c = JSON.parse(v); if (!Array.isArray(c?.chats)) throw new Error('chats cache: not a list'); return c; }, null);
+    if (cached) fromCopy(cached); else under();
+    // The worker's copy of status says whether there is a search box, so it does not push the rows down later.
+    Promise.all(['status', ...(cached ? [] : ['chats', 'conversations'])].map(savedCopy)).then(([s, chats, convs]) => {
+      if (gone) return;
+      if (!live && s?.people && s.you?.role !== 'guest') seek.hidden = false;
+      if (Array.isArray(chats)) fromCopy({ chats, convs, guest: s?.you?.role === 'guest', beings: s?.beings });
+    });
   }
   load();
   window.addEventListener('egpt-back', load);
