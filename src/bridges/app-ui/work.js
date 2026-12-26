@@ -139,7 +139,9 @@ export function chatWork(chatOf, changed, { history = false } = {}) {
     const all = from === 'registry' ? [...tasks.items.values()].filter((x) => ofChat(x, chatOf())).sort(byRank) : from === 'posts' ? fromPosts(t) : [];
     return { known: !!from, all, running: all.filter((x) => x.state === 'running'), recent: all.filter((x) => x.state !== 'running' && t - (x.ended_ts ?? 0) < JUST_MS) };
   }
-  return { now, history: mine, stop() { stopTasks(); stopPosts?.(); } };
+  // The phone's copy of the registry, until it is read.
+  const seed = (list) => { if (!from && Array.isArray(list)) { tasks.read(list); from = 'registry'; changed(); } };
+  return { now, seed, history: mine, stop() { stopTasks(); stopPosts?.(); } };
 }
 
 // One chat's work: what runs for it now and what finished (chatWork), then its work posts as they were posted, newest first.

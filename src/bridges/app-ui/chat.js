@@ -44,6 +44,16 @@ import { saved, textOf } from './saved.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
+const SIZES_KEY = 'egpt-img-sizes', SIZES_MAX = 500, THUMB_H = 320;   // THUMB_H: app.css's
+// Each image's size as it was first seen on this phone, so its room is held while it loads: { file id: [width, height] }.
+const sizes = () => { try { return JSON.parse(localStorage.getItem(SIZES_KEY)) ?? {}; } catch { return {}; } };
+function keepSize(id, w, h) {
+  if (!(w > 0) || !(h > 0)) return;
+  const all = sizes(), k = Math.min(1, THUMB_H / h);
+  all[id] = [Math.round(w * k), Math.round(h * k)];
+  for (const old of Object.keys(all).slice(0, -SIZES_MAX)) delete all[old];
+  try { localStorage.setItem(SIZES_KEY, JSON.stringify(all)); } catch { /* full or blocked */ }
+}
 const isImage = (mime) => /^image\//.test(mime ?? '');
 const isVideo = (mime) => /^video\//.test(mime ?? '');
 const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
@@ -94,6 +104,7 @@ export function chatView(chatId) {
   const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [call, folder, badge] }), tabs.bar, ...tabs.panes, found, pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
+  let placed = false;        // the first messages are in, and the list stands where it should
   let seq = 0, last = null, es = null, retry = null, fails = 0, dropped = false, gone = false, stick = true, follow = null, auto = 0, queue = Promise.resolve(), ready = false;
   // Seen, in the list's own key, up to what the node's card of this chat says now (read again: its `in` is the node's word).
   const seeing = (card) => { if (!document.hidden && !gone) markSeen(card?.conversation ?? chatId, card?.in); };
@@ -151,7 +162,8 @@ export function chatView(chatId) {
     if (isAudio(f)) return h('div', { class: 'voice' }, player(f));
     if (isImage(f.mime)) {
       let tries = 0;
-      const img = h('img', { src: href, alt: f.name, loading: 'lazy', onload: keep,
+      const [width, height] = sizes()[f.id] ?? [];
+      const img = h('img', { src: href, alt: f.name, width, height, loading: 'lazy', onload: () => { keepSize(f.id, img.naturalWidth, img.naturalHeight); keep(); },
         onerror: () => { if (tries < IMG_RETRIES) setTimeout(() => { if (!gone) img.src = `${href}?try=${++tries}`; }, 1000 * 2 ** tries); } });
       return h('a', { class: 'thumb', href, download: f.name, onclick: (e) => { e.preventDefault(); viewImages(f.id); } }, img);
     }
@@ -372,6 +384,7 @@ export function chatView(chatId) {
     list.append(row);
     shown.set(m.id, { m, el: row });
     last = m;
+    if (!placed) return;   // the first ones: lay() stands the list once they are all in
     if (mine(m)) { stick = true; follow = null; toBottom(); }
     else if (stick) { follow = row; followStep(); }
     else pill.hidden = false;
@@ -548,7 +561,6 @@ export function chatView(chatId) {
     if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
     drawBadge();
   }
-  let placed = false;
   // The messages (the copy's, then the node's: only what differs is redrawn), and on the first ones where to stand.
   function lay(first) {
     none.remove();
@@ -599,11 +611,17 @@ export function chatView(chatId) {
     }
   }
   (() => {
+    // The header from the Chats list this phone kept, in the first frame.
+    try {
+      const c = JSON.parse(localStorage.getItem('egpt-chats-cache'));
+      if (c?.chats?.some((x) => x.id === chatId)) describe(c.chats, { you: { role: c.guest ? 'guest' : 'operator' } });
+    } catch { /* blocked or not a list: the copy below */ }
     // What the phone has, at once: a node that does not answer is not waited for.
-    Promise.all(['chats', `${chatPath(chatId)}/messages?since=0`, 'status'].map(savedCopy)).then(([chats, first, status]) => {
+    Promise.all(['chats', `${chatPath(chatId)}/messages?since=0`, 'status', 'node/work'].map(savedCopy)).then(([chats, first, status, work]) => {
       if (gone || answered) return;
+      jobs.seed(work);
       if (chats) describe(chats, status);
-      if (first) lay(first);
+      if (first) { lay(first); sendQueued(); }
       else if (isOffline()) unsaved();
       else waited = setTimeout(unsaved, WAIT_MS);
     });

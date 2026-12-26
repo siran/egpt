@@ -94,7 +94,7 @@ export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.c
 export const saved = (() => {
   const known = new Map();   // id → { rev, deleted, updated, ref, text }
   const busy = new Map();    // id → the write in flight: a second tap is the same one
-  const s = { can: false, node: null };
+  const s = { can: false, node: null, loaded: false };   // loaded: count() is the node's word, not just empty
   let since = 0;             // the node's `now` of the last load: the next one asks only for what changed after it
   const take = (n) => {
     const p = SAVED_RE.test(n.id) ? parseBody(n.body) : null;   // not a conflict copy (<id>-conflict-…): no second row
@@ -108,11 +108,12 @@ export const saved = (() => {
         const st = await api('status');
         s.node = st?.node ?? null;
         s.can = st?.you?.role === 'operator';
-        if (!s.can) { known.clear(); since = 0; return; }
+        if (!s.can) { known.clear(); since = 0; s.loaded = true; return; }
         const r = await api(`notes?since=${since}`);
         for (const n of r.notes) take(n);
         if (Number.isFinite(r.now)) since = r.now;
-      } catch { s.can = false; known.clear(); since = 0; }
+        s.loaded = true;
+      } catch { s.can = false; known.clear(); since = 0; s.loaded = false; }
     },
     has: (chat, m) => known.get(idOf(chat, m))?.deleted === false,
     list: () => [...known].filter(([, x]) => !x.deleted).sort((a, b) => b[1].updated - a[1].updated).map(([id, x]) => ({ id, ...x })),
