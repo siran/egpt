@@ -144,7 +144,8 @@ export function folderView(conv, path = '') {
     } catch (e) { if (!gone) { showError(e); list.replaceChildren(h('p', { class: 'muted pad' }, e.message)); } }
   }
   load();
-  return { el, dispose() { gone = true; viewer?.dispose(); } };
+  window.addEventListener('egpt-back', load);
+  return { el, dispose() { gone = true; viewer?.dispose(); window.removeEventListener('egpt-back', load); } };
 }
 
 // A file of a conversation's folder in the reader: its directory's listing names it; notes on it go to that chat.

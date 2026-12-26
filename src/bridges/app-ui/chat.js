@@ -476,6 +476,7 @@ export function chatView(chatId) {
     files.forEach((file, i) => deliver({ file, text: i === 0 && text.trim() ? text : '', id: newId(), batch: batch && { id: batch, count: files.length, index: i } }));
   }
 
+  const held = new Map();   // queued id of a row here → its send while it waits, else null
   // Shown at once as sending; sent in order; on failure the node's answer, Retry (the same client id) and Discard.
   function deliver(p) {
     const status = h('span', {}, p.file ? t('uploading…') : t('sending…'));
@@ -485,6 +486,7 @@ export function chatView(chatId) {
       p.text ? h('div', { class: 'md', html: renderMarkdown(p.text) }) : null,
       h('div', { class: 'meta' }, status, acts)));
     pendingBox.append(row);
+    if (p.queued) held.set(p.id, null);
     stick = true;
     follow = null;
     toBottom();
@@ -508,6 +510,7 @@ export function chatView(chatId) {
         const q = !p.file && e.status === 0 ? p.queued ?? queueSend(chatId, p.text) : null;   // in the app: the phone sends it once the node answers
         if (q) {
           p.queued = q; p.id = q.id; box.settled(p.text);
+          held.set(q.id, attempt);
           row.classList.add('queued');
           status.textContent = t('queued, sends when back online');
           return keep();
@@ -565,16 +568,9 @@ export function chatView(chatId) {
   const unsaved = () => { if (!gone && !placed) list.replaceChildren(none); };
   let waited = null;
 
-  (async () => {
-    let answered = false;
-    // What the phone has, at once: a node that does not answer is not waited for.
-    Promise.all(['chats', `${chatPath(chatId)}/messages?since=0`, 'status'].map(savedCopy)).then(([chats, first, status]) => {
-      if (gone || answered) return;
-      if (chats) describe(chats, status);
-      if (first) lay(first);
-      else if (isOffline()) unsaved();
-      else waited = setTimeout(unsaved, WAIT_MS);
-    });
+  let answered = false;
+  // The node's answer: on open, and again when it is back (egpt-back; the draft, the place and the menus stay).
+  async function load() {
     try {
       saved.load();   // Save / Unsave in the menu, once it knows
       const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
@@ -584,7 +580,7 @@ export function chatView(chatId) {
       describe(chats, status);
       lay(first);
       ready = true;
-      for (const q of queuedFor(chatId)) deliver({ text: q.text, id: q.id, queued: q });
+      sendQueued();
       seeing(chat);
       connect();
     } catch (e) {
@@ -593,7 +589,27 @@ export function chatView(chatId) {
       if (unanswered(e)) unsaved();
       titleEl.textContent = chat.title ?? chatId;
     }
+  }
+  // The phone's queued lines, under their ids: one with no row gets one, one whose row waits is sent again.
+  function sendQueued() {
+    for (const q of queuedFor(chatId)) {
+      const again = held.get(q.id);
+      if (again === undefined) deliver({ text: q.text, id: q.id, queued: q });
+      else if (again) { held.set(q.id, null); queue = queue.then(again); }
+    }
+  }
+  (() => {
+    // What the phone has, at once: a node that does not answer is not waited for.
+    Promise.all(['chats', `${chatPath(chatId)}/messages?since=0`, 'status'].map(savedCopy)).then(([chats, first, status]) => {
+      if (gone || answered) return;
+      if (chats) describe(chats, status);
+      if (first) lay(first);
+      else if (isOffline()) unsaved();
+      else waited = setTimeout(unsaved, WAIT_MS);
+    });
   })();
+  load();
+  window.addEventListener('egpt-back', load);
 
   return {
     el,
@@ -601,7 +617,7 @@ export function chatView(chatId) {
     onResize: keep,
     dispose() {
       keepScroll();
-      gone = true; clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      gone = true; window.removeEventListener('egpt-back', load); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       stopSpeech(); delete window.egptSpoken; stopPress(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();

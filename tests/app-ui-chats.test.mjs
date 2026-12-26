@@ -72,6 +72,8 @@ beforeEach(() => {
   vi.stubGlobal('location', loc);
   vi.stubGlobal('fetch', node);
   vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) });
+  const session = new Map();
+  vi.stubGlobal('sessionStorage', { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => session.set(k, String(v)), removeItem: (k) => session.delete(k) });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 

@@ -54,13 +54,14 @@ export function uptime(s) {
   return d ? `${d}d ${hr}h` : hr ? `${hr}h ${m}m` : `${m}m ${s % 60}s`;
 }
 
-// load() now, every `ms` and when the page is shown again; the stop function it returns ends that.
+// load() now, every `ms`, when the page is shown again and when the node is back (egpt-back); the stop function it returns ends that.
 export function refreshing(ms, load) {
   load();
   const onShow = () => { if (!document.hidden) load(); };
   const timer = setInterval(onShow, ms);
   document.addEventListener('visibilitychange', onShow);
-  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onShow); };
+  window.addEventListener('egpt-back', onShow);
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onShow); window.removeEventListener('egpt-back', onShow); };
 }
 
 // The page's error line: shown until tapped or replaced.

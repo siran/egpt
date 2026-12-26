@@ -46,7 +46,7 @@ async function searchSaved(q, limit, filter) {
 export function searcher({ onChange, enabled = () => true }) {
   // facets: of the search with no filter, kept while one is on
   const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false, filter: ALL, facets: null, local: false };
-  let timer = null, fallback = null, ctl = null, limit = PAGE;
+  let timer = null, fallback = null, ctl = null, limit = PAGE, asking = false;   // asking: the node's answer is awaited
   const end = () => { clearTimeout(timer); clearTimeout(fallback); timer = null; ctl?.abort(); ctl = null; };
   function take(r, f, local) {
     Object.assign(s, { status: 'done', error: null, local, results: r.results, more: r.more, partial: r.partial, scanned: r.scanned, total: r.total });
@@ -67,16 +67,19 @@ export function searcher({ onChange, enabled = () => true }) {
       onChange();
     };
     fallback = setTimeout(here, isOffline() ? 0 : WAIT_MS);
+    asking = true;
     try {
       const only = `${f.in == null ? '' : `&in=${encodeURIComponent(f.in)}`}${f.who == null ? '' : `&who=${encodeURIComponent(f.who)}`}${f.mine ? '&mine=1' : ''}`;
       const r = await api(`search?q=${encodeURIComponent(s.q)}&limit=${limit}${only}`, { signal: mine.signal });
       if (mine.signal.aborted) return;
+      asking = false;
       answered = true;
       clearTimeout(fallback);
       if (r?.cancelled) return;
       take(r, f, false);
     } catch (e) {
       if (mine.signal.aborted) return;
+      asking = false;
       clearTimeout(fallback);
       if (unanswered(e)) return here();
       answered = true;
@@ -101,12 +104,13 @@ export function searcher({ onChange, enabled = () => true }) {
       narrow({ who: on || p.mine ? null : p.who, mine: !on && !!p.mine });
     },
     // The box changed: the query now. Results of an older one stay until the new answer, but are not shown for it (s.q).
-    ask(q) {
+    // was: { filter, facets } of this query before the view was left.
+    ask(q, was) {
       const t = q.trim();
       if (s.q && t === s.q && s.status !== 'error') return;   // a space typed: the same search
       end();
       limit = PAGE;
-      if (t !== s.q) Object.assign(s, { filter: ALL, facets: null });
+      if (t !== s.q) Object.assign(s, { filter: was?.filter ?? ALL, facets: was?.facets ?? null });
       if (s.off || !enabled() || t.length < MIN_CHARS) { Object.assign(s, { q: '', status: 'idle', results: [], more: false, partial: false, error: null, local: false }); return; }
       s.q = t;
       s.local = false;
@@ -114,6 +118,8 @@ export function searcher({ onChange, enabled = () => true }) {
       timer = setTimeout(run, PAUSE_MS);
     },
     more() { if (s.q && s.more && s.status !== 'busy') { limit += PAGE; end(); run(); } },
+    // The node is back: a search it has not answered is asked again.
+    again() { if (s.q && !asking && (s.local || s.status === 'error')) { end(); run(); } },
     stop: end,
   };
 }

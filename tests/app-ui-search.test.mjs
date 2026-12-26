@@ -465,3 +465,63 @@ describe('a chat opened from a result', () => {
     expect(card().hidden).toBe(true);
   });
 });
+
+describe('the search stays', () => {
+  const box = (s) => s.v.el.find((e) => e.tagName === 'input');
+
+  it('leaving the list and coming back shows the same text, results and chip, taking no focus; clearing the box forgets it', async () => {
+    found = (url) => json({ results: [hit()], more: false, partial: false, scanned: 1, total: 1, ...(url.includes('&in=') ? {} : { facets: { chats: [{ conversation: WA, title: 'Familia', surface: 'whatsapp' }], people: [] } }) });
+    let s = await show();
+    s.type('pagina');
+    await s.pause();
+    await s.tap('Familia');
+    s.v.dispose();
+    const focus = vi.spyOn(El.prototype, 'focus');
+    s = await show();
+    expect(box(s).value).toBe('pagina');
+    await s.pause();
+    expect(searches.at(-1).url).toBe(`/app/search?q=pagina&limit=20&in=${encodeURIComponent(WA)}`);
+    expect(s.hits()).toHaveLength(1);
+    expect(s.on()).toEqual(['Familia']);
+    expect(focus).not.toHaveBeenCalled();
+    s.type('');
+    s.v.dispose();
+    s = await show();
+    expect(box(s).value).toBe('');
+    expect(s.hits()).toHaveLength(0);
+  });
+
+  it('while searching, a redraw that shows nothing new leaves the rows alone; one that does redraws them', async () => {
+    const s = await show();
+    s.type('familia');
+    await s.pause();
+    const before = s.v.el.all((e) => e.classList.contains('row'));
+    window.dispatchEvent(new Event('egpt-beings'));
+    window.dispatchEvent(new Event('online'));
+    await flush();
+    const after = s.v.el.all((e) => e.classList.contains('row'));
+    expect(after).toHaveLength(before.length);
+    after.forEach((r, i) => expect(r).toBe(before[i]));
+    window.dispatchEvent(new Event('egpt-count'));
+    expect(s.v.el.all((e) => e.classList.contains('row'))[0]).not.toBe(before[0]);
+  });
+
+  it('results found on the phone alone are asked of the node again when it is back', async () => {
+    let up = false;
+    found = () => { if (!up) throw new TypeError('down'); return json({ results: [hit()], more: false, partial: false, scanned: 1, total: 1 }); };
+    const s = await show();
+    s.type('pagina');
+    await s.pause();
+    expect(s.text()).toContain('Searched only what is saved on this phone.');
+    up = true;
+    window.dispatchEvent(new Event('egpt-back'));
+    await flush();
+    expect(searches).toHaveLength(2);
+    expect(s.hits()).toHaveLength(1);
+    expect(s.text()).not.toContain('Searched only');
+    window.dispatchEvent(new Event('egpt-back'));
+    await flush();
+    expect(searches).toHaveLength(2);
+    s.v.dispose();
+  });
+});

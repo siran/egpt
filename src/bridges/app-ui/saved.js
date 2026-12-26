@@ -165,6 +165,8 @@ export function savedView() {
         h('button', { type: 'button', class: 'pin unsave', 'aria-label': t('Unsave'), title: t('Unsave'), onclick: () => unsave(x.id) }, icon('star'))))
       : [h('p', { class: 'muted pad' }, saved.can ? t('Nothing saved yet. Hold a message and choose Save.') : t('Saved messages are not available here.'))]));
   }
-  saved.load().then(() => { if (!gone) draw(); });
-  return { el, dispose() { gone = true; } };
+  const load = () => saved.load().then(() => { if (!gone) draw(); });
+  load();
+  window.addEventListener('egpt-back', load);
+  return { el, dispose() { gone = true; window.removeEventListener('egpt-back', load); } };
 }
