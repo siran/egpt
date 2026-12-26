@@ -65,7 +65,7 @@ export function readerView(chatId, fileId) {
 // src: { chatId: where its notes go, where: their drafts' key, back, file: its { id, name, size, mime } if known, else
 // lookup() → it or null; path: its bytes under /app/, missing: said when there is no such file, named?: f → its 📄 name }.
 export function reader({ chatId, where, back, file, lookup, path, missing, named = (x) => x.name }) {
-  let f = file, gone = false, pre = null, content = null, queue = Promise.resolve();
+  let f = file, gone = false, failed = false, pre = null, content = null, queue = Promise.resolve();
   const url = BASE + path;
   const titleEl = h('span', { class: 'grow' }, f?.name ?? '…');
   const download = (cls) => h('a', { class: cls, href: url, download: f?.name ?? true, onclick: (e) => openInApp(e, f) }, t('Download'));
@@ -106,7 +106,8 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
   const say = (text) => body.replaceChildren(h('div', { class: 'empty' }, h('p', {}, text), f ? download('btn primary') : null));
   const tooLarge = (n) => say(t('Too large to preview ({size}; up to {max}). Download it to open it.', { size: size(n), max: size(PREVIEW_MAX) }));
 
-  (async () => {
+  async function load() {
+    failed = false;
     try {
       if (!f) f = await lookup();
       if (gone) return;
@@ -134,8 +135,11 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
       content = pre = h('pre', { class: 'plain' }, text);
       body.replaceChildren(pre);
       wrap.hidden = false;
-    } catch (e) { if (!gone) { showError(e); say(e.message); } }
-  })();
+    } catch (e) { if (!gone) { failed = true; showError(e); say(e.message); } }
+  }
+  load();
+  const onBack = () => { if (failed) load(); };   // what was read stays as it is
+  window.addEventListener('egpt-back', onBack);
 
   function send() {
     if (!f || !box.input.value.trim()) return;
@@ -174,6 +178,6 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
 
   return {
     el,
-    dispose() { gone = true; quoter.dispose(); box.dispose(); },
+    dispose() { gone = true; quoter.dispose(); box.dispose(); window.removeEventListener('egpt-back', onBack); },
   };
 }

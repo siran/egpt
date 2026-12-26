@@ -1,7 +1,8 @@
 // offline.js — what the page knows of its link to the node. The service worker (sw.js) answers from its copy when the node
 // does not; such an answer carries X-Egpt-Cached-At. The page then looks as usual, with a struck-out cloud in each header
-// (its tooltip says when the data was last synced). Once the node answers again the page reloads. In the app, a line that
-// cannot be sent is queued in the phone (egptNative.queueSend) and kept here until the node has it.
+// (its tooltip says when the data was last synced). Once the node answers again the window gets egpt-back, and what is on
+// screen reads again in place: the page never reloads by itself. In the app, a line that cannot be sent is queued in the
+// phone (egptNative.queueSend) and kept here until the node has it.
 import { icon } from './icons.js';
 import { t } from './i18n.js';
 
@@ -45,10 +46,11 @@ function noteUi(r) {
   if (running && served) document.getElementById('update').hidden = served === running;
 }
 
-// The node answered (a response), or did not (noteLost).
+// The node answered (a response), or did not (noteLost). Only the probe says it is back: the views read again then, and
+// an answer of those reads must not set them reading once more, on and on.
 export function noteResponse(r) {
   const at = Number(r.headers?.get?.('x-egpt-cached-at'));
-  if (!at) { noteUi(r); synced = Date.now(); if (offline) back(); return; }
+  if (!at) { noteUi(r); synced = Date.now(); return; }
   goOffline(at);
 }
 // With no worker (a plain browser without one) a failure is just an error, as before.
@@ -68,17 +70,18 @@ async function probe() {
   try {
     // Timed out: probes of a node that never answers must not pile up on the connections.
     const r = await fetch('/app/status', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Egpt-Live': '1' }, signal: AbortSignal.timeout(PROBE_MS) });
-    if (r.ok) return back();
+    if (r.ok) { noteUi(r); return back(); }
     if (r.status === 401) window.egptNative?.renewSession?.();
   } catch { /* still no answer */ }
 }
 
 function back() {
+  if (!offline) return;
   clearInterval(probing);
   window.removeEventListener('online', probe);
   offline = false;
   paint();
-  location.reload();
+  window.dispatchEvent(new Event('egpt-back'));
 }
 
 export function register() {

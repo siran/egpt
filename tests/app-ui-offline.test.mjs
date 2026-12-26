@@ -1,6 +1,6 @@
 // app-ui-offline.test.mjs — the web UI offline: the service worker (sw.js) keeps the page's files and the last answer of
-// each read and serves them when the node does not answer; the page shows a struck-out cloud (offline.js) and reloads
-// when the node is back; in the app, a line that cannot be sent is queued in the phone (egptNative.queueSend). With the
+// each read and serves them when the node does not answer; the page shows a struck-out cloud (offline.js); when the node
+// is back the views read again in place (egpt-back), with no reload; in the app, a line that cannot be sent is queued in the phone (egptNative.queueSend). With the
 // node refusing or never answering, the list and the chats opened before are drawn from the worker's copies.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
@@ -206,7 +206,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('the page offline', () => {
-  it('a copy from the worker shows the struck-out cloud with the last sync time in its tooltip; it asks the node and reloads when it answers', async () => {
+  it('a copy from the worker shows the struck-out cloud with the last sync time in its tooltip; it asks the node, and says egpt-back when it answers, never reloading', async () => {
     const { api } = await import('../src/bridges/app-ui/api.js');
     const { header } = await import('../src/bridges/app-ui/dom.js');
     const bar = header('Chats');
@@ -217,14 +217,16 @@ describe('the page offline', () => {
     expect(cloud['aria-label']).toMatch(/^Offline — last synced \d\d:\d\d$/);
     expect(cloud.title).toBe(cloud['aria-label']);
     expect(cloud.find((e) => e['data-icon'] === 'cloud-off')).toBeTruthy();
+    const backs = vi.fn();
+    win.addEventListener('egpt-back', backs);
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(loc.reload).not.toHaveBeenCalled();
+    expect(backs).not.toHaveBeenCalled();
     net.up = true;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(cloud.hidden).toBe(true);
-    expect(loc.reload).toHaveBeenCalledTimes(1);
+    expect(backs).toHaveBeenCalledTimes(1);
+    expect(loc.reload).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledWith('/app/status', expect.objectContaining({ headers: { 'X-Egpt-Live': '1' } }));
-    loc.reload.mockClear();
   });
 
   it('without a worker a failure is only an error: no cloud, no polling', async () => {
@@ -250,8 +252,6 @@ describe('the page offline', () => {
     expect(cloud.hidden).toBe(false);
     showError(e);
     expect(document.getElementById('error').hidden).toBe(true);
-    await vi.advanceTimersByTimeAsync(0);
-    loc.reload.mockClear();
   });
 });
 
@@ -516,3 +516,158 @@ describe('a newer UI on the node', () => {
   });
 });
 
+
+describe('the node back: the view on screen reads again, nothing on it is lost', () => {
+  const all = (e, p) => (e instanceof El ? [...(p(e) ? [e] : []), ...e.kids.flatMap((k) => all(k, p))] : []);
+  const shown = (e) => (typeof e === 'string' ? e : [e.textContent, e.innerHTML, ...e.kids.map(shown)].join(' '));
+  const input = (v, tag = 'input') => all(v.el, (e) => e.tagName === tag)[0];
+  const type = (el, value) => { el.value = value; el.dispatchEvent(new Event('input')); };
+  const backNow = async () => { win.dispatchEvent(new Event('egpt-back')); await flush(); };
+  const node = (how) => vi.stubGlobal('fetch', vi.fn(how));
+  const reads = (path) => fetch.mock.calls.filter(([u, i]) => u === path && i?.method !== 'POST').length;
+  const ST = { you: { name: 'An', role: 'operator' }, beings: [{ handle: 'e' }] };
+
+  it('the chats list with a search typed: one slow read, the node back, the same box, text and results, and no reload', async () => {
+    let slow = true, title = 'Huerta';
+    node(async (url) => {
+      if (url === '/app/status') return json(ST);
+      if (url === '/app/chats') return json([]);
+      if (url === '/app/conversations') return json([{ conversation: 'signal/z', title, surface: 'signal', beings: [{ handle: 'e' }], last_ts: 1, chat: null }], 200, slow ? { 'x-egpt-cached-at': '1' } : {});
+      if (url.startsWith('/app/search')) return json({ results: [], more: false, partial: false, scanned: 0, total: 0 });
+      return json([]);
+    });
+    const { chatsView } = await import('../src/bridges/app-ui/chats.js');
+    const v = chatsView();
+    await flush();
+    const box = input(v);
+    type(box, 'huer');
+    slow = false;
+    title = 'Huerta nueva';
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush();
+    expect(loc.reload).not.toHaveBeenCalled();
+    expect(input(v)).toBe(box);
+    expect(box.value).toBe('huer');
+    expect(shown(v.el)).toContain('Huerta nueva');
+    v.dispose();
+  });
+
+  it('a chat opened while the node was silent gets its messages; what is typed stays; a queued line goes out once, under its id, in its own row', async () => {
+    store.set('egpt-queued:app:egpt', JSON.stringify([{ id: 'ob-9', text: 'pendiente', ts: Date.now() }]));
+    let up = false, taken = false;
+    node(async (url, init = {}) => {
+      if (!up) throw new TypeError('refused');
+      if (init.method === 'POST') { taken = true; return json({ message: { seq: 2, id: 'm2', from: 'operator', text: 'pendiente', ts: 2, done: true } }); }
+      if (url === '/app/chats') return json([{ id: 'app:egpt', title: 'E' }]);
+      if (url === '/app/status') return json(ST);
+      if (url.includes('/messages')) return json({ seq: taken ? 2 : 1, messages: [{ seq: 1, id: 'm1', from: 'Maria', text: 'regar', ts: 1, done: true }] });
+      return json([]);
+    });
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView('app:egpt');
+    await flush();
+    const box = input(v, 'textarea');
+    type(box, 'borrador');
+    up = true;
+    await backNow();
+    await backNow();
+    expect(input(v, 'textarea')).toBe(box);
+    expect(box.value).toBe('borrador');
+    expect(shown(v.el)).toContain('regar');
+    const posts = fetch.mock.calls.filter(([, i]) => i?.method === 'POST');
+    expect(posts.map(([, i]) => JSON.parse(i.body).id)).toEqual(['ob-9']);
+    expect(store.has('egpt-queued:app:egpt')).toBe(false);
+    v.dispose();
+  });
+
+  it('a line queued from this chat is sent again from the same row', async () => {
+    let up = false;
+    node(async (url, init = {}) => {
+      if (init.method === 'POST') {
+        if (!up) throw new TypeError('down');
+        return json({ message: { seq: 2, id: 'm2', from: 'operator', text: 'hola', ts: 2, done: true } });
+      }
+      return json(url.includes('/messages') ? { seq: 0, messages: [] } : url === '/app/chats' ? [] : ST);
+    });
+    const { chatView } = await import('../src/bridges/app-ui/chat.js');
+    const v = chatView('app:egpt');
+    await flush();
+    type(input(v, 'textarea'), 'hola');
+    all(v.el, (e) => e.className === 'send')[0].dispatchEvent(new Event('click'));
+    await flush();
+    const sending = () => all(v.el, (e) => e.className.startsWith('msg mine sending')).length;
+    expect(sending()).toBe(1);
+    up = true;
+    await backNow();
+    expect(sending()).toBe(0);
+    expect(queued).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([, i]) => i?.method === 'POST').map(([, i]) => JSON.parse(i.body).id)).toEqual([expect.any(String), 'ob-1']);
+    v.dispose();
+  });
+
+  it('New chat: the conversations are read again, the box and its filter stay', async () => {
+    let doors = [{ conversation: 'signal/z', title: 'Zeta', surface: 'signal' }];
+    node(async (url) => json(url === '/app/status' ? ST : doors));
+    const { newChatView } = await import('../src/bridges/app-ui/chats.js');
+    const v = newChatView('e');
+    await flush();
+    const box = input(v);
+    type(box, 'ze');
+    doors = [...doors, { conversation: 'signal/y', title: 'Zebra', surface: 'signal' }, { conversation: 'signal/x', title: 'Alfa', surface: 'signal' }];
+    await backNow();
+    expect(input(v)).toBe(box);
+    expect(box.value).toBe('ze');
+    expect(shown(v.el)).toContain('Zebra');
+    expect(shown(v.el)).not.toContain('Alfa');
+    v.dispose();
+  });
+
+  it('the views that keep themselves fresh, a folder and Saved read again at once; a view left no longer does', async () => {
+    node(async (url) => json(url === '/app/status' ? ST : url.startsWith('/app/folder') ? { title: 'x', entries: [] } : url.startsWith('/app/notes') ? { notes: [], now: 1 } : []));
+    const { devicesView } = await import('../src/bridges/app-ui/devices.js');
+    const { nodeWorkView } = await import('../src/bridges/app-ui/work.js');
+    const { folderView } = await import('../src/bridges/app-ui/folder.js');
+    const { savedView } = await import('../src/bridges/app-ui/saved.js');
+    for (const [open, path] of [[devicesView, '/app/devices'], [nodeWorkView, '/app/node/work'], [() => folderView('signal/z'), '/app/folder?conversation=signal%2Fz&path='], [savedView, '/app/status']]) {
+      const v = open();
+      await flush();
+      const before = reads(path);
+      await backNow();
+      expect(reads(path), path).toBe(before + 1);
+      v.dispose();
+      await backNow();
+      expect(reads(path), path).toBe(before + 1);
+    }
+  });
+
+  it('a file that could not be read is read again; one on screen is left as it is', async () => {
+    let up = false;
+    node(async () => { if (!up) throw new TypeError('down'); return new Response('texto'); });
+    const { reader } = await import('../src/bridges/app-ui/reader.js');
+    const v = reader({ chatId: 'app:egpt', where: 'w', back: '#/', file: { id: 'f1', name: 'a.txt', size: 5, mime: 'text/plain' }, path: 'files/f1' });
+    await flush();
+    up = true;
+    await backNow();
+    expect(all(v.el, (e) => e.tagName === 'pre')[0].kids).toEqual(['texto']);
+    const n = fetch.mock.calls.length;
+    await backNow();
+    expect(fetch.mock.calls.length).toBe(n);
+    v.dispose();
+  });
+});
+
+describe('only the probe says the node is back', () => {
+  it('a live answer beside copies sets nothing reading again; the next probe does, once', async () => {
+    const { api } = await import('../src/bridges/app-ui/api.js');
+    const backs = vi.fn();
+    win.addEventListener('egpt-back', backs);
+    await api('chats');
+    net.up = true;
+    await api('chats');
+    await api('chats');
+    expect(backs).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(backs).toHaveBeenCalledTimes(1);
+  });
+});

@@ -58,8 +58,10 @@ export function liveList(path, take, put, events = '', refused = null) {
     }
   }
   const onShow = () => { if (!document.hidden && !es && !gone) { clearTimeout(retry); load(); } };
-  function stop() { gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); }
+  const onBack = () => { clearTimeout(retry); load(); };
+  function stop() { gone = true; clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('egpt-back', onBack); }
   document.addEventListener('visibilitychange', onShow);
+  window.addEventListener('egpt-back', onBack);
   load();
   return stop;
 }
@@ -154,9 +156,11 @@ export function workView(only) {
       ...(past.length ? [h('div', { class: 'card' }, h('h2', {}, t('Posted')), past.map(posted))] : []));
   }
   const jobs = chatWork(() => chat, draw, { history: true });
-  api('chats').then((list) => { if (gone) return; chat = list.find((c) => c.id === only) ?? chat; draw(); }).catch((e) => { if (!gone) showError(e); });
+  const readChat = () => api('chats').then((list) => { if (gone) return; chat = list.find((c) => c.id === only) ?? chat; draw(); }).catch((e) => { if (!gone) showError(e); });
+  readChat();
+  window.addEventListener('egpt-back', readChat);
   const timer = setInterval(draw, 30_000);   // running minutes
-  return { el, dispose() { gone = true; jobs.stop(); clearInterval(timer); } };
+  return { el, dispose() { gone = true; jobs.stop(); clearInterval(timer); window.removeEventListener('egpt-back', readChat); } };
 }
 
 // The node's work: grouped by chat, the chat with running work first. A chip row picks what shows (Running, the default: the
