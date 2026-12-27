@@ -226,3 +226,19 @@ describe('a lost session', () => {
     expect(banner.hidden).toBe(true);
   });
 });
+
+describe('the message box is as tall as its text', () => {
+  it('shows a scrollbar only past its tallest', async () => {
+    const { composer } = await import('../src/bridges/app-ui/composer.js');
+    const { input } = composer({ key: 'k', label: 'Message', onSend() {} });
+    const typed = (scrollHeight) => {
+      Object.assign(input, { scrollHeight, clientHeight: 38, offsetHeight: 40 });
+      input.dispatchEvent(new Event('input'));
+      return [input.style.height, input.style.overflowY];
+    };
+    expect(typed(38)).toEqual(['40px', 'hidden']);
+    expect(typed(120)).toEqual(['122px', 'hidden']);
+    expect(typed(400)).toEqual(['160px', 'auto']);
+    expect(typed(38)).toEqual(['40px', 'hidden']);
+  });
+});
