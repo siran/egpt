@@ -1,17 +1,8 @@
-// tools/bus-send.mjs — post events to the egpt bus from anywhere with
-// CDP access. Designed for sibling subprocesses (cross-resume nudges,
-// helper scripts) that need to reach the running daemon's WA bridge
-// (or any other bus consumer) without holding their own baileys sock.
+// Post events to the egpt bus from anywhere with CDP access, for sibling subprocesses that need
+// the daemon's bridges without their own client. A one-shot writer on the bus tab.
 //
-// The bus tab in the brain Chrome is the IPC. The daemon CDP-attaches
-// and listens for events; we attach as a one-shot writer and post.
-// Same pattern the extension uses, just from Node.
-//
-// JS API:
 //   import { busSend, waSend } from './tools/bus-send.mjs';
 //   await waSend({ jid: '34...@lid', body: 'hi' });
-//
-// CLI smoke test:
 //   node tools/bus-send.mjs --wa-to-self "wren-via-bus 👋"
 
 import * as bus from './bus.mjs';
@@ -28,12 +19,9 @@ async function readEgptConfig() {
 }
 
 /**
- * Post an event to the bus. Loads the signing key, finds the running
- * bus tab (does NOT open one — the daemon owns its Chrome), signs,
- * posts, resolves on ack. Throws if no bus tab is found.
- *
- * @param {object} event - at minimum { type }; consumer-specific fields beyond that
- * @param {object} opts  - { from = 'sibling-subproc' }
+ * Post an event: load the signing key, find the running bus tab (never open one, the daemon owns
+ * Chrome), sign, post, resolve on ack. Throws if there is no bus tab.
+ * @param {object} event at minimum { type }
  */
 export async function busSend(event, { from = DEFAULT_FROM } = {}) {
   if (!event || typeof event !== 'object' || !event.type) {
@@ -48,7 +36,7 @@ export async function busSend(event, { from = DEFAULT_FROM } = {}) {
   return { targetId: tab.targetId, posted: payload };
 }
 
-/** Convenience: send WA text to a JID via the daemon's baileys bridge. */
+/** Send WA text to a JID via the daemon. */
 export async function waSend({ jid, body, toNode = null, from = DEFAULT_FROM }) {
   if (!jid || !body) throw new Error('waSend: jid and body required');
   const ev = { type: 'wa-send', jid, body };
@@ -56,7 +44,7 @@ export async function waSend({ jid, body, toNode = null, from = DEFAULT_FROM }) 
   return busSend(ev, { from });
 }
 
-// ---------------- CLI ----------------
+// CLI
 const _invokedDirectly = process.argv[1] &&
   fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
 

@@ -1,9 +1,5 @@
-// unread.js — what is new in a chat since it was last opened on this phone. The node says, for each chat, `in`: the times of
-// its newest lines from others (people, beings); a transcript's time is its minute. This phone keeps, per chat (the list's key:
-// a conversation, else the chat's id), the last it saw: [time, how many lines had that time]. Kept in localStorage as
-// egpt-chats-seen {init, seen}; init: the list has had its first use, when everything counts as seen. egpt-chats-count: off
-// shows a dot, else the number; read here alone, after the app's own switch (egptNative.chatsCount: 'on' | 'off', the phone's
-// Settings; '' or none: not set there).
+// unread.js — what is new in a chat since it was opened on this phone. The node gives each chat `in`, times to the
+// minute, so the phone keeps [last time seen, how many lines had it]. The app's counter switch wins over egpt-chats-count.
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
 
@@ -27,7 +23,6 @@ export function loadSeen() {
   } catch (e) { showError(e); return { init: false, seen: {} }; }
 }
 
-// The discreet mark of n new lines: a dot, or the number (9+) while the counter is on; none for 0.
 export function unreadMark(n) {
   if (!n) return null;
   const count = countOn(), said = n > 9 ? '9+' : String(n);
@@ -36,13 +31,13 @@ export function unreadMark(n) {
 
 const last = (ins) => { const t = ins.at(-1); return [t, ins.filter((x) => x === t).length]; };
 
-// How many of `ins` came after what was seen: later times, and the lines of the last time beyond the count seen then.
+// Includes extra lines at the last seen time.
 export function freshCount(state, key, ins) {
   const [t, k] = state.seen[key] ?? [0, 0], list = ins ?? [];
   return list.filter((x) => x > t).length + Math.max(0, list.filter((x) => x === t).length - k);
 }
 
-// The list's first use: each chat with lines is seen as it stands. rows: [{key, in}].
+// Everything counts as seen on the list's first use.
 export function firstUse(state, rows) {
   if (state.init) return;
   for (const r of rows) if (r.in?.length && !state.seen[r.key]) state.seen[r.key] = last(r.in);
@@ -50,8 +45,7 @@ export function firstUse(state, rows) {
   write(state);
 }
 
-// Another node's first answer: each of its chats (seen mark "<node> <key>") starts as this node's mark of it, else as it
-// stands. rows: its [{ key, in }].
+// Another node's first answer: each chat (mark "<node> <key>") starts as this node's mark of it, else as it stands.
 export function firstUseOf(state, node, rows) {
   Object.assign(state, loadSeen());
   if (state.nodes?.[node]) return;
@@ -63,19 +57,18 @@ export function firstUseOf(state, node, rows) {
   write(state);
 }
 
-// How many lines of a row are new. A row of several nodes (at: nodes.js): the lowest count among those up that heard any.
+// A row of several nodes: the lowest count among those up that heard any.
 export function freshOf(state, i) {
   if (!i.at) return freshCount(state, i.key, i.in);
   const up = i.at.filter((a) => !a.down), heard = (up.length ? up : i.at).filter((a) => a.in?.length);
   return heard.length ? Math.min(...heard.map((a) => freshCount(state, a.seen, a.in))) : 0;
 }
-// A row seen: on every node that has it.
 export function markRow(i) {
   if (!i.at) return markSeen(i.key, i.in);
   for (const a of i.at) markSeen(a.seen, a.in);
 }
 
-// A chat opened (or shown, with a line come): seen up to its newest line from others. Never taken back.
+// Seen up to the newest line from others; never taken back.
 export function markSeen(key, ins) {
   if (!ins?.length) return;
   const state = loadSeen(), [t, k] = last(ins), [was, count] = state.seen[key] ?? [0, 0];

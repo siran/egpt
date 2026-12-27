@@ -1,4 +1,4 @@
-// net.js — a conversation's network (its surface) as a small inline icon: no files, no requests; the glyphs are drawn here.
+// net.js — a conversation's network (its surface) as a small inline icon, drawn here.
 import { h } from './dom.js';
 
 const S = 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"';

@@ -1,36 +1,12 @@
-// tools/bus-sign.mjs — HMAC-SHA256 signing/verification for bus events.
-//
-// Phase 1 of bus security: prevent FORGERY. Any peer with the shared
-// key can sign + verify; observers without the key can still read
-// event bodies (this module does NOT encrypt — that's phase 2). The
-// guarantee here is "the event came from someone who holds the key,
-// and the body wasn't tampered with after signing."
-//
-// Threat addressed: a third party (other extension, dev-tools poke,
-// random script that gained access to /json/list) injects a forged
-// event like:
-//   { type: 'mention', target: 'e', body: '<malicious instructions>' }
-// Without the key they can't compute a valid _sig; receivers reject.
-//
-// Envelope shape (added by signEvent, stripped before verify):
-//   _sig    base64url HMAC-SHA256 over canonical JSON of the event
-//           with these two fields removed
-//   _sig_v  signature scheme version (1 today; bump when shape changes)
-//
-// Canonicalization: sorted-keys recursive JSON.stringify so equivalent
-// objects produce byte-identical input regardless of insertion order.
-// Without this, two peers might sign equivalent events that hash
-// differently and reject each other.
-//
-// Web Crypto API works in both contexts:
-//   - browser / extension:   globalThis.crypto.subtle  (always present)
-//   - Node 19+ / current:    globalThis.crypto.subtle  (exposed since 19)
+// HMAC-SHA256 signing of bus events, against forgery: a peer without the shared key cannot make a
+// valid _sig. Bodies are not encrypted.
+// signEvent adds _sig (base64url HMAC over canonical JSON without the two fields) and _sig_v
+// (scheme version). Canonical JSON sorts keys recursively so equal events sign alike. Web Crypto
+// works in both the browser and Node.
 
 const SIG_VERSION = 1;
 const HMAC_ALGO = { name: 'HMAC', hash: 'SHA-256' };
 const _enc = new TextEncoder();
-
-// ── canonical JSON ────────────────────────────────────────────────
 
 export function canonicalize(value) {
   if (value === null || value === undefined) return value;
@@ -46,10 +22,6 @@ export function canonicalize(value) {
 export function canonicalString(value) {
   return JSON.stringify(canonicalize(value));
 }
-
-// ── base64url ─────────────────────────────────────────────────────
-// Browser/extension has btoa/atob; Node 18+ has them globally too.
-// We only encode/decode small byte arrays (32-byte keys, 32-byte sigs).
 
 function bytesToBase64Url(bytes) {
   let str = '';
@@ -69,11 +41,7 @@ function base64UrlToBytes(s) {
 export function keyToString(bytes) { return bytesToBase64Url(bytes); }
 export function keyFromString(s)   { return base64UrlToBytes(s); }
 
-// ── key generation ────────────────────────────────────────────────
-
-// Generates a 256-bit random key. Returned as base64url so it can be
-// stored in chrome.storage / env vars / config files as a single
-// printable string.
+// A 256-bit random key as base64url, storable as one string.
 export async function generateKey() {
   const bytes = new Uint8Array(32);
   globalThis.crypto.getRandomValues(bytes);
@@ -87,11 +55,7 @@ async function _importKey(keyBytes) {
   return globalThis.crypto.subtle.importKey('raw', keyBytes, HMAC_ALGO, false, ['sign', 'verify']);
 }
 
-// ── sign / verify ─────────────────────────────────────────────────
-
-// Returns a NEW event object with _sig + _sig_v added. Strips any
-// pre-existing _sig fields before signing so we don't compound them
-// across resends.
+// A new event with _sig and _sig_v; earlier ones are stripped first.
 export async function signEvent(event, keyBytes) {
   const ck = await _importKey(keyBytes);
   const { _sig: _drop1, _sig_v: _drop2, ...payload } = event ?? {};
@@ -100,14 +64,7 @@ export async function signEvent(event, keyBytes) {
   return { ...payload, _sig: bytesToBase64Url(new Uint8Array(sig)), _sig_v: SIG_VERSION };
 }
 
-// Returns one of:
-//   'valid'   — _sig present and matches
-//   'invalid' — _sig present but doesn't match (forgery / tampering)
-//   'missing' — no _sig field on the event
-//
-// 'missing' lets callers decide whether to reject (strict) or allow
-// (permissive — useful during phased rollout when peers may not yet
-// be signing).
+// 'valid', 'invalid' (forged or tampered) or 'missing' (unsigned; the caller decides).
 export async function verifyEvent(event, keyBytes) {
   if (!event || typeof event !== 'object') return 'missing';
   if (typeof event._sig !== 'string') return 'missing';

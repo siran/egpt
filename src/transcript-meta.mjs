@@ -1,32 +1,20 @@
-// transcript-meta.mjs — YAML front matter for a conversation's transcript.md.
-//
-// Each transcript opens with a front-matter block identifying WHO the transcript
-// is with, the resumable thread, the persona on it, and operator notes. The
-// block is written at creation by the transcript service and RE-STAMPED when a thread id
-// lands (conversations-state stampThreadId) — not write-once, and dispatch.mjs is long
-// deleted. It is the stable container
-// the future "collector" enriches (network / phone / type / participants come
-// from the limb's chat metadata once that's plumbed — see GENOME §5).
-//
-// Pure + dependency-free: `renderFrontMatter` builds the block, `stripFrontMatter`
-// removes it before a reader parses turns (so the @l transcript-tail doesn't feed
-// `name:`/`---` lines to the model as conversation). Locked by transcript-meta.test.mjs.
+// YAML front matter of a transcript: who it is with, the thread, the persona, notes. Written when the file is
+// created and re-stamped when a thread id arrives (conversations-state.stampThreadId). Pure, no dependencies.
 
-// Field order is intentional (identity → routing → notes); empty values are
-// omitted EXCEPT `notes`, which always renders as an editable slot.
+// In this order; empty fields are omitted, except `notes`, always written as an editable slot.
 const ORDER = [
-  'name',          // contact name, or the group's name
-  'phone',         // individual only (collector-filled)
-  'network',       // WhatsApp / Telegram / … (collector-filled)
-  'account',       // accountID (collector-filled)
-  'chat_id',       // the surface chat id
-  'surface',       // entry-point node: wa | tg | kg | chrome
-  'slug',          // path-valid conversation slug
-  'type',          // individual | group (collector-filled)
-  'participants',  // groups: the roster (collector-filled)
-  'thread_id',     // egpt resumable thread id (distinct from chat_id)
-  'persona',       // the being on this thread (e / system-e / wren / …), or null
-  'notes',         // operator free-text
+  'name',
+  'phone',         // individual only
+  'network',       // WhatsApp / Telegram / …
+  'account',       // accountID
+  'chat_id',
+  'surface',
+  'slug',
+  'type',          // individual | group
+  'participants',  // groups: the roster
+  'thread_id',
+  'persona',       // the being on this thread, or null
+  'notes',
 ];
 
 function _val(v) {
@@ -35,9 +23,7 @@ function _val(v) {
 }
 
 /**
- * Render a YAML front-matter block (with a trailing blank line). Omits empty
- * fields; always emits a `notes:` slot. Unknown keys (not in ORDER) are appended
- * after the known ones, in insertion order.
+ * The front-matter block, with its trailing blank line. Keys not in ORDER follow, in insertion order.
  */
 export function renderFrontMatter(fields = {}) {
   const out = ['---'];
@@ -60,17 +46,13 @@ export function renderFrontMatter(fields = {}) {
 }
 
 /**
- * Read the leading front-matter block back into a flat object of its scalar fields
- * ({} when the text has no block). The read side of renderFrontMatter: the transcript
- * roll (conversations-state.rollTranscript) keys on `thread_id`, i.e. which thread the
- * file on disk belongs to. Values are kept as written (strings); empty ones are dropped,
- * so an un-filled slot like `notes:` reads as absent rather than ''.
+ * The block's non-empty fields as strings; {} when there is no (terminated) block.
  */
 export function parseFrontMatter(text) {
   const s = String(text ?? '');
   if (!s.startsWith('---\n')) return {};
   const end = s.indexOf('\n---', 3);
-  if (end === -1) return {};                   // unterminated → no block
+  if (end === -1) return {};
   const out = {};
   for (const line of s.slice(4, end).split('\n')) {
     const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.*)$/);
@@ -80,15 +62,14 @@ export function parseFrontMatter(text) {
 }
 
 /**
- * Remove a leading `---\n … \n---` front-matter block (and the blank lines after
- * it) so a reader sees only conversation turns. No block → text unchanged.
+ * The text without its leading front-matter block and the blank lines after it, so readers see only turns.
  */
 export function stripFrontMatter(text) {
   const s = String(text ?? '');
   if (!s.startsWith('---\n') && s !== '---') return s;
-  const end = s.indexOf('\n---', 3);          // closing fence
-  if (end === -1) return s;                    // unterminated → leave as-is
-  let rest = s.slice(end + 4);                 // past the closing '---'
-  rest = rest.replace(/^[^\n]*\n/, '');        // drop the remainder of the fence line
-  return rest.replace(/^\n+/, '');             // drop blank lines after the block
+  const end = s.indexOf('\n---', 3);
+  if (end === -1) return s;                    // unterminated → as is
+  let rest = s.slice(end + 4);
+  rest = rest.replace(/^[^\n]*\n/, '');        // drop the rest of the fence line
+  return rest.replace(/^\n+/, '');
 }

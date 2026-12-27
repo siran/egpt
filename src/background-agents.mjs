@@ -12,8 +12,8 @@ const KEYS = [
 const logged = new Set();
 const isMap = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 
-// NAME=VALUE entries (the -SetEnv shape). Model defaults to sonnet when unset everywhere; effort has no default. An invalid value is logged once and skipped,
-// and does not shadow a valid node default beneath it.
+// NAME=VALUE entries (the -SetEnv shape). Model defaults to sonnet, effort has no default. An invalid
+// value is logged once and skipped without shadowing a valid node default.
 export function backgroundAgentEnvOf(nodeValue, agentValue, onLog = () => {}) {
   const out = [];
   for (const { key, env, allowed, fallback } of KEYS) {

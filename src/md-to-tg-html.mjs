@@ -21,7 +21,7 @@ const TAG = /<(\/?)(b|strong|i|em|u|ins|s|strike|del|a|blockquote|tg-spoiler)(\s
 const LINK = /\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g;
 const URL = /https?:\/\/[^\s\0]+?(?=[*_~.,;:!?)\]]*(?:[\s\0]|$))/gu;
 const HELD = /\0(\d+)\0/g;
-const TABLE_MAX = 40;   // (operator 2026-11-20) characters that fit a phone's width in Telegram's monospace
+const TABLE_MAX = 40;   // characters that fit a phone's width in Telegram's monospace
 const DELIM = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const cells = (line) => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 
@@ -71,10 +71,9 @@ export function mdToTgHtml(text) {
     return hold(cls != null ? `<pre><code${cls}>${escapeHtml(raw(c[2]))}</code></pre>` : `<pre>${escapeHtml(raw(inner))}</pre>`, m);
   });
 
-  // Tables (operator 2026-11-20: Telegram has no table tags). A table is a header row, a delimiter row,
-  // then consecutive pipe rows. Streaming: only a delimiter row makes a table, so a lone header stays literal;
-  // a last row without its newline is already a body row. Narrow (fits TABLE_MAX): one <pre>, padded columns,
-  // honoring :-- / --: / :-: alignment. Wide: the header as one italic line, then a line per row, first cell bold, the rest through the inline pass.
+  // Tables (Telegram has no table tags): header row, delimiter row, pipe rows. Without the
+  // delimiter nothing converts, so a streaming header stays literal. Up to TABLE_MAX wide: an
+  // aligned <pre>; wider: an italic header, then one line per row.
   const lines = s.split('\n'), out = [];
   for (let i = 0; i < lines.length; i++) {
     const head = lines[i].includes('|') && DELIM.test(lines[i + 1] ?? '') ? cells(lines[i]) : null;
@@ -92,7 +91,7 @@ export function mdToTgHtml(text) {
       const text = [line(rows[0]), '─'.repeat(total), ...rows.slice(1).map(line)];
       out.push(hold(`<pre>${escapeHtml(text.join('\n'))}</pre>`, lines.slice(i, end).join('\n')));
     } else {
-      out.push(`${hold('<i>')}${head.join(' · ')}${hold('</i>')}`);   // the header keeps what the columns are
+      out.push(`${hold('<i>')}${head.join(' · ')}${hold('</i>')}`);
       for (const r of body) {
         const rest = r.slice(1).map((c, k) => (r.length > 2 ? `${head[k + 1]}: ${c}` : c));
         out.push(`${hold('<b>')}${r[0].replace(/^\*\*(.+)\*\*$/, '$1')}${hold('</b>')} — ${rest.join(' · ')}`);

@@ -1,19 +1,16 @@
-// src/tools/screen-view.mjs — ONE VIEWER of a group Chrome's active tab: its pixels out (CDP Page.startScreencast) and
-// a phone's taps, drags and keys in (Input.dispatchMouseEvent / insertText / dispatchKeyEvent), over the spine's own
-// connection to that Chrome (a transport on the group's channel, cdp.mjs createChannelTransport — the mechanism
-// being-link's mux uses; no debugging port). The page itself and its auth are src/bridges/browser-screen.mjs.
-//
-// Coordinates: the page sends where it was touched as a FRACTION of the picture (fx, fy ∈ 0..1), so the picture's
-// size on the phone, the jpeg's size (maxWidth, devicePixelRatio) and pinch-zoom never matter. A fraction becomes CSS
-// pixels of the tab's viewport — what Input.dispatchMouseEvent takes — by the page's innerWidth/innerHeight (which follow browser zoom),
-// else by the frame's own metadata (deviceWidth/deviceHeight in DIP, offsetTop).
+// One viewer of a group Chrome's active tab: its pixels out (Page.startScreencast) and a phone's
+// taps, drags and keys in, over the spine's own connection to that Chrome (no debugging port).
+// The page and its auth are src/bridges/browser-screen.mjs.
+// Coordinates arrive as fractions of the picture (fx, fy in 0..1), so the picture size and
+// pinch-zoom never matter. They become CSS pixels by the page's innerWidth/innerHeight (which
+// follow browser zoom), else by the frame metadata.
 
 export const FRAME_OPTS = { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1600, everyNthFrame: 1 };
 const METRICS_TTL_MS = 1000;
 const POLL_MS = 2000;
 const STEP_MS = 4000;   // a CDP call's deadline
 
-// Keys the page may press, by the name it sends: the DOM key, code and Windows virtual key code Chrome wants.
+// Keys the page may press, by name: DOM key, code and the Windows virtual key code Chrome wants.
 export const KEYS = {
   Enter: { code: 'Enter', vk: 13, text: '\r' },
   Backspace: { code: 'Backspace', vk: 8 },
@@ -30,7 +27,7 @@ export const KEYS = {
   PageDown: { code: 'PageDown', vk: 34 },
 };
 
-// The Input.dispatchKeyEvent params of one key press: down then up. null: not a key the page may press.
+// The dispatchKeyEvent params of one press (down, up); null for a key the page may not press.
 export function keyEvents(key) {
   const k = Object.hasOwn(KEYS, key) ? KEYS[key] : null;
   if (!k) return null;
@@ -43,8 +40,8 @@ export function keyEvents(key) {
 
 const frac = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
 
-// A touch on the picture → CSS pixels of the viewport, or null (not a point). css: { w, h } the viewport in CSS px
-// (innerWidth/innerHeight); meta: the frame's metadata, the fallback.
+// A touch on the picture -> CSS pixels of the viewport, or null. css = the viewport { w, h };
+// meta = the frame metadata fallback.
 export function mapPoint(meta, fx, fy, css = null) {
   const x = frac(fx), y = frac(fy);
   if (x == null || y == null) return null;
@@ -53,8 +50,8 @@ export function mapPoint(meta, fx, fy, css = null) {
   return { x: Math.round(x * meta.deviceWidth * 10) / 10, y: Math.round((y * meta.deviceHeight - (meta.offsetTop || 0)) * 10) / 10 };
 }
 
-// What the address bar typed becomes: an http(s) address, a bare host (https), or a search; else null. Never javascript:, file:,
-// data:, chrome: … — the link holder drives the browser, not the files of the PC.
+// The address bar: an http(s) address, a bare host (https) or a search; else null. Never
+// javascript:, file:, data: or chrome: (the link holder drives the browser, not the PC's files).
 export function navigableUrl(input) {
   const s = String(input ?? '').trim();
   if (!s || s.length > 2048) return null;
@@ -79,7 +76,7 @@ const withDeadline = (p, ms, what) => {
  */
 export function createScreenView({ transport, emit, emitFrame, onGone = () => {}, log = () => {}, timer = setInterval, untimer = clearInterval }) {
   let session = null, targetId = null, meta = null, closed = false, metrics = null, metricsAt = 0, chain = Promise.resolve(), poll = null, lastTabs = '';
-  // Input in the order it arrived, one at a time; a failed one is logged and does not stop the next.
+  // Input runs one at a time in arrival order; a failure does not stop the next.
   const queued = (fn) => (chain = chain.then(fn).catch((e) => { log(`screen input: ${e?.message ?? e}`); }));
   const send = (method, params = {}) => withDeadline(session.send(method, params), STEP_MS, method);
 
@@ -89,7 +86,7 @@ export function createScreenView({ transport, emit, emitFrame, onGone = () => {}
     return { t: 'tabs', current: targetId, tabs: list.map((x) => ({ id: x.id, title: String(x.title ?? '').slice(0, 120), url: String(x.url ?? '').slice(0, 300) })) };
   }
 
-  // The tab that is showing now (visibilityState), else the first.
+  // The visible tab, else the first.
   async function pick(list) {
     for (const t of list) {
       let s = null;
@@ -137,9 +134,9 @@ export function createScreenView({ transport, emit, emitFrame, onGone = () => {}
     }
   }
 
-  // The tab's viewport in CSS px as the picture shows it: window.innerWidth/innerHeight (scrollbars and browser zoom included, which is what
-  // the frame covers — Page.getLayoutMetrics' visual viewport leaves the scrollbar out, so a tap would land a scrollbar's width off). A page
-  // that cannot answer (some chrome: pages): the layout metrics, then the frame's own metadata.
+  // innerWidth/innerHeight match what the frame covers (getLayoutMetrics leaves out the
+  // scrollbar, so a tap would land off by its width). Pages that cannot answer fall back to the
+  // layout metrics, then the frame metadata.
   async function cssViewport(force = false, now = Date.now()) {
     if (!force && metrics && now - metricsAt < METRICS_TTL_MS) return metrics;
     metrics = null;
@@ -228,7 +225,7 @@ export function createScreenView({ transport, emit, emitFrame, onGone = () => {}
       poll = timer(() => { if (!closed) refreshTabs().catch(() => {}); }, POLL_MS);
       poll.unref?.();
     },
-    // One message from the page. Resolves when it has been done (or has failed: logged, and the page told).
+    // One message from the page; a failure is logged and the page told.
     input(m) {
       const fn = Object.hasOwn(handlers, m?.t) ? handlers[m.t] : null;
       if (!fn || closed || (!session && !['tabs', 'tab', 'newtab'].includes(m.t))) return Promise.resolve();

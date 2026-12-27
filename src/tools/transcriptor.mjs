@@ -1,45 +1,19 @@
-// transcriptor.mjs — worker-spine transcription over LAN (operator 2026-06-10).
-//
-// Topology: ONE main spine (owns all conversation context + every outbound
-// send); other machines run the SAME egpt service in a worker role. The
-// first worker role is `transcriptor`: a GPU-equipped box that accepts raw
-// audio bytes over HTTP and returns whisper text. The main spine uses it
-// when config `transcription_endpoint` is non-null, and falls back to its
-// LOCAL whisper on any failure or timeout — a dead/asleep worker degrades
-// speed, never function.
-//
-// KISS decisions (operator-confirmed):
-//   - Audio BYTES are POSTed, not a Beeper message reference. A voice note
-//     is <1MB; shipping it makes the worker stateless and source-agnostic
-//     (works for any future bridge, no Beeper sync-timing races, no second
-//     account question). The worker holds NO conversation context.
-//   - Auth reuses ~/.egpt/bus.key (copy the file from the main spine to
-//     the worker once). HMAC-SHA256 over `${ts}.${sha256(body)}` — the key
-//     never travels; replays die at the 60s freshness window.
-//   - Discovery is static config, not announce: the operator sets
-//     `transcription_endpoint: "http://<worker-ip>:23390"` on the main
-//     spine and `transcriptor: { enabled: true, bind: "<lan-ip>" }` on the
-//     worker. Default bind is 127.0.0.1 — exposing to the LAN is an
-//     explicit operator action; never the internet.
+// Transcription on a worker node over the LAN. The main spine uses it when config
+// `transcription_endpoint` is set and falls back to local whisper on any failure or timeout.
+// Audio bytes are POSTed, so the worker holds no conversation context. The worker binds
+// 127.0.0.1 unless `transcriptor.bind` says otherwise; never expose it to the internet.
+// Auth: HMAC-SHA256 over `${ts}.${sha256(body)}` with bus.key (copied to the worker); the key
+// never travels and a signature is fresh for 60s.
 //
 // Protocol:
-//   GET  /v1/health                → 200 { ok, role: 'transcriptor' }   (no auth)
-//   GET  /v1/transcript/<sha256>   → 200 { ok, transcript, durationSec, ms }: the worker decoded those
-//        bytes, or is decoding them (the answer waits for that decode) · 404 { ok: false, error: 'unknown' }:
-//        send the audio · 401 bad/missing/stale signature. Signed like the POST, over the sha it asks
-//        about, so the audio never travels twice (operator 2026-09-17).
-//   POST /v1/transcribe  <bytes>   → 200 { ok, transcript, ms }
-//        headers: x-egpt-ts (epoch ms), x-egpt-sig (base64url HMAC)
-//        401 bad/missing/stale signature · 413 too big · 422 transcription
-//        produced nothing (caller falls back to local whisper)
-//   PUT  /v1/transcript/<sha256>   → 200 { ok, stored }: "I decoded this sha elsewhere" (operator
-//        2026-09-29). A node whose worker rung was unreachable decoded these bytes on its own
-//        whisper-cli and hands the result here, so this worker records it (decode-once.put) and never
-//        decodes those bytes again — dolly identifies them by hash. Body is JSON { sha, transcript,
-//        durationSec? }; signed like a POST of that body (HMAC over `${ts}.${sha256(body)}`) with the
-//        sha INSIDE the signed body, so neither sha nor transcript can be swapped in flight. Idempotent:
-//        a sha already decoded or in flight is left as it is. 400 sha mismatch/bad json · 401 bad/stale
-//        signature · 422 empty transcript.
+//   GET  /v1/health               200 { ok, role: 'transcriptor' }   (no auth)
+//   GET  /v1/transcript/<sha256>  200 { ok, transcript, durationSec, ms } if decoded or being
+//        decoded (waits for it); 404 { ok: false, error: 'unknown' }; 401. Signed over the sha.
+//   POST /v1/transcribe <bytes>   200 { ok, transcript, ms }; headers x-egpt-ts (epoch ms) and
+//        x-egpt-sig (base64url HMAC); 401, 413 too big, 422 nothing produced.
+//   PUT  /v1/transcript/<sha256>  200 { ok, stored }: a sha decoded elsewhere. JSON body
+//        { sha, transcript, durationSec? }, signed as a POST of it, the sha inside so neither
+//        can be swapped. Idempotent. 400 sha mismatch or bad json, 401, 422 empty.
 
 import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -59,13 +33,11 @@ const SIG_MAX_AGE_MS = 60_000;
 const CLIENT_TIMEOUT_MS = 45_000;          // the longest a worker may stay silent
 const MEMORY_FILE = 'transcriptor-decoded.json';   // the worker's decoded transcripts, in the node's state/
 
-// ── signing (shared by client + server; exported for tests) ──────────
 export function signAudio(keyB64, tsMs, bodyBytes) {
   return _signSha(keyB64, tsMs, sha256Hex(bodyBytes));
 }
 
-// The one HMAC, over `${ts}.${sha256(audio)}`. A POST signs the audio it carries; the lookup carries no
-// audio and signs the sha it asks about, which is the same signature.
+// The one HMAC. A POST signs the audio it carries; a lookup signs the sha it asks about.
 function _signSha(keyB64, tsMs, sha) {
   return createHmac('sha256', Buffer.from(keyFromString(keyB64)))
     .update(`${tsMs}.${sha}`)
@@ -80,10 +52,8 @@ function _sigOk(keyB64, tsMs, sha, sig) {
   return expect.length === got.length && timingSafeEqual(expect, got);
 }
 
-// ── worker side ───────────────────────────────────────────────────────
-// Starts the transcriptor HTTP server. `audioCfg` is the worker's OWN
-// whatsapp.media.audio_transcribe block (its whisper binary/model — on the
-// GPU box this is what makes it fast). Returns { port, close }.
+// The worker's HTTP server. `audioCfg` is the worker's own audio_transcribe block.
+// Returns { port, close }.
 export async function startTranscriptorServer({
   port = TRANSCRIPTOR_DEFAULT_PORT,
   bind = '127.0.0.1',
@@ -96,28 +66,19 @@ export async function startTranscriptorServer({
 } = {}) {
   if (!keyB64) throw new Error('startTranscriptorServer: keyB64 (bus.key) is required');
 
-  // ONE DECODE AT A TIME (operator 2026-09-16). This endpoint is the machine's chokepoint: on
-  // 2026-09-14 dolly ran three whisper-cli at once and paged until none finished, and a resident
-  // whisper-server corrupts its state when two decodes overlap. Signed requests queue FIFO for
-  // a turn (createTurns: a long recording gives it up between pieces); `waiting` counts the ones in
-  // flight or queued (a request's arrival position). A caller that gives up while queued loses its
-  // turn: its decode never starts.
-  //
-  // ONE DECODE PER BYTES (src/tools/decode-once.mjs). The same note arrives from both nodes, and from
-  // each node once per connection whose account is in the chat. A request whose bytes are already
-  // queued or decoding takes no turn of its own: it waits for that decode. Bytes decoded a moment ago
-  // are answered from that result. A queued decode is skipped only once EVERY request waiting for it
-  // has given up.
-  //
-  // THAT MEMORY OUTLIVES THE WORKER (operator 2026-09-17). With the node's state/ folder it is kept in
-  // one file there (decode-once.mjs owns its bounds), so a node catching up after sleep or a restart is
-  // answered without a decode, and a lookup (GET /v1/transcript/<sha256>) answers without the audio.
+  // One decode at a time: concurrent decodes page the box out, and whisper-server corrupts its
+  // state. Requests queue FIFO (createTurns); `waiting` counts those in flight or queued. A
+  // caller that gives up while queued loses its turn.
+  // One decode per bytes (decode-once.mjs): the same note arrives from several nodes and
+  // connections, so a duplicate waits for the first and recent results are reused. A queued
+  // decode is skipped only when every waiter has left. With stateDir the memory persists, so
+  // lookups after a restart need no decode.
   const take = createTurns();
   let waiting = 0;
   const decodeOnce = createDecodeOnce({ store: stateDir ? fileStore(join(stateDir, MEMORY_FILE), (m) => onLog(`transcriptor: ${m}`)) : null });
 
-  // One body's decode, queued for its turn. job.waiters counts the requests waiting for it; when the
-  // last of them leaves before its turn, job.cancel() settles it empty, so nothing joins it any more.
+  // job.waiters counts the requests waiting; if all leave before its turn, job.cancel() settles
+  // it empty so nothing joins it.
   function enqueue(body, from, t0) {
     const job = { waiters: 0, started: false, cancelled: false };
     const position = waiting;
@@ -131,7 +92,7 @@ export async function startTranscriptorServer({
         if (job.cancelled) { turn.release(); return null; }
         job.started = true;
         const waited = Date.now() - t0;
-        // Extension is irrelevant — ffmpeg sniffs the container from content.
+        // No extension needed: ffmpeg sniffs the container.
         const tmp = join(tmpdir(), `egpt-transcriptor-${randomBytes(8).toString('hex')}.audio`);
         const t1 = Date.now();
         try {
@@ -158,8 +119,7 @@ export async function startTranscriptorServer({
     const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     const from = req.socket.remoteAddress;
 
-    // Answers a request with the decode it is served by. While that decode is still queued the request
-    // holds a claim on it; when the last claim leaves before its turn, the decode never runs.
+    // While the decode is queued the request holds a claim on it.
     const answer = async (served, job, t0) => {
       if (served !== 'recent') {
         job.waiters += 1;
@@ -172,7 +132,7 @@ export async function startTranscriptorServer({
           onLog(`transcriptor: ${from} left after ${Date.now() - t0}ms queued — its decode will not run`);
         });
       }
-      // "Still on it": an interim 102 while the caller waits, so a long decode is not taken for a dead worker.
+      // 102 while the caller waits, so a long decode is not taken for a dead worker.
       const beat = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.writeProcessing(); }, beatMs);
       let decoded;
       try { decoded = await job.result; } catch (e) { return json(500, { ok: false, error: String(e?.message ?? e) }); }
@@ -180,16 +140,15 @@ export async function startTranscriptorServer({
       if (!decoded) return;                                      // every request for it left before its turn
       const ms = Date.now() - t0;
       if (!decoded.transcript) return json(422, { ok: false, error: 'transcription produced nothing', ms });
-      // durationSec rides back so the main spine can mark the voice note (#3).
+      // durationSec lets the main spine mark the voice note.
       return json(200, { ok: true, transcript: decoded.transcript, durationSec: decoded.meta.durationSec, ms });
     };
 
     if (req.method === 'GET' && req.url === '/v1/health') {
       return json(200, { ok: true, role: 'transcriptor' });
     }
-    // THE HANDSHAKE (operator 2026-09-17): "do you have this sha?" A sha this worker has decoded, or is
-    // decoding, is answered with that transcript and no audio travels; an unknown one is answered 404,
-    // and the caller POSTs the audio. decode-once decides which.
+    // Lookup by sha: a decoded or in-flight sha is answered with no audio sent; else 404 and the
+    // caller POSTs.
     const lookup = req.method === 'GET' ? /^\/v1\/transcript\/([0-9a-f]{64})$/.exec(req.url) : null;
     if (lookup) {
       const sha = lookup[1];
@@ -205,13 +164,8 @@ export async function startTranscriptorServer({
       onLog(`transcriptor: lookup ${sha.slice(0, 12)} from ${from} served from an existing decode (${served === 'recent' ? 'a recent result' : 'already queued or decoding'}) — nothing uploaded`);
       return answer(served, job, Date.now());
     }
-    // "I DECODED THIS SHA ELSEWHERE" (operator 2026-09-29). A node that decoded these bytes on its own
-    // whisper-cli while this worker was unreachable PUTs the {sha -> transcript} here so this worker
-    // learns the sha is done and never decodes it again (the lookup/POST of those bytes is then a hit).
-    // The claimed sha rides inside the signed body, so the signature (over sha256(body), exactly a POST
-    // of this JSON) covers both the sha and the transcript. decode-once.put is idempotent: a sha already
-    // decoded or in flight is left untouched, so a re-publish, or a publish of what this worker already
-    // has, changes nothing.
+    // A transcript decoded elsewhere, so these bytes are never decoded here. The sha is inside
+    // the signed body; decode-once.put leaves a known or in-flight sha as it is.
     const publish = req.method === 'PUT' ? /^\/v1\/transcript\/([0-9a-f]{64})$/.exec(req.url) : null;
     if (publish) {
       const urlSha = publish[1];
@@ -245,9 +199,8 @@ export async function startTranscriptorServer({
     let size = 0, overflow = false;
     req.on('data', (c) => {
       size += c.length;
-      // Over the cap: answer 413 now and drain the rest unread. Destroying the request instead reset
-      // the connection before the 413 was written, so the caller saw a transport failure - a worker
-      // that looked down - rather than one file that is too big.
+      // Over the cap: answer 413 now and drain the rest. Destroying the request resets the
+      // connection before the 413 is written, and the worker looks down.
       if (size > MAX_BODY_BYTES) { if (!overflow) json(413, { ok: false, error: 'body too large' }); overflow = true; return; }
       chunks.push(c);
     });
@@ -281,13 +234,10 @@ export async function startTranscriptorServer({
   };
 }
 
-// ── main-spine side ───────────────────────────────────────────────────
-// POST one audio file to a worker. Returns the transcript string.
-// Throws on transport/auth/server errors and on empty transcription —
-// every throw is the wrapper's signal to fall back to local whisper.
-//
-// `timeoutMs` is the longest the worker may stay SILENT: a worker still on it says so (102), and the wait goes on.
-// (node:http, not fetch(): fetch() gives up on any response after 300s.)
+// Main-spine side.
+// POST one audio file to a worker -> the transcript. Every failure, empty included, throws, and
+// the caller falls back to local whisper. `timeoutMs` is the longest the worker may stay silent
+// (it sends 102 while working). node:http, because fetch() gives up on a response after 300s.
 function send(url, { method = 'GET', headers, body, timeoutMs }) {
   return new Promise((resolve, reject) => {
     let timer;
@@ -314,10 +264,8 @@ function send(url, { method = 'GET', headers, body, timeoutMs }) {
   });
 }
 
-// HANDSHAKE FIRST (operator 2026-09-17): "the initial request is handshake of 'do you have this sha?': if
-// no then 'sending audio', if yes then 'response is transcript'". A lookup that is not a transcript (the
-// worker's 404 unknown, an older worker's 404 not found, any failure but a timeout) reads as unknown and the audio is
-// POSTed as before, so a lookup never costs the transcript.
+// Looks the sha up first. Any answer but a transcript (404, or a failure other than a timeout)
+// reads as unknown and the audio is POSTed, so a lookup never costs the transcript.
 export async function transcribeViaEndpoint(audioPath, { endpoint, keyB64, timeoutMs = CLIENT_TIMEOUT_MS }, log = () => {}, meta = null) {
   const body = await readFile(audioPath);
   const sha = sha256Hex(body);
@@ -343,17 +291,14 @@ export async function transcribeViaEndpoint(audioPath, { endpoint, keyB64, timeo
       throw Object.assign(new Error(`worker ${res.status}: ${j.error ?? 'no transcript'}`), { status: res.status });
     }
   }
-  if (meta && Number.isFinite(j.durationSec)) meta.durationSec = j.durationSec;   // duration from the worker's WAV (#3)
+  if (meta && Number.isFinite(j.durationSec)) meta.durationSec = j.durationSec;
   log(`transcribe: remote worker → ${j.transcript.length}ch in ${j.ms ?? '?'}ms${known ? ' (it knew these bytes: nothing uploaded)' : ''}`);
   return j.transcript;
 }
 
-// PUBLISH a transcript this node decoded locally to a worker (operator 2026-09-29). The worker records
-// {sha -> transcript} so it never decodes those bytes again — the reconcile that closes the "decoded on
-// kg while dolly was down, decoded again on dolly later" gap. Best-effort and idempotent: returns true
-// only on the worker's 200; any failure (worker down, an OLD worker with no publish route, a refusal)
-// returns false WITHOUT throwing, so the caller keeps the result pending and tries again when the worker
-// is next reachable. Signed exactly like a POST of the JSON body, with the sha inside that signed body.
+// Send a transcript this node decoded itself to a worker, so it never decodes those bytes.
+// Best-effort and idempotent: true only on 200, false without throwing otherwise, so the caller
+// keeps it pending and retries.
 export async function publishTranscript(endpoint, { keyB64, sha, transcript, durationSec, timeoutMs = CLIENT_TIMEOUT_MS } = {}) {
   if (!endpoint || !keyB64 || !sha || !transcript) return false;
   const url = endpoint.replace(/\/+$/, '');
@@ -372,10 +317,8 @@ export async function publishTranscript(endpoint, { keyB64, sha, transcript, dur
   }
 }
 
-// Drop-in replacement for transcribeAudioFile with remote-first behavior:
-// worker when `endpoint` is set and healthy, LOCAL whisper on any failure.
-// `getKey` is lazy (async) so callers don't need the bus key at wire-up
-// time. Same (path, cfg, log) signature the bridges already use.
+// transcribeAudioFile's signature, remote first: the worker when `endpoint` is set, local whisper
+// on any failure. getKey is lazy so callers need no bus key at wire-up.
 export function makeRemoteFirstTranscriber({ endpoint, getKey, timeoutMs = CLIENT_TIMEOUT_MS, local = transcribeAudioFile } = {}) {
   return async function transcribe(audioPath, cfg = {}, log = () => {}, meta = null) {
     if (endpoint) {

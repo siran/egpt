@@ -1,56 +1,17 @@
-// ear-probe.mjs — THE DEAF-BRIDGE DETECTOR (operator 2026-07-07; redesigned by the
-// operator 2026-07-26: "a deaf-bridge detection (beeper) could be done using telegram api
-// and self sending a message to spine").
+// Deaf-bridge detector: a message is injected with Telegram's own API and must come back through
+// the Beeper bridge. It never reads the bridge's isAlive(), which stays "open" while deaf, and
+// it does not judge by inbound silence, which a quiet night or a draining backlog fakes.
 //
-// WHY IT EXISTS — a MEASURED outage, 2026-07-07: the Beeper limb was DEAF for ~8.5 HOURS.
-// The process was alive, the spine tick was beating, the WebSocket reported "open", the
-// machine was confirmed not asleep — and ZERO inbound arrived on real traffic, so operator
-// commands were silently unheard. Nothing in the system could see it: the daemon's deadman
-// (src/daemon-runtime.mjs checkLiveness) only proves the LOOP runs, and the bridge's own
-// isAlive() IS that "open" flag — the one thing that stays true through this exact failure.
-// So this probe never reads it. A detector built on the liar detects nothing.
+// The sender shares nothing with the receiver, so the message travels the ordinary inbound path.
+// The match is string equality on a nonce, only while a probe is in flight.
 //
-// A PASSIVE last-inbound-age check was REJECTED by the operator: it false-alarms on a quiet
-// night AND a draining backlog masks real deafness (lines scroll while the ear is broken —
-// both happened that day). The check is ACTIVE: put a message into the chat network and
-// require it to come back through the bridge.
-//
-// THE SENDER IS OUT OF BAND. The message is injected with TELEGRAM'S OWN API, not through
-// Beeper. That is the whole design: send and receive must not share machinery. A self-echo
-// probe (post through Beeper, wait for Beeper to hand it back) drags in own-send semantics —
-// wasSentByUs / the sent-id set / the isSender handling that has already caused two separate
-// bugs in this codebase's history — and it tests a path no human message takes. An
-// independent sender means NOTHING about the probe message is "ours" as far as the bridge is
-// concerned: it travels the ORDINARY inbound path, which is precisely the path the outage
-// broke and precisely what _wsReady lies about.
-//
-// NO MARKER IN THE BODY. The correlation is not a sentinel token classifying other people's
-// traffic (the shape this codebase has removed twice — see the 👂 coverage history, ROADMAP
-// §0). We know the EXACT string we injected, because we injected it: the match is string
-// EQUALITY against that one nonce, consulted only while a probe is in flight, and it decides
-// nothing about any other message. `normalize` exists solely to undo the transport's known
-// lossy encoding (Beeper delivers text as HTML) before that equality — it is not resemblance
-// matching and there is no threshold.
-//
-// IT CANNOT STORM. One probe in flight at a time (a tick that finds one running is dropped,
-// not queued) and one tick per `everyMs`, so the outbound is structurally bounded to at most
-// one message per window no matter what. NOTE for the operator: this send does NOT pass
-// through the node's send guard (src/loop-guard.mjs) — it regulates what the SPINE emits to its
-// limbs, and this leaves via Telegram, below/beside every limb. The bound above is the whole
-// bound, which is why the cadence is minutes and the non-overlap rule is structural.
-//
-// FAIL CLOSED, NEVER FATAL: no token, no chat id, or a non-positive cadence and the probe is
-// simply OFF — no boot error, and never a fallback to some other transport. An injection that
-// FAILS (Telegram unreachable, bot not in the chat, HTTP error) is INCONCLUSIVE, never
-// "deaf": a broken sender must not be able to restart the bridge.
+// One probe at a time and one per `everyMs`: that is the whole send bound, since it bypasses the
+// loop guard. No token, chat id or cadence = off. A failed injection is inconclusive, never
+// "deaf".
 
 const TELEGRAM_API = 'https://api.telegram.org';
 
-/**
- * The out-of-band injector: ONE Telegram Bot API sendMessage. Nothing here touches Beeper.
- * `apiBase` is injectable so tests point it at a local fake instead of the real API.
- * Throws on a non-2xx — the caller reads a throw as INCONCLUSIVE.
- */
+// One Telegram sendMessage. Throws on non-2xx, which the caller reads as inconclusive.
 export async function injectViaTelegram({ token, chatId, text, apiBase = TELEGRAM_API, fetchFn = fetch }) {
   const res = await fetchFn(`${apiBase}/bot${token}/sendMessage`, {
     method: 'POST',
@@ -63,20 +24,14 @@ export async function injectViaTelegram({ token, chatId, text, apiBase = TELEGRA
 
 /**
  * @param {object} o
- * @param {(text: string) => Promise<any>} [o.inject]  put `text` into the chat network out of
- *   band (default: none → the probe is OFF). Beeper's limb wires injectViaTelegram here.
- * @param {(why: string) => void} o.restart            what to do when the message never arrives.
- * @param {number} o.everyMs                           cadence; <= 0 = OFF.
- * @param {number} o.timeoutMs                         how long the injected message may take to
- *   come back through the bridge before the ear is called deaf.
- * @param {number} [o.firstMs]                         delay before the FIRST probe — short on
- *   purpose, so every deploy/respawn gets a real end-to-end check within seconds instead of a
- *   full cadence later (the post-deploy smoke, for free).
- * @param {{set:Function, clear:Function}} o.scheduler timer seam (tests drive a fake clock).
- * @param {(s: any) => string} [o.normalize]           undo the transport's lossy encoding before
- *   the equality compare (Beeper delivers HTML).
- * @param {() => boolean} [o.paused]                   true while Beeper restarts for an update: no
- *   probe starts and a probe in flight gives no verdict.
+ * @param {(text: string) => Promise<any>} [o.inject]  sends `text` out of band; none = off
+ * @param {(why: string) => void} o.restart  called when the message never arrives
+ * @param {number} o.everyMs     cadence; <= 0 = off
+ * @param {number} o.timeoutMs   how long the message may take to come back
+ * @param {number} [o.firstMs]   first probe delay, short so every restart is checked soon
+ * @param {{set:Function, clear:Function}} o.scheduler
+ * @param {(s: any) => string} [o.normalize]  undoes the transport's encoding (Beeper sends HTML)
+ * @param {() => boolean} [o.paused]  true while Beeper restarts for an update: no probe, no verdict
  * @param {(m: string) => void} [o.onLog]
  * @param {() => number} [o.now]
  */
@@ -96,8 +51,7 @@ export function createEarProbe({
   let waiting = null;   // { want, timer } while a probe is in flight
   let tick = null, stopped = false;
 
-  // Every inbound body the bridge delivers, while a probe is in flight. A null check on the
-  // hot path when there is none — which is almost always.
+  // Fed every inbound body.
   function heard(text) {
     const w = waiting;
     if (!w) return;
@@ -118,15 +72,12 @@ export function createEarProbe({
   }
 
   async function run() {
-    if (waiting || stopped || paused()) return;   // never overlap: a tick during a probe is DROPPED, not queued
-    // The nonce IS the correlation key — a string only this probe knows, matched by equality.
-    // No dots (a domain-like token gets auto-linkified in transit and would not compare equal).
+    if (waiting || stopped || paused()) return;   // a tick during a probe is dropped
+    // No dots: a domain-like token gets linkified in transit and would not compare equal.
     const text = `egpt ear check ${now()} ${Math.random().toString(36).slice(2, 8)}`;
     const w = { want: normalize(text), timer: null };
-    // The LISTENER is armed before the injection — delivery through Beeper can beat the
-    // Telegram HTTP response — but the CLOCK is not. A slow or hanging sender must never be
-    // able to run out the arrival window and be scored as deafness; the window measures how
-    // long the message takes to come back AFTER Telegram accepted it, nothing else.
+    // Listen before injecting (delivery can beat the HTTP response), but start the clock after,
+    // so a slow sender is never scored as deafness.
     waiting = w;
     try {
       await inject(text);
@@ -137,7 +88,7 @@ export function createEarProbe({
       }
       return;
     }
-    if (waiting !== w) return;   // it already arrived (verdict settled), or we were stopped
+    if (waiting !== w) return;   // already arrived, or stopped
     w.timer = scheduler.set(() => verdict(false), timeoutMs);
   }
 

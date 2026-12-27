@@ -1,12 +1,6 @@
 /**
- * YouTube Transcript Extractor via Chrome DevTools Protocol
- *
- * Extracts transcripts from YouTube videos by opening the page via CDP,
- * clicking the transcript button, and reading the sidebar content.
- *
- * Usage:
- *   const { extractYouTubeTranscript } = await import('./extract-yt-transcript.mjs');
- *   const transcript = await extractYouTubeTranscript(videoUrl);
+ * YouTube transcript extractor over CDP: opens the video, clicks the transcript button and reads
+ * the panel.
  */
 
 import { openTab, listTabs, closeTab } from './cdp.mjs';
@@ -15,7 +9,6 @@ export async function extractYouTubeTranscript(url, { verbose = false } = {}) {
   if (verbose) console.log('Opening YouTube video: ' + url);
   const targetId = await openTab(url);
 
-  // Wait for tab to appear in listing
   let tab = null;
   const deadline = Date.now() + 6000;
   while (!tab && Date.now() < deadline) {
@@ -27,7 +20,6 @@ export async function extractYouTubeTranscript(url, { verbose = false } = {}) {
   if (!tab) throw new Error('Tab did not appear in Chrome tab list');
   if (verbose) console.log('Tab opened, waiting for YouTube to load...');
 
-  // Wait for page to load
   await new Promise(r => setTimeout(r, 3000));
 
   return new Promise((resolve, reject) => {
@@ -42,7 +34,7 @@ export async function extractYouTubeTranscript(url, { verbose = false } = {}) {
     const cleanup = () => {
       clearTimeout(timeout);
       try { ws.close(); } catch {}
-      closeTab(targetId).catch(e => console.error(`!! extract-yt-transcript.mjs:[promise-catch] ${e?.message ?? e}`)); // Close tab in background
+      closeTab(targetId).catch(e => console.error(`!! extract-yt-transcript.mjs:[promise-catch] ${e?.message ?? e}`));
     };
 
     ws.addEventListener('error', () => {
@@ -72,7 +64,6 @@ export async function extractYouTubeTranscript(url, { verbose = false } = {}) {
 
     ws.addEventListener('open', async () => {
       try {
-        // Mute video first
         if (verbose) console.log('Muting video...');
         const muteScript = `(() => {
           // Mute all video elements
@@ -96,7 +87,6 @@ export async function extractYouTubeTranscript(url, { verbose = false } = {}) {
           if (verbose) console.log('Mute result:', e.message);
         }
 
-        // Click transcript button
         if (verbose) console.log('Clicking transcript button...');
         const clickScript = `(() => {
           const btn = document.querySelector('[aria-label*="transcript"], [aria-label*="Transcript"]');
@@ -116,10 +106,8 @@ export async function extractYouTubeTranscript(url, { verbose = false } = {}) {
           if (verbose) console.log('Click attempt result:', e.message);
         }
 
-        // Wait for transcript panel to load
         await new Promise(r => setTimeout(r, 5000));
 
-        // Extract transcript via multiple methods
         if (verbose) console.log('Extracting transcript segments...');
         const extractScript = `(() => {
           // Method 1: ytd-transcript-segment-renderer (standard YouTube)
@@ -215,7 +203,6 @@ export async function extractYouTubeTranscript(url, { verbose = false } = {}) {
   });
 }
 
-// CLI entry point
 const isMainModule = process.argv[1].includes('extract-yt-transcript');
 if (isMainModule) {
   const videoUrl = process.argv[2] || 'https://www.youtube.com/live/AYXCkQsMqEA?si=214oLPmkYrJZPuUW';

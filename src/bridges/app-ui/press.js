@@ -1,9 +1,7 @@
-// press.js — a hold on an element, shared by the chat's bubbles and the chats list's rows. The WebView turns a hold into a
-// selection, a drag or its own menu (contextmenu, then pointercancel instead of pointerup), so: a hold of PRESS_MS, ended with
-// nothing selected, calls open(e) on release; a contextmenu that native(e) accepts calls it at once; the click that may still
-// follow is swallowed. A drift past PRESS_SLOP, a cancel or stop() (the owner's scroll) ends the hold. One press() per view.
-export const PRESS_MS = 500;    // a hold this long, ended with nothing selected, opens the menu
-export const PRESS_SLOP = 10;   // px a finger may drift meanwhile
+// press.js — a hold on an element. The WebView turns a hold into a selection, drag or contextmenu (pointercancel, not
+// pointerup), so open(e) is called on release if nothing got selected, or at once on a contextmenu native(e) accepts.
+export const PRESS_MS = 500;
+export const PRESS_SLOP = 10;
 
 export function press() {
   let pressing = null, held = false, swallow = false;

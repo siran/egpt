@@ -1,6 +1,4 @@
-// chat-tabs.js — a chat's Media and Links panes (GET /app/chats/<id>/media and /links), in the chat's place; chat.js opens them.
-// Media: a grid of thumbnails for images (a tap opens the viewer), a row for any other file (a tap opens it, as in the chat);
-// Links: host, url and date, a tap opens it outside. Each list is read when its pane is shown, a page at a time.
+// chat-tabs.js — a chat's Media and Links panes.
 import { api, chatPath, openInApp } from './api.js';
 import { h, size, whenShort, showError } from './dom.js';
 import { t } from './i18n.js';
@@ -9,24 +7,24 @@ import { icon } from './icons.js';
 const PAGE = 60, RETRIES = 3;
 const isImage = (it) => /^image\//.test(it.mime ?? '');
 const isVideo = (it) => /^video\//.test(it.mime ?? '');
-const inGallery = (it) => isImage(it) || isVideo(it);   // audio and documents are not in the viewer
+const inGallery = (it) => isImage(it) || isVideo(it);
 const isAudio = (it) => /^audio\//.test(it.mime ?? '');
-const AUTO = /^\d{8}-\d{6}-/;   // a name the node gave a saved file: nothing to read
+const AUTO = /^\d{8}-\d{6}-/;   // a name the node gave a saved file
 const typeOf = (it) => (isImage(it) ? t('Photo') : isAudio(it) ? t('Voice note') : /^video\//.test(it.mime ?? '') ? t('Video') : /\/pdf$/.test(it.mime ?? '') ? 'PDF' : t('Document'));
 const label = (it) => (AUTO.test(it.name) ? it.caption || it.from || typeOf(it) : it.name);
 const caption = (it) => [it.from, it.caption].filter(Boolean).join(' — ') || label(it);
 const fileOf = (it) => ({ id: decodeURIComponent(it.url.split('/').pop()), name: it.name, mime: it.mime });
 const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
 
-// view(items, at, more): the chat's gallery viewer; more: { has(), load() } for the pages the Media pane has not read yet. onTab(name): what show(name) shows, 'chat' | 'media' | 'links'.
+// more: { has(), load() } for pages the Media pane has not read.
 export function chatTabs(chatId, { view, onTab }) {
   const mediaPane = h('div', { class: 'tabpane', hidden: true });
   const linksPane = h('div', { class: 'tabpane', hidden: true });
-  const pages = {};   // name → { has(), load() } of its paged list
+  const pages = {};
   const panes = { media: mediaPane, links: linksPane };
   let gone = false;
 
-  // A paged list in `pane`: load(before) → the next items; draw(items, list) adds them.
+  // load(before) → the next items; draw(items, list) adds them.
   function paged(pane, name, draw, emptyText) {
     const list = h('div', { class: name === 'media' ? 'mediagrid' : 'linklist' });
     const more = h('button', { type: 'button', class: 'btn', hidden: true }, t('Load more'));
@@ -52,7 +50,6 @@ export function chatTabs(chatId, { view, onTab }) {
     return next();
   }
 
-  // The gallery as the viewer takes it: the list's images and videos, in the grid's order, and the pages after them.
   const galleryItem = (i) => ({ src: i.url, name: caption(i), video: isVideo(i),
     actions: () => [h('a', { class: 'btn', href: i.url, download: i.name, onclick: (ev) => openInApp(ev, fileOf(i)) }, t('Download'))] });
   const openGallery = (all, it) => {

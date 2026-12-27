@@ -1,5 +1,4 @@
-// links.js — #/links: every link of the daily links notes (linklog.js), one row per link, newest first, as the phone app's
-// Links tab shows them; a link pasted here is written into today's note, a note typed under a link into its line.
+// links.js — #/links: every link of the daily links notes (linklog.js).
 import { h, header, showError, tabbed } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
@@ -13,14 +12,12 @@ const readDraft = (url) => { try { return localStorage.getItem(NOTE_DRAFT + url)
 const writeDraft = (url, v) => { try { if (v == null) localStorage.removeItem(NOTE_DRAFT + url); else localStorage.setItem(NOTE_DRAFT + url, v); } catch (e) { showError(e); } };
 const linkNotes = () => notes.all().filter((n) => log.isLinksNote(n.id));
 
-// Today's note gets the links, as a share to the phone does.
 export function saveLinks(text, when = new Date()) {
   const found = log.prepare(text).urls;
   if (!found.length) return null;
   const day = log.isoDay(when), time = `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
   return notes.apply(log.noteId(day), (body) => log.appendAll(body, day, time, found));
 }
-// A link's note, in every links note that holds its line.
 export async function setLinkNote(url, text) {
   const at = log.noteTarget(linkNotes(), url);
   if (!at) return;
@@ -88,11 +85,11 @@ export function linksView() {
       isWeb(g.url) ? openLink(g.url) : null),
       unfolded ? details(g) : null);
   }
-  // force: the user's own act. A live change never redraws under a note being typed; it is drawn once that closes.
+  // force: the user's own act; a live change never redraws under a note being typed
   function draw(force = false) {
     if (!notes.loaded() || (editing && !force)) return;
     groups = log.groupLinks(log.allEntries(linkNotes()));
-    if (first) {   // a note left typed: its row, open again
+    if (first) {
       const left = groups.find((g) => readDraft(g.url) != null);
       if (left) open = editing = left.url;
       first = false;

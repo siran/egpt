@@ -23,11 +23,10 @@ export const TEMPLATES = {
 // Only known variables are filled; an unknown {x} stays as written, so a typo shows.
 export const fill = (tpl, vars) => tpl.replace(/\{([\w-]+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k] ?? '') : m));
 
-// ── system_messages: every line the node posts to its log channel (log_to_group, else admin_channel) ──
-// Lookup for a kind: config.yaml `system_messages.<kind>` → the pack of config `language` → en_US
-// (config/locales/<language>.yaml, THE place the default texts live; the code holds only the variables).
-// A blank string at any rung → that line is not posted; anything else goes through fill. A line built
-// from many optional parts is templated by its frame, the assembled body arriving as {details}.
+// system_messages: every line the node posts to its log channel. Lookup: config
+// `system_messages.<kind>`, else the `language` pack, else en_US (config/locales/<language>.yaml
+// holds the default texts). A blank string at any rung means the line is not posted. A line built
+// from optional parts is templated by its frame, the body arriving as {details}.
 const NODE = "this node's name (node_name)";
 const DETAILS = 'the assembled body, with its own leading separator; may be empty';
 export const SYSTEM_MESSAGES = {

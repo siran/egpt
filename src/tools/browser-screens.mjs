@@ -1,21 +1,17 @@
-// src/tools/browser-screens.mjs — A SCREEN PER BROWSER GROUP on a container node (plans/2611022204-BROWSER-SCREENS.md,
-// operator 2026-11-02 #119: "yes, a screen per browser group"). `:99` holds both Beepers and stays the operator's;
-// each group's Chrome (eGPT's pipe one and the plain sign-in one) opens on its own Xvfb, `:100` and up, with its own
-// x11vnc (localhost only, -shared -forever) and its own websockify/noVNC, so a link to it shows that group's browser
-// and nothing else. A group keeps its display number (state/browser-screens.json); its ports follow the number the
-// way :99 has 5900/6080 — :100 → 5901/6081.
+// A screen per browser group on a container node. `:99` (both Beepers) is the operator's; each
+// group's Chrome opens on its own Xvfb from `:100`, with its own x11vnc (localhost) and
+// websockify/noVNC, so its link shows that browser only. A group keeps its display number
+// (state/browser-screens.json) and its ports follow it (:100 -> 5901/6081).
 //
-// The processes are started detached and their pids kept beside the number, so a spine restart (/upgrade) leaves
-// them, and the Chromes on them, running; a pid is only trusted while /proc says it is still that program on that
-// display or port. A screen stays up until /browser close (operator #121: "don't close anything automatically").
+// Processes are detached with their pids saved, so a spine restart leaves them running; a pid is
+// trusted only while /proc shows that program on that display or port. A screen stays until
+// /browser close.
 //
-// Passwords: x11vnc reads `-passwdfile read:<file>` (a full-control line, then `__BEGIN_VIEWONLY__` and a view-only
-// one) and re-reads it for every new client, so each tunnel opening writes fresh ones with no x11vnc restart
-// (screen-tunnel.mjs). The plan's `-rfbauth` + `-viewpasswd` would put them on the command line and fix them for
-// the process's life. VNC uses only the first 8 characters: 6 random bytes, base64url.
+// x11vnc re-reads `-passwdfile read:<file>` per client, so each tunnel gets fresh passwords
+// without a restart and none appear on a command line. VNC uses only 8 characters.
 //
-// A desktop node (Windows, or no Xvfb/x11vnc/websockify/noVNC here) has no screens: `available()` is false and the
-// group's Chrome opens as a normal window on that machine (plan decision 8).
+// Without Xvfb, x11vnc, websockify and noVNC (or on Windows) `available()` is false and Chrome
+// opens as a normal window.
 import { spawn as nodeSpawn, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, closeSync } from 'node:fs';
 import { join, delimiter, basename } from 'node:path';
@@ -29,7 +25,7 @@ const START_WAIT_MS = 10_000;
 
 export const portsOf = (display) => ({ rfbPort: 5900 + display - 99, webPort: 6080 + display - 99 });
 
-// A group keeps its number; a new group takes the lowest number from :100 no other group holds.
+// A group keeps its number; a new one takes the lowest free from :100.
 export function allocateDisplay(screens, group) {
   if (Number.isInteger(screens[group]?.display)) return screens[group].display;
   const used = new Set(Object.values(screens).map((s) => s?.display));
@@ -38,8 +34,8 @@ export function allocateDisplay(screens, group) {
   return n;
 }
 
-// /proc/net/tcp{,6} rows: `sl local rem st …`, ports in hex. `state` 01 = ESTABLISHED, 0A = LISTEN. Counting
-// the LOCAL port only takes the server's side of each session (websockify → x11vnc is local at both ends).
+// /proc/net/tcp{,6} rows, ports in hex; state 01 = ESTABLISHED, 0A = LISTEN. Only the local port
+// is counted, so a session counts once.
 export function sessionsOn(tables, port, state = '01') {
   const hex = `:${port.toString(16).toUpperCase().padStart(4, '0')}`;
   let n = 0;
@@ -56,8 +52,7 @@ const readOr = (p, fallback) => { try { return readFileSync(p, 'utf8'); } catch 
 const procTcp = () => ['/proc/net/tcp', '/proc/net/tcp6'].map((p) => readOr(p, ''));
 const procArgv = (pid) => readOr(`/proc/${pid}/cmdline`, '').split('\0').filter(Boolean);
 const onPath = (bin) => String(process.env.PATH ?? '').split(delimiter).some((d) => d && existsSync(join(d, bin)));
-// Milliseconds since the last X input on a display: xprintidle (XScreenSaverQueryInfo). VNC clients inject real X events, so a
-// viewer's click or key resets it. Throws when the probe cannot answer: the caller decides what that means.
+// Ms since the last X input on a display (VNC clients inject real events). Throws if unknown.
 const xprintidle = (display) => {
   const ms = Number.parseInt(execFileSync('xprintidle', { env: { ...process.env, DISPLAY: display }, encoding: 'utf8', timeout: 5000 }), 10);
   if (!Number.isFinite(ms) || ms < 0) throw new Error(`xprintidle gave no idle time on ${display}`);
@@ -76,8 +71,8 @@ export function createBrowserScreens({ egptHome, platform = process.platform, sp
   const pwPath = (group) => join(dirOf(group), 'passwd');
   const read = () => { try { return JSON.parse(readFileSync(statePath, 'utf8')) ?? {}; } catch { return {}; } };
   const write = (all) => { mkdirSync(join(egptHome, 'state'), { recursive: true }); writeFileSync(statePath, JSON.stringify(all, null, 2) + '\n'); };
-  // The pid is still that program, on that display/port: argv[0] is it (argv[1] under an interpreter: websockify is
-  // python), and the needle is one of its arguments.
+  // The pid is still that program on that display or port (argv[1] under an interpreter, as
+  // websockify is python).
   const running = (pid, bin, needle) => { if (!pid) return false; const a = argvOf(pid); return a.slice(0, 2).some((x) => basename(x).startsWith(bin)) && a.includes(String(needle)); };
   const ensuring = new Map();
 
@@ -98,7 +93,7 @@ export function createBrowserScreens({ egptHome, platform = process.platform, sp
   }
   const listening = (port) => sessionsOn(tcp(), port, '0A') > 0;
 
-  // Fresh passwords, or the ones this screen's x11vnc reads now.
+  // Fresh passwords, or the current ones.
   function passwords(group, { fresh = false } = {}) {
     if (!fresh) {
       const [control, , view] = readOr(pwPath(group), '').split('\n');
@@ -143,21 +138,21 @@ export function createBrowserScreens({ egptHome, platform = process.platform, sp
   }
 
   return {
-    // A container node: the screen programs and noVNC are here, and it is not Windows.
+    // Container node only.
     available: () => platform !== 'win32' && ['Xvfb', 'x11vnc', 'websockify'].every((b) => has(b)) && exists(NOVNC_DIR),
-    // Start (or find) the group's screen → { group, display: ':100', rfbPort, webPort }. Single-flight per group.
+    // Start or find the group's screen -> { group, display, rfbPort, webPort }, single-flight.
     ensure(group) {
       if (!ensuring.has(group)) ensuring.set(group, bringUp(group).finally(() => ensuring.delete(group)));
       return ensuring.get(group);
     },
-    // The group's X input idle ms (the idle timer: a viewer's click or typing counts as use). Throws: no screen, or no answer.
+    // X input idle ms. Throws if no screen or no answer.
     idleMs(group) {
       const n = read()[group]?.display;
       if (!Number.isInteger(n)) throw new Error(`no screen for ${group}`);
       return xIdle(`:${n}`);
     },
-    // /browser close: stop its noVNC, x11vnc and Xvfb (a Chrome still on it goes with its X server). The number stays.
-    // `keepDisplay` (the idle timer): only the viewing side stops, the Xvfb and the Chrome on it stay. → whether anything was running.
+    // Stop noVNC, x11vnc and Xvfb (and so its Chrome); the number stays. `keepDisplay` stops only
+    // the viewing side. Returns whether anything ran.
     close(group, { keepDisplay = false } = {}) {
       const all = read();
       const s = all[group];
@@ -173,11 +168,11 @@ export function createBrowserScreens({ egptHome, platform = process.platform, sp
       if (any) log(`browser screen ${group}: closed ${d}`);
       return any;
     },
-    // The groups whose screen is up now (their Xvfb runs) → [{ group, display: ':100' }]: /browsers (operator 2026-11-20).
+    // Groups whose Xvfb runs -> [{ group, display }] (/browsers).
     open: () => Object.entries(read()).filter(([, s]) => Number.isInteger(s?.display) && running(s.xvfb, 'Xvfb', `:${s.display}`)).map(([group, s]) => ({ group, display: `:${s.display}` })),
-    // The screen's ports, when it has a number (no process is started).
+    // Ports for a numbered group; starts nothing.
     portsOf: (group) => { const n = read()[group]?.display; return Number.isInteger(n) ? portsOf(n) : null; },
-    // Viewers = established sessions on its x11vnc port (not the noVNC one: cloudflared keeps keep-alives open there).
+    // Established sessions on the x11vnc port (cloudflared keeps keep-alives on the noVNC one).
     viewers(group) { const n = read()[group]?.display; return Number.isInteger(n) ? sessionsOn(tcp(), portsOf(n).rfbPort) : 0; },
     passwords,
   };

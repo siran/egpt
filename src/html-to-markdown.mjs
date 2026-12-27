@@ -1,18 +1,5 @@
-// html-to-markdown.mjs — convert inbound transport HTML to markdown.
-//
-// Beeper delivers message text as HTML ("<p>te entiendo</p>", "<a href=…>"), so
-// the raw text reaching the model and transcript.md was markup (operator
-// 2026-06-16, the `morgan` thread). This converts it to markdown AT THE BRIDGE,
-// before dispatch/transcript — decoding the transport's wire format is a limb
-// job, like downloading attachment bytes (GENOME I2). Markdown is the target,
-// not flat text: links and emphasis stay legible to the model instead of being
-// flattened away. It is the inbound complement of the outbound md→TG-HTML path.
-//
-// Pure + Node-free (no DOMParser, no node:*): a small, deterministic transform
-// over the subset Beeper/Matrix actually emits. Idempotent on plain text — text
-// with no tags and no entities returns unchanged (only end-trimmed). (Echo
-// suppression keeps its own lossy `_normEcho` compare-key in beeper.mjs; this is
-// the fidelity-preserving display conversion, a separate concern.)
+// Beeper delivers text as HTML; this turns it into markdown at the bridge, over the subset
+// Beeper/Matrix emits. Plain text comes back unchanged apart from trimming.
 
 function stripTags(s) { return String(s).replace(/<[^>]+>/g, ''); }
 
@@ -32,22 +19,22 @@ export function htmlToMarkdown(html) {
   if (html == null) return '';
   let s = String(html);
   if (!s) return '';
-  // line breaks + block boundaries → newlines
+  // line breaks and block ends
   s = s.replace(/<br\s*\/?>/gi, '\n');
   s = s.replace(/<li[^>]*>/gi, '\n- ');
   s = s.replace(/<\/(p|div|li|h[1-6]|blockquote|ul|ol)>/gi, '\n');
-  // links → [text](href) (before the general tag-strip)
+  // links, before the tag strip
   s = s.replace(/<a\b[^>]*?\bhref=(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi,
     (_, _q, href, txt) => { const t = stripTags(txt).trim(); return `[${t || href}](${href})`; });
-  // emphasis / code / strike → markdown (open and close map to the same marker)
+  // emphasis, code, strike
   s = s.replace(/<\/?(strong|b)\b[^>]*>/gi, '**');
   s = s.replace(/<\/?(em|i)\b[^>]*>/gi, '*');
   s = s.replace(/<\/?(code|tt|pre)\b[^>]*>/gi, '`');
   s = s.replace(/<\/?(s|del|strike)\b[^>]*>/gi, '~~');
-  // drop any remaining tags, then unescape entities (so &lt; becomes content, not a tag)
+  // strip other tags BEFORE unescaping, so &lt; stays content
   s = stripTags(s);
   s = unescapeEntities(s);
-  // tidy whitespace: drop trailing space before newlines, collapse blank runs, trim
+  // whitespace
   s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return s;
 }

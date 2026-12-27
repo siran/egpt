@@ -1,14 +1,7 @@
-// tools/bus.mjs — node-side helpers for the egpt CDP control-plane bus.
-//
-// The bus is one tab in the brain Chrome serving tools/bus.html via the
-// proxy. Both surfaces (shell + extension) attach a CDP session and:
-//   - read events: listen for Runtime.consoleAPICalled with arg 'egpt-bus'
-//   - write events: Runtime.evaluate -> window.bus.post(ev)
-//
-// Long content (full brain replies, file contents) does NOT travel here.
-// The bus carries short control events: attach-request, attach-reply,
-// turn-request, turn-reply, agents-probe, agents-reply, node-online, etc.
-// Anything bigger stays in conversation.md and Telegram.
+// Node-side helpers for the CDP control-plane bus: one tab in the brain Chrome serving bus.html.
+// Both surfaces (shell and extension) attach to it, read events from Runtime.consoleAPICalled
+// ('egpt-bus') and write with window.bus.post(ev). It carries short control events only; long
+// content stays in conversation.md and Telegram.
 
 import * as cdp from './cdp.mjs';
 import { signEvent, verifyEvent, generateKey, keyFromString } from './bus-sign.mjs';
@@ -18,11 +11,8 @@ import { EGPT_HOME } from '../egpt-home.mjs';   // profile-aware: EGPT_HOME sele
 
 export const BUS_PATH = '/bus.html';
 
-// Bus signing key. When set (via setBusKey), every outgoing event is
-// HMAC-signed and every incoming event is verified — invalid sigs
-// are dropped with a warning. Unsigned events still pass through
-// (permissive default for phased rollout). Phase 2 will add
-// optional encryption on top of this same key.
+// With a key set (setBusKey), outgoing events are HMAC-signed and incoming ones with an invalid
+// signature are dropped; unsigned events pass.
 let _busKeyBytes = null;
 let _onInvalidSig = null;       // override hook for tests/diagnostics
 export function setBusKey(b64OrNull) {
@@ -31,17 +21,11 @@ export function setBusKey(b64OrNull) {
 export function getBusKey() { return _busKeyBytes; }
 export function setBusInvalidSigHandler(fn) { _onInvalidSig = fn; }
 
-// Default path for the shell-side key file. Used by loadOrCreateBusKey
-// when no explicit override is given. Lives outside the source tree
-// so it survives repo re-clones.
+// The shell-side key file, outside the source tree.
 export const DEFAULT_KEY_PATH = path.join(EGPT_HOME, 'config', 'bus.key');
 
-// Load (or create) the shell-side bus key. Order of precedence:
-//   1. process.env.EGPT_BUS_KEY — for one-shot overrides, CI, etc.
-//   2. file at keyPath (default ~/.egpt/bus.key)
-//   3. generate a fresh key and write it to keyPath
-// Returns the base64url-encoded key string. Caller still has to call
-// setBusKey() — kept separate so this function stays a pure load.
+// The bus key, from $EGPT_BUS_KEY, else keyPath, else generated and written there. Returns
+// base64url; the caller still calls setBusKey().
 export async function loadOrCreateBusKey({ keyPath = DEFAULT_KEY_PATH } = {}) {
   const envKey = (process.env?.EGPT_BUS_KEY ?? '').trim();
   if (envKey) return envKey;
@@ -58,15 +42,9 @@ export async function loadOrCreateBusKey({ keyPath = DEFAULT_KEY_PATH } = {}) {
   return fresh;
 }
 
-// Push a key into the extension's chrome.storage.local by evaluating
-// a small script on the bus tab. The bus tab is an extension page so
-// it has chrome.storage access. Returns 'set' | 'replaced' | 'unchanged'
-// so the caller can log what actually happened.
-//
-// Threat note: this only works for someone who already has CDP access
-// to the Chrome instance — which is the same trust boundary signing
-// is trying to defend against from external observers. Using CDP to
-// SET the key isn't a new attack vector. It's the pairing channel.
+// Set the key in the extension's chrome.storage.local from the bus tab (an extension page).
+// Returns 'set' | 'replaced' | 'unchanged'. Needs CDP access, the same trust boundary signing
+// defends, so this pairing adds no attack.
 export async function pairBusKeyToExtension(targetId, busKeyString) {
   if (!busKeyString) throw new Error('pairBusKeyToExtension: empty key');
   const safe = JSON.stringify(String(busKeyString));
@@ -114,28 +92,21 @@ function _logInvalid(ev, where) {
   }
 }
 
-// The bus log is served unauthenticated by cdp-proxy; the auth boundary
-// is at CDP attach (which goes through the token-prefixed WebSocket).
-// Strip any token suffix from cdpHost() so both surfaces resolve the
-// same canonical URL: http://localhost:9222/bus.html.
+// cdp-proxy serves the bus page unauthenticated (auth is at CDP attach), so strip any token
+// suffix from cdpHost() and both surfaces get the same URL.
 export async function busUrl() {
   const host = (await cdp.cdpHost()).split('/')[0];
   return `http://${host}${BUS_PATH}`;
 }
 
-// Heuristic for spotting the bus tab without depending on exact querystrings.
+// Match the bus tab without depending on the querystring.
 function isBusUrl(url) {
   if (!url) return false;
   return url.endsWith(BUS_PATH) || url.includes(`${BUS_PATH}?`) || url.includes(`${BUS_PATH}#`);
 }
 
-// Find an existing bus tab; open one if none exists. Returns { targetId, url, opened }.
-//
-// The extension passes openUrl: chrome.runtime.getURL('bus.html') so it
-// hosts its own bus tab without depending on the proxy serving bus.html
-// at :9222. The shell uses the default — http://<host>/bus.html — which
-// the cdp-proxy serves when running. Either path leaves a tab whose URL
-// ends with /bus.html, which isBusUrl matches the same way.
+// Find a bus tab, opening one if none. Returns { targetId, url, opened }. The extension passes
+// openUrl (its own bus.html); the shell uses the proxy's.
 export async function findOrOpenBusTab({ open = true, openUrl = null } = {}) {
   const tabs = await cdp.listTabs();
   const found = tabs.find(t => isBusUrl(t.url));
@@ -146,7 +117,6 @@ export async function findOrOpenBusTab({ open = true, openUrl = null } = {}) {
   return { targetId, url, opened: true };
 }
 
-// One-shot Runtime.evaluate against an arbitrary tab. Used to post events.
 async function evaluateOnTab(targetId, expression) {
   const tab = await cdp.findTab(targetId);
   if (!tab) throw new Error(`bus tab ${(targetId ?? '?').slice(0, 8)}… not found`);
@@ -172,14 +142,10 @@ async function evaluateOnTab(targetId, expression) {
 
 /** Post a control event to the bus tab. Resolves when the page acknowledges. */
 export async function postEvent(targetId, event) {
-  // Sign before serialization when a key is configured. Receivers
-  // with the same key will verify; receivers without a key (or with
-  // a different one) will treat as unsigned/forged depending on
-  // their own permissive flag.
+  // Signed when a key is set.
   const toSend = _busKeyBytes ? await signEvent(event ?? {}, _busKeyBytes) : (event ?? {});
   const safe = JSON.stringify(toSend);
-  // window.bus is created by bus.html; if the tab hasn't finished loading
-  // we fall back to a small retry loop in-page to keep the call resilient.
+  // Retry in-page until bus.html has created window.bus.
   const expr = `(function(ev){
     if (window.bus && window.bus.post) return window.bus.post(ev);
     var attempts = 0;
@@ -193,30 +159,16 @@ export async function postEvent(targetId, event) {
 }
 
 /**
- * Subscribe to all events posted to the bus tab. Listens for the page's
- * `console.log('egpt-bus', JSON.stringify(ev))` emissions via CDP's
- * Runtime.consoleAPICalled. Returns { stop } — call stop() to unsubscribe.
- *
- * Replay-on-subscribe: by default, the bus tab's in-page event ring buffer
- * (`window.bus.getEvents(since)`) is queried right after Runtime.enable
- * and each retrieved event is dispatched through onEvent BEFORE the
- * subscribe promise resolves. That way a node joining mid-session sees
- * the recent play instead of joining a play already in progress with no
- * memory of what came before. Pass `{ replay: false }` to opt out;
- * `replaySinceMs` controls the look-back window (default: 5 minutes).
+ * Subscribe to events posted to the bus tab, seen through Runtime.consoleAPICalled. Returns
+ * { stop }. Unless `replay: false`, events of the last `replaySinceMs` (default 5 min) are read
+ * from window.bus.getEvents and dispatched before the promise resolves.
  */
 export async function subscribeBusEvents(targetId, onEvent, opts = {}) {
   const { replay = true, replaySinceMs = 5 * 60 * 1000, onClose = null } = opts;
   const tab = await cdp.findTab(targetId);
   if (!tab) throw new Error(`bus tab ${(targetId ?? '?').slice(0, 8)}… not found`);
-  // Chrome's Runtime.enable replays past Runtime.consoleAPICalled events
-  // from the page's console buffer (so DevTools can show history when
-  // opened mid-session). We don't want that — old bus events would be
-  // re-dispatched as if new on every rejoin. Filter by CDP-side
-  // timestamp: anything older than the moment we subscribed is replay
-  // from the buffer. Small grace window for clock smoothing.
-  // (The opt-in replay above goes through Runtime.evaluate of
-  // window.bus.getEvents — a separate path that bypasses this filter.)
+  // Runtime.enable replays the page's console buffer, so drop events older than the subscribe
+  // time (less 1s grace). The opt-in replay uses Runtime.evaluate, which this does not filter.
   const subscribedAt = Date.now() - 1000;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(tab.webSocketDebuggerUrl);
@@ -247,8 +199,7 @@ export async function subscribeBusEvents(targetId, onEvent, opts = {}) {
       let data;
       try { data = JSON.parse(e.data.toString()); } catch { return; }
 
-      // Runtime.enable ack — chain into a replay request, or finish if
-      // replay is disabled.
+      // Runtime.enable ack: request replay, or finish.
       if (data.id === ENABLE_ID) {
         if (!replay) { finishSubscribe(); return; }
         const since = Date.now() - replaySinceMs;
@@ -264,9 +215,7 @@ export async function subscribeBusEvents(targetId, onEvent, opts = {}) {
         return;
       }
 
-      // Replay response — dispatch each past event through onEvent
-      // before completing the subscribe handshake. We dispatch in
-      // order (bus.html appends in-order, getEvents preserves it).
+      // Replay response: dispatched in order before the subscribe completes.
       if (data.id === REPLAY_ID) {
         (async () => {
           try {
@@ -288,7 +237,7 @@ export async function subscribeBusEvents(targetId, onEvent, opts = {}) {
         return;
       }
 
-      // Live event from Runtime.consoleAPICalled.
+      // Live events.
       if (data.method !== 'Runtime.consoleAPICalled') return;
       const cdpTs = data.params?.timestamp;
       if (typeof cdpTs === 'number' && cdpTs < subscribedAt) return;
@@ -300,8 +249,7 @@ export async function subscribeBusEvents(targetId, onEvent, opts = {}) {
       try { parsed = JSON.parse(raw); }
       catch (e) { console.error(`!! bus.mjs JSON.parse: ${e?.message ?? e}`); return; /* malformed event; ignore */ }
       if (_busKeyBytes) {
-        // Async verify — don't block the event loop on each event,
-        // but preserve order via a serial chain.
+        // Verify without blocking, preserving order with a serial chain.
         (async () => {
           const result = await verifyEvent(parsed, _busKeyBytes);
           if (result === 'invalid') { _logInvalid(parsed, 'live'); return; }
@@ -317,12 +265,8 @@ export async function subscribeBusEvents(targetId, onEvent, opts = {}) {
       stop();
     });
     ws.addEventListener('close', () => {
-      // Surface the close to the host so it can clear its bus-sub
-      // ref and reconnect to whichever bus tab is now alive. Without
-      // this, the shell's tryConnect short-circuits at "already
-      // attached" forever — even though the underlying WS died when
-      // the bus tab was closed (e.g. user manually closed it; the
-      // extension respawns a fresh tab but the shell never sees it).
+      // Tell the host, so it can reconnect to a new bus tab; otherwise it believes it is still
+      // attached.
       const wasAttached = !stopped;
       stopped = true;
       if (wasAttached && typeof onClose === 'function') {
@@ -330,8 +274,7 @@ export async function subscribeBusEvents(targetId, onEvent, opts = {}) {
       }
     });
 
-    // Safety: resolve even if Runtime.enable's reply gets reordered or
-    // the replay request hangs.
+    // Resolve even if the enable reply is reordered or the replay hangs.
     setTimeout(finishSubscribe, 1500);
   });
 }

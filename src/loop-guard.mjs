@@ -1,112 +1,28 @@
-// loop-guard.mjs — the loop guard's SEND rules (config loop_guard.outbound) and the one reader of
-// the loop_guard: block (loopGuardConfig). Its TURN rules (loop_guard.inbound) are src/stop-guard.mjs
-// createStopGuard.
+// The loop guard's send rules (config loop_guard.outbound) and the reader of the loop_guard:
+// block. The turn rules (loop_guard.inbound) are stop-guard.mjs createStopGuard. Only sends are
+// counted, never anything inbound.
 //
-// THE OUTBOUND CEILING (operator 2026-07-26): "this guard must be agnostic to everything, is a
-// major loop that counts how many messages in a time window has been sent out to any limb ..."
-// / "under no reason must the bridge exceed a normal sending rate. that is a self-regulated
-// existance." / "... count outbound messages (completed) sent to beeper. that count cant exceed
-// the threshold." (Named loop_guard, operator 2026-10-18.)
+// Node-wide ceiling: it STOPS the node rather than throttling, because sustained flooding means a
+// bug. onTrip is the STOP safe word's own switch, so only a human restarts the node.
 //
-// WHY IT EXISTS (2026-07-25 incident, not theory): two nodes traded hundreds of messages
-// ~0.7s apart until the service had to be killed. Nothing bounded what LEAVES the node.
-// This does, and it does it structurally: the bridge cannot exceed the ceiling no matter
-// what upstream asks of it, so no new caller can reintroduce the class.
+// Two separate counters, and the asymmetry is deliberate:
+//   messages  a new line in a chat (send, stream placeholder, status, media). Tight: many new
+//             lines is the harm to a person.
+//   edits     a PUT into a message already counted (stream frames and finish, editStatus,
+//             editOwn). Loose: only a backstop against an endless API loop. Edits are counted
+//             above the limb's debounce, once per token delta, so one long reply is hundreds.
+// Reactions carry no text and count as neither.
 //
-// TRIP, NOT THROTTLE (operator 2026-07-26, a deliberate reversal of the previous design):
-// "oh, by throttle i did actually mean stop. there is probably a bug if there is flooding"
-// / "bridge stops looping until human intervention". Sustained flooding is a SYMPTOM OF A
-// BUG, and pacing a bug only makes it slower. So there is no queue, no drain, no waiting a
-// turn: the message that would exceed the ceiling is not sent late, it STOPS THE NODE.
+// `{ bypassLoopGuard: true }` skips the gate, even after a trip: the stop path must get out past
+// the flood. The trip is written to EGPT_HOME/state/loop-guard.json; no IO otherwise.
 //
-// HOW IT STOPS — THE EXISTING PRIMITIVE, never a second one. `onTrip` is wired in
-// src/spine/boot.mjs to the SAME stopSwitch.pull the STOP safe word uses: it writes
-// EGPT_HOME/STOP (which explains itself, naming the flood and the rate) and exits with
-// CLEAN_EXIT_CODE, so the daemon does not respawn, the file survives a reboot, and
-// setup/start-egpt.cmd — a human act — is the only way back. No second exit code, no second
-// state file, no second halt path.
-//
-// ═══ TWO COUNTERS, ONE TRIP ACTION (operator 2026-07-26: "only count outbound messages or
-// edits" / "edits have to be counted too, albeit separately, to avoid an infinite-edit
-// scenario") ═══
-//
-//   MESSAGES — a NEW line in someone's chat: send / startStream (its placeholder) /
-//     postStatus / sendMedia. Ceiling 18 per window.
-//   EDITS    — a PUT into a message ALREADY counted: stream.update, stream.finish,
-//     stream.fail, editStatus, editOwn. Ceiling 4000 per window.
-//
-// They are NOT merged and they are NOT peers, because the harm is not the same (operator:
-// "endless edit is not annoying, 100 messages are"). 100 new messages IS the damage — that
-// is what 2026-07-25 felt like from the inside — while an endless edit makes ONE line
-// flicker and costs nothing but API traffic. So the message ceiling protects a person and
-// is deliberately tight; the edit ceiling is only a backstop against a pathological loop
-// hammering the API forever, and is deliberately loose. THE ASYMMETRY IS THE DESIGN — do
-// not "fix" it by bringing them together.
-//
-// stream.finish is an EDIT, not a message: it PUTs the final text into the placeholder that
-// startStream already counted, so counting it as a message would charge one ordinary reply
-// twice. It is counted rather than left out because an uncounted PUT is exactly the seam an
-// infinite-edit runaway would sit in.
-//
-// REACTIONS COUNT AS NEITHER (react / unreact). They carry no text: a reaction is not a line
-// in a chat. There is no third category and they belong in neither counter — do not re-add
-// them reasoning "it is still traffic". There are no deletes (operator 2026-10-27).
-//
-// NOTHING INBOUND IS COUNTED HERE. The send rules wrap the ports' SEND surface only. A peer's
-// message arriving at this node is the TURN rules' business (src/stop-guard.mjs, via
-// ev.fromNode). Two mechanisms, cleanly separated.
-//
-// WHY 18/10000ms — AND WHY THIS IS NOT A LOOSENING (operator 2026-07-26, after a mesh
-// reply-mirror was found billing an EDIT as a MESSAGE: "it's ok, it's a matter of raising the
-// limits: instead of 6 in 10, 18 in 10?"). The prior 20/5000ms allowed a SUSTAINED rate of 4
-// messages/second; 18/10000ms allows 1.8/s — LESS THAN HALF — while widening the WINDOW so a
-// legitimate flurry (a voice-note reply flurry, a mesh exchange, two agents answering at once)
-// has room to land inside one window instead of straddling two. A longer window smooths a
-// burst; it does not raise what a SUSTAINED flood is allowed to do. Do not "fix" the number
-// back to 20/5000ms reading it as a bug — the lower rate is the point.
-//
-// The incident ran at roughly 1.4 outbound/s per node — still well under 1.8/s — so this
-// ceiling would NOT have caught it, same as 20/5000ms would not have. It does not have to:
-// a64b209 fixed the reason it had to. A peer's message now carries `ev.fromNode`, isHumanTurn
-// returns false, and the loop counter finally moves on exactly the traffic it used to miss.
-// Bot↔bot loops are the TURN rules' job now; this ceiling is the catastrophic backstop for a
-// runaway that outruns even that. A tighter number would halt the node on ordinary traffic —
-// three quick human lines, a voice-note flurry, a room fan-out — which is worse than none.
-//
-// WHY THE EDIT CEILING IS SO MUCH LARGER. It is counted HERE, at the port, ABOVE the limb's
-// own 400ms edit debounce (src/bridges/beeper.mjs EDIT_MIN_MS) — so what it sees is not API
-// PUTs (≤ ~13 per 5s per stream) but `update()` CALLS, and those fire once per streamed
-// token delta (src/warm-cli-session.mjs — onUpdate per content_block_delta). One long reply
-// is therefore already several hundred per window, and a room fan-out multiplies that by
-// the number of brains. 4000/10000ms keeps the SAME rate as the old 2000/5000ms (erring high
-// on purpose, not left at the old absolute count, which would have quietly HALVED the rate
-// on a window that is now twice as long) — plenty of room while a genuine runaway — which is
-// unbounded by definition, with no I/O between iterations — crosses it in milliseconds either
-// way. Erring high is the correct trade: a false trip halts the node mid-conversation, a late
-// trip costs some wasted API calls on a line nobody is reading twice.
-//
-// NEVER THE STOP PATH: a send carrying `{ bypassLoopGuard: true }` skips the gate entirely, and
-// keeps skipping it AFTER a trip. A kill switch that cannot get out past the very flood it
-// exists to end is not a kill switch — the node could not even announce its own halt.
-//
-// FILE CONTROLLED: the ceilings come from config loop_guard.outbound (loosen without a deploy)
-// and a trip is published to EGPT_HOME/state/loop-guard.json — so "why did egpt stop" is
-// answerable with `cat`, not a debugger. The hot path never does IO: the file is written on
-// the trip only, once.
-//
-// ═══ PER CHAT: THE SEND RATE (operator 2026-10-18: "loop guard has to count how many messages
-// are sent to beeper. a mere sustained rate of 5msg every 3 secs should be stopped.") ═══
-// The same MESSAGES, counted per chat once boot calls bindChats. THREE RULES, each off at <= 0
-// (operator, later that day: "one quick burst, even 12 in a second … it MUST" trip; "five equal
-// sends or more in 2s"; "just changing a timestamp … should also trip it"):
-//   similar   — ≥chatSimilarCount near-identical lines inside chatSimilarWindowMs (equal after
-//               foldLine, or text-similarity's overlap ≥ chatSimilarRatio)
-//   burst     — ≥chatBurstCount messages of any content inside chatBurstWindowMs
-//   sustained — ≥chatMessages in each of the last two chatWindowMs windows
-// A trip PAUSES that chat (onTrip → the turn rules' pause, which RESUME clears) instead of
-// stopping the node; while paused its new lines are DROPPED — answered as said, so no caller
-// re-routes them through another account. Edits and reactions are not counted, as above. Not
-// counted, never held: bypassLoopGuard (the stop path) and systemLine (operator/system lines).
+// Per chat (once boot calls bindChats), the same messages have three rules, each off at <= 0:
+//   similar    chatSimilarCount near-identical lines within chatSimilarWindowMs
+//   burst      chatBurstCount messages of any content within chatBurstWindowMs
+//   sustained  chatMessages in each of the last two chatWindowMs windows
+// A trip PAUSES that chat instead of stopping the node; new lines are dropped but answered as
+// sent, so no caller re-routes them through another account. bypassLoopGuard and systemLine
+// sends are never counted or held.
 import { normalizeTokens, similarity } from './text-similarity.mjs';
 
 const DEFAULTS = {
@@ -116,14 +32,14 @@ const DEFAULTS = {
   chatBurstCount: 10, chatBurstWindowMs: 2_000,
 };
 
-// The pre-0044 top-level blocks, read for one release (remove with this constant).
+// Older top-level block names, still read; remove with this constant.
 export const LEGACY_BLOCKS = { inbound: 'guard', outbound: 'lasso' };
 
 const isMap = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * config.yaml's loop_guard: block as { inbound, outbound } (each a plain object, {} when unset).
- * A half missing from loop_guard falls back to its pre-0044 block, logged once via onDeprecated.
+ * config.yaml's loop_guard: block as { inbound, outbound } (each {} when unset). A half missing
+ * there falls back to its legacy block, reported through onDeprecated.
  */
 export function loopGuardConfig(cfg, { onDeprecated = () => {} } = {}) {
   const lg = isMap(cfg?.loop_guard) ? cfg.loop_guard : {};
@@ -139,14 +55,14 @@ export function loopGuardConfig(cfg, { onDeprecated = () => {} } = {}) {
   return out;
 }
 
-/** A registry entry's own override of the inbound half: loop_guard.inbound, else its pre-0044 block. */
+/** A registry entry's override of the inbound half: loop_guard.inbound, else its legacy block. */
 export function inboundOverrideOf(entry) {
   if (isMap(entry?.loop_guard?.inbound)) return entry.loop_guard.inbound;
   const old = entry?.[LEGACY_BLOCKS.inbound];
   return isMap(old) ? old : null;
 }
 
-/** How many registry entries (state.contacts) still carry the pre-0044 block. */
+/** How many registry entries (state.contacts) still carry the legacy block. */
 export function legacyEntryCount(state) {
   let n = 0;
   for (const bucket of Object.values(state?.contacts ?? {})) {
@@ -155,8 +71,8 @@ export function legacyEntryCount(state) {
   return n;
 }
 
-// Near-identical, folded: case, whitespace, Matrix ids, and every token carrying a digit
-// (counters, timestamps, ids) — a loop that only bumps a timestamp is still one line.
+// Folds case, whitespace, Matrix ids and every token carrying a digit, so a loop that only bumps
+// a counter or timestamp is still one line.
 const foldLine = (text) => String(text ?? '').toLowerCase()
   .replace(/[!$@][\w-]+:[\w.-]+/g, '#')
   .replace(/[\p{L}\p{N}_-]+/gu, (w) => (/\p{N}/u.test(w) ? '#' : w))
@@ -198,9 +114,9 @@ export function createSendGuard({
   onTrip = () => {},
 } = {}) {
   const on = messages > 0 && windowMs > 0;
-  const msgs = [];      // ms timestamps of the committed MESSAGES still inside the window
-  const eds = [];       // ms timestamps of the committed EDITS still inside the window
-  let tripped = null;   // the trip record — set ONCE, and the node is on its way down
+  const msgs = [];      // ms timestamps of the messages still inside the window
+  const eds = [];       // same, for edits
+  let tripped = null;   // the trip record, set once
   const perChat = new Map();   // chat key -> [{ t, fold, tokens }] inside the longest rule window
   let chats = null;            // bindChats: { keyOf, lineOf?, isPaused, onTrip }
   const live = (n, ms) => n > 0 && ms > 0;
@@ -229,8 +145,7 @@ export function createSendGuard({
     return null;
   }
 
-  // The per-chat verdict for one NEW message: true = it may leave; false = drop it (the chat is
-  // paused, or this send completed a rule and paused it).
+  // false = drop it: the chat is paused, or this send just paused it.
   function admitChat(chat, text, opts, port) {
     if (!chats || !(keepMs > 0) || opts?.systemLine) return true;
     const key = chats.keyOf(chat);
@@ -254,8 +169,7 @@ export function createSendGuard({
     return false;
   }
 
-  // THE CEILING. true = it may leave. false = the node is stopping (this call tripped it, or
-  // an earlier one did). Synchronous: nothing waits, so there is nothing to await.
+  // false = the node is stopping. Synchronous: nothing waits.
   function admit(kind) {
     if (!on) return true;
     if (tripped) return false;
@@ -270,9 +184,6 @@ export function createSendGuard({
     return false;
   }
 
-  // Loudly, and ONCE. The operator must be able to tell a flood-stop from a safe-word stop
-  // without reading code, so the cause AND the rate ride the log line, the on-disk state and
-  // the STOP file's `reason:` (boot passes it straight through).
   function trip(kind, cap, count, t) {
     const reason = `outbound ${kind} flood — ${count} ${kind}s in ${windowMs}ms (ceiling ${cap})`;
     tripped = { kind, count, limit: cap, window_ms: windowMs, at: new Date(t).toISOString(), reason };
@@ -292,9 +203,8 @@ export function createSendGuard({
     try { onTrip(tripped); } catch (e) { onLog(`onTrip threw (${e?.message ?? e}) — stopping anyway`); }
   }
 
-  // Run `fn` behind the ceiling — the seam for an emit that is NOT a port method. The 👂 echo
-  // is the one such emit: it is posted from INSIDE the beeper limb (src/bridges/beeper.mjs),
-  // below the port, so it takes the ceiling directly instead of being missed by it.
+  // Runs `fn` behind the ceiling, for an emit that is not a port method (the 👂 echo, posted
+  // inside the beeper limb).
   async function gate(fn) {
     if (admit('message')) return fn();
     onLog('refused an in-limb emit — the node is stopping');
@@ -303,8 +213,7 @@ export function createSendGuard({
 
   const refuse = (what, chat) => { onLog(`refused ${what} → ${chat} — the node is stopping`); };
 
-  // What a refused startStream hands back: the sender writes frames into it without checking,
-  // and a null would throw on a node that is merely on its way out.
+  // A dead handle, not null: the sender writes frames into it without checking.
   const deadStream = () => ({
     update() {}, fail() {},
     async finish() {},
@@ -312,9 +221,8 @@ export function createSendGuard({
     lastError: 'loop guard: outbound ceiling tripped — egpt is stopping',
   });
 
-  // The frames that follow a placeholder EDIT a message already counted, so they spend the
-  // EDIT budget and never the message one. A Proxy, not a spread: `delivered` / `lastError`
-  // are GETTERS on the real handle and must stay live.
+  // Frames edit a message already counted, so they spend the edit budget. A Proxy, not a spread:
+  // `delivered` and `lastError` are getters that must stay live.
   function gateFrames(h) {
     if (!h) return h;
     const framed = {
@@ -325,37 +233,22 @@ export function createSendGuard({
     return new Proxy(h, { get: (t, k) => (Object.hasOwn(framed, k) ? framed[k] : Reflect.get(t, k, t)) });
   }
 
-  // Wrap a LIMB PORT — the beeper port AND the shell port, both, from the ONE send guard, so the
-  // count is node-wide rather than per-limb (the operator's "any limb"). A Proxy, not a
-  // spread: the shell port exposes `isConnected` as a GETTER and a spread would freeze it to
-  // its boot-time value. Everything the port has that is not a counted emit passes straight
-  // through — react / unreact included, deliberately (see the header).
+  // Wraps a limb port (beeper and shell share one guard, so the count is node-wide). A Proxy, not
+  // a spread: the shell port's `isConnected` is a getter. react/unreact pass through.
   function wrap(port) {
-    // A per-chat drop: answered as said (see the header), never as a failure.
     const ok = (chat, text, opts) => admitChat(chat, text, opts, port);
     const droppedStream = () => ({ ...deadStream(), delivered: true, lastError: null });
     const gated = {
-      // bypassLoopGuard: the STOP path. It must ALWAYS get out — see the module header.
       send: async (chat, text, opts = {}) =>
         opts?.bypassLoopGuard ? port.send(chat, text, opts)
           : !ok(chat, text, opts) ? { dropped: true }
           : admit('message') ? port.send(chat, text, opts) : (refuse('send', chat), null),
       postStatus: async (chat, text) =>
         !ok(chat, text) ? null : admit('message') ? port.postStatus(chat, text) : (refuse('postStatus', chat), null),
-      // THE MOUTH's verbatim post (beeper-port.postVerbatim, operator 2026-09-05): a PEER SPINE's
-      // finished line, said on this account. It leaves this node's limb like any other message —
-      // the ceiling is "any limb", and an unwrapped path here would be a hole straight through it
-      // — so it is admitted on the same 'message' budget as send(). No bypassLoopGuard: the stop path
-      // is send()'s alone, and nothing arriving over the link is a stop.
+      // Verbatim posts are a peer spine's line said on this account: gated like send and
+      // startStream, but with no bypass, since nothing arriving over the link is a stop.
       postVerbatim: port.postVerbatim && (async (chat, text) =>
         !ok(chat, text) ? { dropped: true } : admit('message') ? port.postVerbatim(chat, text) : (refuse('postVerbatim', chat), null)),
-      // THE MOUTH's verbatim STREAM (beeper-port.startStreamVerbatim, operator 2026-09-05): the
-      // peer's reply train, said on this account. Gated EXACTLY like startStream below and for the
-      // same reason — ONE 'message' for the placeholder that is opened, then every frame that
-      // edits it on the 'edit' budget — so a streamed reply arriving over the link costs the same
-      // as a streamed reply this node writes itself, and costs it ONCE rather than once per token.
-      // Leaving it ungated would be a hole straight through a node-wide ceiling, reachable from
-      // another process.
       startStreamVerbatim: port.startStreamVerbatim && ((chat, init) =>
         !ok(chat, init) ? droppedStream() : admit('message') ? gateFrames(port.startStreamVerbatim(chat, init)) : (refuse('startStreamVerbatim', chat), deadStream())),
       sendMedia: port.sendMedia && (async (chat, filePath, opts = {}) =>
@@ -375,9 +268,8 @@ export function createSendGuard({
   return {
     wrap,
     gate,
-    // The per-chat pause owner (boot: the turn rules' createStopGuard). keyOf(chat) → the chat's key, or null = not
-    // counted; lineOf(text) → what was said (boot: normalizeLine — a ⏳ placeholder is ''); isPaused(key);
-    // onTrip(key, { chat, name, rule, count, spanMs, why }). Unbound ⇒ no per-chat count.
+    // The per-chat pause owner. keyOf(chat) → the chat's key, null = not counted; lineOf(text) →
+    // what was said; isPaused(key); onTrip(key, { chat, name, rule, count, spanMs, why }).
     bindChats(b) { chats = b; },
     enabled: on,
     stats: () => ({ messages: msgs.length, edits: eds.length, tripped: tripped ? { ...tripped } : null }),

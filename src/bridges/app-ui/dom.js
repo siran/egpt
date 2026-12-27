@@ -1,4 +1,4 @@
-// dom.js — element building (text is always textContent; only `html` takes markup, the markdown renderer's), times, sizes.
+// dom.js — element building and times, sizes. Text is always textContent; only `html` takes markup (the markdown renderer's).
 import { t, locale, num } from './i18n.js';
 import { icon } from './icons.js';
 import { BASE } from './api.js';
@@ -18,9 +18,8 @@ export function h(tag, props = {}, ...kids) {
   return el;
 }
 
-const loaded = new Set();   // pictures this page has shown: a redraw shows them with no icon first
-// A chat's face, into el: its picture (of: the conversation, pic: its version key), else a person or a group icon, which
-// stays until the picture has loaded. person: a person of that conversation, their letter in the icon's place.
+const loaded = new Set();   // a redraw shows these with no placeholder icon first
+// of: the conversation, pic: its version key.
 export function face({ of, pic, group, person, letter } = {}, el = h('span', { class: 'avatar face' })) {
   const mark = letter ? h('span', {}, letter) : icon(group ? 'users' : 'user');
   el.replaceChildren(mark);
@@ -32,10 +31,10 @@ export function face({ of, pic, group, person, letter } = {}, el = h('span', { c
   return el;
 }
 
-// The Android app, which has its own Notes and Links tabs: its bridge. The desktop shell's marks itself (__egptDesktop).
+// The desktop shell's bridge marks itself __egptDesktop.
 export const inAndroid = () => !!window.egptNative && !window.__egptDesktop;
 
-// The strip under the Chats list, and narrow under each of its pages (a .view.tabbed); none in the Android app, which has its own.
+// None in the Android app, which has its own.
 export function tabStrip() {
   const tab = (href, label, inside = label, cls = null) => ({ href, a: h('a', { class: cls, href, 'aria-label': label, title: label }, inside) });
   const tabs = [tab('#/', t('Chats'), t('Chats'), 'tchats'), tab('#/notes', t('Notes')), tab('#/links', t('Links')), tab('#/status', t('Settings'), icon('settings'), 'tset')];
@@ -48,7 +47,6 @@ export function tabStrip() {
   window.addEventListener('hashchange', mark);
   return { el, dispose: () => window.removeEventListener('hashchange', mark) };
 }
-// A page of the strip: { el, dispose } with it.
 export function tabbed(v) {
   if (inAndroid()) return v;
   const strip = tabStrip();
@@ -57,15 +55,13 @@ export function tabbed(v) {
   return { ...v, strip: strip.el, dispose() { strip.dispose(); v.dispose(); } };
 }
 
-// The wide layout (app.js) with a mouse.
 export const desktop = () => !!document.getElementById('view')?.classList?.contains('wide') && window.matchMedia('(pointer: fine)').matches;
 
-// The app's Settings opened this page (egptNative.inSettings): its Back is the app's (closePage), not a hash.
+// Opened by the app's Settings: Back is the app's (closePage), not a hash.
 export const inSettings = () => { try { return window.egptNative?.inSettings?.() === true; } catch { return false; } };
 const toSettings = (e) => { if (inSettings()) { e.preventDefault(); window.egptNative.closePage(); } };
 
-// A view's top bar: back link (a hash), title, actions on the right, then the offline cloud (views keep themselves current).
-// onBack(e): first say on the back link's tap (preventDefault: it stays).
+// onBack(e) may preventDefault to stay.
 export const header = (title, { back = null, onBack = null, actions = [] } = {}) => h('header', { class: 'bar' },
   back ? h('a', { class: 'icon back', href: back, 'aria-label': t('Back'), onclick: (e) => { onBack?.(e); if (!e.defaultPrevented) toSettings(e); } }, icon('chevron-left')) : null,
   h('h1', {}, title),
@@ -83,7 +79,6 @@ export function dayLabel(ts) {
   return d.toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
 }
 
-// A list's time: HH:mm today, the day otherwise.
 export const whenShort = (ts) => (!ts ? '' : dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
 
 export const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
@@ -101,7 +96,7 @@ export function uptime(s) {
   return d ? `${d}d ${hr}h` : hr ? `${hr}h ${m}m` : `${m}m ${s % 60}s`;
 }
 
-// load() now, every `ms`, when the page is shown again and when the node is back (egpt-back); the stop function it returns ends that.
+// Also on page shown and egpt-back; returns a stop function.
 export function refreshing(ms, load) {
   load();
   const onShow = () => { if (!document.hidden) load(); };
@@ -111,14 +106,13 @@ export function refreshing(ms, load) {
   return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onShow); window.removeEventListener('egpt-back', onShow); };
 }
 
-// The page's error line: shown until tapped or replaced.
-let lost = false;   // the line on screen says the node did not answer
+let lost = false;
 export function showError(e) {
-  if (e?.lost && isOffline()) return;   // the cloud in the header says it
+  if (e?.lost && isOffline()) return;   // the header's cloud says it
   lost = !!e?.lost;
   const bar = document.getElementById('error');
   bar.textContent = e?.message ?? String(e);
   bar.hidden = false;
 }
-export const clearLost = () => { if (lost) clearError(); };   // the node is back
+export const clearLost = () => { if (lost) clearError(); };
 export const clearError = () => { document.getElementById('error').hidden = true; };

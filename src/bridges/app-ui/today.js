@@ -1,8 +1,4 @@
-// today.js — #/today: what needs the operator now, from what the node already serves, three sections each with a count and a link to
-// its full view. Waiting for you: the open yes / no questions, as #/pending shows and answers them (work.js pendingView, embedded).
-// New: the chats with lines since they were last opened on this phone, newest first (chats.js rows, unread.js). What the beings
-// did: the node's work, running or finished today (work.js's store and rows, live as #/work). Operator-only data fails as in those
-// views: an error line.
+// today.js — #/today: what needs the operator now.
 import { api } from './api.js';
 import { h, header, dayKey, refreshing, showError, inAndroid } from './dom.js';
 import { t, locale } from './i18n.js';
@@ -14,14 +10,13 @@ import { diarySection } from './diary.js';
 
 const SHOWN = 5;
 
-// A section: its title and count, its body, a link to its full view.
 function section(title, body, link, action = null) {
   const count = h('span', { class: 'n' }, '0');
   return { count, el: h('div', { class: 'tsec' }, h('h2', {}, title, count), action, body, link) };
 }
 const setCount = (s, n) => s.count.replaceChildren(String(n));
 
-// diaryFirst: #/today/diary, from the Notes list. The Android app has its own diary.
+// diaryFirst: #/today/diary, from the Notes list.
 export function todayView({ diaryFirst = false } = {}) {
   const date = new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
 
@@ -32,7 +27,7 @@ export function todayView({ diaryFirst = false } = {}) {
   const marks = loadSeen(), archive = archiveStore();
   let news = [];
   const readAll = h('button', { type: 'button', class: 'markall', hidden: true, onclick: () => {
-    for (const i of news) markSeen(i.key, i.in);   // every unread chat the count holds, not only the rows shown
+    for (const i of news) markSeen(i.key, i.in);   // every unread chat in the count, not only the rows shown
     Object.assign(marks, loadSeen());
     drawNew();
   } }, t('Mark all as read'));
@@ -67,7 +62,7 @@ export function todayView({ diaryFirst = false } = {}) {
     rows.replaceChildren(...(mine.length ? mine.slice(0, SHOWN).map((x) => taskRow(x, true)) : [h('p', { class: 'muted' }, t('No background work.'))]));
   };
   const stopWork = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (l) => { tasks.read(l); draw(); }, '?node_work=1');
-  const timer = setInterval(draw, 30_000);   // running minutes
+  const timer = setInterval(draw, 30_000);
 
   const diary = inAndroid() ? null : diarySection();
   const sections = [waiting.el, fresh.el, did.el];

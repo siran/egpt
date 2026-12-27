@@ -1,9 +1,5 @@
-// interpreter.mjs — shared input parser and command registry
-// Used by src/spine/commands.mjs (the node) and extension/src/tab/App.jsx (browser).
-//
-// The registry is the source of truth for which commands exist on which
-// surface. /help on each surface filters by `surface` so users only see
-// commands they can actually run there.
+// Input parser and command registry, shared by the node (spine/commands.mjs) and the browser
+// extension.
 
 /**
  * Parse raw user input into a typed descriptor.
@@ -24,30 +20,10 @@ export function parseInput(text) {
   return { type: 'message', body: text };
 }
 
-// ── Command registry ──────────────────────────────────────────────────────────
-// Each entry is either a section header { section } or a command descriptor.
-// 'usage'   one-line form shown in /help.
-// 'desc'    short description.
-// 'surface' which surfaces support this command:
-//             'shell'      shell only (egpt.mjs)
-//             'extension'  browser extension only (App.jsx)
-//             'both'       both surfaces
-// 'wired'   is this command actually reachable, right now, on the surface(s) above?
-//             true      — dispatched by src/spine/commands.mjs run() (verified against
-//                          that file's source, not memory — see the drift-guard test in
-//                          tests/spine-commands.test.mjs).
-//             'editor'  — dispatched locally by src/shell/commands.mjs, never reaching
-//                          the spine (verified against THAT file's source the same way).
-//             omitted   — registered vocabulary, nothing dispatches it yet. Typing it
-//                          falls through to the spine's unrecognized-command catch-all.
-// A command missing 'wired' is real vocabulary, not a bug to fix here — /help's job is
-// to say so honestly, not to pretend every registry entry works.
-//
-// helpText(brainTypes) — no surface arg — renders the FULL registry unfiltered (every
-// command, every surface), same as before 'wired' existed. This is the extension's own
-// call (App.jsx formatHelp). helpText(brainTypes, surface) is the spine's /help call:
-// only entries relevant to `surface` are considered, wired ones render inline, unwired
-// ones move to a clearly labelled tail instead of interleaving.
+// Command registry: { section } headers and command entries.
+// surface: 'shell' | 'extension' | 'both'.
+// wired:   true = dispatched by spine/commands.mjs run() (a test guards this); 'editor' =
+//          handled in shell/commands.mjs; omitted = nothing dispatches it yet.
 
 export const COMMANDS = [
   { section: 'ROOM' },
@@ -154,16 +130,14 @@ export const COMMANDS = [
   { cmd: '/agents',         surface: 'shell',     usage: '/<handle> agents [<verb>] [<value>] [<handle>|force all [<conversation>]]  ·  verbs: refresh | rethread | reset | compact | stop | mode <mode> | access_level <level>', desc: 'manage ANY agent on any conversation: bare = live status (incl. context size), compact = handoff + native /compact now (same thread), stop = abort the turn in flight (same thread), refresh = re-feed identity + directives into the RUNNING thread (nothing moved, no new thread), rethread = new thread + transcript.md rolled into transcripts/ (folder stays), reset = archive the whole folder + wipe + reseed, mode <mode> = set reply mode (was `auto`, still accepted as a deprecated alias), access_level <level> = confinement tier (`/<handle> agents access_level` with no level lists them; this registry deliberately does not copy them — it is bundled for the browser and cannot import permission-levels.mjs). The command runs on the node of the being it is typed to; a verb with no target acts on that being (`/e agents compact`). A <handle> that node does not host logs `no <handle> in node <node>` to log_to_group. `all` is refused; `force all` applies to every resident agent of that node. Verb first, target last (2026-08-29); <conversation> is the rest of the line, spaces and all — `/e agents refresh e eGPT Rodz Lola An` (2026-09-28); =<slug> on the command word still names the conversation. `restart` was rethread\'s name until 2026-09-10 and is refused by name — restart is the NODE\'s lifecycle. Where public_commands lists agents, anyone else\'s `/<handle> agents` with nothing more gets the public list of beings here (config agents_list).', wired: true },
 ];
 
-// All known command tokens (across all surfaces). Used by surfaces to validate
-// "is this even a known command?" so we can route helpfully on unknown ones.
+// Every command token on any surface, to tell unknown commands from unavailable ones.
 export const COMMAND_SET = new Set(
   COMMANDS.filter(c => c.cmd).map(c => c.cmd),
 );
 
-// A command names the being that runs it (operator 2026-10-19): `/<handle> <command> [args]`.
-// → { handle, cmd: '/<command>', rest } when <command> is registered and <handle> is not itself a
-// command; null otherwise. A binding on the command word stays on it (`/e agents=muestra …`). Which
-// node a handle belongs to is the caller's question.
+// `/<handle> <command> [args]` → { handle, cmd: '/<command>', rest } when <command> is registered
+// and <handle> is not itself a command, else null. A binding stays on the command word
+// (`/e agents=muestra`). Which node owns the handle is the caller's question.
 export function parseBeingCommand(text) {
   const m = /^\/(\S+)[ \t]+(\S+)(?:\s+([\s\S]*))?$/.exec(String(text ?? '').trim());
   if (!m) return null;
@@ -182,20 +156,6 @@ export function commandSetFor(surface) {
   );
 }
 
-// ── Help renderers ────────────────────────────────────────────────────────────
-//
-// No `surface` arg: render the FULL registry (every command, every surface).
-// Commands that only exist on one surface get a marker — (shell) or (ext) — so
-// readers see the whole egpt vocabulary and know which calls work locally vs.
-// need to be routed. This is App.jsx's own call (formatHelp) — the extension is
-// backburnered, so its output is untouched.
-//
-// A `surface` arg (the spine's /help): only entries relevant to that surface
-// (its own + 'both') are considered, and only the WIRED ones render in the
-// normal list — an unwired entry left inline would send the operator into the
-// unrecognized-command catch-all. Everything unwired instead lands in one
-// clearly labelled tail block, so the vocabulary stays discoverable without
-// being advertised as usable.
 
 const PAD = 44; // usage column width
 
@@ -215,9 +175,9 @@ function cmdLine(entry, { mark = true } = {}) {
 
 /**
  * Plain-text help.
- *   helpText(brainTypes)          — full unfiltered registry (App.jsx).
- *   helpText(brainTypes, surface) — that surface's wired commands, plus an
- *                                    unwired tail (the spine's /help).
+ *   helpText(brainTypes)          the whole registry, (shell)/(ext) marked (the extension)
+ *   helpText(brainTypes, surface) that surface's wired commands, then the unwired ones in a
+ *                                 labelled tail (the spine's /help)
  */
 export function helpText(brainTypes = [], surface = null) {
   const relevant = (e) => !surface || e.surface === 'both' || e.surface === surface;

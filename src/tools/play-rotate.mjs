@@ -1,44 +1,21 @@
-// tools/play-rotate.mjs — ack-based rotation for play.md.
+// Ack-based rotation of play.md, the shared multi-sibling room. An entry moves to play.history.md
+// once every expected reader has left a `[NAME: read]` token (the author counts as acked). Entries
+// still unacked when play.md is STALE_HOURS old are returned as nudges. Over HARD_CAP_BYTES the
+// oldest are dropped regardless.
 //
-// play.md is the shared multi-sibling room. Per memory feedback_play_rotation_lifecycle:
-// "rotate when all expected readers have ack'd (or 24h elapsed)". Operator (2026-05-18):
-// "it shouldn't be based on how long it is, but if all have read… once read by all it
-// should be recycled. if someone hasn't read in a while, it should be nudged."
-//
-// Policy:
-//   - An entry's author is implicit-acked (they wrote it).
-//   - Other expected readers must each leave an inline `[NAME: read]` token.
-//   - When all expected readers have acked → rotate to play.history.md.
-//   - Entries that linger (mtime of play.md older than STALE_HOURS) and still
-//     have missing acks → surface as nudges so the daemon can log them.
-//   - SIZE cap (HARD_CAP_BYTES) is an emergency backstop only — used when
-//     something goes off the rails (e.g. play.md balloons past the cap and
-//     ack-based rotation couldn't drain it). Then we drop oldest regardless.
-//
-// File shape (tolerant):
-//   RULE: ...                       ← line 1, header
-//                                   ← blank
-//   [STATUS:JAY HH:MM] ...          ← STATUS lines, header (preserved)
-//   [STATUS:WREN HH:MM] ...
-//                                   ← blank
-//   ---                             ← separator (optional)
-//                                   ← blank
-//   NAME [HH:MM]: <body>            ← dialog entry — may span multi-line
-//                                   ← blank-line separates entries
+// Shape: line 1 `RULE: ...`, `[STATUS:NAME HH:MM] ...` header lines, an optional `---`, then
+// `NAME [HH:MM]: body` entries (may span lines) separated by blank lines.
 
 import { readFile, writeFile, appendFile, stat } from 'node:fs/promises';
 
-// Expected reader set. Author is automatically implicit-acked. The set is
-// the active sibling roster (AN = operator, JAY/WREN = engineer siblings,
-// E = persona). Update when new siblings join.
+// The active sibling roster (AN is the operator, E the persona).
 export const EXPECTED_READERS = ['AN', 'JAY', 'WREN', 'E'];
 
-// Emergency backstop only; ack-based rotation is the primary mechanism.
+// Emergency backstop only.
 const HARD_CAP_BYTES = 5000;
 const TARGET_BYTES   = 3000;
 
-// Stale = play.md hasn't been touched in this many hours AND entry still
-// has missing acks. Surface as a nudge so the human or a sibling chases it.
+// Hours without a touch before missing acks are nudged.
 const STALE_HOURS = 4;
 
 /**
@@ -75,18 +52,9 @@ export function parsePlay(text) {
   return { header, entries };
 }
 
-/**
- * Parse one entry into { author, time, acks, raw }.
- *   author — leading uppercase identifier ("AN", "JAY", …)
- *   time   — HH:MM from the entry header
- *   acks   — Set of UPPERCASED reader names found via [NAME: read ...] tokens
- *            (author is added automatically)
- * Returns null when the entry doesn't match the expected NAME [HH:MM]: shape.
- */
+/** One entry -> { author, time, acks, raw } (acks uppercased, author included), or null. */
 export function parseEntry(entry) {
-  // Accept both formats:
-  //   NAME [HH:MM]: body                     (legacy)
-  //   NAME [YYYY-MM-DD HH:MM]: body          (operator-requested 2026-05-18)
+  // `NAME [HH:MM]:` or `NAME [YYYY-MM-DD HH:MM]:`.
   const head = entry.match(/^([A-Z][A-Z0-9_-]*)\s*\[([^\]]+)\]\s*:/);
   if (!head) return null;
   const author = head[1].toUpperCase();
@@ -98,11 +66,7 @@ export function parseEntry(entry) {
   return { author, time, acks, raw: entry };
 }
 
-/**
- * Classify an entry against the expected reader set.
- *   complete — every expected reader has acked → safe to rotate
- *   partial  — some readers still missing → keep, maybe nudge
- */
+/** complete (all expected readers acked), partial, or unparseable. */
 export function classifyEntry(parsed, expected = EXPECTED_READERS) {
   if (!parsed) return { status: 'unparseable', missing: [] };
   const missing = expected
@@ -135,7 +99,7 @@ export async function rotatePlay({
   const beforeBytes = Buffer.byteLength(text, 'utf8');
   const { header, entries } = parsePlay(text);
 
-  // Primary policy: drop entries whose acks are complete. Keep partials.
+  // Drop fully acked entries.
   const keep = [];
   const rotated = [];
   const nudges = [];
@@ -156,9 +120,7 @@ export async function rotatePlay({
 
   let reason = rotated.length ? 'acked' : null;
 
-  // Emergency backstop — only triggers if ack-based rotation left play.md
-  // over the hard cap (e.g., many partial entries piling up because a
-  // sibling went silent). Drops from the front until under target.
+  // Still over the hard cap (a silent sibling): drop from the front until under target.
   let working = keep.slice();
   const sizeOf = (arr) => Buffer.byteLength(
     arr.length ? header + '\n\n' + arr.join('\n\n') + '\n' : header + '\n',

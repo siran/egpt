@@ -1,11 +1,6 @@
-// app-search.mjs — message search for the app (GET /app/search): the text of the lines a conversation's chat view shows
-// (the door mirror's `visible`), in the live transcript and the archives of every conversation given, newest first.
-// Words: all of them in one message; "quotes": the exact phrase; case and accents do not count (the list's own fold).
-// Bounded, never one long step: a transcript is read in CHUNK bytes cut at an entry's start, each chunk is searched
-// whole only when it holds every term, and the loop is given back between chunks. It stops at BUDGET_MS (partial) or
-// when it is cancelled; conversations are taken newest first and it stops, exactly, once none older can reach the page.
-// Filters (one conversation, one speaker) apply inside the scan, so they reach past the first page; facets: the chats and
-// speakers of every match the scan saw, most recent first.
+// app-search.mjs — message search (GET /app/search) over the chat view's lines, live transcripts and archives.
+// Never one long step: read in chunks, yielding between them, stopping at BUDGET_MS (partial) or on cancel.
+// Filters apply inside the scan, so they reach past the first page.
 import { isDayBoundary } from '../dispatch-line.mjs';
 import { isEntryHead } from '../transcript-log.mjs';
 import { MIN_CHARS, fold, parseQuery, marksOf } from './app-ui/match.js';
@@ -16,7 +11,7 @@ const FACETS_MAX = 12;
 const CHUNK = 256 * 1024, BUDGET_MS = 6000, SLACK_MS = 36 * 3600_000;   // slack: an entry's day is worked out, so its time may sit a little past its file's
 const CARRY_MAX = 8 * CHUNK, KEEP_CHARS = 2000, BEFORE_CHARS = 300;
 
-// Each plain letter → the letters that fold to it (á à ä … → a), from the Latin, Greek and Cyrillic blocks.
+// Plain letter → the accented letters that fold to it.
 const LIKE = new Map();
 for (const [from, to] of [[0xc0, 0x590], [0x1e00, 0x2000]]) {
   for (let cp = from; cp < to; cp++) {
@@ -25,14 +20,12 @@ for (const [from, to] of [[0xc0, 0x590], [0x1e00, 0x2000]]) {
   }
 }
 const esc = (c) => c.replace(/[.*+?^${}()|[\]\\\-]/g, '\\$&');
-// A test of raw text for the terms, with no folding of the text (fold is ~20 MB/s, a regex ~500): each letter any of its accented
-// forms, case ignored, a combining mark allowed after it. Never says no to text that folds to hold them all; the exact check follows it.
+// A regex over raw text, far faster than folding it; never rejects what the exact check would accept.
 export function matcher(terms) {
   const rx = [...terms].sort((a, b) => b.length - a.length).map((t) => new RegExp([...t].map((c) => (c === ' ' ? '\\s+' : LIKE.has(c) ? `[${c}${LIKE.get(c)}][\\u0300-\\u036f]*` : esc(c))).join(''), 'i'));
   return (text) => rx.every((r) => r.test(text));
 }
 
-// A hit as the API gives it: the text cut to KEEP_CHARS around the first match (trunc), the marks in it.
 function shape(c, hit, terms) {
   let { text } = hit, marks = marksOf(text, terms), trunc;
   if (text.length > KEEP_CHARS) {
@@ -44,16 +37,14 @@ function shape(c, hit, terms) {
   return { conversation: c.conversation, title: c.title, surface: c.surface, who: hit.who, ...(hit.mine ? { mine: true } : {}), ts: hit.ts, ...(hit.wid ? { wid: hit.wid } : {}), text, marks, ...(trunc ? { trunc } : {}) };
 }
 
-// transcripts: the service (stat, bytes(path, from, length), archives(path)); visible(text, at, want(raw body) → bool) → [{ ts, wid?, who, mine?, text }].
+// visible(text, at, want(raw body)) → [{ ts, wid?, who, mine?, text }].
 export function createSearch({ transcripts, visible, now = Date.now, chunk = CHUNK, budgetMs = BUDGET_MS, slackMs = SLACK_MS, yieldFn = () => new Promise((r) => setImmediate(r)) }) {
-  // conversations: [{ conversation, title, surface, transcript, last_ts }]; within: only that conversation; who: only that
-  // speaker's lines; mine: only the operator's.
-  // → { results, more, partial, scanned, total, facets: { chats: [{ conversation, title, surface }], people: [{ who, mine? }] } } | { cancelled: true }
+  // → { results, more, partial, scanned, total, facets } | { cancelled: true }
   async function run({ q, conversations, limit = 20, signal = null, within = null, who = null, mine = false }) {
     const terms = parseQuery(q);
     if (!terms) throw new Error(`the search is too short (${MIN_CHARS} characters at least)`);
     const deadline = now() + budgetMs;
-    const hits = [];   // { c, hit }, newest first, limit + 1 at most
+    const hits = [];   // newest first, limit + 1 at most
     let partial = false, scanned = 0, over = false;
     const full = () => hits.length > limit;
     const stop = () => {
@@ -63,7 +54,7 @@ export function createSearch({ transcripts, visible, now = Date.now, chunk = CHU
     };
     const room = (bound) => !full() || hits[limit].hit.ts < bound + slackMs;   // an entry no newer than `bound` could still enter the page
     const has = (f) => terms.every((t) => f.includes(t)), like = matcher(terms);
-    const chats = new Map(), people = new Map();   // key → { ts: its newest match, facet }; the operator's key is null
+    const chats = new Map(), people = new Map();   // key → { ts, facet }; the operator's key is null
     const note = (map, key, ts, facet) => { if (!(map.get(key)?.ts >= ts)) map.set(key, { ts, facet }); };
     const newest = (map) => [...map.values()].sort((a, b) => b.ts - a.ts).slice(0, FACETS_MAX).map((x) => x.facet);
     const said = (l) => (who == null || (!l.mine && l.who === who)) && (!mine || !!l.mine);
@@ -78,7 +69,7 @@ export function createSearch({ transcripts, visible, now = Date.now, chunk = CHU
       }
     };
 
-    // One transcript, chunk by chunk, each cut where an entry starts (the rest is carried); false when it was not read to its end.
+    // false: not read to its end.
     async function scan(c, path, st) {
       let pos = 0, rest = Buffer.alloc(0), carry = '', marker = null;
       for (;;) {
@@ -91,7 +82,7 @@ export function createSearch({ transcripts, visible, now = Date.now, chunk = CHU
           b = Buffer.concat([rest, buf.subarray(0, chunk)]);
           if (stop()) return false;
         }
-        const last = pos >= st.size, end = b.lastIndexOf('\n\n') + 2;   // a character is never cut: bytes are taken to a blank line
+        const last = pos >= st.size, end = b.lastIndexOf('\n\n') + 2;   // bytes are cut at a blank line, so a character is never split
         if (!last && end < 2 && b.length < CARRY_MAX) { rest = b; continue; }
         const upto = last || end < 2 ? b.length : end;
         const blocks = (carry + b.subarray(0, upto).toString('utf8')).split(/\n{2,}/).filter(Boolean);
@@ -110,7 +101,7 @@ export function createSearch({ transcripts, visible, now = Date.now, chunk = CHU
       }
     }
 
-    // One file of a conversation: stat, then scan. Returns false when the conversation's older files can wait (nothing there can enter).
+    // false: the conversation's older files can wait.
     async function file(c, path) {
       const st = await transcripts.stat(path);
       if (!st) return null;

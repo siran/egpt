@@ -54,9 +54,7 @@
     <span id="event-count">0</span> events &middot; <span id="updated">no traffic yet</span>
     &middot; this tab is the IPC channel; events are posted via <code>window.bus.post(ev)</code>
   </footer>
-  <!-- Logic in bus.js (external) so the file is CSP-compliant when
-       loaded as chrome-extension://<id>/bus.html — MV3 disallows
-       inline scripts. -->
+  <!-- External, because MV3 forbids inline scripts in extension pages. -->
   <script src="bus.js"></script>
 </body>
 </html>

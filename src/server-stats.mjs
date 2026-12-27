@@ -1,6 +1,6 @@
-// server-stats.mjs — the node's half of the app's server panel (GET /app/status → server): disk of EGPT_HOME's volume,
-// memory, load, the last upgrade, a waiting update. Plain data; a field the OS cannot give is left out, never an error.
-// Disk and the upgrade record are read at most once per ttlMs; the rest is a cheap in-process call.
+// The server panel of GET /app/status: disk of EGPT_HOME's volume, memory, load, last upgrade,
+// waiting update. A field the OS cannot give is left out, never an error. Disk and the upgrade
+// record are cached for ttlMs.
 import * as nodeOs from 'node:os';
 import { statfs as fsStatfs, readFile as fsReadFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -26,7 +26,7 @@ export function createServerStats({
     const total = s?.blocks * s?.bsize, free = s?.bavail * s?.bsize;
     return total > 0 ? { free_bytes: free, total_bytes: total } : undefined;
   }
-  // state/last-upgrade.json: written by boot's "back up" when it came up on a new commit after /upgrade.
+  // Written by boot when it came up on a new commit after /upgrade.
   async function lastUpgrade() {
     const j = JSON.parse(await readFile(join(home, 'state', 'last-upgrade.json'), 'utf8'));
     return typeof j?.at === 'string' ? { at: j.at, from: j.from, to: j.to, kind: j.kind } : undefined;

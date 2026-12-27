@@ -1,9 +1,6 @@
-// src/tools/being-cdp.mjs — a being's Chrome DevTools, through its spine. Exports a `fetch` and a
-// `WebSocket` that serve Chrome's localhost:9221 surface — /json, /json/list, /json/version,
-// /json/new, /json/close, /json/activate and ws://…/devtools/{page,browser}/<id> — from the being's
-// OWN chat's group Chrome, over the /being link (src/spine/being-link.mjs, `browser cdp`). Only
-// localhost/127.0.0.1:9221 URLs are intercepted; every other URL goes to the real globals.
-// A script migrates with one line:
+// A being's Chrome DevTools through its spine. Exports a `fetch` and `WebSocket` that serve
+// localhost:9221 (/json..., ws://.../devtools/{page,browser}/<id>) from the being's own chat's
+// group Chrome over the /being link; every other URL goes to the real globals. One-line switch:
 //     const { fetch, WebSocket } = await import(process.env.EGPT_CDP);
 import { createLinkTransport } from './cdp.mjs';
 
@@ -12,7 +9,7 @@ const HOST = 'localhost:9221';
 const pageUrl = (id) => `ws://${HOST}/devtools/page/${id}`;
 const entry = (t) => ({ id: t.targetId, type: t.type, title: t.title, url: t.url, webSocketDebuggerUrl: pageUrl(t.targetId) });
 
-// One link per call, closed when the call is done — or when `signal` aborts it (cdp.mjs's deadline).
+// One link per call, closed when done or when `signal` aborts.
 async function overLink(fn, signal) {
   signal?.throwIfAborted();
   const link = createLinkTransport(process.env);
@@ -48,8 +45,8 @@ export async function fetch(input, init) {
   }, init?.signal);
 }
 
-// A page endpoint attaches to its target and stamps that session on what the script sends (and
-// strips it from what comes back); the browser endpoint passes messages as they are.
+// A page endpoint attaches to its target and stamps that session on what is sent (and strips it
+// on the way back); the browser endpoint passes messages as is.
 export class WebSocket extends EventTarget {
   static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
   #channel = null;

@@ -1,19 +1,17 @@
-// peer-relay.mjs — is this line of a PEER node's bot, in the group the peer entry names, the operator's turn there?
-// (limbs.telegram.<connection>.peers). A leaf: the Telegram limb asks it of every line; the router reads the answer.
+// peer-relay.mjs — is this line of a peer node's bot (limbs.telegram.<connection>.peers), in the group the
+// peer entry names, the operator's turn there? The Telegram limb asks of every line; the router reads it.
 //
-// The peer's bot posts an open connector's visitors as "🤖 <name>: <words>" (room-relay fanOut → memberSender) and a being's reply as
-// "<emoji> <Being>: <words>", the reply a Telegram reply to that visitor post (room-relay fanOutReply). The sender id is Telegram's own
-// word on who posted; the operator's name is reserved at the peer's connector, so no visitor can sign in as it, and the peer refuses
-// ':' in names and shows none (mcp.mjs), so the label ends at the FIRST colon. Evidence, never a mark text can make:
-//   operator — the post is the peer's "🤖 <operator_name>: …", at the very start, not a reply (a continuation of a long post is one:
-//              telegram.mjs send), the label equal to the operator's name folded WHOLE (Cyrillic look-alikes differ);
-//   being    — the post is a being of `beings` ("<emoji> <Being>: …") replying to such an operator post of the same bot, which still
-//              holds his words (a parent without them, or cut, is no evidence).
-//   friend   — an entry of `friends` (another person's node; bot, node, chat, beings, wake): the beings it lists speak for themselves. Any
-//              settled post of that bot in that group, reply or not, whose stamp label is one of them, with words after it. No operator words are claimed.
-//   invoked  — an entry with operator_only: true, for a peer whose beings only the operator can invoke (a signed-in connector): any post
-//              of that bot in that group, no reply, that OPENS with a wake name. No proof of his words; the post says nothing of who wrote it.
-// A line still being written (⏳) is no evidence. Anything missing or unknown: null, and the line stays what it was.
+// A peer's bot posts visitors as "🤖 <name>: <words>" and a being's reply as "<emoji> <Being>: <words>"
+// replying to that post. The sender id is Telegram's; the peer reserves the operator's name and refuses
+// ':' in names, so the label ends at the first colon. Evidence, never a mark text can make:
+//   operator — "🤖 <operator_name>: …" at the start, not a reply, the label folded whole (Cyrillic
+//              look-alikes differ).
+//   being    — a being of `beings` replying to such a post of the same bot that still holds the words.
+//   friend   — an entry of `friends` (another person's node): any settled post stamped as a listed
+//              being, with words after it. No operator words are claimed.
+//   invoked  — operator_only: true (only the operator can invoke that peer's beings): a non-reply that
+//              opens with a wake name. No proof of the words or of who wrote it.
+// A line still being written (⏳) is no evidence; anything missing or unknown is null.
 import { foldName } from './app-devices.mjs';
 import { isLiveStreamFrame } from '../dispatch-line.mjs';
 
@@ -39,10 +37,10 @@ export function friendOf(friends, userId, chatId) {
   return f ? { ...f, friend: true } : null;
 }
 
-/** One post of a friend's bot, whichever copy brings it (Bot API or Beeper): chat, bot, Telegram's own date in seconds, the stamp's label; a file adds its name and size. */
+/** Key of one friend-bot post across copies (Bot API or Beeper): chat, bot, Telegram date (s), stamp label; a file adds name and size. */
 export const friendPostKey = (chatId, userId, dateS, text, file = null) => `${chatId}#${userId}@${dateS}/${foldName(BEING_HEAD.exec(String(text ?? ''))?.[1] ?? '')}${file ? `|${file.name ?? ''}:${file.size ?? ''}` : ''}`;
 
-/** The words after the operator's head ("🤖 <name>: …", or the bare "🤖 <name>" a caption can be), or null when the head is not his. */
+/** The words after the operator's head ("🤖 <name>: …", or a bare "🤖 <name>" caption), or null when the head is not the operator's. */
 export const operatorHeadOf = (peer, text) => {
   const t = String(text ?? '');
   const m = /^🤖 ([^:：\n]{1,60})(?:[:：][ \t]*|$)/u.exec(t);

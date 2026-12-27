@@ -1,4 +1,4 @@
-// app-plugins.mjs — the app's plugins (API v1.4): a web of its own on this machine, shown in a tab of the phone app.
+// app-plugins.mjs — the app's plugins: a web of its own on this machine, shown in a tab of the phone app.
 // The limb is only the door: it checks the device, passes the web through under a ticket path and keeps the plugin's
 // token here. The plugin's pages run sandboxed (opaque origin): the ticket in their path is their only credential, so
 // text that came from outside cannot drive /app/*. Nothing is stored or interpreted but each plugin's pending number.
@@ -18,7 +18,7 @@ const TEXTUAL = /^(text\/|application\/(json|javascript|xml)|[^;]*\+(json|xml))/
 
 const isUnsafe = (d) => d === '.' || d === '..' || /[\\/\0]/.test(d);
 
-// A path under the base ('' or 'a/b' or 'a/b/'): null if it could climb out (.., encoded or not, //, a backslash).
+// null if the path could climb out of the base.
 export function relOf(rel) {
   const parts = rel.split('/');
   for (let i = 0; i < parts.length; i++) {
@@ -44,7 +44,7 @@ async function readCapped(source, max) {
   return Buffer.concat(parts);
 }
 
-// plugins: { <name>: { title, url, pending?, token: () → the token or null } }. isOperator(device): still an operator device.
+// isOperator(device): still an operator device.
 export function createAppPlugins({ plugins = {}, isOperator, fetch: doFetch = fetch, timeoutMs = PLUGIN_TIMEOUT_MS, now = Date.now, log = () => {} }) {
   const table = new Map();
   for (const [name, p] of Object.entries(plugins)) {
@@ -56,12 +56,12 @@ export function createAppPlugins({ plugins = {}, isOperator, fetch: doFetch = fe
       table.set(name, { title: String(p.title ?? name), origin: u.origin, pending, token: p.token ?? (() => null) });
     } catch { log(`plugin "${name}" is not a name, a loopback http(s) origin and a safe pending path — it is off`); }
   }
-  const tickets = new Map();   // ticket → { name, device, exp }, in memory only
+  const tickets = new Map();
 
   const baseOf = (p) => { const t = p.token(); return `${p.origin}/${t ? `${t}/` : ''}`; };
   const send = (res, status, headers, body = '') => { res.writeHead(status, { 'Content-Length': Buffer.byteLength(body), ...headers }); res.end(body); };
 
-  // One look at a plugin: { up, pending }. up: it answered (below 500); pending: its number, or null.
+  // up: answered below 500.
   async function look(name) {
     const p = table.get(name);
     try {
@@ -86,7 +86,7 @@ export function createAppPlugins({ plugins = {}, isOperator, fetch: doFetch = fe
 
   const revoke = (device) => { for (const [t, v] of tickets) if (v.device === device) tickets.delete(t); };
 
-  // Everything under /app/p/<name>/<ticket>/ — before the device auth, on purpose: the ticket is the whole credential.
+  // Before the device auth, on purpose: the ticket is the whole credential.
   async function serve(req, res) {
     const q = req.url.indexOf('?');
     const path = q < 0 ? req.url : req.url.slice(0, q), search = q < 0 ? '' : req.url.slice(q);
@@ -98,7 +98,7 @@ export function createAppPlugins({ plugins = {}, isOperator, fetch: doFetch = fe
     if (!t || t.name !== m[1] || !p) return fail(404, 'not found');
     if (t.exp <= now()) { tickets.delete(m[2]); return fail(401, 'the ticket expired'); }
     if (!isOperator(t.device)) { tickets.delete(m[2]); return fail(404, 'not found'); }
-    // The page runs with origin "null": its relative fetches are cross-origin, and answered for this ticket path alone.
+    // The sandboxed page's origin is "null": CORS is granted for this ticket path alone.
     const cors = req.headers.origin === 'null' ? { 'Access-Control-Allow-Origin': 'null', Vary: 'Origin' } : {};
     if (req.method === 'OPTIONS') {
       return send(res, 204, { ...mine, ...cors, 'Access-Control-Allow-Methods': METHODS.join(', '), 'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] ?? 'Content-Type', 'Access-Control-Max-Age': '600' });

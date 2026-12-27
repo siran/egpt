@@ -1,11 +1,11 @@
-// folder-moves-undo.mjs — undo conversation-folder moves and merges (contacts.resolve journals each one in
-// state/folder-moves/<id>.json): the folder, the registry entries, the rooms.yaml row, the heartbeat ledger and pause
-// rows, the memory links. Each entry is checked whole first; a file changed since the move, or a registry value, row or
-// key that moved on, refuses it untouched. Several are undone newest first, stopping at the first refused.
+// Undo conversation-folder moves and merges journaled by contacts.resolve in
+// state/folder-moves/<id>.json: folder, registry entries, rooms.yaml row, heartbeat ledger and
+// pause rows, memory links. An entry is checked whole first; anything changed since the move
+// refuses it untouched. Several are undone newest first, stopping at the first refused.
 //
-//   node src/tools/folder-moves-undo.mjs                                # the journal, and what an undo would do
+//   node src/tools/folder-moves-undo.mjs                                # list and dry run
 //   node src/tools/folder-moves-undo.mjs --apply <id>                   # undo one
-//   node src/tools/folder-moves-undo.mjs --apply --all-since <time>     # undo every one since <time> (ISO)
+//   node src/tools/folder-moves-undo.mjs --apply --all-since <time>     # every one since (ISO)
 //   EGPT_HOME picks the profile; --apply refuses while this node's spine runs.
 import { readdir, readFile, writeFile, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';

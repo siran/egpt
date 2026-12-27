@@ -1,11 +1,5 @@
-// saved.js — Saved messages: a message starred from the long-press menu is a NOTE of the node's notes store (app-notes.mjs, an
-// operator's: PUT/DELETE /app/notes/<id>, GET /app/notes). No store or endpoint of its own. The id is saved-<hash> of the
-// conversation key plus the message id (never the app's chat id: it differs per node, and notes are shared between nodes); an
-// own chat of the app has no conversation, so its node's name and chat id are hashed (and kept) too.
-// The body reads as markdown (the message quoted, who · chat · when) and ends with a small YAML block, `egpt-saved:` and its
-// flat `  key: value` lines, the reference. Notes saved before it end with ONE line, `egpt-saved: {json}`: still read.
-// Unsave is a DELETE (a tombstone); Save again is a PUT over it with its current rev, which revives it.
-// The view #/saved (savedView, from the chats list's ⋮) opens a message through find.js (openAt).
+// saved.js — Saved messages, each a note of the node's notes store. Its id hashes conversation and message, never the
+// app's chat id, which differs per node while notes are shared. An older one-line `egpt-saved: {json}` form is read too.
 import { api } from './api.js';
 import { h, header, showError } from './dom.js';
 import { hitRow, openAt } from './find.js';
@@ -15,7 +9,7 @@ import { icon } from './icons.js';
 export const MARK = 'egpt-saved: ';
 const PREFIX = 'saved-', QUOTE_MAX = 2000, SAVED_RE = /^saved-[0-9a-z]{22}$/;
 
-// Two 53-bit hashes (cyrb53, seeds 0 and 1): sync, needs no secure context; 22 base36 characters.
+// cyrb53: sync, needs no secure context.
 function hash(str) {
   const one = (seed) => {
     let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
@@ -27,10 +21,9 @@ function hash(str) {
   return one(0) + one(1);
 }
 
-// The wid of a door line: its id is w<wid> (a repeat gets .2…); an own chat's line is told by its id alone.
+// A door line's wid may only be in its id, w<wid> (.2… for repeats).
 const widOf = (chat, m) => (chat.conversation ? (m.wid != null ? String(m.wid) : /^w./.test(m.id ?? '') ? m.id.slice(1).replace(/\.\d+$/, '') : null) : String(m.id));
 
-// The reference of a message of `chat`: { conversation, wid, ts, who, mine, title, surface } and, of an own chat, { chat, node }.
 export function refOf(chat, m, { node = null, mine = false } = {}) {
   const own = !chat.conversation;
   return { conversation: chat.conversation ?? null, wid: widOf(chat, m), ts: m.ts, who: String(m.name ?? m.from ?? ''), mine: !!mine, title: chat.title ?? chat.id, surface: chat.surface ?? 'app',
@@ -48,16 +41,15 @@ export function bodyOf(ref, text) {
   const cut = t.length > QUOTE_MAX;
   if (cut) t = t.slice(0, QUOTE_MAX);
   const r = cut ? { ...ref, trunc: true } : ref;
-  // First line ★ who · chat: the note's title on the phone's Notes screen (its first line), not the quote.
+  // The first line is the note's title on the phone's Notes screen.
   return `★ ${ref.mine ? 'You' : ref.who} · ${ref.title}\n\n${t.split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n')}\n\n— ${when(ref.ts)}\n\n${yamlOf(r)}`;
 }
 
-// The reference as a flat YAML block: a string is plain when YAML reads it back as that string, else double-quoted (JSON's quoting).
+// A string is plain when YAML reads it back as that string, else double-quoted.
 const PLAIN = /^[\p{L}\p{N}_][\p{L}\p{N}_./@+-]*(?: [\p{L}\p{N}_./@+-]+)*$/u, RESERVED = /^(?:true|false|null|yes|no|on|off|y|n)$/i, NUMBERISH = /^(?:[-+]?[\d.]+(?:e[-+]?\d+)?|0[xob]\w*)$/i;
 const scalar = (v) => (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) ? String(v)
   : typeof v === 'string' && PLAIN.test(v) && !RESERVED.test(v) && !NUMBERISH.test(v) ? v : JSON.stringify(String(v)));
 const yamlOf = (r) => `${MARK.trim()}\n${Object.entries(r).filter(([, v]) => v !== undefined).map(([k, v]) => `  ${k}: ${scalar(v)}`).join('\n')}\n`;
-// A value of that block back (a number, true / false, null, a quoted or a plain string).
 function unscalar(v) {
   if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { return v; } }
   if (/^'.*'$/.test(v)) return v.slice(1, -1).replace(/''/g, "'");
@@ -65,13 +57,12 @@ function unscalar(v) {
   if (v === 'true' || v === 'false') return v === 'true';
   return /^-?\d+(?:\.\d+)?$/.test(v) ? Number(v) : v;
 }
-// { ref, text } of a saved note's body, or null when it is not one.
 export function parseBody(body) {
   const lines = flat(body).split('\n');
   const at = lines.findLastIndex((l) => l.startsWith(MARK) || l.trimEnd() === MARK.trim());
   if (at < 0) return null;
   let ref;
-  if (lines[at].startsWith(MARK)) {   // the one-line form, notes saved before the block
+  if (lines[at].startsWith(MARK)) {   // the one-line form
     try { ref = JSON.parse(lines[at].slice(MARK.length)); } catch { return null; }
   } else {
     ref = {};
@@ -82,27 +73,25 @@ export function parseBody(body) {
   for (const l of lines.slice(Math.max(0, lines.findIndex((x) => x.startsWith('>'))))) { if (!l.startsWith('>')) break; quote.push(l.replace(/^> ?/, '')); }
   return { ref, text: quote.join('\n') };
 }
-// The text a message is saved under: its own, else a line for its file (a voice note or a file sent without text).
+// A file with no text still gets a line.
 export const textOf = (m) => m.text || (m.file ? (/^audio\//.test(m.file.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(m.file.name ?? '') ? '🎤 Voice note' : `📎 ${m.file.name ?? 'File'}`) : '');
 
-// Hit-shaped (find.js): the one function that opens a search result opens it. A door's line carries its wid (found even when edited);
-// an own chat's has none: its lines are matched by time and text.
+// A door's line is found by wid even when edited; an own chat's by time and text.
 export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.conversation && ref.wid ? { wid: ref.wid } : {}), ...(ref.chat ? { chat: ref.chat } : {}), title: ref.title, surface: ref.surface, who: ref.who,
   mine: !!ref.mine, ts: ref.ts, text, marks: [], ...(ref.trunc ? { trunc: true } : {}) });
 
-// What this page knows of the saved notes: loaded from GET /app/notes, kept in step with what it writes.
 export const saved = (() => {
-  const known = new Map();   // id → { rev, deleted, updated, ref, text }
-  const busy = new Map();    // id → the write in flight: a second tap is the same one
-  const s = { can: false, node: null, loaded: false };   // loaded: count() is the node's word, not just empty
-  let since = 0;             // the node's `now` of the last load: the next one asks only for what changed after it
+  const known = new Map();
+  const busy = new Map();
+  const s = { can: false, node: null, loaded: false };   // loaded: count() is the node's word
+  let since = 0;
   const take = (n) => {
-    const p = SAVED_RE.test(n.id) ? parseBody(n.body) : null;   // not a conflict copy (<id>-conflict-…): no second row
+    const p = SAVED_RE.test(n.id) ? parseBody(n.body) : null;   // not a conflict copy, which would be a second row
     if (p) known.set(n.id, { rev: n.rev, deleted: !!n.deleted, updated: n.updated, ...p });
   };
   const idOf = (chat, m) => savedId(refOf(chat, m, { node: s.node }), textOf(m));
   Object.assign(s, {
-    // Once per view: who this page is (a guest has no notes) and the notes. Anything but an operator's answer: none.
+    // Anything but an operator's answer: no notes.
     async load() {
       try {
         const st = await api('status');
@@ -118,7 +107,6 @@ export const saved = (() => {
     has: (chat, m) => known.get(idOf(chat, m))?.deleted === false,
     list: () => [...known].filter(([, x]) => !x.deleted).sort((a, b) => b[1].updated - a[1].updated).map(([id, x]) => ({ id, ...x })),
     count: () => s.list().length,
-    // Save, or Unsave when saved: one write per note at a time.
     toggle(chat, m, mine) {
       const ref = refOf(chat, m, { node: s.node, mine }), text = textOf(m), id = savedId(ref, text);
       return s.write(id, ref, text);
@@ -128,7 +116,7 @@ export const saved = (() => {
       if (busy.has(id)) return busy.get(id);
       const cur = known.get(id);
       const p = (async () => {
-        const off = ref ? cur?.deleted === false : true;   // a tap on a saved one unsaves; Unsave always does
+        const off = ref ? cur?.deleted === false : true;   // a tap on a saved one unsaves
         const r = off ? await api(`notes/${id}`, { method: 'DELETE', body: { base_rev: cur?.rev ?? 0 } })
           : await api(`notes/${id}`, { method: 'PUT', body: { body: bodyOf(ref, text), base_rev: cur?.rev ?? 0 } });
         if (r.conflict) await s.load(); else take(r.note);
@@ -144,7 +132,7 @@ export function savedView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const el = h('section', { class: 'view' }, header(t('Saved'), { back: '#/' }), h('div', { class: 'scroll' }, list));
   let gone = false, opening = false;
-  // An own chat of another node has the same id here and there (app:wren): opening it would open the wrong chat.
+  // Another node's own chat has the same id here (app:wren): opening it would open the wrong chat.
   const elsewhere = (ref) => !ref.conversation && ref.node && ref.node !== saved.node;
   async function open(hit) {
     if (opening) return;

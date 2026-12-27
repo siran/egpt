@@ -1,29 +1,14 @@
-// synthesizer.mjs — worker-spine text-to-speech over LAN (operator 2026-08-09).
-//
-// Mirrors src/tools/transcriptor.mjs's shape: a GPU/services box (DOLLY) runs Piper
-// TTS and returns synthesized audio for a text+voice request. The main spine uses it
-// when config `voice_service` names a remote engine; a dead/asleep worker is the
-// reply-pipeline chunk's problem to fall back on — this module is transport only.
-//
-// KISS decisions (mirrors transcriptor.mjs):
-//   - Auth reuses the SAME HMAC scheme as the transcriptor worker — `signAudio` is
-//     imported from transcriptor.mjs (generic over any body bytes, not audio-specific
-//     despite the name) rather than reimplemented.
-//   - Piper is a Python module (venv), not a standalone exe: `pythonPath -m piper
-//     --model <voicesDir>/<voice>.onnx --input-file <tmp.txt> --output-file <tmp.wav>`.
-//     Text goes in via --input-file (a UTF-8, no-BOM temp file), not stdin — stdin
-//     decodes via the process code page and mangles non-ASCII on Windows.
-//   - `voice` becomes part of a filesystem path, so it is whitelisted against the
-//     ACTUAL .onnx files present in voicesDir at request time — anything not on that
-//     list is a 400, never an attempted file open (closes a path-traversal hole).
-//   - Piper's WAV output is transcoded to WhatsApp-ready Opus/ogg via ffmpeg.
+// Text-to-speech on a worker node over the LAN (Piper, or Kokoro). Transport only: the caller
+// decides the fallback when the worker is down. Auth is the transcriptor's HMAC (`signAudio`
+// works on any body). `voice` becomes a file path, so it is whitelisted against the .onnx files
+// present in voicesDir. Piper takes text with --input-file, because stdin decodes with the
+// process code page and mangles non-ASCII on Windows. Output is transcoded to Opus/ogg.
 //
 // Protocol:
-//   POST /v1/synthesize  { text, voice }  → 200 audio bytes, Content-Type: audio/ogg
-//        headers: x-egpt-ts (epoch ms), x-egpt-sig (base64url HMAC over the JSON body)
-//        401 bad/missing/stale signature · 400 bad request / unknown voice · 413 too
-//        big · 500 piper/ffmpeg failure
-//        failure body: JSON { ok: false, error }
+//   POST /v1/synthesize  { text, voice }  -> 200 audio/ogg
+//        headers x-egpt-ts (epoch ms), x-egpt-sig (base64url HMAC over the JSON body)
+//        401 signature, 400 bad request or unknown voice, 413 too big, 500 piper/ffmpeg;
+//        failure body { ok: false, error }
 
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -44,8 +29,7 @@ const MAX_BODY_BYTES = 256 * 1024;   // text requests are tiny JSON; generous ce
 const SIG_MAX_AGE_MS = 60_000;
 const CLIENT_RENDER_TIMEOUT_MS = 20_000;   // decode budget, mirrors voice_service.timeout_ms
 
-// ── signing verification glue (local copy of transcriptor.mjs's _sigOk; the HMAC math
-//    itself is NOT reimplemented — signAudio is imported from there). ──────────────
+// Copy of transcriptor.mjs's _sigOk.
 function _sigOk(keyB64, tsMs, bodyBytes, sig) {
   if (!sig || !tsMs) return false;
   if (Math.abs(Date.now() - Number(tsMs)) > SIG_MAX_AGE_MS) return false;
@@ -69,13 +53,8 @@ export function transcodeToOpus(ffmpegCommand, input, output, { bitrate = '64k',
   ]);
 }
 
-// Real piper render + ffmpeg transcode. Writes a UTF-8-no-BOM temp text file (piper
-// takes --input-file, not stdin — stdin decodes via the process code page and mangles
-// non-ASCII on Windows), spawns piper, checks BOTH exit code AND that the WAV actually
-// exists (a model-load failure exits nonzero before any file is written; a mid-synthesis
-// death can leave no file, or a partial one, with a clean exit either), then transcodes
-// to Opus/ogg. Returns the ogg bytes (Buffer); throws on any piper/ffmpeg failure. All
-// temp files cleaned up in a `finally`, best-effort.
+// Piper render and ffmpeg transcode -> ogg bytes; throws on failure. Checks both the exit code
+// and that the WAV exists: a mid-synthesis death can leave none with a clean exit.
 export async function synthesizeWithPiper(text, { pythonPath, modelPath, ffmpegCommand = 'ffmpeg', setPriority }) {
   const run = (cmd, args) => { const p = execFileAsync(cmd, args); lowerChild(p.child?.pid, { setPriority }); return p; };
   const id = randomBytes(8).toString('hex');
@@ -98,10 +77,9 @@ export async function synthesizeWithPiper(text, { pythonPath, modelPath, ffmpegC
   }
 }
 
-// One warm kokoro-render.py per host: model loaded once, one JSON request per line on
-// stdin, one JSON reply per line on stdout. Requests are serialized. A death or timeout
-// kills that child, rejects the request, and the next request starts a fresh child.
-// A changed python/model/voices path is a new process. Seams (spawn, timers) are injectable.
+// One warm kokoro-render.py per host, one JSON line per request and reply, serialized. A death or
+// timeout kills the child and rejects; the next request starts a new one, as does a changed
+// python, model or voices path. spawn and timers are injectable.
 export function createKokoroHost({ spawn = nodeSpawn, setTimer = setTimeout, clearTimer = clearTimeout, timeoutMs = 60_000, setPriority } = {}) {
   let proc = null;   // { child, key, pending, buf }
   let tail = Promise.resolve();
@@ -171,8 +149,7 @@ export function createKokoroHost({ spawn = nodeSpawn, setTimer = setTimeout, cle
 
 let sharedKokoroHost = null;
 
-// Kokoro render (kokoro-onnx via the warm kokoro-render.py host) → same transcode as Piper.
-// Same conventions as synthesizeWithPiper: UTF-8 temp text file, reply AND output-file check.
+// Kokoro render through the warm host, then the same transcode and checks as Piper.
 export async function synthesizeWithKokoro(text, { pythonPath, modelPath, voicesPath, voice = 'ef_dora', lang = 'es', ffmpegCommand = 'ffmpeg', setPriority, host = (sharedKokoroHost ??= createKokoroHost({ setPriority })) }) {
   const run = (cmd, args) => { const p = execFileAsync(cmd, args); lowerChild(p.child?.pid, { setPriority }); return p; };
   const id = randomBytes(8).toString('hex');
@@ -190,15 +167,11 @@ export async function synthesizeWithKokoro(text, { pythonPath, modelPath, voices
   }
 }
 
-// ── worker side ───────────────────────────────────────────────────────
-// Starts the synthesizer HTTP server. `pythonPath` is the piper venv's python.exe;
-// `voicesDir` holds the whitelisted `<voice>.onnx` model files. `synthesize` is the
-// injected piper+ffmpeg pipeline (mirrors transcriptor.mjs's `transcribe` seam) —
-// defaults to the real synthesizeWithPiper; tests inject a fake so no real process
-// spawns. `engine` 'piper' (default) | 'kokoro'; kokoro = { voice, lang, modelPath,
-// voicesPath, pythonPath? }. A failed Kokoro render falls back to Piper for that request
-// only when Piper is configured (pythonPath + voicesDir); otherwise it is a 500.
-// Returns { port, close }.
+// Worker side.
+// The HTTP server -> { port, close }. `pythonPath` is the piper venv's python; `voicesDir` holds
+// `<voice>.onnx`; `synthesize` is injectable for tests. `engine` is 'piper' (default) or
+// 'kokoro' ({ voice, lang, modelPath, voicesPath, pythonPath? }); a failed Kokoro render falls
+// back to Piper only when Piper is configured, else 500.
 export async function startSynthesizerServer({
   port = SYNTHESIZER_DEFAULT_PORT,
   bind = '127.0.0.1',
@@ -253,9 +226,8 @@ export async function startSynthesizerServer({
       if (!text || typeof text !== 'string') return json(400, { ok: false, error: 'text is required' });
       if (!voice || typeof voice !== 'string') return json(400, { ok: false, error: 'voice is required' });
 
-      // Piper voice whitelist: ACTUAL .onnx files in voicesDir, AT REQUEST TIME — closes the
-      // path-traversal hole (voice becomes a filesystem path). Returns the model path, or
-      // { code, error } on rejection.
+      // Whitelisted against the .onnx files present now (voice becomes a path).
+      // Returns the model path, or { code, error }.
       const piperModel = async () => {
         let entries;
         try {
@@ -312,9 +284,8 @@ export async function startSynthesizerServer({
   };
 }
 
-// ── main-spine side ───────────────────────────────────────────────────
-// POST one text+voice request to a worker. Returns the audio bytes (Buffer).
-// Throws on transport/auth/server errors — the reply-pipeline chunk decides fallback.
+// Main-spine side.
+// POST text and voice to a worker -> audio bytes. Throws on transport, auth or server errors.
 export async function synthesizeViaEndpoint(text, voice, { endpoint, keyB64, timeoutMs = CLIENT_RENDER_TIMEOUT_MS }, log = () => {}) {
   const body = Buffer.from(JSON.stringify({ text, voice }), 'utf8');
   const ts = Date.now();

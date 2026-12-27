@@ -43,8 +43,9 @@ const linkTo = (f, target, at, platform) => (platform === 'win32'
 /**
  * Merge memory dir `from` into `to`, then make `from` a link to `to`. Throws on an fs failure (callers log it).
  * `taken`: names a dry run already placed in `to` (several old dirs into one).
- * For unmergeMemory: files [name, place, sha256], dropped names, whole (`from` renamed to `to`), created (`to` was no
- * dir before), was / toWas (the link `from` / `to` was before).
+ * `taken`: names already placed in `to` by a dry run (several old dirs into one).
+ * The report, for unmergeMemory: files [name, place, sha256], dropped names, whole (`from` renamed to `to`),
+ * created (`to` was no dir before), was / toWas (the link `from` / `to` was before).
  * @returns {{from, to, moved:number, same:number, clashes:string[], linked:boolean, note:string|null, files, dropped, whole, created, was, toWas}}
  */
 export async function mergeMemory(from, to, { io, platform = process.platform, dryRun = false, taken = new Set() } = {}) {

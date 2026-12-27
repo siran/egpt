@@ -1,32 +1,11 @@
-// tools/cdp.mjs — shared CDP plumbing for browser-driven brains and tools.
-//
-// Default target is Chrome's own remote-debugging port localhost:9221.
-// That port is bound to 127.0.0.1 by Chromium itself (not a flag — a
-// hardwired safety in the C++) so it's only reachable by processes
-// on the same machine. We trust same-machine processes; no token,
-// no proxy, no TLS needed. Cross-host coordination would re-introduce
-// the proxy + tokens + TLS, but that's a future axis we're not on.
-//
-// Browser-portable: in Node the default getter returns localhost:9221
-// (override via $EGPT_CDP_HOST); the extension overrides at boot via
-// setCdpHostGetter to read its own chrome.storage.
-//
-// ── TRANSPORT vs OPS (chunk 3a) ──────────────────────────────────────
-// The high-level ops (listTabs/openTab/evaluate/streamFromTab/…) are the
-// SAME CDP methods regardless of how bytes reach Chrome. What differs is
-// the TRANSPORT. Two live here:
-//   • the WS-over-port transport (createPortTransport) — HTTP /json/* for
-//     discovery + one WebSocket per endpoint, to localhost:9221. THE DEFAULT;
-//     every existing caller keeps this path byte-for-byte.
-//   • the pipe transport (createChannelTransport over createPipeChannel) —
-//     \0-delimited JSON over the two inherited fds (3 client→Chrome, 4
-//     Chrome→client) of a Chrome launched with --remote-debugging-pipe; NO
-//     port, NO HTTP. Target discovery/addressing via the Target domain (flat
-//     protocol, sessionId). A group Chrome's fds are the S1 daemon's; the spine
-//     speaks to them through createHostChannel.
-// createCdpClient(transport) binds the ops to a chosen transport. The
-// module-level exports are a default client over the port transport, so
-// nothing downstream changes.
+// Shared CDP plumbing for browser-driven brains and tools. The ops are the same CDP methods
+// over either of two transports:
+//   - port (createPortTransport, the default): HTTP /json/* for discovery and one WebSocket per
+//     session, to Chrome's debugging port. No token or TLS: the port is bound to 127.0.0.1.
+//   - channel (createChannelTransport): one connection addressed through the Target domain,
+//     such as the pipe of a Chrome launched with --remote-debugging-pipe.
+// createCdpClient(transport) binds the ops to a transport; the named exports use the port one.
+// Also bundled by the extension, which sets its own host with setCdpHostGetter.
 
 let _hostGetter = null;
 
@@ -35,12 +14,10 @@ if (_isNode) {
   _hostGetter = () => process.env.EGPT_CDP_HOST || 'localhost:9221';
 }
 
-/** Override the default host getter (Node uses env var; browser reads
- *  chrome.storage). The getter may return a string or Promise<string>. */
+/** Override the host getter; it may return a string or Promise<string>. */
 export function setCdpHostGetter(fn) { _hostGetter = fn; }
 
-/** Resolve the CDP host on every call. Always async to accommodate
- *  storage-backed getters; synchronous getters resolve immediately. */
+/** The CDP host, resolved on every call. */
 export async function cdpHost() {
   return _hostGetter ? await _hostGetter() : 'localhost:9221';
 }
@@ -49,30 +26,21 @@ export async function cdpHost() {
  *  src/tools/being-cdp.mjs) they reach the chat's group Chrome through the spine. */
 export const cdpWire = async () => (_isNode && process.env.EGPT_CDP ? import(process.env.EGPT_CDP) : globalThis);
 
-// Deadline for a CDP HTTP probe. These are loopback calls to Chrome's own
-// debugging port — a live Chrome answers /json in single-digit ms, so 3s is
-// generous slack for scheduler jitter while still short enough that a hung
-// chat command fails fast instead of blocking forever. Without this, a dead
-// Chrome whose port is still LISTENING (held open by the zombie PID) accepts
-// the TCP connect and then never answers — a bare `fetch` with no deadline
-// waits on that forever (Node's fetch has no default timeout).
+// A live Chrome answers /json in milliseconds. A dead Chrome whose port is still held accepts
+// the connect and never answers, and fetch has no default timeout.
 const FETCH_TIMEOUT_MS = 3000;
 
 async function fetchJson(path) {
   const host = await cdpHost();
   const { fetch } = await cdpWire();
-  // A manual AbortController (rather than AbortSignal.timeout) so the deadline
-  // is driven by setTimeout — fake-timer friendly for tests, and the aborted
-  // flag tells us plainly whether OUR deadline fired vs. some other fetch failure.
+  // Not AbortSignal.timeout: setTimeout works with fake timers, and `aborted` tells our deadline
+  // from another fetch failure.
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
   let res;
   try { res = await fetch(`http://${host}${path}`, { signal: ac.signal }); }
   catch (e) {
-    // A timeout means the port ANSWERED THE CONNECT but never answered the
-    // request — a zombie (Chrome died, OS hasn't freed the port yet). That's
-    // a different remedy than an unreachable port (nothing listening), so it
-    // gets its own message rather than the misleading "cannot reach".
+    // Connected but no answer is a zombie Chrome: its remedy differs from "nothing listening".
     if (ac.signal.aborted) {
       throw new Error(
         `Chrome at ${host} accepted the connection but didn't answer within ${FETCH_TIMEOUT_MS}ms — ` +
@@ -86,30 +54,21 @@ async function fetchJson(path) {
   return res.json();
 }
 
-// ── small shared helpers ─────────────────────────────────────────────
 const delay = (ms) => new Promise(r => setTimeout(r, ms));
 
-/** Race a promise against a deadline, rejecting with `message` if it wins. */
 function withDeadline(promise, ms, message = 'CDP timeout') {
   let t;
   const timeout = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(message)), ms); });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
 }
 
-// ── TRANSPORT: WS-over-port (the default) ─────────────────────────────
-//
-// A "session" is the uniform handle the ops drive, whatever the transport:
-//   send(method, params) → Promise<result>   (rejects on a CDP error)
-//   onEvent(cb)   — cb(method, params) for unsolicited protocol events
-//   onClose(cb)   — cb(err) when the underlying channel drops (fires at most once)
-//   close()       — release this session
-// In port mode a browser-level session is a WebSocket to /json/version's
-// webSocketDebuggerUrl; a target session is a WebSocket to the tab's own
-// webSocketDebuggerUrl. Each is its own socket, correlated by the integer id.
+// A "session" is what the ops drive, whatever the transport:
+//   send(method, params) -> Promise<result> (rejects on a CDP error)
+//   onEvent(cb)   cb(method, params) for unsolicited events
+//   onClose(cb)   cb(err) when the channel drops, at most once
+//   close()       release the session
 
-/** Open a WebSocket, wire id-correlation + events, resolve a session handle
- *  once the socket is open. Mirrors the per-socket machinery the ops used
- *  inline before — byte-for-byte the same behavior on the port path. */
+/** Open a WebSocket and resolve a session handle once it is open. */
 async function openWsSession(url) {
   const { WebSocket } = await cdpWire();
   const ws = new WebSocket(url);
@@ -154,10 +113,9 @@ async function openWsSession(url) {
   });
 }
 
-// ── CHANNEL: one CDP connection as raw messages ──────────────────────
-// send(msg) · onMessage(cb) (every listener sees every message) · onClose(cb)
-// · nextId() — the connection's ONE id space, shared by everyone sending on it
-// (a transport and the being mux) · close() · closed. write/emit carry message objects.
+// A channel is one CDP connection as message objects: send, onMessage (every listener sees
+// every message), onClose, nextId (the connection's one id space, shared by all senders),
+// close, closed.
 function makeChannel(write, end, id = 0) {
   const subs = new Set(), closeCbs = new Set();
   let closed = false, err = null;
@@ -209,9 +167,7 @@ export function createWsChannel(ws) {
   return channel;
 }
 
-/** The default transport: Chrome's own remote-debugging port. HTTP /json/*
- *  for discovery, a fresh WebSocket per session. Stateless — it resolves the
- *  host live on each call, so setCdpHostGetter keeps steering it at runtime. */
+/** The default transport. Stateless: the host is resolved on each call. */
 export function createPortTransport() {
   return {
     isRunning: async () => {
@@ -232,29 +188,18 @@ export function createPortTransport() {
   };
 }
 
-// ── TRANSPORT: --remote-debugging-pipe (chunk 3a) ─────────────────────
-//
-// One persistent connection over the inherited fd pair, modeled on
-// Puppeteer's pipe mode. Framing: each CDP message is ASCII JSON followed by
-// a single \0 byte. We write command JSON + \0 to fd3 (writable) and split
-// the fd4 stream (readable) on \0. No /json HTTP: targets are discovered and
-// addressed through the Target domain (flat protocol — Target.attachToTarget
-// {flatten:true} yields a sessionId that per-target commands carry). Responses
-// correlate by the integer id (one id space for the whole connection);
-// unsolicited `method` messages dispatch as events, routed to the owning
-// session by sessionId. When fd4 ends (Chrome exits) every in-flight call
-// fails cleanly and sessions see onClose — a normal disconnect never throws.
-//
-// The S1 daemon (src/chrome-host.mjs) holds child.stdio[3], child.stdio[4] of each
-// group Chrome as a createPipeChannel; the spine reaches it through createHostChannel.
+// Pipe mode: JSON followed by \0 each way, over the fds 3 (to Chrome) and 4 (from Chrome). No
+// /json HTTP: targets are found and addressed through the Target domain (flat sessionIds).
+// The S1 daemon (src/chrome-host.mjs) holds each group Chrome's fds; the spine reaches them
+// through createHostChannel.
+
 /** A group Chrome's connection held by the daemon, over the spine's IPC. Ids start from a
- *  time base: a restarted spine never reuses an id the last one still has in flight there. */
+ *  time base so a restarted spine does not reuse one the last still has in flight there. */
 export function createHostChannel(write) {
   return makeChannel(write, () => {}, Date.now() % 2 ** 30);
 }
 
-// The Target-domain transport over ANY channel: a group Chrome's (above), or a being's /being
-// link (createLinkTransport). Events route by sessionId; one with none is browser-scope.
+// Events route by sessionId; one with none is browser-scope.
 export function createChannelTransport(channel) {
   const pending = new Map();          // id → { resolve, reject }
   const sessions = new Map();         // sessionId → target-session internals
@@ -286,9 +231,7 @@ export function createChannelTransport(channel) {
   const rawSend = (message) => {
     if (channel.closed) return Promise.reject(closeErr ?? new Error('CDP pipe closed'));
     const id = channel.nextId();
-    // Register the pending handler BEFORE writing: a response can arrive before
-    // write() returns (an in-memory peer answers synchronously; a real fd pipe
-    // is async but this ordering is correct either way).
+    // Register before writing: an in-memory peer answers synchronously.
     const p = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
     channel.send({ ...message, id });
     return p;
@@ -296,11 +239,11 @@ export function createChannelTransport(channel) {
 
   return {
     channel: async () => channel,
-    // The connection is live until fd4 ends; no round-trip needed to know it.
+    // Live until the pipe ends; no round-trip needed.
     isRunning: async () => !channel.closed,
     listTargets: async () => {
       const r = await rawSend({ method: 'Target.getTargets' });
-      // Shape-match the port path's /json entries so the ops stay transport-agnostic.
+      // Same shape as the port path's /json entries.
       return (r?.targetInfos ?? []).map(t => ({ id: t.targetId, type: t.type, url: t.url, title: t.title }));
     },
     openBrowserSession: async () => {
@@ -337,9 +280,8 @@ export function createChannelTransport(channel) {
   };
 }
 
-// ── TRANSPORT: a being's /being link (src/tools/being-cdp.mjs) ────────
-// Its own chat's group Chrome, through the spine (src/spine/being-link.mjs). Node-only: the
-// import is computed so the extension bundle never follows it.
+// A being's link to its own chat's group Chrome, through the spine (src/spine/being-link.mjs).
+// Node-only: the import is computed so the extension bundle does not follow it.
 export async function createLinkTransport(env = process.env) {
   const { dialSpine } = await import(new URL('./ask-spine.mjs', import.meta.url).href);
   const r = await dialSpine({ env, ask: 'browser', action: 'cdp' });
@@ -347,13 +289,12 @@ export async function createLinkTransport(env = process.env) {
   return createChannelTransport(createWsChannel(r.ws));
 }
 
-// ── MUX: many clients on one group connection (spine side) ────────────
-// Each client gets its own Target.attachToBrowserTarget session: a message with no sessionId is
-// stamped with it (stripped again on the way back), ids are remapped into the connection's id
-// space, and a client may use only sessions it attached. guard(msg, url) sees every message —
-// url = the page its session is on, from the mux's own discovery session — and a reason it
-// returns refuses the message; it may rewrite msg.params in place (being-link's upload copies).
-// Closing a client detaches every session it held.
+// Many clients on one group connection (spine side). Each client gets its own
+// Target.attachToBrowserTarget session: a message with no sessionId is stamped with it (and
+// stripped on the way back), ids are remapped, and a client may use only sessions it attached.
+// guard(msg, url) sees every message, url being the page its session is on; a returned reason
+// refuses the message, and it may rewrite msg.params in place. Closing a client detaches all
+// its sessions.
 export function createCdpMux(channel) {
   const calls = new Map();      // connection id → { resolve, reject } | { client, id, targetId }
   const owners = new Map();     // sessionId → client
@@ -437,15 +378,10 @@ export function createCdpMux(channel) {
   return { attach };
 }
 
-// ── OPS: transport-agnostic CDP methods ───────────────────────────────
+// The ops, whatever the transport.
 
-/**
- * Open a per-target session, run `fn(send)` where `send(method, params)` returns a
- * Promise of that command's result, then close. The one-shot helpers below are built
- * on it; `fn` may issue several commands on the one session (a trusted click is three
- * Input events in a row) before it resolves. Transport-agnostic: the session is a
- * per-tab WebSocket on the port path, an attached Target session on the pipe path.
- */
+/** Run `fn(send)` on a per-target session, then close it; `send(method, params)` resolves
+ *  that command's result. */
 async function withTabSession(transport, targetId, fn, timeoutMs = 5000) {
   const session = await transport.openTargetSession(targetId);
   return new Promise((resolve, reject) => {
@@ -461,10 +397,8 @@ async function withTabSession(transport, targetId, fn, timeoutMs = 5000) {
 }
 
 /**
- * Open a CDP session against a tab, inject text + submit, then poll DOM until
- * the streamed reply stabilizes. Brain-specific knowledge is in the two scripts.
- * The connection comes from the transport (a per-tab WS on a port, an attached
- * Target session over a pipe); the stabilization logic below is unchanged.
+ * Inject text into a tab, submit, and poll the DOM until the streamed reply stabilizes.
+ * The brain-specific knowledge is in the two scripts.
  */
 function _streamFromTab(transport, {
   targetId,
@@ -472,23 +406,18 @@ function _streamFromTab(transport, {
   pollScript,
   onUpdate,
   timeoutMs = 180000,
-  // A reply visibly under way - its message is on the page - is waited for, timeoutMs at a time,
-  // up to this cap instead of ending at timeoutMs: a model still reasoning with no text yet (kg,
-  // 2026-09-24: a reasoning phase can outlast timeoutMs), or one still writing - a long answer
-  // used to be cut at timeoutMs with whatever it had so far. A send that never produced a message
-  // still fails at timeoutMs, exactly as before. At the cap, text so far is kept and logged.
+  // A reply whose message is on the page (still reasoning or still writing) is waited for,
+  // timeoutMs at a time, up to this cap; then the text so far is kept and logged. A send that
+  // never produced a message fails at timeoutMs.
   reasoningCapMs = 900000,
-  // THE FALLBACKS WHEN A PAGE REPORTS A "FINISHED" MARKER (`copyShown`, chatgpt-cdp) BUT THE
-  // REPLY NEVER SHOWS IT - a page whose markup moved on. Minutes, not seconds (operator
-  // 2026-09-25: "just make sure no text is lost on replies"): ChatGPT pauses mid-answer to
-  // search the web or run code for tens of seconds with half its reply written, and the 5s rule
-  // these replace ended the capture right there. Quiet = no text change and nothing streaming;
-  // stuck = no text change while the stop signal still shows (a selector that overmatches).
+  // Fallbacks for a page that reports a "finished" marker (`copyShown`, chatgpt-cdp) but never
+  // shows it. Minutes, because ChatGPT pauses mid-answer for tens of seconds to search or run
+  // code. Quiet = no text change and nothing streaming; stuck = no text change while the stop
+  // signal still shows.
   quietFallbackMs = 120000,
   stuckFallbackMs = 300000,
-  // (replyId) => a page expression resolving { text } with the reply's SOURCE - the adapter's
-  // own copy action (chatgpt-cdp.mjs copyScript). Run once, when the reply is done; without it,
-  // or when it cannot give the source, the rendered text the poll read is the reply.
+  // (replyId) => a page expression resolving { text } with the reply's source (chatgpt-cdp.mjs
+  // copyScript). Run once when the reply is done; failing that, the rendered text is the reply.
   copyScript = null,
   onLog = () => {},
 }) {
@@ -514,10 +443,8 @@ function _streamFromTab(transport, {
       try {
         const initial = await cdp('Runtime.evaluate', { expression: pollScript, returnByValue: true });
         const initialId = initial?.result?.value?.id ?? null;
-        // EVERY message already on the page before the send is NOT the reply (kg, 2026-09-25,
-        // room tpoef): once one new id had been seen, whatever was last used to be read, and a
-        // moment in which the previous answer was last again made it the reply. A poll that
-        // reports all ids (`ids`) names them all; one that does not still names its last.
+        // No message already on the page before the send is the reply: the previous answer can
+        // be the last one again for a moment. A poll that reports `ids` names them all.
         const before = new Set([...(initial?.result?.value?.ids ?? []), ...(initialId ? [initialId] : [])]);
 
         const sent = await cdp('Runtime.evaluate', { expression: injectScript, returnByValue: true });
@@ -534,11 +461,9 @@ function _streamFromTab(transport, {
         let pollErrs = 0;
         let finishing = false;
         const pollStartMs = Date.now();
-        // DONE, VERBATIM WHEN IT CAN BE (operator 2026-09-25: "you should copy back verbatim").
-        // The poll reads the page's rendering; the adapter's copyScript reads the reply's source
-        // through its own copy action. Polling stops first so no tick lands mid-copy; anything
-        // short of a source - no copy script, no button, nothing written, ~2s gone - keeps the
-        // rendered text and says why in the log.
+        // The poll reads the rendering; copyScript reads the reply's source, so the reply is
+        // verbatim. Polling stops first so no tick lands mid-copy; if the copy fails, the
+        // rendered text is kept and the log says why.
         const finish = async (rendered) => {
           if (finishing || settled) return;
           finishing = true;
@@ -559,14 +484,11 @@ function _streamFromTab(transport, {
           }
           done(text);
         };
-        // Text held ~1s: the guard on a page's finished marker, and - on a page with NO such
-        // marker (claude-cdp) - the primary rule with no-streaming, both signals agreeing for ~1s.
-        // This dampens false "done" during latex/code rendering pauses.
+        // Text held ~1s. With no finished marker (claude-cdp) this plus no-streaming is the
+        // rule; it rides out pauses while latex or code renders.
         const STABLE_TICKS = 4;
-        // Safety net (a page with no finished marker only): if text is dead-stable for 5s AND polling has run >= 10s,
-        // finalize even if the stop-button selector is broken (e.g. a locale we
-        // don't recognize, or a selector that overmatches and stays "true"
-        // forever). Without this, a misconfigured selector means infinite hang.
+        // No finished marker only: finalize if text is stable 5s after at least 10s of polling,
+        // because a broken stop-button selector (unknown locale, overmatch) would hang forever.
         const TEXT_STALE_FALLBACK_TICKS = 20; // 5s at 250ms/tick
         const MIN_POLL_MS = 10000;
 
@@ -576,10 +498,8 @@ function _streamFromTab(transport, {
             pollErrs = 0;
             const v = r?.result?.value;
             if (!v || finishing) return;
-            // Only a message that was NOT on the page before the send can be the reply. A tick
-            // whose last message is one of those - or has no id yet - says nothing about the
-            // reply, so it moves no text and no counter. The newest new message is the reply:
-            // a reasoning block and then its answer, as two new messages, ends on the answer.
+            // Only a message not on the page before the send can be the reply; a tick without
+            // one moves no counter. The newest new message wins (reasoning block, then answer).
             if (!v.id || before.has(v.id)) return;
             sawNew = true;
             replyId = v.id;
@@ -593,11 +513,9 @@ function _streamFromTab(transport, {
             }
             if (!v.streaming) noStreamingCount++;
             else noStreamingCount = 0;
-            // THE REPLY'S OWN "FINISHED" MARKER, when the page reports one (chatgpt-cdp
-            // `copyShown`): done when its turn shows it and the text has held ~1s - a guard for a
-            // marker that shows a moment before the last words land. A pause, quiet text or the
-            // stop button end nothing here; a page that never shows the marker ends on the
-            // minute-scale fallbacks, and the log says so.
+            // With a finished marker (chatgpt-cdp `copyShown`), done when it shows and the text
+            // has held ~1s (it can show before the last words land). Pauses and the stop button
+            // end nothing; a page that never shows it ends on the minute-scale fallbacks.
             if ('copyShown' in v) {
               if (v.copyShown && textStable >= STABLE_TICKS && lastText) { finish(lastText); return; }
               const still = Date.now() - lastChangeAt;
@@ -610,13 +528,12 @@ function _streamFromTab(transport, {
               }
               return;
             }
-            // A page with no such marker (claude-cdp): the two signals it has, as before.
+            // No marker (claude-cdp): the two signals.
             if (noStreamingCount >= STABLE_TICKS && textStable >= STABLE_TICKS && lastText) {
               finish(lastText);
               return;
             }
-            // Fallback: text dead-stable for a long time despite the
-            // streaming flag. Likely the stop-button selector is misbehaving.
+            // Stable a long time despite the streaming flag: the selector is misbehaving.
             if (textStable >= TEXT_STALE_FALLBACK_TICKS &&
                 lastText &&
                 (Date.now() - pollStartMs) >= MIN_POLL_MS) {
@@ -648,12 +565,7 @@ function _streamFromTab(transport, {
   });
 }
 
-/**
- * Bind the CDP ops to a transport. The returned object exposes the same ops
- * the module has always exported; each is a CDP method sequence that reads the
- * same whether the bytes ride a port WebSocket or a pipe. 3b/3c build one of
- * these per dedicated Chrome over a pipe transport.
- */
+/** The CDP ops bound to a transport. */
 export function createCdpClient(transport) {
   const client = {
     channel: () => transport.channel(),
@@ -697,48 +609,33 @@ export function createCdpClient(transport) {
     },
 
     /**
-     * Activate (focus) a tab via CDP — brings both the tab and its Chrome
-     * window to the foreground. Uses TWO CDP calls because Target.
-     * activateTarget alone reliably makes the tab the active one within
-     * Chrome but doesn't always bring the OS window forward (Windows
-     * SetForegroundWindow restrictions, X11 focus stealing prevention).
-     * Page.bringToFront is the per-page request to surface the renderer's
-     * window; together they're as aggressive as CDP gets.
-     *
-     * Best-effort: silently returns if Chrome isn't reachable or the
-     * target is gone, so callers don't need to catch.
+     * Focus a tab and its Chrome window. Two calls: Target.activateTarget selects the tab but
+     * does not reliably raise the OS window, so Page.bringToFront follows. Best-effort: silent
+     * if Chrome is unreachable or the target is gone.
      */
     activateTarget: async (targetId) => {
       if (!targetId) return;
       if (!(await client.isRunning())) return;
-      // (1) Target.activateTarget at browser scope — selects the tab.
+      // Selects the tab.
       try {
         const s = await transport.openBrowserSession();
         try { await withDeadline(s.send('Target.activateTarget', { targetId }), 1500); } catch {} finally { s.close(); }
       } catch {}
-      // (2) Page.bringToFront on the target — tells Chrome to surface this
-      // renderer's window. Skipped silently if the target can't be attached.
+      // Raises the window.
       try {
         const s = await transport.openTargetSession(targetId);
         try { await withDeadline(s.send('Page.bringToFront'), 1500); } catch {} finally { s.close(); }
       } catch {}
     },
 
-    /**
-     * Run pollScript once against a tab and return the .text it reports.
-     * Used by /refresh — pulls the current assistant message text without sending anything.
-     */
+    /** Run pollScript once on a tab and return its .text (used by /refresh). */
     peekTab: (targetId, pollScript) =>
       withTabSession(transport, targetId, async (send) => {
         const r = await send('Runtime.evaluate', { expression: pollScript, returnByValue: true });
         return r?.result?.value?.text ?? '';
       }),
 
-    /**
-     * Evaluate `expression` in a tab and return its value by value (the whole value, not just
-     * `.text` as peekTab does). `userGesture`/`awaitPromise` are passed through for the cases that
-     * need them (a value a page only yields under activation, a promise result).
-     */
+    /** Evaluate `expression` in a tab and return the whole value. */
     evaluate: (targetId, expression, { awaitPromise = false, userGesture = false } = {}) =>
       withTabSession(transport, targetId, async (send) => {
         const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise, userGesture });
@@ -746,9 +643,8 @@ export function createCdpClient(transport) {
       }),
 
     /**
-     * Dispatch a TRUSTED left click at viewport (x, y): the moved → pressed → released triple over
-     * the tab's own session. A CDP Input event carries user activation, which is what lets Chrome
-     * commit an autofilled credential on the submit it triggers.
+     * A trusted left click at viewport (x, y). A CDP Input event carries user activation, which
+     * Chrome needs to commit an autofilled credential on the submit.
      */
     dispatchClick: (targetId, x, y) =>
       withTabSession(transport, targetId, async (send) => {
@@ -759,10 +655,7 @@ export function createCdpClient(transport) {
         return true;
       }),
 
-    /**
-     * Screenshot a tab, returning base64 PNG `data` (CAPTCHA branch — the operator needs to SEE it).
-     * Page.captureScreenshot on the per-tab session; no Page.enable needed for a single capture.
-     */
+    /** Screenshot a tab as base64 data. */
     captureScreenshot: (targetId, { format = 'png' } = {}) =>
       withTabSession(transport, targetId, async (send) => {
         const r = await send('Page.captureScreenshot', { format });
@@ -774,10 +667,7 @@ export function createCdpClient(transport) {
   return client;
 }
 
-// ── Default client: the WS-over-port transport ────────────────────────
-// The module-level named exports delegate to one default client so every
-// existing caller (`import * as cdp` / named imports) is unchanged. The port
-// transport resolves the host live, so setCdpHostGetter still steers it.
+// The named exports use one default client on the port transport.
 const _default = createCdpClient(createPortTransport());
 
 export const isRunning = (...a) => _default.isRunning(...a);

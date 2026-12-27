@@ -1,29 +1,12 @@
-// radio-relay.mjs — PUT one voice note to the internet radio relay route a room is
-// joined to (617148a/48a6ee8 built radio_service + /radio join|leave; this is what makes
-// them do something). ONE job: take bytes the transcription path already downloaded and
-// hand them to the station, retrying only the failures that are worth retrying.
-//
-// THE ROUTE IS REAL AND VERIFIED (live, 2026-08-08):
-//   PUT <endpoint>/host/relay/<speaker>/<filename>, basic auth relay_user/relay_password
-//   -> 201 Created            success
-//   -> 404                    unknown speaker — NOT minted on the station; do not retry
-//   -> 401 / 403              our credential is wrong/refused; do not retry
-//   -> 413 / 415              the note itself is unusable (too big / wrong type); do not retry
-//   -> transport failure      SEEN LIVE TWICE on this station on two endpoints — a curl got
-//                             no HTTP status at all (000) on one attempt and 201 on an
-//                             identical retry seconds later. This is why 5xx + transport
-//                             failure DO retry and nothing else does.
-//
-// `fetch` is injected — no test, no caller default, ever touches the real network except
-// the real Node/global fetch a live node hands in.
+// Uploads a voice note to the internet radio station a room is joined to:
+// PUT <endpoint>/host/relay/<speaker>/<filename>, basic auth; 201 = ok. Only 5xx and transport
+// failures retry (the station has been seen to drop a connection and accept the retry); 404
+// (speaker not minted), 401/403, 413 and 415 never succeed.
 
-// The station's cap (operator-verified): guard BEFORE any fetch — never stream 16MB at a
-// server that will refuse it.
+// The station's cap, checked before any fetch.
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 
-// Codes that mean "this exact request will never succeed" — retrying only delays the
-// diagnosis. Each gets its own DISTINCT, actionable log line: read the same, every one of
-// them gets diagnosed as the wrong problem.
+// Permanent failures, each with its own actionable log line.
 const PERMANENT_MESSAGE = {
   401: (speaker, endpoint) => `radio upload 401 [${speaker}] — our credential is wrong or revoked on ${endpoint}`,
   403: (speaker, endpoint) => `radio upload 403 [${speaker}] — our credential is refused on ${endpoint}`,
@@ -37,22 +20,16 @@ function basicAuth(user, pass) {
 }
 
 /**
- * PUT one voice note to the station. Retries ONLY a 5xx response or a transport failure
- * (fetch rejecting — the "curl returned 000" case), with backoff, a small bounded number
- * of attempts. Every other non-2xx is permanent and returns immediately.
- *
  * @param {object} o
- * @param {{endpoint:string, relay_user:string, relay_password:string}} o.radio  this
- *   radio's radio_service block (config/config-schema.mjs)
- * @param {string} o.speaker    the station speaker name (already resolved by the caller:
- *   the room's radio.hosts[senderId], or the radio's default_speaker)
- * @param {string} o.filename   ISO-timestamped, original extension kept (radioNoteFilename)
- * @param {Buffer|Uint8Array} o.bytes  the note's raw audio bytes, untouched
- * @param {Function} [o.fetch]  injected fetch — defaults to the global fetch
+ * @param {{endpoint:string, relay_user:string, relay_password:string}} o.radio  radio_service config
+ * @param {string} o.speaker   station speaker name
+ * @param {string} o.filename  see radioNoteFilename
+ * @param {Buffer|Uint8Array} o.bytes
+ * @param {Function} [o.fetch]
  * @param {Function} [o.onLog]
- * @param {number}   [o.maxAttempts]  bounded retry count (default 3: 1 try + 2 retries)
- * @param {Function} [o.sleep]  injected backoff sleep — tests pass a no-op
- * @param {number}   [o.backoffMs]  base backoff; attempt N waits backoffMs*N
+ * @param {number}   [o.maxAttempts]
+ * @param {Function} [o.sleep]
+ * @param {number}   [o.backoffMs]  attempt N waits backoffMs*N
  * @returns {Promise<{ok:boolean, status?:number, error?:string}>}
  */
 export async function uploadNote({
@@ -98,28 +75,23 @@ export async function uploadNote({
       onLog(`radio upload gave up after ${maxAttempts} attempts (last status ${res.status}) [${speaker}] ${filename}`);
       return { ok: false, status: res.status, error: 'station' };
     }
-    // Any other unlisted status: treated as permanent — retrying an unrecognized 4xx would
-    // only delay the diagnosis the same way a 401/404 would.
+    // Any other status is treated as permanent.
     onLog(`radio upload unexpected status ${res.status} [${speaker}] ${filename} — not retrying`);
     return { ok: false, status: res.status, error: 'unexpected' };
   }
   /* c8 ignore next */
-  return { ok: false, error: 'transport' };   // unreachable — the loop above always returns
+  return { ok: false, error: 'transport' };   // unreachable
 }
 
-// The station folder-sorts by filename, so it must be ISO-timestamped for playback order:
-// 2026-08-08T17-51-32-000Z-<short>.<ext> — ':' and '.' aren't filename-safe, dashed instead.
-// `ext` is the SOURCE file's own extension (never transcoded/normalised — a WhatsApp voice
-// note is opus-in-ogg and must reach the station exactly as it arrived).
+// ISO-timestamped because the station plays in filename order. `ext` is the source's: the audio
+// is never transcoded.
 export function radioNoteFilename(when, ext, rng = Math.random) {
   const iso = new Date(when ?? Date.now()).toISOString().replace(/[:.]/g, '-');
   const short = rng().toString(36).slice(2, 8);
   return `${iso}-${short}.${ext}`;
 }
 
-// senderId -> station speaker, via the room's radio.hosts map (operator-maintained by
-// hand — /radio never writes it) — falling back to the radio's default_speaker for a
-// sender not in that map. null when neither resolves (nothing to upload as).
+// senderId → station speaker via the room's radio.hosts, else the default speaker, else null.
 export function pickSpeaker(hosts, senderId, defaultSpeaker) {
   const h = (hosts && typeof hosts === 'object' && !Array.isArray(hosts)) ? hosts : {};
   if (senderId != null && h[senderId]) return h[senderId];

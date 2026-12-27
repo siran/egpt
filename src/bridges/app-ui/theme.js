@@ -1,11 +1,8 @@
-// theme.js — mode (system | a look: light, french-toast, arabic, vienna, italian, dark) + two accent colours ('' = the look's own).
-// theme() picks the source: egptNative.theme() (JSON; "{}" is a real all-default choice), else localStorage 'egpt-theme', else the defaults.
-// The app sends a coffee look as {"mode":"light"|"dark","look":…}, so a page that does not know it still gets light or dark.
-// applyTheme() runs at startup and on window.egptThemeChanged() (called by the app's Settings); setTheme() is the browser-only Status row.
+// theme.js — mode and accent colours, from egptNative.theme() (JSON; "{}" is all default), else localStorage. The app
+// sends a coffee look with mode light|dark, so a page not knowing the look still gets one of those.
 
 const KEY = 'egpt-theme';
-// Each look's swatch (panel, accent); the coffee ones also have what a picked accent must read on (theirs = the other's bubble).
-// The full colours are in app.css. light is "Milk" and dark is "Night".
+// theirs: the other's bubble, which a picked accent must read on. Full colours are in app.css.
 export const LOOKS = {
   light: { panel: '#ffffff', accent: '#2b67e8' },
   'french-toast': { coffee: true, panel: '#f7ecd9', theirs: '#ecdcc0', accent: '#a95b18' },
@@ -18,12 +15,12 @@ export const MODES = ['system', ...Object.keys(LOOKS)];
 export const DEFAULT_ACCENT = '#2b67e8';
 export const DEFAULT_ACCENT2 = '#e8742b';
 const HEX = /^#[0-9a-f]{6}$/i;
-const BG = { light: '#ffffff', dark: '#0f1115' };   // own-bubble tint target
+const BG = { light: '#ffffff', dark: '#0f1115' };
 const LIGHT_UP = 0.35;                              // dark mode: lift a chosen colour toward white
 
 const DEFAULTS = Object.freeze({ mode: 'system', accent: '', accent2: '' });
 
-// JSON → the valid fields only ({} = all default), or null when not an object (no choice).
+// The valid fields only, or null when not an object (no choice).
 function parse(v) {
   let o = v;
   if (typeof v === 'string') { try { o = JSON.parse(v); } catch { return null; } }
@@ -35,7 +32,7 @@ function parse(v) {
   return out;
 }
 
-// localStorage's. Without `own` an older page wrote it, with the default colours spelled out though nobody picked them.
+// Without `own`, an older page stored the default colours though nobody picked them.
 function stored() {
   const raw = localStorage.getItem(KEY);
   const got = parse(raw);
@@ -48,23 +45,22 @@ function stored() {
 
 export function theme() {
   let got = null;
-  try { got = parse(window.egptNative?.theme?.()); } catch { /* no app or old app: next source */ }
-  if (!got) { try { got = stored(); } catch { /* blocked: default */ } }
+  try { got = parse(window.egptNative?.theme?.()); } catch { }
+  if (!got) { try { got = stored(); } catch { } }
   return { ...DEFAULTS, ...got };
 }
 
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const hex = (c) => `#${c.map((x) => Math.round(Math.min(255, Math.max(0, x))).toString(16).padStart(2, '0')).join('')}`;
-// a toward b by p (0..1)
 export const mix = (a, b, p) => { const x = rgb(a), y = rgb(b); return hex(x.map((v, i) => v * (1 - p) + y[i] * p)); };
 const lum = (h) => { const [r, g, b] = rgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 export const contrast = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
-// black or white, whichever has more contrast (WCAG)
+// By WCAG contrast.
 export const textOn = (c) => (contrast(c, '#ffffff') >= contrast(c, '#000000') ? '#ffffff' : '#000000');
 
 let current = null, watching = false;
 
-// c, or c moved toward white (on a dark surface) or black just far enough to reach min:1 on `on`
+// c, moved toward white (dark surface) or black just far enough to reach min:1 on `on`.
 export function readable(c, on, min) {
   const to = lum(on) < 0.18 ? '#ffffff' : '#000000';
   for (let p = 0; p < 1; p += 0.05) { const x = mix(c, to, p); if (contrast(x, on) >= min) return x; }
@@ -73,15 +69,15 @@ export function readable(c, on, min) {
 
 const VARS = ['--accent', '--accent-text', '--link', '--mine', '--mine-text', '--mine-muted', '--mine-code', '--accent-2', '--accent-2-text'];
 
-// The inline variables for hand-picked colours; what is not set stays the stylesheet's own.
+// Unset colours stay the stylesheet's.
 function picked(th, name) {
   const look = LOOKS[name], out = {};
   const tune = (c, min) => (look.coffee ? readable(c, look.panel, min) : look.dark ? mix(c, '#ffffff', LIGHT_UP) : c);
-  // Milk and Night: the default blue is their own, as it always was
+  // The default blue is Milk's and Night's own.
   if (th.accent && (look.coffee || th.accent !== DEFAULT_ACCENT)) {
     const a = tune(th.accent, 3), on = textOn(a);
     out['--accent'] = a; out['--accent-text'] = on;
-    if (look.coffee) {   // a solid own bubble, and accent-coloured text nudged until it reads
+    if (look.coffee) {   // a solid own bubble, accent text nudged until it reads
       out['--link'] = readable(th.accent, look.theirs, 4.5);
       out['--mine'] = a; out['--mine-text'] = on;
       out['--mine-muted'] = mix(on, a, 0.12);
@@ -115,7 +111,6 @@ export function applyTheme() {
   }
 }
 
-// Browser only: save the valid fields and apply (in the app, egptNative.theme() wins).
 export function setTheme(obj) {
   const got = parse(obj);
   if (!got || !Object.keys(got).length) return;

@@ -1,5 +1,5 @@
-// aws-ecs.mjs — the four ECS calls the whisper-server-ecs engine needs, SigV4-signed over fetch.
-// No SDK, no aws CLI: the key pair stays in this process and never reaches a child env or a log.
+// The ECS calls the whisper-server-ecs engine needs, SigV4-signed over fetch. No SDK or CLI: the
+// key pair stays in this process.
 import { createHash, createHmac } from 'node:crypto';
 import { readSecret } from '../secrets.mjs';
 
@@ -7,7 +7,7 @@ const sha256Hex = (s) => createHash('sha256').update(s).digest('hex');
 const hmac = (key, s) => createHmac('sha256', key).update(s).digest();
 const rfc3986 = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
-// AWS Signature Version 4. Returns the headers to send: the given ones plus x-amz-date and authorization.
+// AWS SigV4: returns the given headers plus x-amz-date and authorization.
 export function signV4({ method = 'POST', url, headers = {}, body = '', region, service, accessKeyId, secretAccessKey, date = new Date() }) {
   const u = new URL(url);
   const amzDate = date.toISOString().replace(/[:-]|\.\d{3}/g, '');

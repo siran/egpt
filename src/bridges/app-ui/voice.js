@@ -1,20 +1,17 @@
-// voice.js — the composer's record button, messenger style: hold 🎤 to record, let go to SEND, slide left to cancel, slide up to LOCK
-// (hands-free: 🗑 drops, ⏹ stops into a preview of play / ✕ / ➤, ➤ sends now). A tap is too short: it only shows "Hold to record".
-// MediaRecorder, Opus in webm (ogg, or mp4 where that is all there is). The browser asks for the microphone itself (if it answers
-// after the finger is up, that press is dropped); the app's WebView is granted it for the node's origin only.
+// voice.js — the composer's record button. If the microphone permission is answered after the finger is up, that press
+// is dropped. The app's WebView grants the microphone for the node's origin only.
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 
 const TAP_MS = 300;       // a press shorter than this is a tap, not a recording
-const CANCEL_PX = 80;     // slide left this far (while held) to cancel
-const LOCK_PX = 60;       // slide up this far (while held) to lock
+const CANCEL_PX = 80;
+const LOCK_PX = 60;
 const HINT_MS = 1500;
 const TYPES = [['audio/webm;codecs=opus', 'webm'], ['audio/ogg;codecs=opus', 'ogg'], ['audio/webm', 'webm'], ['audio/mp4', 'm4a']];
 
 export const voiceSupported = () => typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
 
-// onVoice(file, seconds) takes the recording once it is released (or ➤ is pressed).
 export function recorder({ onVoice }) {
   let rec = null, stream = null, chunks = [], began = 0, pressed = 0, ticker = null, mode = 'send', ready = null, url = null;
   let held = false, locked = false, gen = 0, x0 = 0, y0 = 0, tip = '', tipTimer = null;
@@ -57,7 +54,6 @@ export function recorder({ onVoice }) {
     tipTimer = setTimeout(() => { tip = ''; draw(); }, HINT_MS);
     draw();
   }
-  // how a recording ends: 'send' (onVoice), 'preview' (play / ✕ / ➤) or 'drop'
   function stop(how) {
     held = false;
     if (!rec) return;

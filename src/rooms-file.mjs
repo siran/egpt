@@ -1,17 +1,6 @@
-// rooms-file.mjs — config/rooms.yaml and config/agents.yaml, the REGISTRY rung.
-//
-// Sibling to config/conversations.yaml and shaped like it: ONE file, keyed by
-// the entity's namespace `<surface>/<slug>` — the same key listEntityDirs and
-// the resolver already use. Before this, every room kept its own
-// conversations/<surface>/<slug>/config.yaml; the operator's ruling
-// (2026-08-24) is that a conversation folder belongs to the BEING and holds no
-// operator config, so the block moved out to a registry file the operator owns.
-//
-// NO ROOM IS SPECIAL. dj-son is a row here like any other — a room that happens
-// to carry permissions and a heartbeat. There is no code path keyed to a name.
-//
-// Writes go through the YAML Document API so an operator's comments and their
-// other rows survive a single-block edit.
+// config/rooms.yaml and config/agents.yaml, one row per room or agent conversation, keyed `<surface>/<slug>`.
+// The operator owns them: a conversation folder belongs to the being and holds no operator config.
+// Writes go through the YAML Document API, keeping comments and other rows.
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -20,62 +9,29 @@ import { EGPT_HOME } from './egpt-home.mjs';
 import { sanitizeSlug, SLUG_MAX } from './sanitize.mjs';
 import { statCache } from './stat-cache.mjs';
 
-// ── THE TWO REGISTRIES (operator 2026-09-01) ───────────────────────────────
-// ONE mechanism, two files. A registry differs from its sibling in exactly three
-// values — the surface it keys, the file it lives in, and that file's root key:
-//
+// Two registries that differ in surface, file and root key:
 //   room  → config/rooms.yaml    rooms:  { "room/<slug>":  {…} }
-//   agent → config/agents.yaml   agents: { "agent/<name>": {…} }
-//
-// The `agent` rung exists because a being can now be pinned node-wide
-// (`agents.<being>.scope: <surface>/<chatId>`, src/spine/identity-scope.mjs) and so
-// needs ONE conversation every chat resolves to — but wren is not a room:
-// *"we can have an agents/ path and an agents.yaml holding the global threads and
-// configuration access"*, *"agents/wren/ holds the Room instance from wren as a
-// conversation"*. An agent's GLOBAL thread and its access configuration therefore
-// live in a row of agents.yaml with the SAME block shape a room's row already has
-// (threadId / threadCreatedAt / identityInjectedAt, access_level / allowed_users /
-// sandboxed / verbose_thinking / allow_new_input).
-//
-// FOUR UNRELATED THINGS ARE SPELLED `agents`. Do not merge them:
-//   1. config/agents.yaml     — a registry file THIS module owns: per-agent-INSTANCE
-//                               rows keyed `agent/<name>`, one row per conversation.
-//   2. config/config.yaml's top-level `agents:` — the node's agent REGISTRY: which
-//                               beings exist, their handles, type, routing and scope.
-//   3. config/agents/*.yaml   — the agent TYPE files (the engine definitions).
-//   4. a row's own `agents:`  — the CONTAINER of per-being blocks getBeing/patchBeing
-//                               read (see conversations-state.mjs above
-//                               CONTACT_BOOKKEEPING_KEYS: *"a genuine collision between
-//                               two namespaces, older than the resolver"*).
-// (1) and (4) legitimately nest, and agents.yaml reads `agents: → agent/wren: → agents:
-// → wren:` because of it. That is the collision showing, not a bug.
+//   agent → config/agents.yaml   agents: { "agent/<name>": {…} }   (a being pinned node-wide)
+// Other things spelled `agents`: config.yaml's `agents:` (which beings exist), config/agents/*.yaml (type files),
+// and a row's own `agents:` (its per-being blocks).
 const ROOM  = { surface: 'room',  file: 'rooms.yaml',  root: 'rooms'  };
 const AGENT = { surface: 'agent', file: 'agents.yaml', root: 'agents' };
 
-// WHICH registry a `<surface>/<slug>` key belongs to. Only `agent/` moves; every other
-// surface stays in rooms.yaml exactly as before — including the `shell/…` and
-// `whatsapp/…` rows it already carries. Routing off the key itself is what lets
-// room-core's loadConfig/_setConfigBlock, which pass nothing but this.ns(), reach the
-// right file for an `agent/<name>` Room without knowing either file exists.
+// Only `agent/` keys go to agents.yaml; every other surface stays in rooms.yaml.
 const registryOf = (ns) => String(ns ?? '').startsWith(`${AGENT.surface}/`) ? AGENT : ROOM;
 const registryPath = ({ file }) => join(process.env.EGPT_HOME || EGPT_HOME, 'config', file);
 
-// Resolved LAZILY, not frozen at module load: a test file that points EGPT_HOME
-// at its own private profile must be honoured even though egpt-home.mjs froze
-// its constant earlier. One shared rung file means parallel test files would
-// otherwise contend on a single path.
+// Read EGPT_HOME at each call: tests point it at a private profile after egpt-home.mjs froze its constant.
 export const roomsFilePath = () => registryPath(ROOM);
 export const agentsFilePath = () => registryPath(AGENT);
 export const ROOMS_FILE = roomsFilePath();
 const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-// config/browsers.yaml — operator-only map of browser groups: `groups: { <group>: [<chat name>, …] }`
-// (plans/2610091931 rev 2026-10-11). Not a `<surface>/<slug>` registry; it only borrows the reader,
-// so it is read fresh on every call and an edit needs no restart. Consumer: chrome-pool.chromeConversationOf.
+// config/browsers.yaml, operator-owned: `groups: { <group>: [<chat name>, …] }`, plus colors and uploads.
+// Read on each call, so an edit needs no restart.
 const BROWSERS = { file: 'browsers.yaml', root: 'groups' };
 export const readBrowserGroups = (deps = {}) => readRoomsFile({ reg: BROWSERS, ...deps });
-// /<handle> browser <profile>: the chat joins that group (group name = profile dir name) and leaves any other, so
-// browsers.yaml stays the one chat→group table. Edited through the Document API: comments, colors and uploads survive.
+// Puts the chat in `group` (a profile dir name), taking it out of any other.
 export async function setBrowserGroup(chatName, group, { path = registryPath(BROWSERS), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
   await ensureDir(dirname(path), { recursive: true });
   let text = '';
@@ -90,8 +46,7 @@ export async function setBrowserGroup(chatName, group, { path = registryPath(BRO
   if (YAML.isSeq(members)) members.add(chatName); else doc.setIn([BROWSERS.root, group], [chatName]);
   await write(path, String(doc), 'utf8');
 }
-// /<handle> browser fresh: the whole group `from` becomes `to` (its chats move together, `from` is gone), in one write.
-// → the chats moved. A `to` that is already a group, or a missing `from`, changes nothing and returns null.
+// Renames group `from` to `to`. → the chats moved, or null (nothing changed) when `from` is missing or `to` exists.
 export async function renameBrowserGroup(from, to, { path = registryPath(BROWSERS), read = readFile, write = writeFile } = {}) {
   let text = '';
   try { text = await read(path, 'utf8'); } catch { return null; }
@@ -104,41 +59,37 @@ export async function renameBrowserGroup(from, to, { path = registryPath(BROWSER
   await write(path, String(doc), 'utf8');
   return chats;
 }
-// Its optional `colors: { <group>: "#RRGGBB" }` (chrome-launcher.groupColor). {} when absent. Never throws.
+// colors: { <group>: "#RRGGBB" }. {} when absent; never throws.
 export async function readBrowserColors({ path = registryPath(BROWSERS), read = readFile } = {}) {
   try { const c = YAML.parse(await read(path, 'utf8'))?.colors; return isPlainObject(c) ? c : {}; } catch { return {}; }
 }
-// Its optional `uploads: { <group>: false }` (being-link): may a boxed being in this group attach files
-// from its conversation folder. On unless the group is set to anything but true. Fails closed: a file
-// that will not parse, or an `uploads:` that is not a map, turns every group off. Sync: the CDP guard is.
+// uploads: { <group>: false }: may a boxed being there attach files from its folder. On unless set to other than
+// true. Fails closed: an unparseable file or a non-map `uploads:` turns every group off.
 export function browserUploadsOn(group, { path = registryPath(BROWSERS), read = readFileSync } = {}) {
   let u;
   try { u = YAML.parse(read(path, 'utf8'))?.uploads; } catch (e) { return e?.code === 'ENOENT'; }
   return u == null || (isPlainObject(u) && (!Object.hasOwn(u, group) || u[group] === true));
 }
 
-/** The whole file as a plain object: { "<surface>/<slug>": {...} }. Never throws. Unchanged since the
- * last read → the in-memory copy (src/stat-cache.mjs), a fresh copy per call; an injected `read` reads. */
+/** The whole file, { "<surface>/<slug>": {…} }; never throws. Cached while unchanged; an injected `read` skips the cache. */
 const parseRegistryFile = (text) => (text == null ? null : YAML.parse(text));
 export async function readRoomsFile({ reg = ROOM, path = registryPath(reg), read = readFile, cache = read === readFile ? statCache : null } = {}) {
   let doc;
   try { doc = cache ? structuredClone(await cache.read(path, parseRegistryFile)) : YAML.parse(await read(path, 'utf8')); } catch { return {}; }
   if (!isPlainObject(doc)) return {};
-  // Tolerate both the wrapped shape (rooms: / agents:) and a bare top-level map.
+  // Both the wrapped shape (rooms: / agents:) and a bare map are accepted.
   const rooms = isPlainObject(doc[reg.root]) ? doc[reg.root] : doc;
   return isPlainObject(rooms) ? rooms : {};
 }
 
-/** One room's (or agent's) config block. `{}` when the row (or the file) is absent. */
+/** One row, {} when absent. */
 export async function readRoomConfig(ns, deps = {}) {
   const all = await readRoomsFile({ reg: registryOf(ns), ...deps });
   const row = all[String(ns ?? '')];
   return isPlainObject(row) ? row : {};
 }
 
-// Each edit below reads the file, changes one row and writes it back: two in flight at once would
-// both start from the same text and the later write would drop the earlier one (a lost team-topic
-// member made the next line open a second topic). One at a time per file, in call order.
+// Edits to one file run one at a time: two at once would start from the same text and drop a change.
 const editing = new Map();
 const serialized = (path, edit) => {
   const run = (editing.get(path) ?? Promise.resolve()).then(edit);
@@ -148,10 +99,7 @@ const serialized = (path, edit) => {
   return run;
 };
 
-/**
- * Set ONE top-level block for ONE room, preserving every other row and the
- * operator's comments. Creates the file (and config/) when absent.
- */
+/** Sets one block of one row, creating the file when absent. */
 export async function setRoomConfigBlock(ns, key, value, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
   return serialized(path, async () => {
     await ensureDir(dirname(path), { recursive: true });
@@ -165,15 +113,15 @@ export async function setRoomConfigBlock(ns, key, value, { reg = registryOf(ns),
 }
 
 /**
- * Re-key one row in place (its folder was renamed), comments kept. Onto an existing row: a merge, the existing row's
- * blocks kept and the moved row's others added. → false when no row moved, else { before: { from, to }, after } (rows).
+ * Re-keys a row (its folder was renamed). Onto an existing row, merges: that row's blocks win.
+ * → false when nothing moved, else { before: { from, to }, after }.
  */
 export async function renameRoomRow(fromNs, toNs, { reg = registryOf(fromNs), path = registryPath(reg), read = readFile, write = writeFile } = {}) {
   return serialized(path, async () => {
     let text = '';
     try { text = await read(path, 'utf8'); } catch { return false; }
     const doc = YAML.parseDocument(text || '');
-    const rows = doc.get(reg.root) ?? doc.contents;   // the wrapped `rooms:` map, or a bare one
+    const rows = doc.get(reg.root) ?? doc.contents;   // the wrapped map, or a bare one
     if (!YAML.isMap(rows) || !rows.has(String(fromNs))) return false;
     const before = { from: rows.get(String(fromNs))?.toJSON?.() ?? rows.get(String(fromNs)) ?? null, to: rows.get(String(toNs))?.toJSON?.() ?? rows.get(String(toNs)) ?? null };
     const pair = rows.items.find((p) => String(YAML.isScalar(p.key) ? p.key.value : p.key) === String(fromNs));
@@ -189,7 +137,7 @@ export async function renameRoomRow(fromNs, toNs, { reg = registryOf(fromNs), pa
   });
 }
 
-/** Set one whole row, or drop it (null): a folder move undone (src/tools/folder-moves-undo.mjs). */
+/** Sets a whole row, or drops it (null): undoing a folder move (src/tools/folder-moves-undo.mjs). */
 export async function putRoomRow(ns, row, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
   return serialized(path, async () => {
     await ensureDir(dirname(path), { recursive: true });
@@ -202,82 +150,34 @@ export async function putRoomRow(ns, row, { reg = registryOf(ns), path = registr
   });
 }
 
-/** Drop ONE block from one room's row, leaving the row and its siblings alone. */
+/** Drops one block of a row. */
 export async function deleteRoomConfigBlock(ns, key, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile } = {}) {
   return serialized(path, async () => {
     let text = '';
     try { text = await read(path, 'utf8'); } catch { return; }
     const doc = YAML.parseDocument(text || '');
-    // Both shapes readRoomsFile tolerates: the wrapped `rooms:` map and a bare top-level one.
+    // Wrapped and bare shapes.
     const gone = doc.deleteIn([reg.root, String(ns), key]) || doc.deleteIn([String(ns), key]);
     if (!gone) return;
     await write(path, String(doc), 'utf8');
   });
 }
 
-// ── THE RUNG'S PER-BEING STATE (operator 2026-08-26) ────────────────────────
-// *"rooms.yaml is for non-beeper conversations: a room. It's a conversation with a
-// different base dir."* — so a room's RUNTIME per-being state (threadId /
-// threadCreatedAt / identityInjectedAt, and the access_level / allowed_users /
-// sandboxed / mode overrides) belongs in THIS file, not in config/conversations.yaml
-// (which registers transport-backed conversations). Before this, recordThread →
-// patchBeing wrote every surface's block into conversations.yaml, so a room registered
-// here grew its thread over there — `radio` carried a live threadId in the OTHER file
-// while `dj-son` sat here with only `heartbeats:`.
-//
-// SHAPE MIRRORS conversations.yaml exactly (*"mirror like… make sure no room is
-// special"*): the SAME `agents: { <being>: { … } }` nesting getBeing/patchBeing already
-// read and write, hung off the room's `<surface>/<slug>` row:
-//
-//   rooms:
-//     room/radio:
-//       agents:
-//         egpt:
-//           access_level: all
-//           allowed_users: ["…"]
-//           threadId: 85937f93-…
-//
-// The `agent` surface is the same two halves over the AGENT registry, nothing else
-// (operator 2026-09-01) — `agents: { agent/wren: { agents: { wren: { threadId: … } } } }`
-// in config/agents.yaml, so a globally pinned being's thread and access configuration
-// sit in the file named for it rather than in a room row it does not belong to.
-//
-// ONE ROUTING DECISION, AT THE STATE IO BOUNDARY. getBeing/patchBeing/recordThread are
-// PURE functions over the in-memory registry state and have a dozen callers between
-// them; teaching each one "which file backs this surface" would be the sprinkled
-// special case. Instead the two functions below are the read and write halves of a
-// single decision, applied in conversations-state.readState/writeState (the ONE pair
-// boot.mjs hands to every service) once per registry: on the way IN an entry's `agents:`
-// block is hydrated from here, on the way OUT it is persisted here and stripped from what
-// conversations.yaml serializes. Every consumer above that line — getBeing, patchBeing,
-// recordThread, brainpool's two-tier resolution, /agents — is untouched and cannot tell
-// the difference.
-//
-// MIGRATION IS READ-THROUGH, and it is why the merge is PER BEING rather than a
-// whole-block replace: an entry whose state still lives in conversations.yaml (today:
-// `radio`, `acim`, and every `agent/` row until its first write) finds nothing here, keeps
-// the legacy block it was loaded with, and therefore keeps its thread — no new session, no
-// lost continuity. The first write that touches that entry lifts the block into its
-// registry file and drops it from conversations.yaml, so the move happens once, on the
-// operator's own data, with no migration step to run.
-//
-// Byte-identical to ConversationRoom.ns() — computed here off (surface, slug) rather
-// than imported, since room-core.mjs imports THIS module.
+// A room's per-being state ({ agents: { <being>: {…} } } under its row) is kept in its registry, not in
+// conversations.yaml. conversations-state.readState/writeState call merge on the way in and persist on the way
+// out, so nothing else knows which file backs a surface. The merge is per being: state still only in
+// conversations.yaml is kept, and moves over at the first write.
+// nsOf matches ConversationRoom.ns(), which cannot be imported: room-core imports this module.
 const nsOf = (reg, slug) => `${reg.surface}/${sanitizeSlug(slug, SLUG_MAX)}`;
 const _agentsOf = (row) => (isPlainObject(row) && isPlainObject(row.agents)) ? row.agents : null;
 const _movable = (entry) => isPlainObject(entry) && !entry.aliasOf && !!entry.slug;
 
-/** The registry file that sits BESIDE a conversations.yaml — they are config/ siblings. */
+/** The registry file beside a conversations.yaml. */
 const pathBeside = (convYamlPath, reg) => join(dirname(String(convYamlPath ?? '')), reg.file);
 export const roomsPathBeside = (convYamlPath) => pathBeside(convYamlPath, ROOM);
 export const agentsPathBeside = (convYamlPath) => pathBeside(convYamlPath, AGENT);
 
-/**
- * READ half: hydrate every entry of ONE registry's surface with its `agents:` block from
- * that registry's file. A being present there wins over the same being in the loaded
- * state; one that is only in the loaded state (the legacy conversations.yaml block)
- * survives untouched.
- */
+// Adds each entry's `agents:` from the registry; the registry wins per being.
 async function mergeBeings(state, reg, deps) {
   const bucket = state?.contacts?.[reg.surface];
   if (!isPlainObject(bucket)) return state;
@@ -294,12 +194,7 @@ async function mergeBeings(state, reg, deps) {
   return changed ? { ...state, contacts: { ...state.contacts, [reg.surface]: next } } : state;
 }
 
-/**
- * WRITE half: persist every entry of ONE registry's surface into that registry's file and
- * return the state MINUS those blocks, which is what conversations.yaml then serializes.
- * Only writes when the row's block actually differs, so an ordinary state write (a
- * pushedName refresh) doesn't churn the operator's file.
- */
+// Writes the `agents:` blocks into the registry (only when changed) and returns the state without them.
 async function persistBeings(state, reg, deps) {
   const bucket = state?.contacts?.[reg.surface];
   if (!isPlainObject(bucket)) return state;
@@ -314,7 +209,7 @@ async function persistBeings(state, reg, deps) {
     if (want) {
       if (JSON.stringify(have) !== JSON.stringify(want)) await setRoomConfigBlock(ns, 'agents', want, { reg, ...deps });
     } else if (have) {
-      await deleteRoomConfigBlock(ns, 'agents', { reg, ...deps });   // deleteBeing wiped the last resident
+      await deleteRoomConfigBlock(ns, 'agents', { reg, ...deps });   // deleteBeing wiped the last being
     }
     const { agents, ...rest } = entry;
     next[jid] = rest;

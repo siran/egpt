@@ -1,8 +1,7 @@
-// src/chrome-host.mjs — the Session-1 daemon HOLDS every browser group's Chrome and its CDP pipe, so a
-// spine restart (/upgrade, /restart, a config restart) never restarts a Chrome (operator 2026-10-11).
-// The daemon end holds processes and fds, nothing else: what to launch, send and kill is decided by
-// the spine (src/spine/commands.mjs ensureChrome) and arrives over the IPC slot of the spine's spawn.
-// This file reloads only when the daemon does; the spine end (connectChromeHost) ships with /upgrade.
+// chrome-host.mjs — the Session-1 daemon holds every browser group's Chrome and its CDP pipe, so a spine
+// restart never restarts a Chrome. The daemon end holds processes and fds only; the spine
+// (src/spine/commands.mjs ensureChrome) decides what to launch, send and kill, over the IPC slot of its
+// spawn. This file reloads only when the daemon does; connectChromeHost ships with /upgrade.
 //
 // spine → daemon: launch{id, group, profileDir, bin, argv, plain?, display?} · msg{group, msg} · kill{group} · list{id}
 // daemon → spine: reply{id, pid, display? | error | groups:[{group, profileDir, pid, plain?}]} · msg{group, msg}
@@ -23,8 +22,8 @@ export function createChromeHost({ profilesRoot, spawn = nodeSpawn, setPriority,
   const tell = (m) => { if (spine?.connected) spine.send(m); };
   const detach = (c, sessionId) => c.channel.send({ id: -(++ownId), method: 'Target.detachFromTarget', params: { sessionId } });
 
-  // A spine's ROOT sessions (attached at the top level; the rest hang off them) are detached when its
-  // IPC drops, so the next spine starts clean. An attach still in flight is detached when it lands.
+  // A spine's ROOT sessions (the rest hang off them) are detached when its IPC drops, so the next spine
+  // starts clean; an attach still in flight is detached when it lands.
   function fromChrome(group, c, m) {
     if (m.id < 0) return;
     const by = c.attaching.get(m.id);
@@ -39,9 +38,9 @@ export function createChromeHost({ profilesRoot, spawn = nodeSpawn, setPriority,
     tell({ t: 'msg', group, msg: m });
   }
 
-  // The daemon is the ONLY Chrome spawner: it runs nothing but a pipe Chrome, or a plain one (a human's
-  // sign-in window, /browser refresh), on the profile it was sent, under our profiles root. Switches as
-  // Chrome reads them: --, - or /, any case.
+  // The daemon is the only Chrome spawner: a pipe Chrome, or a plain one (a human's sign-in window), only
+  // on the profile it was sent and under our profiles root. Never a debugging port. Switches are matched
+  // as Chrome reads them: --, - or /, any case.
   function refusal(profileDir, argv, plain, display) {
     if (display != null && !/^:\d+$/.test(display)) return `display ${JSON.stringify(display)} is not ":<n>"`;
     const port = argv.find((a) => /^(--|-|\/)remote-debugging-(port|address)/i.test(a));
@@ -56,8 +55,7 @@ export function createChromeHost({ profilesRoot, spawn = nodeSpawn, setPriority,
     return null;
   }
 
-  // `display`: the group's own virtual screen on a container node (src/tools/browser-screens.mjs); absent, the
-  // daemon's own DISPLAY (a desktop's, or a container's :99).
+  // `display`: the group's virtual screen on a container node (src/tools/browser-screens.mjs); else DISPLAY.
   function launch({ id, group, profileDir, bin, argv, plain = false, display = null }) {
     const why = refusal(profileDir, argv, plain, display);
     if (why) { log(`chrome-host: refused "${group}" launch — ${why}`); return tell({ t: 'reply', id, error: why }); }
@@ -111,23 +109,23 @@ export function createChromeHost({ profilesRoot, spawn = nodeSpawn, setPriority,
   }
 
   return {
-    // Each spine the daemon spawns, in turn. The previous one's sessions are dropped first.
+    // Call for each spine the daemon spawns; the previous one's sessions are dropped first.
     attach(child) {
       dropped();
       spine = child;
       child.on('message', fromSpine);
       child.on('disconnect', () => { if (spine === child) dropped(); });
     },
-    // The daemon is leaving to be respawned (/upgrade full): every Chrome it holds goes with it, the
-    // plain sign-in windows too, which the next daemon's sweep would not find.
+    // The daemon is respawning (/upgrade full): close every Chrome it holds, plain windows too, which the
+    // next daemon's sweep would not find.
     closeAll(why) {
       for (const [group, c] of chromes) {
         log(`chrome-host: closing "${group}" ${c.plain ? 'plain ' : ''}Chrome pid ${c.child.pid} — ${why}`);
         try { killTree(c.child.pid); } catch { /* already gone */ }
       }
     },
-    // At daemon start, a pipe Chrome on one of OUR profiles is an orphan: the daemon that held its
-    // pipe is gone. Nothing else is touched.
+    // At daemon start, a pipe Chrome on one of our profiles is an orphan (its pipe holder is gone).
+    // Nothing else is touched.
     sweepOrphans() {
       try {
         for (const { pid, cmd } of processes()) {
@@ -141,7 +139,7 @@ export function createChromeHost({ profilesRoot, spawn = nodeSpawn, setPriority,
   };
 }
 
-// One reading of a Chrome command line, for the orphan sweep and for the argv launch is about to run.
+// how a Chrome command line is read, both by the orphan sweep and before a launch
 const isPipe = (cmd) => /(?:^|\s)"?--remote-debugging-pipe"?(?=\s|$)/.test(cmd);
 const userDataDirOf = (cmd) => /(?:^|\s)("?)--user-data-dir=(.+?)\1(?=\s|$)/.exec(cmd)?.[2];
 const under = (p, root) => { const rel = relative(root, p); return !!rel && !rel.startsWith('..') && !isAbsolute(rel); };

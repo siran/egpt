@@ -1,22 +1,21 @@
-// wide.js — the wide layout (app.js mounts it): the chats list on the left, what the hash names on the right. When it
-// applies, the list's edge (dragged, its width kept), and a desktop's keys, dropped and pasted files.
+// wide.js — the wide (two-pane) layout and a desktop's keys, drop and paste.
 import { h, inSettings } from './dom.js';
 import { t } from './i18n.js';
 import { onOtherNode } from './nodes.js';
 
 export const WIDE = '(min-width: 900px)';
-const TABLET = 600;   // px of the screen's shorter side: under it a phone, however it is turned
+const TABLET = 600;   // px of the screen's shorter side: under it, a phone
 const WIDTH_KEY = 'egpt-wide-list', MIN = 320, MAX = 380, DEFAULT = 340;
 
 const matches = (q) => !!window.matchMedia?.(q)?.matches;
-// Never in the app's Settings, a document window (no nodeCount) or another node's page (it has no list).
+// Never in the app's Settings, a document window or another node's page (no list).
 export function isWide() {
   const app = window.egptNative;
   if (!matches(WIDE) || (!matches('(pointer: fine)') && !(Math.min(window.screen?.width, window.screen?.height) >= TABLET))) return false;
   return !app || (typeof app.nodeCount === 'function' && !inSettings() && !onOtherNode());
 }
 
-// The list's edge; the width is the view's --list-w.
+// The width is the view's --list-w.
 export function splitter(view) {
   let width = DEFAULT, dragging = false;
   const set = (w) => { width = Math.min(MAX, Math.max(MIN, Math.round(w))); view.style.setProperty('--list-w', `${width}px`); };
@@ -52,7 +51,7 @@ export function deskInput(panes) {
       search.focus();
       search.select();
     } else if (e.key === 'Escape') {
-      if (current.back?.() || list.back()) { /* one thing closed */ }
+      if (current.back?.() || list.back()) { }
       else if (search && (search.value || document.activeElement === search)) {
         search.value = '';
         search.dispatchEvent(new Event('input'));
@@ -71,7 +70,7 @@ export function deskInput(panes) {
     } else return;
     e.preventDefault();
   });
-  // Files dropped on the chat or pasted into it are staged as if picked; dropped elsewhere, the browser does not open them.
+  // Files dropped on the chat or pasted into it are staged as picked; dropped elsewhere, the browser must not open them.
   window.addEventListener('dragover', (e) => {
     const at = panes();
     if (!at || !hasFiles(e.dataTransfer)) return;
@@ -86,7 +85,7 @@ export function deskInput(panes) {
   });
   window.addEventListener('paste', (e) => {
     const at = panes(), data = e.clipboardData;
-    // With text too (a copy from a document), the text is what is pasted.
+    // With text too (a copy from a document), the text is pasted.
     if (!at?.current.stage || !data?.files.length || [...data.types].includes('text/plain') || at.list.el.contains(e.target)) return;
     e.preventDefault();
     at.current.stage([...data.files]);

@@ -13,8 +13,7 @@ export function createLidMap(initial = {}) {
   const pnToLid = new Map(Object.entries(initial?.pnToLid ?? {}));
   let dirty = false;
 
-  // Record a lid↔pn pairing (canonical digits). Returns true if it added/changed
-  // something. Rejects garbage and the degenerate lid===pn case.
+  // Records a lid↔phone pairing; true if something changed.
   function learn(lidJid, pnJid) {
     const lid = canonicalUserId(lidJid);
     const pn = canonicalUserId(pnJid);
@@ -31,23 +30,20 @@ export function createLidMap(initial = {}) {
     const aLid = isLidJid(a), bLid = isLidJid(b);
     if (aLid && !bLid) return learn(a, b);
     if (bLid && !aLid) return learn(b, a);
-    return false;   // both same kind / can't tell which is the lid
+    return false;   // can't tell which is the lid
   }
 
-  // Canonical PN digits for a lid jid (or null).
+  // Canonical phone digits for a lid jid, or null.
   function pnForLid(jid) { const l = canonicalUserId(jid); return l ? (lidToPn.get(l) ?? null) : null; }
-  // Canonical LID digits for a phone jid (or null).
+  // Canonical lid digits for a phone jid, or null.
   function lidForPn(jid) { const p = canonicalUserId(jid); return p ? (pnToLid.get(p) ?? null) : null; }
 
-  // The OTHER-form canonical digits for any jid: pn if jid is a known lid, lid if
-  // jid is a known pn. null when unknown. Used by authorization to also try the
-  // sender's counterpart against the allowlist.
+  // The other form's digits, or null.
   function counterpart(jid) {
     return isLidJid(jid) ? pnForLid(jid) : (lidForPn(jid) ?? pnForLid(jid));
   }
 
-  // A sendable phone jid ('<pn>@s.whatsapp.net') for a lid jid, or null. Used to
-  // normalize a self-DM that arrived as '@lid' back to the watched note-to-self.
+  // Sendable '<pn>@s.whatsapp.net' for a lid jid, or null.
   function pnJidForLid(jid, server = 's.whatsapp.net') {
     const pn = pnForLid(jid);
     return pn ? `${pn}@${server}` : null;

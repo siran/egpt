@@ -1,10 +1,5 @@
-// find.js — searching the messages of the conversations (GET /app/search, app-search.mjs) from the Chats list, and the way from
-// a result to its chat. searcher(): one search at a time, started after a pause in typing and from MIN_CHARS characters; a new
-// one, stop() or leaving ends the last. An older node (no route: 404) or a guest (403) turns it off: the box filters titles alone.
-// The chips over the results (filterChips) narrow the search itself to one chat and/or one speaker, at once.
-// With no answer from the node (or none yet) it searches the messages the phone has (s.local), until the node's arrive.
-// A tap on a result keeps it for the chat (keepGoto); the chat shows the message in its list when it holds it (takeGoto), else
-// the result in full in a card over the list (foundCard).
+// find.js — message search from the Chats list, and the way from a result to its chat. With no answer from the node
+// it searches the messages the phone has.
 import { api } from './api.js';
 import { h, dayLabel, hhmm } from './dom.js';
 import { netIcon } from './net.js';
@@ -19,7 +14,6 @@ const EXCERPT = 140, LEAD = 40;
 const GOTO = 'egpt-goto:';
 const ALL = { in: null, who: null, mine: false };
 
-// The node's search (app-search.mjs), over the worker's copies of the chats' messages.
 async function searchSaved(q, limit, filter) {
   const terms = parseQuery(q) ?? [];
   const [copies, chats, convs] = await Promise.all([savedMessages(), savedCopy('chats'), savedCopy('conversations')]);
@@ -45,14 +39,14 @@ async function searchSaved(q, limit, filter) {
 
 // away: the other nodes, asked too: { nodes: () => [{ node, name }], read(node, path) (nodes.js) }.
 export function searcher({ onChange, enabled = () => true, away = null }) {
-  // facets: of the search with no filter, kept while one is on. quiet: the other nodes that did not answer; waiting: still asked.
+  // facets: of the unfiltered search, kept while a filter is on.
   const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false, filter: ALL, facets: null, local: false, quiet: [], waiting: 0 };
-  let timer = null, fallback = null, ctl = null, limit = PAGE, asking = false;   // asking: the node's answer is awaited
-  let own = null, order = [], turn = 0;   // own: this node's answer to the search under way; order: the results' keys as shown
-  const far = new Map();   // node → its answer
+  let timer = null, fallback = null, ctl = null, limit = PAGE, asking = false;
+  let own = null, order = [], turn = 0;   // results' keys as shown
+  const far = new Map();
   const end = () => { turn++; clearTimeout(timer); clearTimeout(fallback); timer = null; ctl?.abort(); ctl = null; };
   const forget = () => { far.clear(); order = []; own = null; Object.assign(s, { quiet: [], waiting: 0 }); };
-  // This node's results first, then the others' as they come, each message once; what is shown keeps its place.
+  // What is shown keeps its place as other nodes' results arrive.
   function compose(f) {
     if (!own) return;
     const answers = [own, ...far.values()], all = new Map();
@@ -135,8 +129,7 @@ export function searcher({ onChange, enabled = () => true, away = null }) {
       const on = personOn(s.filter, p);
       narrow({ who: on || p.mine ? null : p.who, mine: !on && !!p.mine });
     },
-    // The box changed: the query now. Results of an older one stay until the new answer, but are not shown for it (s.q).
-    // was: { filter, facets } of this query before the view was left.
+    // Older results stay until the answer but are not shown for the new query (s.q).
     ask(q, was) {
       const t = q.trim();
       if (s.q && t === s.q && s.status !== 'error') return;   // a space typed: the same search
@@ -151,16 +144,14 @@ export function searcher({ onChange, enabled = () => true, away = null }) {
       timer = setTimeout(run, PAUSE_MS);
     },
     more() { if (s.q && s.more && s.status !== 'busy') { limit += PAGE; end(); run(); } },
-    // The node is back: a search it has not answered is asked again.
     again() { if (s.q && !asking && (s.local || s.status === 'error')) { end(); run(); } },
     stop: end,
   };
 }
 
-// A text without its markdown's marks, the highlights moved with it: { text, marks }. Code keeps what is inside; a link keeps its
-// label, unless the match is in its address.
+// Strips markdown marks, moving the highlights. A link keeps its label unless the match is in its address.
 function unmarked(text, marks) {
-  const drop = new Set(), w = text.split('');   // w: what the next pattern sees
+  const drop = new Set(), w = text.split('');
   const fill = (a, b, c) => { for (let i = a; i < b; i++) w[i] = c; };
   const cut = (a, b) => { fill(a, b, '\u0001'); for (let i = a; i < b; i++) drop.add(i); };
   const each = (re, f) => { for (const m of w.join('').matchAll(re)) f(m, m.index, m.index + m[0].length); };
@@ -186,10 +177,10 @@ function unmarked(text, marks) {
   return { text: out, marks: marks.map(([s, e]) => [to[s], to[e]]).filter(([s, e]) => s < e) };
 }
 
-// The text from where its first mark is, MARKED: nodes (strings and <mark>); a gap is shown by …
+// Strings and <mark> nodes; … for a gap.
 export function excerpt(raw, rawMarks, max = EXCERPT) {
   const { text, marks } = unmarked(raw, rawMarks);
-  const flat = text.replace(/\s/g, ' ');   // one for one: the marks stay where they are
+  const flat = text.replace(/\s/g, ' ');   // one for one, so the marks stay in place
   const from = Math.max(0, (marks[0]?.[0] ?? 0) - LEAD), end = Math.min(flat.length, from + max);
   const to = marks.find(([s, e]) => s < end && e > end)?.[1] ?? end;   // a mark is never cut
   const out = from > 0 ? ['…'] : [];
@@ -210,7 +201,7 @@ const whoOf = (hit) => (hit.mine ? t('You') : hit.who);
 
 const personOn = (filter, p) => (p.mine ? filter.mine : filter.who === p.who);
 
-// The chips of a search: its chats, then its speakers (one named as a chat is, a 1:1, is that chat's chip).
+// A speaker named as a chat is (a 1:1) is that chat's chip.
 export function filterChips(finder) {
   const { facets, filter } = finder.state;
   if (!facets) return [];
@@ -222,21 +213,19 @@ export function filterChips(finder) {
   ];
 }
 
-// A result as a row: its chat's name and network (and "archived", when it is), who and when, the excerpt.
 export const hitRow = (hit, open, archived = false) => h('button', { type: 'button', class: 'row hit', onclick: () => open(hit) },
   h('span', { class: 'grow' },
     h('span', { class: 'name' }, netIcon(hit.surface), h('span', { class: 'title' }, hit.title), archived ? h('span', { class: 'archtag' }, t('archived')) : null),
     h('span', { class: 'sub' }, `${whoOf(hit)} · ${whenOf(hit)}`),
     h('span', { class: 'excerpt' }, excerpt(hit.text, hit.marks))));
 
-// A result's chat (its door made, POST /app/chats {conversation}, when it has none) with the result kept for it: the chat's id.
+// Makes the door if needed; returns the chat's id.
 export async function openAt(hit) {
   const id = hit.chat ?? (await api('chats', { method: 'POST', body: { conversation: hit.conversation } })).id;
   keepGoto(id, hit);
   return id;
 }
-// A hit as the text another node's page is opened with (egptNative.openHit, then its #/goto/): what keepGoto keeps and
-// holds a value, the text cut so the whole stays under HIT_MAX characters.
+// A hit as the text another node's page is opened with (egptNative.openHit → #/goto/), cut to stay under HIT_MAX.
 const HIT_MAX = 8000, MARKS_MAX = 50;
 export function hitJson({ wid, ts, who, mine, text, marks, trunc }) {
   const say = (t, cut) => JSON.stringify({ ...(wid != null ? { wid } : {}), ts, who, ...(mine ? { mine: true } : {}), text: t,
@@ -259,8 +248,8 @@ export function takeGoto(chatId) {
   } catch { return null; }
 }
 
-// The message of the chat's list that is that result, or null: by its id in the chat; with none (a being's line), the same text
-// on the same side, the nearest in time, a day at most (the chat dates it when it began, the transcript when it ended).
+// By id; with none (a being's line), the same text on the same side within a day: the chat dates it at its start, the
+// transcript at its end.
 export function findHit(messages, g) {
   if (g.wid) return messages.find((m) => m.wid === g.wid) ?? null;
   const same = (m) => (m.from === 'operator') === !!g.mine && (g.trunc ? String(m.text).includes(g.text.trim().slice(0, 50)) : String(m.text).trim() === g.text.trim());
@@ -268,7 +257,6 @@ export function findHit(messages, g) {
   return messages.filter((m) => same(m) && off(m) <= 86_400_000).sort((a, b) => off(a) - off(b))[0] ?? null;
 }
 
-// The result in full, for a message older than the chat's list.
 export function foundCard(g, onClose) {
   const flat = g.text, out = [];
   let pos = 0;

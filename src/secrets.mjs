@@ -1,9 +1,7 @@
-// secrets.mjs — tokens live in a folder, never in config.yaml (operator 2026-10-23), one value per file, trimmed:
-// $EGPT_HOME/secrets/<node_name>/<name> (operator 2026-12-19: a folder per node; the whole secrets/ is one Syncthing folder,
-// src/tools/syncthing.mjs, so each node holds every node's, and reads and writes only its own). The page's are in
-// secrets/<node_name>/managed/. secretPath is the one place that decides; a file not there yet is read from where it was
-// before the folder per node (secrets/<name>, secrets/managed/<name>) until migration 0062 has moved it.
-// Read by the Telegram limb (telegram-<connection>.token) and the voice HMAC (synthesizer.token).
+// secrets.mjs — tokens live in files, never in config.yaml, one value per file, trimmed:
+// $EGPT_HOME/secrets/<node_name>/<name>. secrets/ is one Syncthing folder (src/tools/syncthing.mjs): each node
+// holds every node's files and reads and writes only its own. The secrets page's are in <node_name>/managed/.
+// A file not there yet is read from the older flat paths (secrets/<name>, secrets/managed/<name>).
 import { readFileSync, statSync, writeFileSync, renameSync, mkdirSync, chmodSync, rmSync, readdirSync, existsSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as YAML from 'yaml';
@@ -28,16 +26,16 @@ export const MAX_SECRET_BYTES = 64 * 1024;
 const META_FILE = '.meta.json', HISTORY_DIR = '.history';
 
 export const SECRETS_FOLDER_ID = 'egpt-secrets';
-// A node's folder is its cleaned node_name, unless that is a name the layout already uses (managed/) or Windows cannot make a folder of.
+// A node's folder is its cleaned node_name, unless the layout uses that name or Windows cannot make it.
 const RESERVED_NODE = /^(managed|con|prn|aux|nul|com\d|lpt\d)$/;
 export const nodeFolderOf = (cleaned) => (RESERVED_NODE.test(cleaned) ? null : cleaned);
-// What the sync.nodes names share: the folder of each node, nothing else at the top (the old flat files and folders stay out),
-// never a conflict copy or a temp file. Written by syncthing.mjs; the peers are sync.nodes and nobody else.
+// The secrets folder's .stignore (written by syncthing.mjs): only the folder of each sync.nodes name,
+// never conflict copies or temp files.
 export const secretsStignore = (nodes) => ['// egpt writes this file; edits are overwritten', '*.sync-conflict-*', '*.tmp-*', '.egpt-tmp-*',
   ...nodes.map(nodeFolderOf).filter(Boolean).flatMap((n) => [`!/${n}`, `!/${n}/**`]), '*', ''].join('\n');
 
-// This node's folder name: node_name in $EGPT_HOME/config/config.yaml, cleaned; null when there is none yet (then the old flat
-// folder is used). Read again only when the file changes; a file that does not parse keeps the last name.
+// This node's folder name from config.yaml, or null when there is none (then the flat folder is used).
+// Re-read only when the file changes; a file that does not parse keeps the last name.
 const nodeSeen = new Map();
 export function secretsNode(home) {
   const file = join(home, 'config', 'config.yaml'), prev = nodeSeen.get(home);
@@ -56,30 +54,28 @@ export function secretsNode(home) {
 export const secretsDir = (home) => { const n = secretsNode(home); return n ? join(home, 'secrets', n) : join(home, 'secrets'); };
 export const secretPath = (home, name) => join(secretsDir(home), name);
 const oldPlaces = (home, name) => [join(home, 'secrets', name), join(home, 'secrets', 'managed', name)];
-// A path written by hand in config.yaml, relative to the home (remote_beings.<x>.token_file: secrets/remote-beings/x.token):
-// one under secrets/ is this node's file where it is now, else where it says.
+// A path from config.yaml, relative to the home: one under secrets/ resolves to this node's file if it
+// exists, else is used as written.
 export function homeFile(home, rel) {
   const m = /^secrets[\\/](.+)$/.exec(rel);
   if (m) { const now = secretPath(home, m[1]); if (existsSync(now)) return now; }
   return join(home, rel);
 }
-// What the page manages lives in its own folder, never beside the node's token files (shell.token, telegram-*.token …).
+// the page's own folder, apart from the node's token files
 export const PAGE_DIR = 'managed';
-// SCOPES: the page manages one scope at a time. null = the NODE scope (secrets/managed/ itself, operator only); { dir } = ONE
-// GROUP's scope: dir is `<the group's conversation folder>/secrets`, resolved by the caller (http-secrets.mjs, from the chat id of
-// the session, server-side) with the same layout as the node's (files, .meta.json, .history/) rooted there. The folder is the
-// conversation's own (a Telegram topic, a /split and a /join room share their group's), so a folder rename carries its secrets.
+// Scopes: null = the node's managed/ (operator only); { dir } = one group's `<conversation folder>/secrets`,
+// same layout, resolved by the caller from the session's chat id.
 export const CHAT_SECRETS_DIR = 'secrets';
 export const chatSecretsDir = (conversationDir) => join(conversationDir, CHAT_SECRETS_DIR);
 export const pageDir = (home, scope = null) => (scope ? scope.dir : join(secretsDir(home), PAGE_DIR));
 export const pagePath = (home, name, scope = null) => join(pageDir(home, scope), name);
 
-// Said once per name: a secret read from where it was before the folder per node.
+// once per name
 const saidOld = new Set();
 const notHere = (e) => e?.code === 'ENOENT' || e?.code === 'EISDIR' || e?.code === 'ENOTDIR';
 
-// { token, path, warn } or { token: null, path, problem }. The node's own folder first (its file, else the one the page saved),
-// then the same two in the old flat folder. A name that is a conflict copy or a temp file is no secret.
+// → { token, path, warn } or { token: null, path, problem }. Node folder (file, then managed/) before the
+// flat folder; a conflict copy or temp file is no secret.
 export function readSecret(home, name, { platform = process.platform, log = console.warn } = {}) {
   const own = secretPath(home, name);
   if (isSyncArtifact(basename(name)) || /\.tmp-/.test(name)) return { token: null, path: own, problem: 'not a secret name' };
@@ -101,7 +97,7 @@ export function readSecret(home, name, { platform = process.platform, log = cons
   return { token, path, warn };
 }
 
-// Writes one secret: temp file then rename; on POSIX the file is 0600 and the folder 0700. Returns its path.
+// Temp file then rename; on POSIX file 0600, folder 0700. Returns the path.
 export function writeSecret(home, name, value, { platform = process.platform } = {}) {
   const path = secretPath(home, name);
   const posix = platform !== 'win32';
@@ -119,25 +115,20 @@ export function writeSecret(home, name, value, { platform = process.platform } =
   return path;
 }
 
-// ── the operator's secrets page (http-secrets.mjs): list, history, meta, rename ──
-// Every function below takes an optional scope (see SCOPES) as its last argument (saveSecret/renameSecret: options.scope).
-// Everything the node-scope page manages is under secrets/<node>/managed/ (PAGE_DIR), apart from the node's token files: the page can
-// neither list, read nor overwrite shell.token, telegram-*.token, … (a name that is a file in secrets/<node>/ is refused).
-// Meta: managed/.meta.json { <name>: { created_by, created_at, changed_by, changed_at } }.
-// History: managed/.history/<name>/<UTC stamp>, one per save, METADATA ONLY: JSON { kind: plain | encrypted, fingerprint
-// (first 8 hex of the SHA-256 of the replaced value), changed_by, changed_at (who wrote it, when), replaced_by,
-// replaced_at }. An old plain value is never kept; an old locked value is kept as its ciphertext (`value`, enc:v1:),
-// which only its password opens. purgeHistory forgets it. A name outside SECRET_NAME_RE, a dotfile and a *.tmp-*
-// file are never listed or written here. On Windows each folder and file is locked to the user and SYSTEM (lockPath).
+// ── the secrets page (http-secrets.mjs) ──
+// Every function takes an optional scope (saveSecret/renameSecret: options.scope). The page can never reach
+// the node's own token files. Meta: managed/.meta.json { <name>: { created_by, created_at, changed_by, changed_at } }.
+// History: managed/.history/<name>/<UTC stamp>, metadata only: an old plain value is never kept, an old
+// locked one is kept as ciphertext (`value`).
 const nameOk = (name) => typeof name === 'string' && SECRET_NAME_RE.test(name) && !/\.tmp-/.test(name) && !isSyncArtifact(name);
 function needName(name) { if (!nameOk(name)) throw new Error('bad name: letters, digits, . _ - (at most 100, starting with a letter or digit)'); }
-// The node's own token files only clash in the node scope: a group's folder is nowhere near them.
+// node-token name clashes only matter in the node scope
 function needFree(home, name, scope = null) { if (!scope && existsSync(secretPath(home, name))) throw new Error(`'${name}' is one of the node's own files (secrets/${name}); this page does not manage it`); }
 const stampOf = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace('.', '');   // 20261125T101500123Z
 const posix = (platform) => platform !== 'win32';
 const fingerprint = (value) => createHash('sha256').update(value).digest('hex').slice(0, 8);
 
-// Windows: the owner and SYSTEM only, inheritance off (what 0600/0700 are on POSIX; chmod does nothing there). `icacls` is a seam.
+// Windows equivalent of 0600/0700: owner and SYSTEM only, inheritance off. `icacls` is injectable.
 const runIcacls = (args) => execFileSync('icacls', args, { stdio: 'pipe', windowsHide: true });
 export function lockPath(path, { platform = process.platform, dir = false, icacls = runIcacls, user = userInfo().username } = {}) {
   if (posix(platform)) return;
@@ -168,7 +159,7 @@ export function readMeta(home, scope = null) {
 }
 const writeMeta = (home, meta, o) => writeFile600(join(pageDir(home, o.scope), META_FILE), `${JSON.stringify(meta, null, 2)}\n`, o);
 
-// [{ name, locked, created_by, created_at, changed_by, changed_at }], by name; the secrets the page may touch.
+// The secrets the page may touch, by name: [{ name, locked, created_by, created_at, changed_by, changed_at }].
 export function listSecrets(home, scope = null) {
   let files;
   try { files = readdirSync(pageDir(home, scope), { withFileTypes: true }); }
@@ -185,7 +176,7 @@ export function getSecret(home, name, scope = null) {
   return value == null ? null : { name, value, locked: value.startsWith(ENCRYPTED_PREFIX), ...readMeta(home, scope)[name] };
 }
 
-// Newest first: [{ stamp, kind, fingerprint, value? (ciphertext, locked ones only), changed_by, changed_at, replaced_by, replaced_at }].
+// Newest first: [{ stamp, kind, fingerprint, value? (locked only), changed_by, changed_at, replaced_by, replaced_at }].
 export function secretHistory(home, name, scope = null) {
   if (!nameOk(name)) return [];
   const dir = join(pageDir(home, scope), HISTORY_DIR, name);
@@ -195,7 +186,7 @@ export function secretHistory(home, name, scope = null) {
     .map((stamp) => ({ stamp, ...JSON.parse(readFileSync(join(dir, stamp), 'utf8')) }));
 }
 
-// Forgets the history of one secret, or of all of them (name null). Returns how many entries went.
+// One secret's history, or all (name null). Returns how many entries went.
 export function purgeHistory(home, name = null, scope = null) {
   if (name != null && !nameOk(name)) throw new Error('bad name');
   const root = join(pageDir(home, scope), HISTORY_DIR), dir = name == null ? root : join(root, name);
@@ -204,7 +195,7 @@ export function purgeHistory(home, name = null, scope = null) {
   return n;
 }
 
-// Moves a secret with its history and meta. Refuses a missing source or an existing target.
+// Moves a secret with its history and meta; refuses a missing source or existing target.
 export function renameSecret(home, from, to, o = {}) {
   o = { platform: process.platform, scope: null, ...o };
   const { scope } = o;
@@ -218,9 +209,8 @@ export function renameSecret(home, from, to, o = {}) {
   if (meta[from]) { meta[to] = meta[from]; delete meta[from]; writeMeta(home, meta, o); }
 }
 
-// Saves a value as stored (plain, or an enc:v1: string the browser made); what it replaces goes to the history as
-// metadata only (see above) and who/when to the meta. `from`: the name it had, a rename first.
-// Returns { action: created | changed | renamed, locked }.
+// Saves a value as stored (plain or enc:v1:). What it replaces goes to the history (metadata only), who and
+// when to the meta. `from` renames first. → { action: created | changed | renamed, locked }.
 export function saveSecret(home, name, value, who, { from = null, now = Date.now, platform = process.platform, icacls, scope = null } = {}) {
   const o = { platform, scope, ...(icacls && { icacls }) };
   needName(name); needFree(home, name, scope);

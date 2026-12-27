@@ -1,20 +1,12 @@
-// telegram.mjs — the Telegram limb: one bot on the Bot API, over HTTPS with plain fetch.
-// Long polling (getUpdates): the node dials out, no inbound port, no webhook.
-// It is the "real" bridge behind the port adapter (beeper-port.mjs createBeeperBridgePort with
-// `start` injected), so it keeps startBeeperBridge's contract and the wrap/stream/status logic
-// stays in one place. Media is downloaded (getFile) and goes through the same intake as Beeper's
-// (limb-intake.mjs: voice note, 👂, readback; the host's onMedia saves it).
-// Inside the spine a chat id is `tg:<chat id>`; the prefix is dropped only at the API call.
-// A forum topic is a chat of its own, `tg:<chat id>/<thread id>` (message_thread_id at the API); General
-// is the chat itself. /split makes a topic (createGroup), /end closes one (archiveChat).
-// No invisible characters go out (visibleOnly; Telegram reads hidden text as spam, 2026-10-24): the
-// port's wrap adds no structural frame, and send/edit/caption strip what is left. So the bot's own
-// message is known by its sender, and the being who wrote it by its visible stamp (stampedBeing).
-// A bot never receives its own posts: the operator's line from an app door is posted as "<name>: <text>" and taken as his own
-// message (postAsOperator); a being's settled line that names a handle is handed in as the
-// echo Beeper would deliver (echo, below), so the spine wakes the being it addresses.
-// A being's Markdown goes out as Telegram HTML (md-to-tg-html.mjs); text Telegram cannot parse goes
-// once more as plain text.
+// telegram.mjs — the Telegram limb: one bot on the Bot API, long polling (no inbound port).
+// It sits behind the port adapter (beeper-port.mjs, with `start` injected) and keeps
+// startBeeperBridge's contract; media goes through limb-intake.mjs.
+// Chat ids are `tg:<chat id>`, a forum topic `tg:<chat id>/<thread id>` (its own chat; General is
+// the group). /split makes a topic (createGroup), /end closes one (archiveChat).
+// No invisible characters go out (visibleOnly; Telegram reads them as spam), so the bot's own
+// message is known by its sender and its being by the visible stamp (stampedBeing).
+// A bot never receives its own posts: an operator's app line is posted and then taken as their
+// message (postAsOperator); a being's line naming a handle is handed in as an echo (echo).
 import { readFile, writeFile, mkdir, unlink } from 'node:fs/promises';
 import { join, basename, extname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -40,54 +32,48 @@ export const isTelegramChatId = (id) => String(id ?? '').startsWith(TG_PREFIX);
 const apiChatId = (id) => (isTelegramChatId(id) ? String(id).slice(TG_PREFIX.length).split('/')[0] : null);
 const threadOf = (id) => { const t = String(id ?? '').split('/')[1]; return t ? Number(t) : null; };
 const inThread = (id) => (threadOf(id) != null ? { message_thread_id: threadOf(id) } : {});
-// A topic's group (its General chat), `tg:<chat id>`; null for anything that is not a topic.
+  // a topic's group (its General chat); null if not a topic
 export const topicGroupOf = (id) => (isTelegramChatId(id) && threadOf(id) != null ? TG_PREFIX + apiChatId(id) : null);
-// Opens a supergroup's topic for anyone in the group.
+
 const topicLink = (chat, thread) => `https://t.me/c/${String(chat).replace(/^-100/, '')}/${thread}`;
-// What a chat needs before the bot can make a topic in it (createGroup's reason).
 export const TOPICS_NEEDED = 'turn on Topics in this group and make me an admin with "Manage topics"';
 
-// The bot token lives in a file, never in config.yaml: $EGPT_HOME/secrets/telegram-<connection>.token
+
 export const telegramTokenPath = (home, connection) => secretPath(home, `telegram-${connection}.token`);
 export const secretTag = (s) => `${s.length} chars, sha256 ${createHash('sha256').update(s).digest('hex').slice(0, 12)}`;
 
-// { token, path, warn } or { token: null, path, problem }.
 export const readTelegramToken = (home, connection, opts) => readSecret(home, `telegram-${connection}.token`, opts);
 
 const API_BASE = 'https://api.telegram.org';
 const POLL_TIMEOUT_S = 25;
-const POLL_ABORT_MS = (POLL_TIMEOUT_S + 15) * 1000;   // a silently dropped connection must not hang the poll
-const TEXT_MAX = 4000;                                // under the 4096 limit, room for the signature
-const EDIT_MIN_MS = 1000;                             // Telegram rate-limits edits; one a second per stream
+const POLL_ABORT_MS = (POLL_TIMEOUT_S + 15) * 1000;  // a silently dropped connection must not hang the poll
+const TEXT_MAX = 4000;  // under the 4096 limit, room for the signature
+const EDIT_MIN_MS = 1000;  // Telegram rate-limits edits
 const RETRY_MIN_MS = 3_000, RETRY_MAX_MS = 60_000;
 const CONFLICT_MIN_MS = 60_000, CONFLICT_MAX_MS = 15 * 60_000;
 const RETRY_AFTER_MAX_S = 30;
 const NET_RETRY_MS = [1_000, 3_000, 9_000];
-// A repeat changes nothing (at worst refused "not modified"); any other method makes something.
+// Safe to repeat.
 const IDEMPOTENT = new Set(['editMessageText', 'setMessageReaction', 'getFile', 'getChat', 'getChatMember', 'closeForumTopic', 'setChatTitle', 'setChatDescription']);
-// Retry rule: any method if the request never left (getaddrinfo, syscall 'connect' incl. net's happy-eyeballs AggregateError = EDW's ETIMEDOUT, UND_ERR_CONNECT_TIMEOUT); after it may have (read ECONNRESET/ETIMEDOUT, UND_ERR_SOCKET) only IDEMPOTENT.
+// Retry any method if the request never left; if it may have, only IDEMPOTENT ones.
 const unsent = (c) => c?.code === 'UND_ERR_CONNECT_TIMEOUT' || c?.syscall === 'connect' || c?.syscall === 'getaddrinfo'
   || (Array.isArray(c?.errors) && c.errors.length > 0 && c.errors.every(unsent));
-const WAKE_WINDOW_MS = 15 * 60_000;                   // older than this before start (or wake) = backlog, as on Beeper
+const WAKE_WINDOW_MS = 15 * 60_000;  // older than this before start or wake = backlog
 const SENT_MAX = 2000;
-// Where an owner is present (require_owner_present): how long a group's answer stands, and when a failed check is tried again.
+// require_owner_present: how long a group's answer stands, and when a failed check is retried.
 const PRESENT_TTL_MS = 10 * 60_000, ABSENT_TTL_MS = 60_000, PRESENCE_RETRY_MS = 30_000;
 const isMember = (r) => ['creator', 'administrator', 'member'].includes(r?.status) || (r?.status === 'restricted' && r.is_member === true);
-const DOWNLOAD_MAX = 20 * 1024 * 1024;                // the Bot API serves files up to 20 MB
-const CAPTION_MAX = 1000;                             // under the 1024 limit
+const DOWNLOAD_MAX = 20 * 1024 * 1024;  // the Bot API serves files up to this
+const CAPTION_MAX = 1000;  // under the 1024 limit
 const MEDIA_SEND = {
   image: { method: 'sendPhoto', field: 'photo' }, video: { method: 'sendVideo', field: 'video' },
   voice: { method: 'sendVoice', field: 'voice' }, audio: { method: 'sendAudio', field: 'audio' },
   document: { method: 'sendDocument', field: 'document' },
 };
 
-// Split into pieces of at most TEXT_MAX, at the last blank line in the window, else the last line break,
-// else the last whitespace; only a window with none of these (one giant word or URL) is cut by code point,
-// never inside a surrogate pair. Lossless: the separator stays at the END of the piece before the cut (Telegram
-// trims trailing whitespace), so the pieces rejoin to the original. A cut never leaves a blank piece.
-// The text is plain markdown here (each piece goes through mdToTgHtml on its own), not HTML.
-// Stable while a stream grows: once the text passes TEXT_MAX the first window is fixed, so the first piece
-// never moves again (before that the text is one piece).
+// Split markdown into pieces of at most TEXT_MAX at a blank line, line break or space; a giant word
+// is cut by code point. Lossless: the separator stays at the end of the earlier piece. The first
+// piece stops moving once the text passes TEXT_MAX, which streaming relies on.
 function chunks(text) {
   const s = String(text ?? '');
   const out = [];
@@ -95,8 +81,8 @@ function chunks(text) {
   while (s.length - pos > TEXT_MAX) {
     let end = pos + TEXT_MAX;
     const c = s.charCodeAt(end);
-    if (c >= 0xDC00 && c <= 0xDFFF) end--;                  // end would split a surrogate pair
-    const win = s.slice(pos, end + 1);                      // one past the cut, so a separator AT end counts
+    if (c >= 0xDC00 && c <= 0xDFFF) end--;  // don't split a surrogate pair
+    const win = s.slice(pos, end + 1);  // one past the cut, so a separator at `end` counts
     const at = (i) => (win.slice(0, i).trim() ? Math.min(pos + i, end) : -1);
     let cut = -1;
     for (const m of win.matchAll(/\n[ \t]*\n\s*/g)) cut = Math.max(cut, at(m.index + m[0].length));
@@ -112,8 +98,7 @@ function chunks(text) {
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The one attachment a Telegram message carries: { file, kind, mime, fileName, voice, isVoiceNote, duration }.
-// A voice note and an audio file are both transcribed, as on Beeper (VOICE / AUDIO).
+// The one attachment a message carries, or null. Voice notes and audio files are both transcribed.
 export function pickMedia(m) {
   const of = (file, mime, extra = {}) => ({ file, mime, kind: mediaKind(mime, String(file?.file_name ?? '').split('.').pop()), fileName: file?.file_name ?? null, ...extra });
   if (Array.isArray(m.photo) && m.photo.length) return of(m.photo.at(-1), 'image/jpeg');
@@ -132,19 +117,19 @@ export function startTelegramBridge({
   connection = 'main',
   isAllowedUser = () => false,
   wakeWords,
-  wakeWordsIn = async () => null,   // (network, chatId) => that chat's sets when it overrides a being's handles (boot)
+  wakeWordsIn = async () => null,  // (network, chatId) => that chat's wake sets when it overrides a being's handles
   addressWithoutAt = true,
   nodeName = '',
-  msgIds = null,             // src/msg-id.mjs: the `#mmdd-hhmmss` display ids; null = platform ids shown
-  personaStamps = () => [],  // [{ being, bodyEmoji, label }]: reads a being off its stamp (stampedBeing)
-  friends = () => [],        // limbs.telegram.<connection>.friends (peer-relay.mjs): another person's node's bot, whose beings speak for themselves in one group
-  peers = () => [],          // limbs.telegram.<connection>.peers (peer-relay.mjs): a peer node's bot, and the operator's turns it relays in one group
+  msgIds = null,  // src/msg-id.mjs display ids; null shows platform ids
+  personaStamps = () => [],  // [{ being, bodyEmoji, label }]
+  friends = () => [],  // other people's nodes' bots (peer-relay.mjs)
+  peers = () => [],  // a peer node's bot and the operator turns it relays (peer-relay.mjs)
   resumedAt = () => null,
-  presence = () => null,     // () => the owners' user ids, read live, when the bot answers only where an owner is (limbs.telegram.<c>.require_owner_present); null = everywhere
+  presence = () => null,  // () => owner user ids, read live: answer only where an owner is (require_owner_present); null = everywhere
   onIncoming,
-  onMessageEdit = null,      // the raw edit hook (the mesh mirror), as on Beeper
-  onChatMoved = null,        // (fromChatId, toChatId): a group turned supergroup carries on under a new id
-  // The node-level media + voice options boot hands every limb (sharedBridgeOpts), as Beeper takes them.
+  onMessageEdit = null,  // raw edit hook (the mesh mirror)
+  onChatMoved = null,  // a group became a supergroup under a new id
+  // Node-level media and voice options, the same ones Beeper takes.
   onMedia = null,
   media = {},
   transcribe = transcribeAudioFile,
@@ -167,7 +152,7 @@ export function startTelegramBridge({
   outboundFor = null,
   scheduler = undefined,
   mediaDir = join(tmpdir(), 'egpt-telegram'),
-  onLog: log = () => {},   // boot tags each line [telegram]
+  onLog: log = () => {},
   fetch: fetchFn = (...a) => globalThis.fetch(...a),
   setTimeout: setTimeoutFn = globalThis.setTimeout,
   clearTimeout: clearTimeoutFn = globalThis.clearTimeout,
@@ -177,20 +162,20 @@ export function startTelegramBridge({
   const scrub = (s) => (token ? String(s).split(token).join('<token>') : String(s));
   const startedAt = now();
   const ac = new AbortController();
-  const timers = new Map();        // pending waits: timer -> resolve, so stop() ends every loop
-  const sent = new Set();          // `${chatId}#${msgId}` of everything this bot posted
+  const timers = new Map();  // timer -> resolve, so stop() ends every wait
+  const sent = new Set();  // `${chatId}#${msgId}` of everything this bot posted
   const titles = new Map();
   const failures = new Map();
-  const refused = new Set(), refusedLogged = new Set();   // reactions Telegram would not take
-  const movedTo = new Map();       // old id → new id (said on both sides, or by a refused send)
+  const refused = new Set(), refusedLogged = new Set();  // reactions Telegram would not take
+  const movedTo = new Map();  // old id → new id
   let stopped = false, alive = false, me = null, offset = 0, privacyNoted = false;
-  // Anything addressed to an old id goes to the chat it became.
+  // An old id goes to the chat it became.
   const current = (chatId) => {
     const [chat, thread] = String(chatId ?? '').split('/');
     const to = movedTo.get(chat);
     return to ? to + (thread ? `/${thread}` : '') : chatId;
   };
-  // Handed over once, not awaited, so the conversation has moved before the new id's first message.
+  // Not awaited, so the conversation has moved before the new id's first message.
   const handOver = (from, to) => {
     if (movedTo.has(from)) return;
     movedTo.set(from, to);
@@ -210,7 +195,7 @@ export function startTelegramBridge({
     timers.set(t, resolve);
   });
 
-  // A FormData body is a multipart upload (media); anything else goes as JSON.
+  // FormData goes as multipart (media), anything else as JSON.
   async function api(method, body = {}, { signal } = {}) {
     const form = body instanceof FormData;
     let res;
@@ -220,7 +205,7 @@ export function startTelegramBridge({
       });
     } catch (e) {
       const err = new Error(scrub(`${e?.message ?? e}${e?.cause?.code ? ` (${e.cause.code})` : ''}`));
-      if (e?.cause?.code) { err.network = true; err.unsent = unsent(e.cause); }   // no HTTP answer
+      if (e?.cause?.code) { err.network = true; err.unsent = unsent(e.cause); }  // no HTTP answer
       throw err;
     }
     const j = await res.json().catch(() => null);
@@ -231,7 +216,7 @@ export function startTelegramBridge({
     err.migrateTo = j?.parameters?.migrate_to_chat_id ?? null;
     throw err;
   }
-  // No HTTP answer: tried again per the retry rule. getUpdates/getMe call api(): their loops back off on their own.
+  // Retries network failures; getUpdates and getMe use api(), their loops back off themselves.
   async function attempt(method, body) {
     for (let i = 0; ; i++) {
       try { return await api(method, body); }
@@ -243,8 +228,7 @@ export function startTelegramBridge({
       }
     }
   }
-  // One retry on 429, after the wait Telegram names (when it is short). A chat that became a
-  // supergroup is refused with its new id: handed over, and said once more there.
+  // One retry on a short 429; a supergroup migration is followed and the call repeated there.
   async function call(method, body) {
     try { return await attempt(method, body); }
     catch (e) {
@@ -259,7 +243,7 @@ export function startTelegramBridge({
       return attempt(method, body);
     }
   }
-  // body(t) builds the request around the text t: first as HTML, then as written if Telegram cannot parse it.
+  // body(t) builds the request: HTML first, plain text if Telegram cannot parse it.
   async function callHtml(method, text, body) {
     const html = body(stripInvisible(mdToTgHtml(text)));
     if (html instanceof FormData) html.set('parse_mode', 'HTML'); else html.parse_mode = 'HTML';
@@ -278,10 +262,10 @@ export function startTelegramBridge({
   const wasSentByUs = (chatId, msgId) => msgId != null && sent.has(`${current(chatId)}#${msgId}`);
   // A message of ours is this node's; its being is the one whose stamp it carries.
   const authorOf = (ours, text) => (ours ? { replyToNode: String(nodeName).trim() || null, replyToBeing: stampedBeing(text, personaStamps()) } : { replyToNode: null, replyToBeing: null });
-  // The text of every message seen or sent: a reaction names its target's text, an edit its old text.
+  // Reactions and edits need the earlier text.
   const seenText = new Map();
-  const topicOfMsg = new Map();   // `tg:<chat>#<id>` → its topic: a reaction names no topic
-  // Lines said while no owner was here: his joining later does not make them his to run, so their edits and reactions stay recorded-only too.
+  const topicOfMsg = new Map();  // `tg:<chat>#<id>` → topic: a reaction names no topic
+  // Lines said while no owner was here stay record-only, their edits and reactions too.
   const saidAbsent = new Set();
   const remember = (chatId, id, text) => {
     if (id == null) return;
@@ -291,8 +275,8 @@ export function startTelegramBridge({
     topicOfMsg.set(`${TG_PREFIX}${apiChatId(chatId)}#${id}`, chatId);
     if (topicOfMsg.size > SENT_MAX) topicOfMsg.delete(topicOfMsg.keys().next().value);
   };
-  // A topic message is its topic's. A topic's name rides its creation message, which every message
-  // there quotes unless it quotes another; never seen → null (no rename off a guess).
+  // A topic's name rides its creation message, which messages there quote; never seen → null (no
+  // rename off a guess).
   const chatOf = (chat, m = null) => {
     const thread = m?.is_topic_message && m.message_thread_id != null ? m.message_thread_id : null;
     const chatId = TG_PREFIX + chat.id + (thread != null ? `/${thread}` : '');
@@ -304,27 +288,27 @@ export function startTelegramBridge({
   };
   const nameOf = (u, fallback) => [u?.first_name, u?.last_name].filter(Boolean).join(' ') || (u?.username ? `@${u.username}` : fallback);
   const stale = (dateS) => (Number(dateS) || 0) * 1000 < Math.max(startedAt, resumedAt?.() ?? 0) - WAKE_WINDOW_MS;
-  const handling = new Set();   // seam (idle): the updates being handled, and the hand-offs to onIncoming they started
+  const handling = new Set();  // updates and onIncoming calls in flight (idle())
   const track = (p) => { handling.add(p); p.then(() => handling.delete(p), () => handling.delete(p)); return p; };
   const hand = (body, from, what) => track(Promise.resolve().then(() => onIncoming?.(body, from)).catch((e) => log(`${what} onIncoming threw — ${e?.message ?? e}`)));
 
-  // A PEER'S POST THAT IS THE OPERATOR'S TURN (peer-relay.mjs): signed with the peer's node, carrying the evidence for the router
-  // (mayWake's relay clause). Once per post: the stream's later edits of it prove nothing more. null for every other line.
+  // A peer's post that is the operator's turn (peer-relay.mjs), or a friend's: relay evidence for
+  // the router, once per post. null for every other line.
   const relayDone = new Set();
   const relayOf = (chatId, msgKey, userId, text, quoted, dateS, file = null) => {
     const peer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId) ?? friendOf(friendList(), userId, chatId);
-    const key = msgKey != null ? `${chatId}#${msgKey}` : peer?.friend ? friendPostKey(chatId, userId, dateS, text, file) : null;   // a post heard through Beeper has no Telegram id
+    const key = msgKey != null ? `${chatId}#${msgKey}` : peer?.friend ? friendPostKey(chatId, userId, dateS, text, file) : null;  // a post heard through Beeper has no Telegram id
     if (!peer || key == null || relayDone.has(key)) return null;
     const rel = relayEvidence(peer, text, quoted ? { fromId: String(quoted.from?.id ?? ''), text: String(quoted.text ?? quoted.caption ?? '') } : null);
     if (!rel) return null;
-    if (rel.kind === 'friend' && !mentionStatus(String(text).trimStart().replace(BEING_STAMP, ''), wakeWords, { addressWithoutAt }).atEAnywhere) return rel;   // names nobody yet: a later edit may
+    if (rel.kind === 'friend' && !mentionStatus(String(text).trimStart().replace(BEING_STAMP, ''), wakeWords, { addressWithoutAt }).atEAnywhere) return rel;  // names nobody yet: a later edit may
     relayDone.add(key);
     if (relayDone.size > SENT_MAX) relayDone.delete(relayDone.values().next().value);
     return rel;
   };
 
-  // A FRIEND'S POST HAS TWO COPIES when its entry names beeper_chat: the Bot API's (when the bot is let hear it) and the Beeper account's
-  // (beeper.mjs hands it over). The first to arrive owns the post (friendPostKey); the other is dropped, so it is recorded and wakes once.
+  // A friend's post can arrive twice when its entry names beeper_chat (Bot API and Beeper): the
+  // first copy owns it, the other is dropped.
   const friendList = () => (typeof friends === 'function' ? friends() : friends);
   const postOwner = new Map();
   const claim = (by, chatId, userId, dateS, text, file = null) => {
@@ -336,11 +320,10 @@ export function startTelegramBridge({
     if (postOwner.size > SENT_MAX) postOwner.delete(postOwner.keys().next().value);
     return true;
   };
-  // The settled post of a friend's bot, heard by the Beeper account in the group the entry's beeper_chat names (beeper.mjs, where it
-  // drops this node's bot's own groups): handed on as that bot's own message, without a Telegram message id (nothing quotes or reacts to it).
+  // A friend's post heard by the Beeper account (beeper.mjs), handed on as that bot's message
+  // without a Telegram message id.
   const viaBeeper = new Set();
-  // `files`: the post's attachments as lazy descriptors { type, fileName, mimeType, fileSize, isVoiceNote, fetch }: each is handled as a
-  // file of that bot's own (the caption on the first), and fetch() runs only when handle() decides to download it.
+  // `files`: lazy attachment descriptors; fetch() runs only if handle() downloads.
   const fileOf = (x) => ({ file_name: x.fileName, file_size: x.fileSize, mime_type: x.mimeType, fetch: x.fetch });
   const attachmentOf = (x) => x.type === 'VOICE' || x.isVoiceNote ? { voice: fileOf(x) } : x.type === 'AUDIO' ? { audio: fileOf(x) } : x.type === 'VIDEO' ? { video: fileOf(x) } : { document: fileOf(x) };
   function hearFriend({ botId, chat, id, name, title, dateS, text, files }) {
@@ -358,11 +341,10 @@ export function startTelegramBridge({
     return true;
   }
 
-  // IS AN OWNER HERE? (require_owner_present) A private chat: its other person is an owner. A group, topics included: an owner
-  // is a member, asked of the Bot API per owner and kept per group (a line an owner wrote there is proof by itself; a
-  // service message of a join or a leave settles or voids it). A failed check keeps the last answer; with none, absent, said once.
-  const memberOf = new Map();      // group api id → { present, until }
-  const checking = new Map();      // group api id → the check in flight
+  // Is an owner here? Private chat: the other person is one. Group: asked per owner and cached; an
+  // owner's own line, join or leave settles it. A failed check keeps the last answer, else absent.
+  const memberOf = new Map();  // group api id → { present, until }
+  const checking = new Map();  // group api id → check in flight
   const unknownLogged = new Set();
   async function checkGroup(key, owners) {
     let err = null;
@@ -387,7 +369,7 @@ export function startTelegramBridge({
     if (!checking.has(key)) checking.set(key, checkGroup(key, ids).then((r) => { memberOf.set(key, r); return r; }).finally(() => checking.delete(key)));
     return (await checking.get(key)).present;
   }
-  // A join or a leave: an owner joining is the answer; anyone else changes only what a leave may have emptied, or the bot's own join.
+  // An owner joining answers it; a leave or the bot's own join voids the cache.
   function membershipChanged(m) {
     const owners = presence?.();
     if (!owners || m.chat?.type === 'private') return;
@@ -397,12 +379,9 @@ export function startTelegramBridge({
     else if (m.left_chat_member || joined.includes(String(me?.id))) memberOf.delete(key);
   }
 
-  // OUR OWN POST, AS BEEPER'S ECHO WOULD BRING IT BACK (the Bot API never does): a being's settled line
-  // that names a handle (read past its stamp, as the router reads it), signed with this node and that
-  // being. The spine decides the rest — only a being it addresses wakes, never its author or a being on
-  // by mode, and the wake counts toward the loop guard. `recorded`: the being's reply line is already
-  // the record. A line naming nobody (a status, a ✓) and a line no being stamped are never handed.
-  // What a being sees for a message: its display id (minted from `tsMs` when given), else the platform id.
+  // The Bot API never echoes our posts: a being's settled line that names a handle is handed to the
+  // spine, which wakes only a being it addresses. Unstamped or handle-less lines are never handed.
+  // The display id a being sees (minted from tsMs when given), else the platform id.
   const shownId = (chatId, id, tsMs = null) => (id == null ? id : tsMs != null ? msgIds?.assign(chatId, id, tsMs) : msgIds?.displayOf(chatId, id)) ?? id;
   async function echo(chatId, msgKey, text) {
     const fromBeing = stampedBeing(text, personaStamps());
@@ -414,7 +393,7 @@ export function startTelegramBridge({
     hand(text, {
       chatId, chatName: titles.get(chatId) ?? null, chatType: apiChatId(chatId).startsWith('-') ? 'group' : 'private', network: 'telegram',
       userId: String(me?.id ?? ''), username: me?.username, firstName: me?.first_name, senderName: nameOf(me, String(nodeName)),
-      isSender: true, authorized: true,   // the bot is this node's own account, as Beeper's echo arrives on it
+      isSender: true, authorized: true,  // the bot is this node's own account
       atEStart: st.atEStart, atEAnywhere: st.atEAnywhere,
       isReaction: false, isTranscriptFromVoice: false,
       msgKey, msgTs: now(),
@@ -422,8 +401,8 @@ export function startTelegramBridge({
     }, 'echo');
   }
 
-  // A HUMAN REACTION is input, as on Beeper (dispatch-line reactionAction; the chat's mode decides).
-  // Telegram never reports the bot's own reactions, and in groups reports them only to an admin bot.
+  // A human reaction is input (the chat's mode decides). Telegram never reports the bot's own, and
+  // in groups reports them only to an admin bot.
   async function reacted(r) {
     if (!r?.chat || r.chat.type === 'channel') return;
     const msgKey = String(r.message_id);
@@ -453,8 +432,8 @@ export function startTelegramBridge({
     }
   }
 
-  // AN EDIT is an append-only stage direction, as on Beeper (dispatch-line editAction). A message
-  // never seen before (sent before this start) has no old text: recorded, not surfaced.
+  // An edit is an append-only stage direction. With no old text (sent before this start) it is only
+  // recorded.
   async function edited(m) {
     if (!m?.chat || m.chat.type === 'channel') return;
     const { chatId, title, chatType } = chatOf(m.chat, m);
@@ -487,7 +466,7 @@ export function startTelegramBridge({
     }, 'edit');
   }
 
-  // getFile, then the file URL (it carries the token: never logged): its response, ok.
+  // getFile then the file URL, which carries the token: never log it.
   async function fileResponse(fileId) {
     const f = await call('getFile', { file_id: fileId });
     if (!f?.file_path) throw new Error('getFile returned no file_path');
@@ -495,14 +474,14 @@ export function startTelegramBridge({
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return { res, path: f.file_path };
   }
-  // The app's pictures (app-pics.mjs). A chat's photo, small (160 px): { group, key?, fileId? }; null: not answered.
+  // Pictures for the app. A chat's small photo: { group, key?, fileId? }; null: not answered.
   async function chatPhoto(chatId) {
     try {
       const c = await call('getChat', { chat_id: apiChatId(current(chatId)) });
       return { group: c?.type !== 'private', ...(c?.photo ? { key: c.photo.small_file_unique_id, fileId: c.photo.small_file_id } : {}) };
     } catch (e) { log(`chat photo not asked — ${scrub(e?.message ?? e)}`); return null; }
   }
-  // A person's photo, its smallest size: { key?, fileId? }; null: not answered.
+  // A person's smallest photo: { key?, fileId? }; null: not answered.
   async function userPhoto(userId) {
     try {
       const p = (await call('getUserProfilePhotos', { user_id: Number(userId), limit: 1 }))?.photos?.[0]?.[0];
@@ -516,12 +495,12 @@ export function startTelegramBridge({
     } catch (e) { log(`file not read — ${scrub(e?.message ?? e)}`); return null; }
   }
 
-  // getFile, then the file URL (it carries the token: never logged). { path } or null, said why.
+  // { path }, or null with the reason logged.
   async function download(md, title) {
     const size = Number(md.file?.file_size) || 0;
     if (size > DOWNLOAD_MAX) { log(`[${title}] ${md.kind} of ${Math.round(size / 1048576)} MB not downloaded — over the Bot API's 20 MB`); return null; }
     try {
-      if (md.file.fetch) return await md.file.fetch() ?? Promise.reject(new Error('no local file'));   // a friend's file heard through Beeper: its local copy
+      if (md.file.fetch) return await md.file.fetch() ?? Promise.reject(new Error('no local file'));  // a friend's file heard through Beeper: its local copy
       const { res, path } = await fileResponse(md.file.file_id);
       await mkdir(mediaDir, { recursive: true });
       const dest = join(mediaDir, `${now()}-${String(md.file.file_unique_id ?? md.file.file_id).replace(/[^\w-]/g, '')}-${basename(md.fileName || path).replace(/[^\w.-]+/g, '_')}`);
@@ -531,8 +510,8 @@ export function startTelegramBridge({
   }
 
   // --- inbound ---
-  // As beeper.mjs dispatchMessage: a plain text goes straight through; media is downloaded, a voice
-  // note is the shared intake's (two lines), the rest saved through onMedia and announced.
+  // Text goes straight through; a voice note goes through limb-intake, other media is saved through
+  // onMedia and announced.
   async function handle(update, { viaApp = false } = {}) {
     const m = update?.message;
     if (!m) return;
@@ -545,18 +524,18 @@ export function startTelegramBridge({
     const fileKey = md && { name: md.fileName, size: md.file?.file_size };
     if (!claim(m.via ?? 'bot', chatId, String(m.from?.id ?? ''), m.date, text, fileKey)) return;
     remember(chatId, m.message_id, text);
-    // A group turned supergroup (Topics on) says so on both sides, before any later update.
+    // Both sides of a supergroup migration announce it, before any later update.
     const moved = m.migrate_to_chat_id != null ? [chat.id, m.migrate_to_chat_id] : m.migrate_from_chat_id != null ? [m.migrate_from_chat_id, chat.id] : null;
     if (moved) { handOver(...moved.map((id) => TG_PREFIX + id)); return; }
-    membershipChanged(m);   // a join or leave service message has no text: settled before the drop below
+    membershipChanged(m);  // join/leave messages have no text: settle before the drop below
     if (!text.trim() && !md) return;
-    const absent = !(await ownerHere(chat, m.from));   // no owner here: the line is recorded and nothing else happens
+    const absent = !(await ownerHere(chat, m.from));  // no owner here: record only
     if (absent && m.message_id != null) { saidAbsent.add(`${chatId}#${m.message_id}`); if (saidAbsent.size > SENT_MAX) saidAbsent.delete(saidAbsent.values().next().value); }
     if (group && me && me.can_read_all_group_messages === false && !privacyNoted) {
       privacyNoted = true;
       log(`first group message (${title}): @${me.username} has privacy mode ON, so in groups it receives only /commands, replies to it and @${me.username} mentions`);
     }
-    // A group command addressed to this bot (/status@bot) is the command itself.
+    // /status@bot is the command itself.
     if (me?.username) text = text.replace(new RegExp(`^(/\\S+?)@${escapeRe(me.username)}\\b`, 'i'), '$1');
     const userId = String(m.from?.id ?? '');
     const senderName = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || (m.from?.username ? `@${m.from.username}` : userId);
@@ -564,7 +543,7 @@ export function startTelegramBridge({
     const msgKey = m.message_id != null ? String(m.message_id) : null;
     const displayId = shownId(chatId, msgKey, tsMs);
     const authorized = !!userId && !!isAllowedUser(userId, 'telegram');
-    // In a topic, quoting the topic's creation message is quoting nothing.
+    // In a topic, quoting its creation message is quoting nothing.
     const quoted = m.reply_to_message && !(thread != null && m.reply_to_message.message_id === thread) ? m.reply_to_message : null;
     const replyToId = quoted?.message_id != null ? String(quoted.message_id) : null;
     const quotedText = String(quoted?.text ?? quoted?.caption ?? '');
@@ -572,10 +551,10 @@ export function startTelegramBridge({
     const { replyToNode, replyToBeing } = authorOf(replyToBot, quotedText);
     const backlog = tsMs < Math.max(startedAt, resumedAt?.() ?? 0) - WAKE_WINDOW_MS;
 
-    // MEDIA: a voice/audio note is always fetched (it is transcribed); the rest per whatsapp.media.download.
+    // Voice and audio are always fetched (transcribed); the rest follows media.download.
     const policy = media.download ?? 'all';
     const caption = text.trim() ? text : null;
-    // The operator's app post (peers entry, head "🤖 <name>"): a voice note's head is read now, before the transcript replaces the text.
+    // An operator's app post ("🤖 <name>"): read the head before the transcript replaces the text.
     const opPeer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId);
     const voiceAsOp = !!md?.voice && !!opPeer && operatorHeadOf(opPeer, caption) != null;
     let path = null, isVoice = false, pending = null, listening = false;
@@ -599,7 +578,7 @@ export function startTelegramBridge({
       const said = voiceAsOp ? operatorHeadOf(opPeer, caption) : caption;
       if (said) text = `${text}\n${said}`;
     }
-    // Saved through the host's onMedia and announced (a transcribed voice note's own line already says it).
+    // Saved by the host's onMedia and announced (a transcribed voice note's line already says it).
     const withMedia = async (body, voiceCaption) => {
       if (!meta || !path) return body;
       let saved = [];
@@ -612,7 +591,7 @@ export function startTelegramBridge({
     if (!text) return;
 
     const st = mentionStatus(text, wakeWords, { addressWithoutAt, voiceWake: isVoice ? voiceWakeWords : undefined });
-    // BARE NAME REPLY (contract 8.4) — the shared readback; Telegram inlines the quoted text.
+    // Bare name reply.
     if (replyToId && !absent) {
       const r = await readBack({
         text, replyToId, replyToDisplayId: shownId(chatId, replyToId), ownerSent: () => authorized, replyWake, readTranscript, chatId, title, network: 'telegram', msgId: msgKey,
@@ -633,7 +612,7 @@ export function startTelegramBridge({
       isReaction: false,
       ...(viaApp ? { viaApp: true } : {}),
       isTranscriptFromVoice: isVoice && !pending,
-      // what a restart resumes a pending note from (spine/background.mjs)
+  // a restart resumes a pending note from these (spine/background.mjs)
       ...(pending ? { voiceLine: 'arrival', voicePath: path, voiceMedia: meta ? { ...meta, localPath: path } : null, voiceListening: listening } : {}),
       msgKey, displayId, replyToDisplayId: replyToId ? shownId(chatId, replyToId) : null,
       msgTs: tsMs,
@@ -641,17 +620,17 @@ export function startTelegramBridge({
     };
     const rel = relayOf(chatId, msgKey, userId, voiceAsOp ? `🤖 ${opPeer.operator_name}: ${text}` : text, quoted, m.date, fileKey);
     if (rel) Object.assign(from, { fromNode: rel.node, relay: rel });
-    // His own turn, as his own line from the app: his name, the mark, his words (a voice note's are the transcript's, which follows).
+    // The operator's own turn: their name and words (a voice note's transcript follows).
     if (rel?.kind === 'operator') { from.senderName = opPeer.operator_name; from.viaApp = true; if (!voiceAsOp) text = rel.words; }
     log(`incoming [${title}] ${senderName}: ${JSON.stringify(text.slice(0, 60))} (atE=${st.atEAnywhere}${replyToBot ? ' replyToBot' : ''}${replyToId ? ` ↩${replyToId}` : ''}${backlog ? ' backlog' : ''}${isVoice ? ' voice' : ''}${absent ? ' no owner here' : ''})`);
-    // Not awaited: the spine owns per-chat ordering (enqueue), as with Beeper.
+    // Not awaited: the spine owns per-chat ordering.
     const deliver = (body, f) => {
       try { track(Promise.resolve(onIncoming?.(body, f)).catch((e) => log(`onIncoming threw — ${e?.message ?? e}`))); }
       catch (e) { log(`onIncoming threw — ${e?.message ?? e}`); }
     };
     deliver(text, from);
     if (!pending) return;
-    // …and the voice note's second line: its transcription (or why there is none).
+    // Then the voice note's second line: its transcription, or why there is none.
     try {
       const { body, caption: heardCaption } = await pending;
       const heard = await withMedia(body, heardCaption);
@@ -693,8 +672,8 @@ export function startTelegramBridge({
     }
   }
 
-  let pollEnded = Promise.resolve();   // seam: settles when the poll loop has exited (after stop())
-  // getMe first: it proves the token and names the bot. Never the token itself in a line.
+  let pollEnded = Promise.resolve();  // settles when the poll loop has exited
+  // getMe first: it proves the token and names the bot. Never log the token.
   const startupReady = (async () => {
     if (!token) { log(`'${connection}': no token — limb inert`); return; }
     let retryMs = RETRY_MIN_MS;
@@ -726,7 +705,7 @@ export function startTelegramBridge({
     let first = null, firstMsg = null;
     try {
       for (const [i, part] of chunks(text).entries()) {
-        const to = i === 0 ? replyToMessageID : first;   // a continuation answers its own head: it is never a post that starts like one (peer-relay.mjs)
+        const to = i === 0 ? replyToMessageID : first;  // a continuation answers its own head, so it never looks like a new post (peer-relay.mjs)
         const reply = to != null ? { reply_parameters: { message_id: Number(to), allow_sending_without_reply: true } } : {};
         const m = await callHtml('sendMessage', part, (t) => ({ chat_id: chat, ...inThread(chatId), text: t, ...reply }));
         noteSent(chatId, m.message_id);
@@ -756,9 +735,8 @@ export function startTelegramBridge({
     }
   }
 
-  // A bot holds at most one reaction per message: setting replaces it, [] takes it off.
-  // Bots may only use Telegram's fixed reaction set (and a group's allowed list): a refused emoji
-  // is logged once, then skipped in that chat. Never text instead.
+  // Setting replaces the bot's one reaction; [] removes it. A reaction outside Telegram's allowed
+  // set is logged once and skipped, never sent as text.
   async function setReaction(chatId, msgId, reaction) {
     chatId = current(chatId);
     const chat = apiChatId(chatId);
@@ -777,7 +755,7 @@ export function startTelegramBridge({
     }
   }
 
-  // A side room is a topic of the chat it is made from: { success, chatID, link }, or { success: false, reason }.
+  // A side room is a topic: { success, chatID, link } or { success: false, reason }.
   async function createGroup({ title } = {}, { chatId } = {}) {
     chatId = current(chatId);
     const chat = apiChatId(chatId);
@@ -794,7 +772,7 @@ export function startTelegramBridge({
     }
   }
 
-  // /end closes a topic; a whole chat is never closed.
+  // Closes a topic; a whole chat is never closed.
   async function archiveChat(chatId) {
     chatId = current(chatId);
     const chat = apiChatId(chatId);
@@ -803,8 +781,8 @@ export function startTelegramBridge({
     catch (e) { log(`closeForumTopic ${chatId} failed — ${e.message}`); return false; }
   }
 
-  // /group (2026-10-26): ONE of photo (a file path, uploaded like sendMedia), title, description.
-  // A topic's are its group's: apiChatId drops the thread. { ok: true } or { ok: false, reason }.
+  // Sets ONE of photo (file path), title or description; a topic's are its group's.
+  // { ok: true } or { ok: false, reason }.
   async function setChatInfo(chatId, { photo = null, title = null, description = null } = {}) {
     chatId = current(chatId);
     const chat = apiChatId(chatId);
@@ -827,7 +805,7 @@ export function startTelegramBridge({
     }
   }
 
-  // .ogg/.opus is a voice note; Telegram's audio player takes only mp3/m4a, so any other audio is a document.
+  // .ogg/.opus is a voice note; the audio player takes only mp3/m4a, other audio goes as a document.
   function mediaMethod(filePath, document = false) {
     const ext = extname(String(filePath)).slice(1).toLowerCase();
     const mime = MIME_BY_EXT[ext] ?? null;
@@ -836,7 +814,7 @@ export function startTelegramBridge({
     return { mime, ...MEDIA_SEND[document ? 'document' : kind] };
   }
 
-  // A caption over Telegram's limit goes out as a text reply to the media instead.
+  // A caption over the limit goes out as a text reply to the media.
   async function sendMedia(chatId, filePath, { caption = null, replyTo = null, document = false } = {}) {
     chatId = current(chatId);
     const chat = apiChatId(chatId);
@@ -869,22 +847,22 @@ export function startTelegramBridge({
     }
   }
 
-  // A line the operator wrote in the app (a door), posted by the bot as "🤖 <name>: <text>" (the head a peer node reads, peer-relay.mjs; Telegram shows the bot as sender), then
-  // taken through handle() as his own message, as if he had typed it there: a bot is never sent its own posts. The text is his
-  // alone (no prefix); the message is the posted one (real id, reply, file). Not awaited: a voice note's transcription follows.
+  // An operator's app line: posted as "🤖 <name>: <text>" (the head a peer node reads), then run
+  // through handle() as their own message, since a bot never receives its own posts. Not awaited: a
+  // voice transcription follows.
   async function postAsOperator(chatId, { text = '', file = null, document = false, replyTo = null, name, userId }) {
     chatId = current(chatId);
     const said = text.trim() ? `🤖 ${name}: ${text}` : `🤖 ${name}`;
     const r = file ? await sendMedia(chatId, file, { caption: said, replyTo, document }) : await send(said, { chatId, replyToMessageID: replyTo });
     if (!r?.message) return null;
-    sent.delete(`${chatId}#${r.messageId}`);   // not this node's output: his line, which the spine must not take for an echo
+    sent.delete(`${chatId}#${r.messageId}`);  // not this node's output: their line must not be taken for an echo
     const { text: _t, caption: _c, ...rest } = r.message;
     const own = { ...rest, from: { id: userId, first_name: name }, ...(r.message.text !== undefined ? { text } : text.trim() ? { caption: text } : {}) };
     track(handle({ message: own }, { viaApp: true }).catch((e) => log(`operator's line threw — ${e?.message ?? e}`)));
-    return { messageId: r.messageId, confirmedId: r.confirmedId, displayId: shownId(chatId, r.messageId, (Number(r.message.date) || 0) * 1000 || now()) };   // the id its record will carry
+    return { messageId: r.messageId, confirmedId: r.confirmedId, displayId: shownId(chatId, r.messageId, (Number(r.message.date) || 0) * 1000 || now()) };  // the id its record will carry
   }
 
-  // Placeholder now, in-place edits (at most one a second), the final text in the same message.
+  // Placeholder, edits at most one a second, final text in the same message.
   function startStreamMessage(initialText, { chatId, replyToMessageID = null, existingMsgId = null } = {}) {
     chatId = current(chatId);
     let realId = existingMsgId ?? null, finished = false, latest = initialText;
@@ -896,7 +874,7 @@ export function startTelegramBridge({
       if (r) realId = r.messageId;
       else handle.lastError = failures.get(chatId) ?? 'placeholder send failed';
     })();
-    // A frame overtaken while an edit was retrying is skipped: only the newest goes out (the final always is).
+    // A frame overtaken while an edit retries is skipped; the final always goes.
     let edits = 0;
     const applyEdit = (t) => { const n = ++edits; return serial(async () => { await ready; if (n !== edits) return true; return realId ? editMessage(chatId, realId, t) : false; }); };
     handle.update = (t) => {
@@ -935,12 +913,12 @@ export function startTelegramBridge({
   return {
     startupReady,
     pollEnded: () => pollEnded,
-    idle: async () => { while (handling.size) await Promise.allSettled([...handling]); },   // seam: resolves once every update taken from the poll has been handled and handed on
-    visibleOnly: true,   // read by the port (beeper-port.mjs): its wrap adds no invisible frame here
+    idle: async () => { while (handling.size) await Promise.allSettled([...handling]); },  // resolves once every update taken has been handled and handed on
+    visibleOnly: true,  // the port's wrap adds no invisible frame here
     send,
     async sendAndGetId(text, { chatId } = {}) { return (await send(text, { chatId }))?.messageId ?? null; },
     editMessage,
-    // Telegram's set spells emoji without the U+FE0F presentation selector (❤, not ❤️).
+    // Telegram spells emoji without U+FE0F.
     sendReaction: (chatId, msgId, emoji) => setReaction(chatId, msgId, [{ type: 'emoji', emoji: String(emoji ?? '').replace(/\uFE0F/g, '') }]),
     removeReaction: (chatId, msgId) => setReaction(chatId, msgId, []),
     sendMedia,
@@ -952,15 +930,14 @@ export function startTelegramBridge({
     wasSentByUs,
     sendFailure: (chatId) => failures.get(current(chatId)) ?? null,
     getChatName: (chatId) => titles.get(chatId) ?? null,
-    // A config-named channel (admin_channel, log_to_group) given as a tg: id is that chat, a topic included (boot
-    // resolveConfiguredChat; nu's admin channel is a topic, 2026-11-02). A bot cannot list its chats: a name is none.
+    // A configured channel given as a tg: id is that chat; a bot cannot list chats, so a name is none.
     resolveChatId: (id) => (isTelegramChatId(id) ? current(String(id)) : null),
     isAlive: () => alive,
     hearFriend,
     chatPhoto,
     userPhoto,
     fileBytes,
-    botIdentity: () => (me ? { id: me.id, username: me.username, ...(me.first_name ? { name: [me.first_name, me.last_name].filter(Boolean).join(' ') } : {}) } : null),   // null until getMe answers
+    botIdentity: () => (me ? { id: me.id, username: me.username, ...(me.first_name ? { name: [me.first_name, me.last_name].filter(Boolean).join(' ') } : {}) } : null),  // null until getMe answers
     stop: () => {
       stopped = true;
       ac.abort();

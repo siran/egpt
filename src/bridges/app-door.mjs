@@ -1,23 +1,9 @@
-// app-door.mjs — a door's panel as the chat it opens (operator 2026-12-04, "the app as a client of the chat"): its
-// conversation's own transcript read back (transcript-log.transcriptEntries) as app messages, the newest LOG_MAX at the
-// door's start (seed), then each entry as the transcript service records it (entry) and a being's stream as it is written.
-//   - a person's line: from its name, name: its name; the operator's (limbs.app.operator_name): from 'operator'. Its media
-//     line, "(<kind> <name>) [saved: <path>]": its file.
-//   - a being's line (its label, labelOf): from 'being', being: its key; what the chat got of it (parseReplyActions' prose),
-//     then a message per /reply or /question text and per /media file it sent
-//   - this node's own output coming back (its frame, rendered <node>, last): not shown — the being's own line is
-//   - `posted #<id> "…"` (or this node's post coming back): that being's message has that id
-//   - `reacted <emoji> to #<id>`: on that message, one per sender; `edited #<id>`: its text now, edited
-//   - a voice note: its saved audio (media/…-audio-<id>.<ext>), its transcription (transcript: true) or why there is none
-//     on the same message once that line comes
-//   - a stream: one being message, written as it streams (partialProse), settled by that being's line
-//   - a turn (working): a row per being at work (working: true, not a message), which its stream writes into and its line
-//     settles; gone when the turn ends with neither
-//   - any other stage direction, a withheld reply, a stream block read back: not shown
-// …and the spine's own reactions as it places and takes them off (reacted), one per account, never recorded: the emoji
-// train, the steer ack. One placed on the holder's account comes back through the ear as the operator's: not shown so.
-// m.wid: the chat's own id of a message (its line's #<id>), which reactions and edits name; m.replyWid: the one it answers
-// ([re #<id>], a being's /reply), m.quote: that message, when it is older than the panel.
+// app-door.mjs — a door's panel: its conversation's transcript read back as app messages (seed, then entry and stream).
+// Not shown: this node's own output coming back (its `posted #<id>` only gives the being's message its id), stage
+// directions, withheld replies, stream blocks. The spine's own reactions are never recorded (reacted); one it places
+// on the holder's account comes back through the ear as the operator's and is not shown so.
+// m.wid: the chat's own message id, which reactions and edits name; m.replyWid: the one it answers; m.quote: that
+// message, when older than the panel.
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { transcriptEntries } from '../transcript-log.mjs';
@@ -33,21 +19,19 @@ import { BEING_STAMP } from './persona-wrap.mjs';
 import { operatorHeadOf } from './peer-relay.mjs';
 import { THINKING, QUEUED, POSTED } from '../dispatch-line.mjs';
 
-const SEED_ENTRIES = LOG_MAX * 3;   // a being's line is there twice (its own and its post coming back), and streams, stage directions
-const PLACED_MAX = 1000;            // the holder's-account marks remembered per door, to know their echoes
+const SEED_ENTRIES = LOG_MAX * 3;   // a being's line is there twice (its own and its post coming back)
+const PLACED_MAX = 1000;
 const MEDIA_LINE = /^\((\w+)(?: (.+?))?\) \[saved: ([^\]\n]+)\]$/;
 const FRAME = /\s*<([^<>\s]+)>\s*$/;
 const REACTED = /^reacted (\S+) to #(\S+)/;
 const EDITED = /^edited #(\S+)\n/;
-const ECHO_MS = 15 * 60_000;   // a being's line and its post coming back are at most this far apart
+const ECHO_MS = 15 * 60_000;
 const flat = (s) => stripInvisible(String(s ?? '')).replace(/\s+/g, ' ').trim();
 const hash = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 16);
 const bare = (g) => String(g).replaceAll(String.fromCharCode(0xfe0f), '');   // U+FE0F: an emoji with or without it is one reaction
 
 const LAST_MAX = 120;
-// A line as a list's second line: { who, mine?, text, kind? }, its text plain, on one line, LAST_MAX at most. A file:
-// kind image | audio | video | file (a file's text is its name when it has no words; a voice note's, its length, "0:21").
-// null: nothing to show.
+// { who, mine?, text, kind? } for a list's second line, or null. A file with no words: its name, or a voice note's length.
 export function previewOf({ who, mine = false, text = '', path = null, kind = null, seconds = 0 }) {
   if (path && !kind) { const k = mediaKind(null, path.slice(path.lastIndexOf('.') + 1)); kind = k === 'document' ? 'file' : k; }
   let t = kind === 'audio' ? (seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '')
@@ -58,10 +42,8 @@ export function previewOf({ who, mine = false, text = '', path = null, kind = nu
   return { who, ...(mine ? { mine: true } : {}), text: t, ...(kind ? { kind } : {}) };
 }
 
-// beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder;
-// mediaNames(chat): the names in its folder's media/; mediaIndex(chat): this node's media index there, '' when none;
-// platformIdOf(chat, id): the platform's id of a message shown by its display id (msg-id.mjs), or null;
-// signsOf(being key or name): the visible signs that close its posts, outermost first.
+// fileAt(chat, path): { abs, rel, size } or { why }; platformIdOf: a display id's platform id (msg-id.mjs);
+// signsOf: the signs that close a being's posts, outermost first.
 export function createDoorMirror({ panels, beingOf, operator, botName = () => null, node, mimeOf, fileAt, mediaNames = async () => [], mediaIndex = async () => '', platformIdOf = () => null, signsOf = () => [], timeZone = null, now = () => Date.now() }) {
   const keyOf = (label) => { const b = beingOf(label) ?? beingOf(label.toLowerCase()); return b && b.name === label ? b.key : null; };
   const isOperator = (name) => name.toLowerCase() === operator.toLowerCase();
@@ -70,9 +52,8 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     const f = await fileAt(chat, path);
     return f.why ? null : { id: hash(`${chat.key}\n${f.rel}`), name: name || basename(f.abs), size: f.size, mime: mimeOf(f.abs), path: f.rel };
   };
-  // A voice note's saved audio (media-save.mjs mediaFileName), or null: not saved yet. With sync on the name carries the
-  // bytes' fingerprint, so it is found by its message id in this node's media index. The transcript names a message by its
-  // display id, the index and the file names by the platform's (older ones too): both are looked up.
+  // A voice note's saved audio, or null. The transcript names a message by its display id, the media files and index by
+  // the platform's: both are looked up.
   const voiceOf = async (chat, id) => {
     const ids = [...new Set([String(id), platformIdOf(chat, id)].filter((x) => x != null))];
     const index = roomSync() ? await mediaIndex(chat) : null, names = index == null ? await mediaNames(chat) : [];
@@ -84,19 +65,17 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     }
     return name ? fileOf(chat, `media/${name}`) : null;
   };
-  // The message's file, once saved: the saved one under the id the page already knows its upload by.
+  // A saved file keeps the id the page already knows its upload by.
   const saved = (was, file) => (was?.file && was.file.path == null ? { ...file, id: was.file.id } : file);
 
-  // A line's text without this node's own frame, or null: this node's own output coming back.
+  // null: this node's own output coming back.
   const bodyOf = (e) => {
     const frame = FRAME.exec(e.body);
     if (!frame) return e.body;
     return frame[1].toLowerCase() === String(node().name ?? '').toLowerCase() ? null : e.body.slice(0, frame.index);
   };
-  // A voice note's second line: its transcription, or why there is none, answering the note's line.
   const outcome = (e) => !e.id && !!e.replyTo && (VOICE_MARK.test(e.body) || VOICE_FAILED_MARK.test(e.body));
 
-  // A line as the messages it shows: [] for none.
   async function messagesOf(chat, e) {
     const body = bodyOf(e);
     if (body == null) return [];
@@ -113,7 +92,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
       }
       return out;
     }
-    const said = e.id && VOICE_MARK.exec(body);   // one line (before 2026-10-16): the note and its transcription
+    const said = e.id && VOICE_MARK.exec(body);   // an older transcript's one line: the note and its transcription
     const voice = e.id && (said || VOICE_ARRIVAL_MARK.test(body.trim())) ? await voiceOf(chat, e.id) : null;
     if (voice) return [{ ...personOf(e), text: said ? stripInvisible(body.slice(said[0].length)).trim() : '', ...(said ? { transcript: true } : {}), file: voice, ...at }];
     let media = null;
@@ -124,8 +103,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
   }
   const personOf = (e) => (isOperator(e.sender) ? { from: 'operator' } : { from: e.sender, name: e.sender });
 
-  // A voice note's second line (its transcription, or why there is none) on the note's message, find(#<id>), with its
-  // audio: { m, fresh: true } when the note is not shown (m is new). null: not such a line.
+  // { m, fresh: true } when the note's message is new; null: not a voice note's second line.
   async function heard(chat, find, e) {
     if (!outcome(e)) return null;
     const said = VOICE_MARK.exec(e.body);
@@ -137,7 +115,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     return { m, fresh: !was };
   }
 
-  // A post's id (#<id>) on the message it is, one with none yet: of those `of` and `says` take, the newest line's first.
+  // Gives the post's id to the newest matching message that has none.
   function identify(chat, list, id, of, says) {
     if (list.some((m) => m.wid === id && of(m))) return null;
     const hits = list.filter((m) => m.wid == null && !m.working && of(m) && says(m));
@@ -147,8 +125,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     early(chat, m);
     return m;
   }
-  // The same from this node's post coming back (`words`, its frame on or off), recorded under an account's name: a line
-  // from before posts were recorded with their id says it this way.
+  // For a line recorded without the post's id.
   function echoed(chat, list, e, id, words) {
     const said = spoken(e.sender, words.replace(FRAME, ''), true);
     const being = said && !said.mine && keyOf(beingOf(said.who.toLowerCase())?.name ?? said.who);
@@ -158,8 +135,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
   }
   const echo = (chat, list, e) => (e.id && !e.tag && bodyOf(e) == null ? echoed(chat, list, e, e.id, e.body) : null);
 
-  // A reaction, an edit or a post's id on the message it names: that message, changed; null. The echo of a mark this node
-  // placed on the holder's account (reacted) is not the operator's.
+  // The echo of a mark this node placed on the holder's account is not the operator's.
   function staged(chat, list, e) {
     const find = finder(list);
     const p = POSTED.exec(e.body);
@@ -181,22 +157,19 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
   }
   const finder = (list) => (wid) => list.findLast((m) => m.wid === wid) ?? null;
   const add = (chat, m) => panels.append(chat, m.from, m.text, true, { ...m, id: unique(chat, m.wid ? `w${m.wid}` : `d${hash(`${m.ts}\n${m.from}\n${m.text}\n${m.file?.path ?? ''}`)}`) });
-  // The message a recorded one already is: a being's settles its stream; the operator's is the line the door posted (by
-  // its id, or one with no id yet that says the same); any other, the one with its id.
+  // The message a recorded line already is: a stream to settle, the door's own post, or the same id.
   const already = (chat, m) => {
     if (m.from === 'being') return m.file ? null : chat.streams?.get(m.being) ?? null;
     const sent = (x) => x.from === 'operator' && x.sent && (x.wid != null ? x.wid === m.wid : x.text.trim() === m.text && x.file?.name === m.file?.name);
     return (m.from === 'operator' && chat.log.findLast(sent)) || (m.wid ? finder(chat.log)(m.wid) : null);
   };
   const settle = (chat, s) => { s.done = true; s.settled ??= 0; panels.changed(chat, s); };
-  // A being's row that ends with no line of its own: a turn's leaves, a stream's stays as it stood.
   const unsaid = (chat, being) => {
     const s = chat.streams?.get(being);
     if (!s) return;
     chat.streams.delete(being);
     if (s.working) panels.drop(chat, s); else settle(chat, s);
   };
-  // A message's reactions with one of the spine's placed (its account's last replaced) or taken off.
   const marked = (list, { being, emoji, remove, account }) => (remove
     ? list.filter((x) => !(x.via === account && bare(x.emoji) === bare(emoji)))
     : [...list.filter((x) => x.via !== account), { emoji, by: being, via: account }]);
@@ -207,7 +180,6 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     m.reactions = [...(m.reactions ?? []), ...e];
   };
 
-  // The times of the lines from someone else (see `read`).
   function heardTimes(entries) {
     const out = [];
     for (const e of entries) {
@@ -220,9 +192,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     return out;
   }
 
-  // Who really said a line posted through an account: { who, mine?, text } when its head says it surely, else null. A being's
-  // stamp, "<emoji> <name>: …", of a being here or on a line another node framed; the operator's head, "🤖 <name>: …", on a
-  // line of this node's Telegram bot.
+  // Who said a line posted through an account, only when its head says so surely: a being's stamp, or the bot's "🤖 <name>:".
   function spoken(sender, text, framed) {
     const t = stripInvisible(text).trim();
     const words = sender === botName() ? operatorHeadOf({ operator_name: operator }, t) : null;
@@ -232,12 +202,11 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     const b = name && beingOf(name.toLowerCase());
     return name && (framed || (b?.name === name && b.emoji === emoji)) ? { who: name, text: t.slice(stamp.length) } : null;
   }
-  // A being's text without the signs that close its posts.
   const unsigned = (text, being) => signsOf(being).reduce((t, sign) => {
     const s = stripInvisible(String(sign ?? '')).trim();
     return s && t.endsWith(s) ? t.slice(0, -s.length).trimEnd() : t;
   }, stripInvisible(text).trimEnd());
-  // A posted line outside the panel (a media caption), worded as a list words it: { who, mine, being, text }.
+  // For a media caption, which is not in the panel.
   function worded(sender, line) {
     const body = String(line).replace(FRAME, '');
     const said = isOperator(sender) || keyOf(sender) ? null : spoken(sender, body, FRAME.test(line));
@@ -245,9 +214,8 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     const text = said?.text ?? body;
     return { who: said?.who ?? sender, mine: isOperator(sender) || !!said?.mine, being: !!being, text: being ? unsigned(text, being) : text };
   }
-  // The newest line a person or a being said, the operator's too, as a list previews it (previewOf), or null.
   function lastLine(entries) {
-    const lasted = new Map();   // a voice note's id → its seconds, as its transcription line says them
+    const lasted = new Map();   // voice note id → seconds
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
       const body = e.stage || e.tag ? null : bodyOf(e);
@@ -275,13 +243,10 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
 
   return {
     worded,
-    // What a list says of a transcript: { ts, last }. ts: the times of its lines that are a message from someone else, a
-    // person or a being (not the operator's, this node's own, a stage direction, a stream or withheld block, a voice note's
-    // second line, a reply of actions alone). last: lastLine.
+    // ts: when others (people or beings) wrote a message; last: the newest line, the operator's too.
     read(text, at) { const entries = transcriptEntries(text, { at, timeZone }); return { ts: heardTimes(entries), last: lastLine(entries) }; },
-    // What a search may find (app-search.mjs): the text of each line the chat shows, as messagesOf gives it, with its time, who
-    // said it and its id: [{ ts, wid?, who, mine?, text }]. Not a stage direction, a stream or withheld block, this node's own
-    // output, a file's name; a voice note's transcription is on the note (wid: the note's id). want(body): the lines worth reading at all.
+    // What a search may find: [{ ts, wid?, who, mine?, text }]; a voice note's transcription is on the note's id.
+    // want(body): the lines worth reading at all.
     visible(text, at, want = null) {
       const out = [];
       for (const e of transcriptEntries(text, { at, timeZone })) {
@@ -299,7 +264,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
       }
       return out;
     },
-    // The panel anew from the transcript's text: no notification for what it holds.
+    // No notification for what it holds.
     async seed(chat, text) {
       const list = [];
       for (const e of transcriptEntries(text ?? '', { at: now(), timeZone, last: SEED_ENTRIES })) {
@@ -321,7 +286,6 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
       chat.streams = new Map();
       for (const m of panel) add(chat, { ...m, settled: 0 });
     },
-    // One recorded entry.
     async entry(chat, text) {
       const [e] = transcriptEntries(text, { at: now(), timeZone });
       if (!e) return;
@@ -344,7 +308,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
       }
       if (being) unsaid(chat, being);   // a reply withheld, or nothing the chat got
     },
-    // The turns open on this door's conversation now ([{ being (its label), state, ahead }]); ended: the one just over.
+    // ended: the turn just over.
     working(chat, turns, ended = null) {
       chat.streams ??= new Map();
       const over = ended && keyOf(ended.being);
@@ -361,7 +325,6 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
         else if (s.queued && !queued) { delete s.queued; s.text = THINKING; panels.changed(chat, s); }
       }
     },
-    // A being's reply as it streams (its label, its text so far).
     stream(chat, label, text) {
       const being = keyOf(label), t = stripInvisible(partialProse(String(text ?? ''), { chatId: chat.chatId })).trim();
       if (!being || !t) return;
@@ -372,8 +335,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
       delete m.queued;
       panels.changed(chat, m);
     },
-    // A reaction the spine placed or took off (makeOutbound onReacted) on the line #msgId: one per account, as on WhatsApp.
-    // A line not recorded yet (the train's 👾 goes on at its arrival) gets them when it is (early).
+    // One reaction per account, as on WhatsApp; a line not recorded yet gets them when it is (early).
     reacted(chat, r) {
       const id = String(r.msgId);
       if (r.account === 'here' && !r.remove) {

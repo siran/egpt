@@ -1,11 +1,7 @@
-// stat-cache.mjs — a file's parsed value, re-read only when the file changed (operator 2026-10-18:
-// "an in-memory copy works if the files haven't changed").
-//
-// Change = a different stat stamp (mtime, size, inode). A file's mtime moves in clock ticks
-// (~1-16 ms on Windows), so a second write in the tick of the first could keep the stamp: a value
-// read within RACY_MS of the file's mtime is not trusted and the next read re-reads it (git's
-// "racily clean" rule). Our own writes go in with put() and are trusted at once.
-// Stat first, then read: a change between the two re-reads next time, never hides.
+// A file's parsed value, re-read only when its stat stamp (mtime, size, inode) changes. mtime
+// moves in clock ticks, so a value read within RACY_MS of it is not trusted and is re-read (git's
+// "racily clean" rule); our own writes go in with put(). Stat before reading, so a change between
+// the two is never hidden.
 import { stat as fsStat, readFile as fsReadFile } from 'node:fs/promises';
 import { statSync as fsStatSync, readFileSync as fsReadFileSync } from 'node:fs';
 
@@ -53,5 +49,5 @@ export function createStatCache({ io = {}, now = () => Date.now() } = {}) {
   };
 }
 
-// The process's one cache — every reader of a given file shares it.
+// The process's one cache.
 export const statCache = createStatCache();

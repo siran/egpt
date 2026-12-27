@@ -1,19 +1,16 @@
-// match.js — how a message search reads a query and finds it in a text, the same on the node (app-search.mjs) and in the
-// page (find.js, over the messages the phone has). Words: all of them in one message; "quotes": the exact phrase; case
-// and accents do not count.
+// match.js — message search matching, shared by the node (app-search.mjs) and the page (find.js).
 export const MIN_CHARS = 3;
 const MAX_TERMS = 6, MAX_Q = 200, MARKS_MAX = 20;
 
 const ASCII = /^[\x00-\x7f]*$/;
 export const fold = (s) => { const t = String(s ?? ''); return ASCII.test(t) ? t.toLowerCase() : t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); };
 
-// The folded terms of a query, or null when it has under MIN_CHARS characters.
 export function parseQuery(q) {
   const terms = [...String(q ?? '').slice(0, MAX_Q).matchAll(/"([^"]*)"|(\S+)/g)].map((m) => fold(m[1] ?? m[2]).trim()).filter(Boolean);
   return terms.join('').length < MIN_CHARS ? null : [...new Set(terms)].slice(0, MAX_TERMS);
 }
 
-// The folded text with, for each of its characters, where it was in the original.
+// The folded text and, per character, its position in the original.
 function foldMap(text) {
   let f = '';
   const at = [];
@@ -27,7 +24,7 @@ function foldMap(text) {
   return { f, at };
 }
 
-// Where the terms are in the text as written: [[start, end)] sorted, touching ones joined, MARKS_MAX at most.
+// [[start, end)] in the original text, sorted and joined.
 export function marksOf(text, terms) {
   const { f, at } = foldMap(text), found = [];
   for (const t of terms) {

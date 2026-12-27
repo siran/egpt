@@ -3,11 +3,11 @@
 # points here; a fresh conversation is INSTANCED from it (frozen into conversations.yaml
 # `readonly`), re-pointable later with `/e`. Override without touching the repo in
 # ~/.egpt-secondary/config/agents/egpt.yaml (profile) or <slug>/brains/egpt.yaml (one conversation).
-type: ccode           # engine: ccode | codex | chatgpt-cdp | claude-cdp | llama (only ccode wired in v2)
+type: ccode           # engine: ccode | codex | llama | pi
 model: sonnet         # concrete model the engine runs (PINNED = deterministic per conversation)
 effort: high          # reasoning effort (engine-dependent)
 allowed_tools:        # list tools explicitly. A LIST = CONFINED (file tools path-limited to the conversation dir + allowed_paths).
-                      # `all`/`*` is NOT a superpower: it is silently COERCED to exactly the eight below (operator 2026-07-03).
+                      # `all`/`*` is NOT a superpower: it is silently COERCED to exactly the eight below.
   - Read           # read files
   - Write          # create / overwrite files
   - Edit           # in-place edits
