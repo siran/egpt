@@ -5,7 +5,7 @@ import { isSilenceReply } from '../auto-mode.mjs';
 // An ambient 'on' turn still running this long opens its ⏳.
 const AMBIENT_OPEN_MS = 10_000;
 // Text that is still a polite silence, or the start of one ('.', '..').
-const silentSoFar = (t) => isSilenceReply(t) || isSilenceReply(`${String(t ?? '').trim()}...`);
+export const silentSoFar = (t) => isSilenceReply(t) || isSilenceReply(`${String(t ?? '').trim()}...`);
 
 // Marks on the line (the emoji train) rather than the bubble? gating.decide puts the answer on the decision as `emoji`.
 // reacts: () => Promise<boolean>, whether the chat can carry a mark; asked only when a reply may follow.
