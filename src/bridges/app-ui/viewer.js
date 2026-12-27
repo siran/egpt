@@ -144,5 +144,6 @@ export function imageViewer(items, at, onClosed, more) {
   window.addEventListener('popstate', onPop);
   window.addEventListener('keydown', onKey);
   show(at);
-  return { el, close, dispose };
+  // back: Android's Back (app.js), closed at once, its history entry popped after.
+  return { el, close, dispose, back() { dispose(); history.back(); } };
 }

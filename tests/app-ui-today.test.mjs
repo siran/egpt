@@ -3,6 +3,7 @@
 // (the node's work running or finished today). Each section has a count, shows at most 5, a link to its full view and an empty text;
 // the operator-only reads fail as the Work and Pending views do. Never markup.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { menuItem } from './app-ui-menu.helper.mjs';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 
@@ -214,16 +215,15 @@ describe('Today (#/today)', () => {
     v.dispose();
   });
 
-  it('the page serves today.js, routes #/today and the chats header links to it with the sun icon', async () => {
+  it('the page serves today.js, routes #/today and the chats list\'s ⋮ goes to it', async () => {
     const dir = (f) => fileURLToPath(new URL(`../src/bridges/app-ui/${f}`, import.meta.url));
     expect(await readFile(dir('app.js'), 'utf8')).toMatch(/#\\\/today\$\/, \(\) => todayView\(\)/);
     routes['/app/status'] = { you: { role: 'operator' } }; routes['/app/chats'] = []; routes['/app/conversations'] = []; routes['/app/pending'] = [];
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     const v = chatsView();
     await flush();
-    const a = v.el.find((e) => e.tagName === 'a' && e.href === '#/today');
-    expect(a['aria-label']).toBe('Today');
-    expect(a.text()).toBe('[sun]');
+    menuItem(v, 'Today').dispatchEvent(new Event('click'));
+    expect(location.hash).toBe('#/today');
     v.dispose();
   });
 });

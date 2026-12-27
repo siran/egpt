@@ -19,10 +19,12 @@ import { createHash } from 'node:crypto';
 import { transcriptEntries } from '../transcript-log.mjs';
 import { parseReplyActions, partialProse } from '../spine/reply-actions.mjs';
 import { stripInvisible } from '../invisible.mjs';
-import { VOICE_MARK, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from '../incoming-media.mjs';
+import { VOICE_MARK, VOICE_FACTS, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from '../incoming-media.mjs';
 import { slugPart, mediaIndexName } from '../media-save.mjs';
 import { roomSync } from '../room-core.mjs';
 import { LOG_MAX } from './limb-panel.mjs';
+import { stripMarkdown } from '../speech-clean.mjs';
+import { mediaKind } from '../media-kind.mjs';
 
 const SEED_ENTRIES = LOG_MAX * 3;   // a being's line is there twice (its own and its post coming back), and streams, stage directions
 const PLACED_MAX = 1000;            // the holder's-account marks remembered per door, to know their echoes
@@ -32,6 +34,20 @@ const REACTED = /^reacted (\S+) to #(\S+)/;
 const EDITED = /^edited #(\S+)\n/;
 const hash = (s) => createHash('sha256').update(s).digest('base64url').slice(0, 16);
 const bare = (g) => String(g).replaceAll(String.fromCharCode(0xfe0f), '');   // U+FE0F: an emoji with or without it is one reaction
+
+const LAST_MAX = 120;
+// A line as a list's second line: { who, mine?, text, kind? }, its text plain, on one line, LAST_MAX at most. A file:
+// kind image | audio | video | file (a file's text is its name when it has no words; a voice note's, its length, "0:21").
+// null: nothing to show.
+export function previewOf({ who, mine = false, text = '', path = null, kind = null, seconds = 0 }) {
+  if (path && !kind) { const k = mediaKind(null, path.slice(path.lastIndexOf('.') + 1)); kind = k === 'document' ? 'file' : k; }
+  let t = kind === 'audio' ? (seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '')
+    : stripMarkdown(stripInvisible(String(text ?? '').slice(0, LAST_MAX * 4))).replace(/\s+/g, ' ').trim();
+  if (!t && kind === 'file' && path) t = basename(path);
+  if (!t && !kind) return null;
+  if (t.length > LAST_MAX) t = `${t.slice(0, LAST_MAX - 1).trimEnd()}…`;
+  return { who, ...(mine ? { mine: true } : {}), text: t, ...(kind ? { kind } : {}) };
+}
 
 // beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder;
 // mediaNames(chat): the names in its folder's media/; mediaIndex(chat): this node's media index there, '' when none;
@@ -147,26 +163,50 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     m.reactions = [...(m.reactions ?? []), ...e];
   };
 
-  // The lines from someone else (see `incoming`): [{ ts, who, being? }].
-  function heardLines(text, at) {
+  // The times of the lines from someone else (see `read`).
+  function heardTimes(entries) {
     const out = [];
-    for (const e of transcriptEntries(text, { at, timeZone })) {
+    for (const e of entries) {
       const body = e.stage || e.tag || outcome(e) || isOperator(e.sender) ? null : bodyOf(e);
       if (body == null) continue;
-      const being = keyOf(e.sender), x = { ts: e.ts, who: e.sender, ...(being ? { being } : {}) };
-      if (!being) { if (body.trim()) out.push(x); continue; }
+      if (!keyOf(e.sender)) { if (body.trim()) out.push(e.ts); continue; }
       const { prose, run } = parseReplyActions(body, { chatId: null });
-      if (prose.trim() || run.some((a) => a.type === 'media' || ((a.type === 'reply' || a.type === 'question') && a.text?.trim()))) out.push(x);
+      if (prose.trim() || run.some((a) => a.type === 'media' || ((a.type === 'reply' || a.type === 'question') && a.text?.trim()))) out.push(e.ts);
     }
     return out;
   }
 
+  // The newest line a person or a being said, the operator's too, as a list previews it (previewOf), or null.
+  function lastLine(entries) {
+    const lasted = new Map();   // a voice note's id → its seconds, as its transcription line says them
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      const body = e.stage || e.tag ? null : bodyOf(e);
+      if (body == null) continue;
+      if (outcome(e)) { const s = VOICE_FACTS.exec(body)?.[1]; if (s) lasted.set(e.replyTo, Number(s)); continue; }
+      const who = { who: e.sender, ...(isOperator(e.sender) ? { mine: true } : {}) };
+      let text = body, path = null;
+      if (keyOf(e.sender)) {
+        const { prose, run } = parseReplyActions(body, { chatId: null });
+        const said = run.findLast((a) => a.type === 'media' || ((a.type === 'reply' || a.type === 'question') && a.text?.trim()));
+        text = !said ? prose : said.type === 'media' ? said.caption ?? '' : said.text;
+        path = said?.type === 'media' ? said.path : null;
+      } else {
+        const voice = e.id && (VOICE_MARK.test(body) || VOICE_ARRIVAL_MARK.test(body.trim()));
+        if (voice) return previewOf({ ...who, kind: 'audio', seconds: Number(/(\d+)s/.exec(body.split('\n')[0])?.[1]) || lasted.get(e.id) });
+        text = body.split('\n').filter((l) => { const f = !path && MEDIA_LINE.exec(l.trim()); if (f) path = f[3]; return !f; }).join('\n');
+      }
+      const last = previewOf({ ...who, text, path });
+      if (last) return last;
+    }
+    return null;
+  }
+
   return {
-    // The times of a transcript's lines that are a message from someone else, a person or a being (not the operator's,
-    // this node's own, a stage direction, a stream or withheld block, a voice note's second line, a reply of actions alone).
-    incoming(text, at) { return heardLines(text, at).map((x) => x.ts); },
-    // Who said them, in order: [{ who, being? }] (being: the key of one of this node's).
-    speakers(text, at) { return heardLines(text, at).map(({ who, being }) => ({ who, ...(being ? { being } : {}) })); },
+    // What a list says of a transcript: { ts, last }. ts: the times of its lines that are a message from someone else, a
+    // person or a being (not the operator's, this node's own, a stage direction, a stream or withheld block, a voice note's
+    // second line, a reply of actions alone). last: lastLine.
+    read(text, at) { const entries = transcriptEntries(text, { at, timeZone }); return { ts: heardTimes(entries), last: lastLine(entries) }; },
     // What a search may find (app-search.mjs): the text of each line the chat shows, as messagesOf gives it, with its time, who
     // said it and its id: [{ ts, wid?, who, mine?, text }]. Not a stage direction, a stream or withheld block, this node's own
     // output, a file's name; a voice note's transcription is on the note (wid: the note's id). want(body): the lines worth reading at all.

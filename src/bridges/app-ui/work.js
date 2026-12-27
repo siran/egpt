@@ -6,7 +6,7 @@ import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing, inSettings } from './dom.js';
 import { t, num } from './i18n.js';
 import { icon } from './icons.js';
-import { nodeTitle } from './chats.js';
+import { nodeTitle, nodeSwitch } from './chats.js';
 
 // A task state's mark: the icon's name; markIcon(state) draws it (one the page does not know: a dot).
 export const MARK = { running: 'settings', done: 'check', failed: 'x', stopped: 'square', ended: 'circle' };
@@ -459,7 +459,7 @@ export const left = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); retur
 // onCount(n) told how many are open.
 export function pendingView(embed = null) {
   const body = h('div', { class: embed ? '' : 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const el = embed ? body : h('section', { class: 'view' }, header(t('Pending'), { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
+  const el = embed ? body : h('section', { class: 'view' }, header(nodeSwitch() ?? t('Pending'), { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
   let list = [], gone = false, tick = null, note = null;
   const sending = new Set();   // keys being answered: a second tap is not a second answer
   const key = (q) => `${q.chatId}\n${q.id}`;

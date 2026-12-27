@@ -1,8 +1,8 @@
-// app-ui-header.test.mjs — the node selector in the chats list's own header (src/bridges/app-ui/chats.js), on a small fake
-// DOM: with the app's egptNative (pickNode, nodeName, nodeCount) the header starts with the node's name — a button for the
-// node list when there are several, the bare name with one — and tells the app once per page load (headerHasNode(true));
-// without them (a browser, an older app, a document window) it says "Chats" and tells nothing.
+// app-ui-header.test.mjs — the app's node selector in the web UI, on a small fake DOM: the chats list's top row is the search
+// and ⋮, with no node name or title; the page tells the app once per load (headerHasNode(true)) that it has the selector; an
+// app that cannot merge the nodes' lists keeps its way to another node in ⋮; Work, Pending and Today keep the node's name.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { menuItem, openMenu, said } from './app-ui-menu.helper.mjs';
 
 class El extends EventTarget {
   constructor(tag) {
@@ -10,6 +10,7 @@ class El extends EventTarget {
     Object.assign(this, { tagName: tag, kids: [], style: {}, value: '', hidden: false, className: '', innerHTML: '', scrollTop: 0 });
     this.classList = { contains: (c) => this.className.split(' ').includes(c), add() {}, remove() {}, toggle() {} };
   }
+  focus() {}
   setAttribute(k, v) { this[k] = k === 'hidden' ? true : v; }
   append(...k) { for (const x of k) if (x instanceof El) x.parentNode = this; this.kids.push(...k); }
   replaceChildren(...k) { this.kids = []; this.append(...k); }
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', { hash: '', reload: vi.fn(), assign: vi.fn() });
   vi.stubGlobal('fetch', node);
+  vi.stubGlobal('EventSource', class { close() {} });
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -44,37 +46,47 @@ async function show() {
   const { chatsView } = await import('../src/bridges/app-ui/chats.js');
   const v = chatsView();
   await flush();
-  return { v, title: v.el.find((e) => e.tagName === 'h1'), pick: v.el.find((e) => e.className === 'node') };
+  const bar = v.el.find((e) => e.tagName === 'header');
+  const labels = () => openMenu(v).map((b) => b.kids[0].text());
+  return { v, bar, labels };
 }
 
-describe('the chats list header and the app\'s node selector', () => {
-  it('several nodes: the name with an arrow, a button; a tap opens the node list; the app is told once', async () => {
-    const { v, title, pick } = await show();
-    expect(title.text()).toBe('kg[chevron-down]');
-    expect(title.text()).not.toContain('Chats');
-    pick.dispatchEvent(new Event('click'));
+describe('the chats list\'s top row and the app\'s node selector', () => {
+  it('the search and ⋮ alone: no node name, no title, no other button; the app is told once that the page has the selector', async () => {
+    const { v, bar } = await show();
+    expect(bar.find((e) => e.tagName === 'h1')).toBeNull();
+    expect(bar.text()).not.toContain('kg');
+    expect(bar.all((e) => e.tagName === 'a')).toEqual([]);
+    expect(native.headerHasNode.mock.calls).toEqual([[true]]);
+    v.dispose();
+  });
+
+  it('an app that cannot merge the lists (no nodeRead): ⋮ keeps the way to another node; Nodes names this one', async () => {
+    const { v, labels } = await show();
+    expect(labels()).toContain('Switch node');
+    expect(said(menuItem(v, 'Nodes'))).toBe('kg');
+    menuItem(v, 'Switch node').dispatchEvent(new Event('click'));
     expect(native.pickNode).toHaveBeenCalledTimes(1);
-    expect(native.headerHasNode.mock.calls).toEqual([[true]]);
     v.dispose();
   });
 
-  it('one node: the bare name, no arrow, no button; the app is told all the same', async () => {
-    native.nodeCount = () => 1;
-    const { v, title, pick } = await show();
-    expect(title.text()).toBe('kg');
-    expect(pick).toBeNull();
-    expect(native.headerHasNode.mock.calls).toEqual([[true]]);
+  it.each([
+    ['one node', () => { native.nodeCount = () => 1; }],
+    ['no node count', () => { delete native.nodeCount; }],
+    ['an app that merges them', () => { native.nodeRead = vi.fn(); native.openChat = vi.fn(); }],
+    ['a browser', () => { win.egptNative = undefined; }],
+  ])('%s: no Switch node', async (_, set) => {
+    set();
+    const { v, labels } = await show();
+    expect(labels()).toContain('Nodes');
+    expect(labels()).not.toContain('Switch node');
     v.dispose();
   });
 
-  it('headerHasNode once per page load: the list built again (back from a chat) tells nothing more', async () => {
+  it('headerHasNode once per page load: the list built again (back from a chat) tells nothing more; a fresh page tells again', async () => {
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     for (let i = 0; i < 3; i++) { chatsView().dispose(); await flush(); }
     expect(native.headerHasNode).toHaveBeenCalledTimes(1);
-  });
-
-  it('a fresh page load tells again', async () => {
-    (await show()).v.dispose();
     vi.resetModules();
     (await show()).v.dispose();
     expect(native.headerHasNode).toHaveBeenCalledTimes(2);
@@ -82,43 +94,26 @@ describe('the chats list header and the app\'s node selector', () => {
 
   it('told again once the page has loaded: an app that forgot it at the page\'s start shows no second selector', async () => {
     const { v } = await show();
-    let shown = true;   // the app's own row, back on at the page's start
+    let shown = true;
     native.headerHasNode.mockImplementation((on) => { shown = !on; });
     win.dispatchEvent(new Event('load'));
     expect(shown).toBe(false);
     v.dispose();
   });
 
-  it('no egptNative (a browser): "Chats", no selector, nothing told', async () => {
-    win.egptNative = undefined;
-    const { v, title, pick } = await show();
-    expect(title.text()).toBe('Chats');
-    expect(pick).toBeNull();
+  it('an older app (no pickNode): headerHasNode never called', async () => {
+    delete native.pickNode;
+    (await show()).v.dispose();
+    expect(native.headerHasNode).not.toHaveBeenCalled();
+  });
+
+  it.each([['Pending', 'work.js', 'pendingView'], ['Today', 'today.js', 'todayView'], ['Work', 'work.js', 'nodeWorkView']])('%s keeps the node\'s name as its title, a button for the node list', async (_, file, view) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const v = (await import(`../src/bridges/app-ui/${file}`))[view]();
+    const pick = v.el.find((e) => e.tagName === 'h1').find((e) => e.className === 'node');
+    pick.dispatchEvent(new Event('click'));
+    expect(native.pickNode).toHaveBeenCalledTimes(1);
     v.dispose();
-  });
-
-  it('an older app (no pickNode): "Chats", headerHasNode never called', async () => {
-    delete native.pickNode; delete native.nodeName; delete native.nodeCount;
-    const { v, title } = await show();
-    expect(title.text()).toBe('Chats');
-    expect(native.headerHasNode).not.toHaveBeenCalled();
-    v.dispose();
-  });
-
-  it('a document window (no node count, or none): "Chats", nothing told', async () => {
-    for (const count of [() => 0, undefined]) {
-      vi.resetModules();
-      native.nodeCount = count;
-      const { v, title } = await show();
-      expect(title.text()).toBe('Chats');
-      v.dispose();
-    }
-    expect(native.headerHasNode).not.toHaveBeenCalled();
-  });
-
-  it('the other views keep their own header: no selector, nothing told', async () => {
-    const { header } = await import('../src/bridges/app-ui/dom.js');
-    expect(header('Status').find((e) => e.tagName === 'h1').text()).toBe('Status');
-    expect(native.headerHasNode).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });

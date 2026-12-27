@@ -30,7 +30,7 @@ function stripEmoji(s) {
   return s.replace(/\p{Extended_Pictographic}/gu, '').replace(/[\u{1F3FB}-\u{1F3FF}]/gu, '').replace(/[️‍]/g, '');
 }
 
-function stripMarkdown(s) {
+export function stripMarkdown(s) {
   let out = s;
   // fenced code blocks → their inner text
   out = out.replace(/```[^\n]*\n([\s\S]*?)```/g, '$1');

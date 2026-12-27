@@ -1,31 +1,35 @@
 // chats.js — the chats list and the New-chat picker. The list: the app's own chats and DMs (GET /app/chats) and, for an
 // operator, every conversation with a being on it (GET /app/conversations), each once, named by its own name with its
-// network's icon; searched, sorted (recent, A–Z, network) and pinned (localStorage; the pinned stay on top in the order the
-// operator gave them, moved up and down in a reorder mode). The search and its chips are still there on return (sessionStorage). An operator's first item is a strip: Saved, then this node's
-// beings, each one's own chat (made by a tap when it has none); no row of theirs below it unless searched. In an app linked
-// to several nodes the other nodes' beings follow (egptNative.nodeBeings; a tap: egptNative.openBeing), each tile with its
-// node's name, one of a node not answering dimmed with when it was last seen. A chat with lines from others since it was last opened on this phone is
-// marked: its title bold, a dot or the number (unread.js; the node's `in`). A conversation opens its door, made
-// by POST /app/chats {conversation} when it has none. New chat: a being (GET /app/status), then its own chat or a door
-// into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person or a group (GET
-// /app/people); or a DM contact (GET /app/contacts, v1.0). A guest's being is its own chat at once: a guest has no doors. An operator's picker also has the recent chats,
-// and under the person search the ones that led to opening someone (localStorage).
+// network's icon, its last message under it. In an app linked to several nodes it is every node's, one list (nodes.js), on
+// one node's page. Searched, sorted (recent, A–Z, network) and pinned (localStorage and the node; the pinned stay on top in
+// the order the operator gave them, moved up and down in a reorder mode). The search and its chips are still there on return
+// (sessionStorage). On top: the search and ⋮ (Today, Work, Pending, sort, reorder, Nodes); a + starts a chat. An operator's
+// first item is a strip: Saved, then every node's beings, each one's own chat (made by a tap when it has none; another
+// node's by egptNative.openBeing); no row of theirs below it unless searched. A being's node is under its name only when
+// another node has one of that name; one of a node not answering is dimmed. A chat with lines from others since it was last
+// opened on this phone is marked: its title bold, a dot or the number (unread.js; a node's `in`). A conversation opens its
+// door, made by POST /app/chats {conversation} when it has none. New chat: a being (GET /app/status), then its own chat or a
+// door into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person or a group (GET
+// /app/people); or a DM contact (GET /app/contacts, v1.0). A guest's being is its own chat at once: a guest has no doors. An
+// operator's picker also has the recent chats, and under the person search the ones that led to opening someone (localStorage).
 import { api, BASE } from './api.js';
 import { h, header, whenShort, dayKey, showError } from './dom.js';
+import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
-import { loadSeen, firstUse, freshCount, unreadMark, markSeen } from './unread.js';
-import { searcher, hitRow, filterChips, openAt, MIN_CHARS } from './find.js';
+import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow } from './unread.js';
+import { searcher, hitRow, filterChips, openAt, hitJson, MIN_CHARS } from './find.js';
 import { saved, savedTile } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
-import { isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
+import { isOffline, unanswered, savedCopy, offlineBadge, WAIT_MS } from './offline.js';
 import { t } from './i18n.js';
 
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
-const SORT_KEY = 'egpt-chats-sort', CACHE_KEY = 'egpt-chats-cache', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded', SEARCH_KEY = 'egpt-chats-search', FOUND_KEY = 'egpt-chats-found';
+const SORT_KEY = 'egpt-chats-sort', CACHE_KEY = 'egpt-chats-cache', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded', SEARCH_KEY = 'egpt-chats-search', FOUND_KEY = 'egpt-chats-found', NODE_KEY = 'egpt-chats-node:';
+const REREAD_MS = 15_000, NODES_MS = 30_000;   // other nodes send no event: read again, at most this often, and this often while shown
 
 function stored(key, parse, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : parse(v); } catch (e) { showError(e); return fallback; }
@@ -40,26 +44,37 @@ export function itemsOf(chats, convs) {
   for (const c of chats) if (c.conversation && !((doors.get(c.conversation)?.last_ts ?? -1) >= (c.last_ts ?? 0))) doors.set(c.conversation, c);
   const listed = new Set((convs ?? []).map((c) => c.conversation));
   return [
-    ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? null : '•'), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, own: c.kind === 'dm' ? null : c.being,
+    ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? null : '•'), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, last: c.last, own: c.kind === 'dm' ? null : c.being,
       sub: c.kind === 'dm' ? t('direct message') : t('{being} · own chat', { being: c.being }) })),
-    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in, speakers: c.speakers,
-      last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0), sub: (c.speakers?.length ? c.speakers : c.beings.map((b) => ({ name: b.handle, emoji: b.emoji }))).map((b) => `${b.emoji ?? ''} ${b.name}`.trim()).join(' · ') })),
-    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || (c.being ? '•' : null), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, sub: c.speakers?.length ? c.speakers.map((b) => `${b.emoji ?? ''} ${b.name}`.trim()).join(' · ') : c.being ?? t('direct message') })),
+    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in, last: c.last ?? doors.get(c.conversation)?.last,
+      last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0) })),
+    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || (c.being ? '•' : null), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, last: c.last })),
   ];
+}
+
+// A row's second line: its last message, after who said it (not in a chat with that one alone); none yet: what it is.
+export function lineOf(i) {
+  const l = i.last;
+  if (!l) return i.sub ?? '\u00a0';
+  const kind = l.kind === 'image' ? t('Photo') : l.kind === 'video' ? t('Video') : l.kind === 'audio' ? t('Voice note') : null;
+  const said = l.kind === 'audio' ? [kind, l.text].filter(Boolean).join(', ') : kind ? [kind, l.text].filter(Boolean).join(': ') : l.text || t('File');
+  const who = l.mine ? t('You') : l.who === i.title ? null : l.who;
+  return who ? `${who}: ${said}` : said;
 }
 
 // A conversation with no door: made by POST /app/chats {conversation}; its chat's href.
 export async function doorOf(i) { const c = await api('chats', { method: 'POST', body: { conversation: i.conversation } }); return chatHref(c.id); }
 
-// A chat's row, a link to it (a button that makes its door when it has none: open(i)): avatar, name, sub, unread mark, time.
+// A chat's row, a link to it (a button when it has none here: open(i)): avatar, name, last message, time and unread mark.
 // tag: the "archived" label, shown in a search.
-export function chatRow(i, marks, { guest = false, tag = false, open } = {}) {
-  const n = freshCount(marks, i.key, i.in);
+export function chatRow(i, marks, { guest = false, tag = false, pinned = false, open } = {}) {
+  const n = freshOf(marks, i);
   const body = [h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
     h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
-      tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, i.sub)),
-    unreadMark(n),
-    h('span', { class: 'time' }, whenShort(i.last_ts))];
+      tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, lineOf(i))),
+    h('span', { class: 'side' },
+      h('span', { class: 'when' }, pinned ? h('span', { class: 'pinmark', role: 'img', 'aria-label': t('Pinned') }, icon('pin')) : null, h('span', { class: 'time' }, whenShort(i.last_ts))),
+      unreadMark(n))];
   const cls = `row${n ? ' new' : ''}`;
   return i.chat ? h('a', { class: cls, href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', class: cls, onclick: () => open(i) }, ...body);
 }
@@ -74,56 +89,67 @@ export function nodeTitle() {
     ? h('button', { type: 'button', class: 'node', 'aria-label': t('Node {name}: switch', { name }), onclick: () => n.pickNode() }, h('span', { class: 'grow' }, name), h('span', { 'aria-hidden': 'true' }, icon('chevron-down')))
     : h('span', { class: 'grow' }, name);
 }
+// The selector, where there is another node to pick.
+export const nodeSwitch = () => (Number(window.egptNative?.nodeCount?.()) > 1 ? nodeTitle() : null);
 // The app hides its own node row, whatever view the page opens on. Said again once loaded: the app forgets it when a page
 // starts, and one opened from the phone's copy can say it before that.
 const sayNode = () => { if (nodeTitle()) window.egptNative.headerHasNode?.(true); };
 sayNode();
 window.addEventListener?.('load', sayNode);
 
-// The phone's linked nodes and their beings, as the app last saw them; none in a browser, an older app, a guest's page ('') or
-// a malformed answer.
-function linkedNodes() {
-  try {
-    return JSON.parse(window.egptNative?.nodeBeings?.() || '[]').filter((n) => n && typeof n.node === 'string' && Array.isArray(n.beings));
-  } catch { return []; }
-}
-// What a tile adds for its node (at; none: nothing). A node not answering (up false): dimmed, since when, all of it as the title.
-function ofNode(name, at, fresh) {
+// What a tile adds for its node (at; none: nothing): its name under the being's when another node has one so named. A node
+// not answering (up false): dimmed, since when, all of it as the title.
+function ofNode(name, at, fresh, named) {
   if (!at) return { cls: '', attrs: {}, lines: [] };
   const node = at.name || at.node, down = at.up === false;
   const since = down && at.seen ? t('last seen {time}', { time: whenShort(at.seen) }) : null;
   const title = down ? [`${name} · ${node}`, since].filter(Boolean).join(', ') : null;
   return { cls: down ? ' down' : '', attrs: { title, 'aria-label': title && fresh ? `${title}, ${t('New')}` : title },
-    lines: [h('span', { class: 'where' }, node), since && h('span', { class: 'since' }, since)] };
+    lines: named ? [h('span', { class: 'where' }, node)] : [] };
 }
 
+// A page of another node than the list's: the app was asked for that one (nodes.js), nothing is drawn here.
+const elsewhere = () => ({ el: h('section', { class: 'view' }, h('button', { type: 'button', class: 'row back', onclick: () => window.egptNative.toList() }, t('Chats'))), dispose() {} });
+
 export function chatsView() {
+  if (toListNode()) return elsewhere();
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const work = h('a', { class: 'btn', href: '#/work' }, t('Work'));
-  const today = h('a', { class: 'icon', href: '#/today', 'aria-label': t('Today'), title: t('Today') }, icon('sun'));
-  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search chats'), 'aria-label': t('Search chats') });
-  const sorter = h('select', { class: 'sort', 'aria-label': t('Sort chats') }, SORTS.map(([k, l]) => h('option', { value: k }, l())));
-  const reorder = h('button', { type: 'button', class: 'reorder', 'aria-label': t('Reorder pinned chats'), 'aria-pressed': 'false', title: t('Reorder pinned chats'), hidden: true, onclick: () => { ordering = !ordering; draw(); } }, icon('arrow-up-down'));
-  const controls = h('div', { class: 'controls', hidden: true }, search, sorter, reorder);
-  const node = nodeTitle();
+  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search chats'), 'aria-label': t('Search chats'), hidden: true });
+  const badge = h('span', { class: 'unread n', hidden: true });
+  const more = h('button', { type: 'button', class: 'icon menubtn', 'aria-haspopup': 'true', 'aria-expanded': 'false', 'aria-label': t('Menu'), onclick: () => (top.el.hidden ? openTop() : top.close()) }, icon('ellipsis-vertical'), badge);
+  const top = rowMenu({ cls: 'dropdown topmenu', toggle: more, onClose: () => more.setAttribute('aria-expanded', 'false') });
   const filters = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter results'), hidden: true });   // outside the list: stays put, keeps its scroll
-  const menu = rowMenu(), holding = press();   // the row menu (a hold, ⋯) and its hold; archived chats: archive.js
-  const el = h('section', { class: 'view' },
-    header(node ?? t('Chats'), { actions: [today, work, h('a', { class: 'btn', href: '#/status' }, t('Status')), h('a', { class: 'btn primary', href: '#/new' }, t('New chat'))] }),
-    controls, filters, h('div', { class: 'scroll', onscroll: (e) => { holding.stop(); quickReturn(e.currentTarget.scrollTop); } }, list), menu.el);
+  const menu = rowMenu(), holding = press();   // the row menu (a hold) and its hold; archived chats: archive.js
+  const el = h('section', { class: 'view chats' },
+    h('header', { class: 'bar top' }, search, offlineBadge(), more, top.el),
+    filters, h('div', { class: 'scroll', onscroll: (e) => { holding.stop(); quickReturn(e.currentTarget.scrollTop); } }, list),
+    h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
   const folded = stored(FOLDED_KEY, foldedOf, new Set());
   const archive = archiveStore();
   let viewing = false;   // the archived chats are the list
-  sorter.value = sort;
   const marks = loadSeen();
-  const finder = searcher({ onChange: () => draw(), enabled: () => !guest });   // the messages the box also looks in (find.js)
-  let guest = false, items = [], last = null, gone = false, busy = false, ordering = false, shown = [];   // shown: the pinned keys on screen, in order
+  const reader = canMerge() ? nodeReader() : null;
+  const awayNodes = () => (reader && !guest ? linkedNodes().filter((n) => !n.here) : []);
+  const messagesOfNodes = reader && { nodes: () => awayNodes().map((n) => ({ node: n.node, name: n.name || n.node })), read: reader.read };
+  const finder = searcher({ onChange: () => draw(), enabled: () => !guest, away: messagesOfNodes });   // the messages the box also looks in (find.js)
+  // items: this node's rows; rows: every node's, as last drawn; shown: the pinned keys on screen, in order.
+  let guest = false, items = [], rows = [], last = null, gone = false, busy = false, ordering = false, shown = [], nodeName = null;
+  const heard = new Map(), silentNodes = new Set();   // node → its { chats, convs, pending, running, items } as last answered
+  const dataOf = (node) => {
+    if (!heard.has(node)) {
+      const d = stored(NODE_KEY + node, (v) => { const c = JSON.parse(v); if (!Array.isArray(c?.chats)) throw new Error('node chats cache: not a list'); return c; }, null);
+      heard.set(node, d && { ...d, items: itemsOf(d.chats, d.convs) });
+    }
+    return heard.get(node);
+  };
+  const down = (n) => n.up === false || silentNodes.has(n.node);
+  const hereDown = () => isOffline() || linkedNodes().find((n) => n.here)?.up === false;
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   const strip = h('div', { class: 'strip', onscroll: holding.stop });
   let silent = false;   // nothing to show and the node does not answer
-  const counts = { saved: 0, work: 0 };   // as last known: the Saved tile and the number on Work, before the node says
+  const counts = { saved: 0, pending: 0, running: 0 };   // this node's, as last known: the Saved tile and ⋮, before the node says
   const savedCount = () => (saved.loaded ? saved.count() : counts.saved);
   let known = false;   // whose page this is (guest or not): from the copy, else once status answers
   let beings = [], stripAt = 0;   // stripAt: its sideways scroll, lost when the list's children are replaced
@@ -138,13 +164,74 @@ export function chatsView() {
     guest = s?.you?.role === 'guest';
     known = true;
     beings = Array.isArray(s?.beings) ? s.beings : [];
-    if (guest) { work.remove(); today.remove(); } else controls.hidden = false;   // the node's work, and the controls, are no guest's
-  }).catch(() => { controls.hidden = false; });
+    nodeName = s?.node ?? null;
+    search.hidden = guest;   // no search for a guest
+    sayCounts();
+  }).catch(() => { search.hidden = false; });
+  // The other nodes' lists, read side by side; each is drawn as it comes and kept for the next first frame.
+  let readAt = 0, reading = null;
+  function readNodes(force = false) {
+    if (reading) return reading;
+    const nodes = known ? awayNodes() : [];
+    if (gone || !nodes.length || (!force && Date.now() - readAt < REREAD_MS)) return Promise.resolve();
+    reading = Promise.all(nodes.map(async ({ node }) => {
+      const [chats, convs, pending, work] = await Promise.all(['chats', 'conversations', 'pending', 'node/work'].map((p) => reader.read(node, p)));
+      if (gone) return;
+      if (!Array.isArray(chats.body) || !Array.isArray(convs.body)) silentNodes.add(node);
+      else {
+        silentNodes.delete(node);
+        const was = dataOf(node);
+        const d = { chats: chats.body, convs: convs.body, pending: pending.body?.length ?? was?.pending ?? 0, running: work.body ? running(work.body) : was?.running ?? 0 };
+        keep(NODE_KEY + node, JSON.stringify(d));
+        heard.set(node, { ...d, items: itemsOf(d.chats, d.convs) });
+      }
+      if (last) { sayCounts(); draw(); }
+    })).finally(() => { reading = null; readAt = Date.now(); });
+    return reading;
+  }
+  const running = (work) => work.filter((x) => x.state === 'running').length;
+  // The open questions and the running work of every node that answers.
+  const total = (what) => counts[what] + awayNodes().filter((n) => !down(n)).reduce((sum, n) => sum + (dataOf(n.node)?.[what] ?? 0), 0);
+  function sayCounts() {
+    const n = guest ? 0 : total('pending');
+    badge.hidden = !n;
+    badge.replaceChildren(...(n ? [n > 9 ? '9+' : String(n)] : []));
+    more.setAttribute('aria-label', n ? t('Menu, {n} pending', { n }) : t('Menu'));
+  }
+  const entry = (label, run, said = null, attrs = {}) => [[h('span', { class: 'grow' }, label), said ? h('span', { class: 'sub' }, said) : null], run, attrs];
+  const go = (hash) => () => { location.hash = hash; };
+  function openSort() {
+    top.open(t('Sort'), SORTS.map(([k, label]) => entry(label(), () => { sort = k; keep(SORT_KEY, k); draw(); }, k === sort ? icon('check') : null, { 'aria-pressed': String(k === sort) })), more);
+    more.setAttribute('aria-expanded', 'true');
+  }
+  // ⋮: a guest has the Nodes page alone. An app that cannot merge the nodes' lists keeps its way to another node.
+  function openTop() {
+    const n = window.egptNative, linked = linkedNodes();
+    const names = linked.length ? linked.map((x) => x.name || x.node) : [n?.nodeName?.() || nodeName];
+    const switching = !reader && n?.pickNode && Number(n.nodeCount?.()) > 1;
+    const pinned = rows.filter((i) => pins.has(i.key) && !(i.own && !archived(i))).length;
+    const work = total('running'), open = total('pending');
+    top.open(null, [
+      ...(guest ? [] : [
+        entry(t('Today'), go('#/today')),
+        entry(t('Work'), go('#/work'), work ? t('{n} running', { n: work }) : null),
+        entry(t('Pending'), go('#/pending'), open ? String(open) : null),
+        entry(t('Sort'), openSort, [SORTS.find(([k]) => k === sort)[1](), ' ', icon('chevron-right')], { class: 'sep' }),
+        ...(pinned < 2 ? [] : [entry(ordering ? t('Done reordering') : t('Reorder pinned'), () => { ordering = !ordering; draw(); })])]),
+      entry(t('Nodes'), go('#/status'), names.filter(Boolean).join(' · ') || null, { class: 'sep' }),
+      ...(switching ? [entry(t('Switch node'), () => n.pickNode())] : []),
+    ], more);
+    more.setAttribute('aria-expanded', 'true');
+  }
   let seen = readStatus();
 
   const readSaved = () => saved.load().then(() => { if (!gone && last) { store(); draw(); } });
   readSaved();
+  // Another node's chat: the app opens it there (nothing, when it refuses).
+  const openThere = ({ node, chat, conversation }) => window.egptNative.openChat(node, chat ?? '', chat ? '' : conversation ?? '');
+  let left = null;   // the row last opened on another node: seen up to what came meanwhile, when this page is shown again
   async function open(i) {
+    if (i.away) { markRow(i); left = i.key; openThere(i.away); return draw(); }
     if (busy) return;
     if (isOffline()) return showError(new Error(t('This chat has not been saved on this phone.')));   // no chat of it yet: nothing of it here
     busy = true;
@@ -155,9 +242,15 @@ export function chatsView() {
   }
   async function openHit(hit) {   // its chat (its door made when it has none) at that message
     if (busy) return;
+    const row = rows.find((i) => i.key === hit.conversation);
+    const there = row?.away ?? (hit.node && !row?.at?.some((a) => !a.node) ? hit : null);
+    if (there) {   // an app with openHit opens it at that message
+      const { node, chat, conversation } = there, n = window.egptNative;
+      return typeof n.openHit === 'function' ? n.openHit(node, chat ?? '', chat ? '' : conversation ?? '', hitJson(hit)) : openThere(there);
+    }
     busy = true;
     try {
-      const id = await openAt(hit);
+      const id = await openAt(hit.node ? { ...hit, chat: row.chat } : hit);
       if (!gone) location.assign(chatHref(id));
     } catch (e) { showError(e); } finally { busy = false; }
   }
@@ -169,8 +262,9 @@ export function chatsView() {
     return [h('div', { class: 'group' }, t('Messages')),
       ...(s.local ? [said(t('Searched only what is saved on this phone.'))] : []),
       ...s.results.map((r) => hitRow(r, openHit, !guest && archive.has(r.conversation ?? r.chat))),
+      ...(s.quiet.length ? [said(t('No answer from {nodes}.', { nodes: s.quiet.join(', ') }))] : []),
       ...(s.more ? [h('button', { type: 'button', class: 'row more', disabled: mine, onclick: () => finder.more() }, t('More'))] : []),
-      ...(mine ? [said(t('Searching…'))] : s.error ? [said(t('Search failed: {error}', { error: s.error }))] : !s.results.length ? [said(t('No message matches.'))] : []),
+      ...(mine || (s.waiting && !s.results.length) ? [said(t('Searching…'))] : s.error ? [said(t('Search failed: {error}', { error: s.error }))] : !s.results.length ? [said(t('No message matches.'))] : []),
       ...(s.partial && !mine ? [said(t('Partial: stopped at its time limit, {scanned} of {total} chats searched.', { scanned: s.scanned, total: s.total }))] : [])];
   }
   // The chips under the search box, while the typed search has results or a filter: whether one is on.
@@ -207,8 +301,8 @@ export function chatsView() {
     if (archive.toggle(i.key) && pins.delete(i.key)) savePins();
     draw();
   };
-  const read = (i) => { markSeen(i.key, i.in); Object.assign(marks, loadSeen()); draw(); };
-  const options = (i, from, tile = false) => menu.open(i.title, [...(freshCount(marks, i.key, i.in) ? [[t('Mark as read'), () => read(i)]] : []),
+  const read = (i) => { markRow(i); Object.assign(marks, loadSeen()); draw(); };
+  const options = (i, from, tile = false) => menu.open(i.title, [...(freshOf(marks, i) ? [[t('Mark as read'), () => read(i)]] : []),
     ...(archived(i) ? [[t('Unarchive'), () => putAway(i)]]
       : [...(tile ? [] : [[pins.has(i.key) ? t('Unpin') : t('Pin'), () => toggle(i.key)]]), [t('Archive'), () => putAway(i)]])], from);
   const view = (archivedOnly) => { viewing = archivedOnly; draw(); list.parentNode.scrollTop = 0; };
@@ -226,24 +320,25 @@ export function chatsView() {
     [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
   }
   const row = (i, { up = false, down = false } = {}) => {
-    const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), open });
-    if (guest) return main;
     const on = pins.has(i.key);
+    const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), open });
+    if (guest) return main;
     holding.hold(main, { open: () => options(i, main) });
-    const moves = ['up', 'down'].map((dir) => {
+    if (i.at) main.addEventListener('click', (e) => { if (!e.defaultPrevented) markRow(i); });   // seen on every node that has it
+    const moves = () => ['up', 'down'].map((dir) => {
       const off = !(dir === 'up' ? up : down);
       const button = h('button', { type: 'button', class: 'move', 'aria-label': dir === 'up' ? t('Move {title} up', { title: i.title }) : t('Move {title} down', { title: i.title }), title: dir === 'up' ? t('Move up') : t('Move down'), disabled: off, onclick: () => move(i.key, dir) }, icon(dir === 'up' ? 'arrow-up' : 'arrow-down'));
       movers.set(`${i.key} ${dir}`, { button, off });
       return button;
     });
-    return h('div', { class: `item${on ? ' pinned' : ''}` }, main, archived(i) || !on ? null : ordering ? moves
-      : h('button', { type: 'button', class: 'pin', 'aria-pressed': 'true', 'aria-label': t('Unpin {title}', { title: i.title }), title: t('Unpin'), onclick: () => toggle(i.key) }, icon('pin')),
-    ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': t('Options for {title}', { title: i.title }), title: t('Options'), onclick: (e) => options(i, e.currentTarget) }, icon('ellipsis')));
+    // The row's options are a hold; the button is for a keyboard or a screen reader, on screen only while focused.
+    return h('div', { class: `item${on ? ' pinned' : ''}` }, main, ordering && on && !archived(i) ? moves() : null,
+      ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': t('Options for {title}', { title: i.title }), title: t('Options'), onclick: (e) => options(i, e.currentTarget) }, icon('ellipsis')));
   };
   // A being's tile: its own chat (i), else a button that makes it. at: its node, when the app lists several.
-  const tile = (name, emoji, i, being, at) => {
-    const n = i ? freshCount(marks, i.key, i.in) : 0;
-    const { cls, attrs, lines } = ofNode(name, at, n);
+  const tile = (name, emoji, i, being, at, named) => {
+    const n = i ? freshOf(marks, i) : 0;
+    const { cls, attrs, lines } = ofNode(name, at, n, named);
     const body = [h('span', { class: 'avatar', 'aria-hidden': 'true' }, emoji || '•'), h('span', { class: 'label' }, name), ...lines, unreadMark(n)];
     if (!i) return h('button', { type: 'button', class: `tile${cls}`, ...attrs, onclick: () => open({ being }) }, ...body);
     const el = h('a', { class: `tile${n ? ' new' : ''}${cls}`, ...attrs, href: chatHref(i.chat) }, ...body);
@@ -251,8 +346,8 @@ export function chatsView() {
     return el;
   };
   // Another node's being: the app switches there and opens the chat.
-  const away = (b, at) => {
-    const name = b.name || b.handle, { cls, attrs, lines } = ofNode(name, at, 0);
+  const away = (b, name, at, named) => {
+    const { cls, attrs, lines } = ofNode(name, at, 0, named);
     return h('button', { type: 'button', class: `tile${cls}`, ...attrs, onclick: () => window.egptNative.openBeing(at.node, b.handle) },
       h('span', { class: 'avatar', 'aria-hidden': 'true' }, b.emoji || '•'), h('span', { class: 'label' }, name), ...lines);
   };
@@ -260,15 +355,16 @@ export function chatsView() {
   // then the other nodes' beings, in the app's order.
   function tiles(nodes) {
     const own = items.filter((i) => i.own), here = nodes.find((n) => n.here);
-    return [
-      ...(savedCount() ? [savedTile(savedCount())] : []),
+    const all = [
       ...beings.flatMap((b) => {
         const i = own.find((x) => x.own === b.handle);
-        return i && archived(i) ? [] : [tile(b.name || b.handle, b.emoji, i, b.handle, here)];
+        return i && archived(i) ? [] : [{ name: b.name || b.handle, at: here, make: (named) => tile(b.name || b.handle, b.emoji, i, b.handle, here, named) }];
       }),
-      ...own.filter((i) => !archived(i) && !beings.some((b) => b.handle === i.own)).map((i) => tile(i.title, i.emoji, i, null, here)),
-      ...nodes.filter((n) => !n.here).flatMap((n) => n.beings.filter((b) => typeof b?.handle === 'string').map((b) => away(b, n))),
+      ...own.filter((i) => !archived(i) && !beings.some((b) => b.handle === i.own)).map((i) => ({ name: i.title, at: here, make: (named) => tile(i.title, i.emoji, i, null, here, named) })),
+      ...nodes.filter((n) => !n.here).flatMap((n) => n.beings.filter((b) => typeof b?.handle === 'string').map((b) => ({ name: b.name || b.handle, at: n, make: (named) => away(b, b.name || b.handle, n, named) }))),
     ];
+    const twice = (x) => all.some((y) => y.name === x.name && y.at?.node !== x.at?.node);
+    return [...(savedCount() ? [savedTile(savedCount())] : []), ...all.map((x) => x.make(twice(x)))];
   }
   const fold1 = (label) => { if (!folded.delete(label)) folded.add(label); keep(FOLDED_KEY, JSON.stringify([...folded])); draw(); };
   const byRecent = (a, b) => b.last_ts - a.last_ts;
@@ -280,30 +376,28 @@ export function chatsView() {
   let drawn = '';   // what is on screen
   function draw() {
     const q = fold(search.value.trim());
-    const away = items.filter((i) => archived(i));   // a search looks in them too, labelled
+    if (last !== null) for (const n of awayNodes()) if (dataOf(n.node)) firstUseOf(marks, n.node, dataOf(n.node).items);
+    rows = mergeRows(items, awayNodes().map((n) => ({ node: n.node, down: down(n), items: dataOf(n.node)?.items ?? [] })), hereDown());
+    const away = rows.filter((i) => archived(i));   // a search looks in them too, labelled
     if (viewing && !away.length) viewing = false;
     const inStrip = (i) => !q && !guest && !!i.own && !archived(i);
-    const hits = items.filter((i) => !inStrip(i) && (q ? fold(i.title).includes(q) : archived(i) === viewing)).sort(ORDER[sort]);
+    const hits = rows.filter((i) => !inStrip(i) && (q ? fold(i.title).includes(q) : archived(i) === viewing)).sort(ORDER[sort]);
     const byKey = new Map(hits.map((i) => [i.key, i]));
     const top = [...pins].flatMap((k) => byKey.get(k) ?? []), rest = hits.filter((i) => !pins.has(i.key));
     const head = (...kids) => h('div', { class: 'group' }, ...kids);
     let label = null;
-    const pinned = items.filter((i) => pins.has(i.key) && !inStrip(i)).length;
-    ordering &&= pinned > 1;
-    reorder.hidden = guest || pinned < 2;
-    reorder.setAttribute('aria-pressed', String(ordering));
+    ordering &&= rows.filter((i) => pins.has(i.key) && !inStrip(i)).length > 1;
     remember();
     const linked = !q && !guest && !viewing ? linkedNodes() : [];
     // A redraw that shows nothing else is none: the rows stay (a tap on one is not lost).
     const showing = JSON.stringify([search.value, sort, guest, viewing, ordering, silent, last === null, [...pins], [...folded], beings, savedCount(), linked, dayKey(Date.now()),
-      items.map((i) => [i, archived(i), freshCount(marks, i.key, i.in)]), finder.state]);
+      rows.map((i) => [i, archived(i), freshOf(marks, i)]), items.filter((i) => i.own).map((i) => [i, freshOf(marks, i)]), finder.state]);
     if (showing === drawn) return;
     drawn = showing;
     movers.clear();
     shown = top.map((i) => i.key);
     const several = linked.length > 1;
     const faces = !q && !guest && !viewing ? tiles(several ? linked : []) : [];
-    strip.className = several ? 'strip named' : 'strip';
     if (strip.parentNode) stripAt = strip.scrollLeft;
     strip.replaceChildren(...faces);
     const nodes = [
@@ -319,11 +413,11 @@ export function chatsView() {
       })];
     if (!viewing && !q && away.length) {   // the end of the list
       nodes.push(h('button', { type: 'button', class: 'row archived', onclick: () => view(true) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Archived ({n})', { n: away.length }))),
-        unreadMark(away.reduce((n, i) => n + freshCount(marks, i.key, i.in), 0))));
+        unreadMark(away.reduce((n, i) => n + freshOf(marks, i), 0))));
     }
     if (last === null) nodes.length = 0;   // no list yet: not "no chats"
     const messages = messageNodes(search.value.trim()), filtered = drawFilters(search.value.trim());
-    if (!nodes.length && !messages.length) nodes.push(last === null ? h('p', { class: 'muted pad' }, silent ? t('Nothing saved on this phone yet. The node is not answering.') : t('Loading…')) : items.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
+    if (!nodes.length && !messages.length) nodes.push(last === null ? h('p', { class: 'muted pad' }, silent ? t('Nothing saved on this phone yet. The node is not answering.') : t('Loading…')) : rows.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
     list.replaceChildren(...(filtered ? [] : nodes), ...messages);   // filtered: only the messages
     strip.scrollLeft = stripAt;
   }
@@ -339,13 +433,11 @@ export function chatsView() {
     if (was?.q) { search.value = was.q; finder.ask(was.q, was); }
   } catch { /* blocked: none kept */ }
   search.addEventListener('input', () => { finder.ask(search.value); draw(); });
-  sorter.addEventListener('change', () => { sort = sorter.value; keep(SORT_KEY, sort); draw(); });
   const recount = () => { drawn = ''; draw(); };   // the phone's counter switch changed (the app says so): the marks look different
   window.addEventListener('egpt-count', recount);
-  const nodesChanged = () => { if (last) draw(); };   // the linked nodes' beings changed (the app says so); before the list: drawn with it
+  const nodesChanged = () => { if (last) { sayCounts(); draw(); } readNodes(); };   // the linked nodes or their beings changed (the app says so)
   window.addEventListener('egpt-beings', nodesChanged);
 
-  const sayWork = () => work.replaceChildren(counts.work ? t('Work {n}', { n: counts.work }) : t('Work'));
   let kept = null;   // the list as stored: { chats, convs, guest, beings, counts }
   function store() {
     if (!kept) return;
@@ -355,7 +447,10 @@ export function chatsView() {
   async function load() {
     try {
       if (!known) await seen;   // else the list is asked with status, not after it
-      seen.then(() => (guest ? null : api('pending'))).then((q) => { if (gone || !q) return; counts.work = q.length; sayWork(); store(); }).catch(() => {});   // the open questions: a count on Work, none when zero
+      for (const [path, what, of] of [['pending', 'pending', (q) => q.length], ['node/work', 'running', running]]) {   // the counts in ⋮
+        seen.then(() => (guest ? null : api(path))).then((v) => { if (gone || !v) return; counts[what] = of(v); sayCounts(); store(); }).catch(() => {});
+      }
+      seen.then(() => readNodes());
       const [chats, all] = await Promise.all([api('chats'), guest ? null : api('conversations').catch((e) => seen.then(() => { if (guest) return null; throw e; }))]);
       await seen;   // the beings
       if (gone) return;
@@ -382,12 +477,13 @@ export function chatsView() {
     known = true;
     kept = { chats: c.chats, convs: c.convs, guest, beings: c.beings ?? [] };
     Object.assign(counts, c.counts);
-    sayWork();
+    search.hidden = guest;
+    sayCounts();
     beings = c.beings ?? [];
     last = JSON.stringify([c.chats, c.convs, beings]);
     items = itemsOf(c.chats, c.convs);
-    if (guest) { work.remove(); today.remove(); } else controls.hidden = false;
     draw();
+    seen.then(() => readNodes());
   }
   const cached = stored(CACHE_KEY, (v) => { const c = JSON.parse(v); if (!Array.isArray(c?.chats)) throw new Error('chats cache: not a list'); return c; }, null);
   if (cached) show(cached);
@@ -401,7 +497,18 @@ export function chatsView() {
   // the page shown again and the network back. A stream the browser gave up on is opened again later.
   let es = null, soon = null, retry = null;
   const later = () => { clearTimeout(soon); soon = setTimeout(load, 300); };
-  const onShow = () => { if (!document.hidden) { clearTimeout(soon); load(); if (!es) connect(); } };
+  const onShow = () => { if (!document.hidden) { clearTimeout(soon); load(); readNodes(true); if (!es) connect(); } };
+  // The app showing this page again (egpt-shown: its WebView was only hidden, so no visibilitychange): read again, and the
+  // chat read on another node meanwhile is seen.
+  const onShown = async () => {
+    Object.assign(marks, loadSeen());
+    onShow();
+    await readNodes(true);
+    const row = left && rows.find((i) => i.key === left);
+    left = null;
+    if (row && !gone) read(row);
+  };
+  const tick = reader && setInterval(() => { if (!document.hidden) readNodes(true); }, NODES_MS);
   function connect() {
     clearTimeout(retry);
     if (typeof EventSource === 'undefined') return;
@@ -419,9 +526,19 @@ export function chatsView() {
   document.addEventListener('visibilitychange', onShow);
   window.addEventListener('online', onShow);
   window.addEventListener('egpt-back', onBack);
+  window.addEventListener('egpt-shown', onShown);
   load();
-  const stop = () => { clearTimeout(soon); clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('online', onShow); window.removeEventListener('egpt-back', onBack); };
-  return { el, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
+  const stop = () => { clearTimeout(soon); clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('online', onShow); window.removeEventListener('egpt-back', onBack); window.removeEventListener('egpt-shown', onShown); clearInterval(tick); reader?.dispose(); };
+  // Android's Back (app.js): a menu closes, the archived chats and the reorder mode are left; else the app's.
+  const back = () => {
+    const open = [menu, top].find((m) => !m.el.hidden);
+    if (open) open.close();
+    else if (viewing) view(false);
+    else if (ordering) { ordering = false; draw(); }
+    else return false;
+    return true;
+  };
+  return { el, back, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
 }
 
 const PEOPLE_PAUSE_MS = 400, FOUND_MAX = 8, RECENT_MAX = 10;

@@ -606,7 +606,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
 
   it('a chat with a contact: searched on the networks the ear hears, started once, the operator\'s line sent by the primary as written, the reply live in it and in Chats, no turn', async () => {
     const f = people();
-    const n = await bootDoors({ primary: f.primary, networks: ['whatsapp', 'telegram'], io: () => ({}) });   // real files: the list's `speakers` and its live tick read them
+    const n = await bootDoors({ primary: f.primary, networks: ['whatsapp', 'telegram'], io: () => ({}) });   // real files: the list's `last` and its live tick read them
     expect((await (await n.call('GET', 'status')).json()).people).toBe(true);
     expect((await n.call('GET', 'people?q=t')).status).toBe(400);
     const r = await found(n);
@@ -638,7 +638,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     list.close();
     again.close();
     expect((await n.messages(encodeURIComponent(chat.id))).map((m) => [m.from, m.text])).toEqual([['operator', 'hello there'], ['Test Person', 'hi back']]);
-    expect((await (await n.call('GET', 'chats')).json()).find((c) => c.id === chat.id)).toMatchObject({ title: 'Test Person', being: null, surface: 'whatsapp', speakers: [{ name: 'Test Person' }] });
+    expect((await (await n.call('GET', 'chats')).json()).find((c) => c.id === chat.id)).toMatchObject({ title: 'Test Person', being: null, surface: 'whatsapp', last: { who: 'Test Person' } });
     expect((await (await n.call('POST', 'chats', { conversation: chat.conversation })).json()).id).toBe(chat.id);
     expect(n.turns).toEqual([]);
     await n.node.stop();

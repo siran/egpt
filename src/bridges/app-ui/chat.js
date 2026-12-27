@@ -682,9 +682,21 @@ export function chatView(chatId) {
   load();
   window.addEventListener('egpt-back', load);
 
+  // Android's Back (app.js): what is open over the messages closes, a pane returns to them; else the app's.
+  function back() {
+    if (viewer) viewer.back();
+    else if (!dropdown.el.hidden) dropdown.close();
+    else if (!menu.hidden) closeMenu();
+    else if (!found.hidden) found.hidden = true;
+    else if (shownPane !== 'chat') { tabs.show('chat'); history.back(); }
+    else return false;
+    return true;
+  }
+
   return {
     el,
     chatId,
+    back,
     onResize: keep,
     dispose() {
       keepScroll();

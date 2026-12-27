@@ -2,6 +2,7 @@
 // row (or its ⋯ button, or the context-menu key) opens Pin/Archive; archived chats leave the list and wait behind one "Archived (n)" row,
 // kept on this phone alone; the search still finds them, labelled. The press timer is faked, never waited for.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { sortBy } from './app-ui-menu.helper.mjs';
 import { readFileSync } from 'node:fs';
 
 class El extends EventTarget {
@@ -167,8 +168,7 @@ describe('archived chats', () => {
     t.archive('Alfa');
     expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'Archived (1)']);
     expect(JSON.parse(store.get(ARCH))).toEqual(['whatsapp/alfa']);
-    const sorter = t.v.el.find((e) => e.tagName === 'select');
-    for (const k of ['name', 'network']) { sorter.value = k; sorter.dispatchEvent(new Event('change')); expect(t.titles()).not.toContain('Alfa'); expect(t.titles().at(-1)).toBe('Archived (1)'); }
+    for (const k of ['name', 'network']) { sortBy(t.v, k); expect(t.titles()).not.toContain('Alfa'); expect(t.titles().at(-1)).toBe('Archived (1)'); }
     t.archive('Zeta');
     expect(t.titles().at(-1)).toBe('Archived (2)');
     t.v.dispose();

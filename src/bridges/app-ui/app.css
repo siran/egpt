@@ -126,10 +126,24 @@ button { font: inherit; color: inherit; }
 .people > .chips { padding: 6px 16px; }
 .people > .chips[hidden] { display: none; }
 .people .chip.clear { background: none; color: var(--muted); text-decoration: underline; }
-.controls { display: flex; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
-.controls[hidden] { display: none; }
-.controls .search { flex: 1; min-width: 0; }
-.sort { flex: none; font: inherit; padding: 8px 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
+/* the chats list: the search and ⋮ on top, its menu under ⋮, the + over the list's end */
+.view.chats { position: relative; }
+.bar.top { position: relative; justify-content: flex-end; }
+.bar.top .search { flex: 1; min-width: 0; min-height: 40px; border-radius: 999px; padding-inline: 16px; }
+.bar.top .search[hidden] { display: none; }
+.menubtn { position: relative; flex: none; width: 40px; height: 40px; }
+.menubtn .unread { position: absolute; top: 0; right: 0; }
+.menubtn .unread[hidden] { display: none; }
+.pressmenu.dropdown.topmenu { left: auto; right: 8px; top: calc(100% - 4px); }
+.topmenu button > .sub { flex: none; max-width: 60%; }
+.topmenu button.sep { border-top: 1px solid var(--border); border-radius: 0 0 10px 10px; }
+.fab { position: absolute; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 18px; background: var(--accent); color: var(--accent-text); box-shadow: 0 3px 10px rgb(0 0 0 / 0.35); }
+.fab .ico { width: 1.6rem; height: 1.6rem; }
+.chats .list { padding-bottom: 88px; }
+.side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.when { display: flex; align-items: center; gap: 4px; }
+.pinmark { display: inline-flex; color: var(--accent); font-size: 0.8rem; }
+.pinmark svg { fill: currentColor; }
 .name { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .name .title { min-width: 0; }
 .net { flex: none; display: inline-flex; color: var(--muted); }
@@ -139,16 +153,11 @@ button { font: inherit; color: inherit; }
 .net.matrix { color: var(--text); }
 .group .fold { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .group { display: flex; align-items: center; gap: 6px; padding: 6px 16px; background: var(--bg); color: var(--muted); font-size: 0.8rem; font-weight: 600; border-bottom: 1px solid var(--border); }
-.item { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
+.item { position: relative; display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
 .item .row { flex: 1; min-width: 0; width: auto; border-bottom: 0; }
 .pin { flex: none; width: 44px; border: 0; background: none; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
-.item.pinned .pin { color: var(--accent); }
-.item.pinned .pin svg { fill: currentColor; }
 .move { flex: none; width: 44px; border: 0; background: none; color: var(--accent); font-size: 1rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .move[disabled] { opacity: 0.3; cursor: default; }
-.reorder { flex: none; width: 40px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
-.reorder[hidden] { display: none; }
-.reorder[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .row.new .title { font-weight: 700; }
 .row.new .time { color: var(--text); }
 .unread { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--accent-2); }
@@ -333,27 +342,25 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .msg.found .bubble { outline: 2px solid var(--accent-2); animation: found 3s forwards; }
 @keyframes found { to { outline-color: transparent; } }
 
-/* archived chats: the row's ⋯ (a hold does the same), its menu, the end-of-list row, the label in a search */
+/* archived chats: a row's options (a hold; the ⋯ only for a keyboard or a screen reader), its menu, the end-of-list row, the label in a search */
 .item .row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
-.item .opts { flex: none; width: 44px; border: 0; background: none; color: var(--muted); font-size: 1rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.item .opts { position: absolute; right: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); border: 0; padding: 0; background: none; color: var(--muted); font-size: 1rem; cursor: pointer; }
+.item .opts:focus-visible { position: static; flex: none; width: 44px; height: auto; clip-path: none; display: inline-flex; align-items: center; justify-content: center; }
 .row.archived, .row.back { min-height: 44px; color: var(--muted); }
 .archtag { flex: none; padding: 0 6px; border-radius: 6px; background: var(--code); color: var(--muted); font-size: 0.72rem; font-weight: 400; }
 .chatmenu { position: fixed; bottom: 16px; z-index: 5; }
 .chatmenu button { min-height: 44px; min-width: 44px; }
 /* the chats list's first item: Saved and the beings, sideways */
-.strip { position: sticky; top: 0; z-index: 1; background: var(--panel); display: flex; gap: 4px; padding: 0 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; border-bottom: 1px solid var(--border); }
+.strip { position: sticky; top: 0; z-index: 1; background: var(--panel); display: flex; gap: 4px; padding: 0 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; border-bottom: 1px solid var(--border); }
 .tile {
-  position: relative; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 64px; min-height: 64px; padding: 4px 2px;
+  position: relative; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 2px; width: 64px; min-height: 64px; padding: 4px 2px;
   border: 0; background: none; color: var(--text); text-decoration: none; cursor: pointer; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none;
 }
 .tile:active { background: var(--code); }
 .tile .label { max-width: 100%; font-size: 0.75rem; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile.new .label { font-weight: 700; }
-/* several linked nodes: each being's node under it; a node not answering is dimmed (its text muted, never faded) */
-.strip.named .tile { justify-content: flex-start; width: 72px; }
-.tile .where, .tile .since { max-width: 100%; font-size: 0.68rem; color: var(--muted); text-align: center; }
-.tile .where { line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile .since { line-height: 1.2; }
+/* several linked nodes: a being's node under it when another has one so named; a node not answering is dimmed (its text muted, never faded) */
+.tile .where { max-width: 100%; font-size: 0.68rem; line-height: 1.35; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile.down .label { color: var(--muted); }
 .tile.down .avatar { opacity: 0.55; filter: grayscale(1); }
 .tile .unread { position: absolute; top: 3px; left: calc(50% + 9px); box-shadow: 0 0 0 2px var(--panel); }

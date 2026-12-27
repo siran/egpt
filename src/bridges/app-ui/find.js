@@ -43,22 +43,42 @@ async function searchSaved(q, limit, filter) {
     facets: { chats: newest((x) => x.conversation, (x) => ({ conversation: x.conversation, title: x.title, surface: x.surface })), people: newest((x) => (x.mine ? null : x.who), (x) => ({ who: x.who, ...(x.mine ? { mine: true } : {}) })) } };
 }
 
-export function searcher({ onChange, enabled = () => true }) {
-  // facets: of the search with no filter, kept while one is on
-  const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false, filter: ALL, facets: null, local: false };
+// away: the other nodes, asked too: { nodes: () => [{ node, name }], read(node, path) (nodes.js) }.
+export function searcher({ onChange, enabled = () => true, away = null }) {
+  // facets: of the search with no filter, kept while one is on. quiet: the other nodes that did not answer; waiting: still asked.
+  const s = { q: '', status: 'idle', results: [], more: false, partial: false, scanned: 0, total: 0, error: null, off: false, filter: ALL, facets: null, local: false, quiet: [], waiting: 0 };
   let timer = null, fallback = null, ctl = null, limit = PAGE, asking = false;   // asking: the node's answer is awaited
-  const end = () => { clearTimeout(timer); clearTimeout(fallback); timer = null; ctl?.abort(); ctl = null; };
+  let own = null, order = [], turn = 0;   // own: this node's answer to the search under way; order: the results' keys as shown
+  const far = new Map();   // node → its answer
+  const end = () => { turn++; clearTimeout(timer); clearTimeout(fallback); timer = null; ctl?.abort(); ctl = null; };
+  const forget = () => { far.clear(); order = []; own = null; Object.assign(s, { quiet: [], waiting: 0 }); };
+  // This node's results first, then the others' as they come, each message once; what is shown keeps its place.
+  function compose(f) {
+    if (!own) return;
+    const answers = [own, ...far.values()], all = new Map();
+    for (const x of answers.flatMap((r) => r.results)) { const key = `${x.conversation}\n${x.ts}\n${x.text}`; if (!all.has(key)) all.set(key, x); }
+    order = [...order.filter((k) => all.has(k)), ...[...all.keys()].filter((k) => !order.includes(k))];
+    s.results = order.map((k) => all.get(k));
+    s.more = answers.some((r) => r.more);
+    if (f.in != null || f.who != null || f.mine) return;
+    const union = (facet, key) => [...new Map(answers.flatMap((r) => r.facets?.[facet] ?? []).reverse().map((x) => [key(x), x])).values()].reverse();
+    s.facets = answers.some((r) => r.facets) ? { chats: union('chats', (c) => c.conversation), people: union('people', (p) => (p.mine ? '' : p.who)) } : null;
+  }
   function take(r, f, local) {
-    Object.assign(s, { status: 'done', error: null, local, results: r.results, more: r.more, partial: r.partial, scanned: r.scanned, total: r.total });
-    if (f.in == null && f.who == null && !f.mine) s.facets = r.facets ?? null;
+    own = r;
+    Object.assign(s, { status: 'done', error: null, local, partial: r.partial, scanned: r.scanned, total: r.total });
+    compose(f);
   }
   async function run() {
     timer = null;
     ctl = new AbortController();
     const mine = ctl;
     s.status = 'busy';
+    own = null;
+    const nodes = away?.nodes() ?? [];
+    Object.assign(s, { quiet: [], waiting: nodes.length });
     onChange();
-    const f = s.filter, q = s.q;
+    const f = s.filter, q = s.q, now = ++turn;
     let answered = false;
     const here = async () => {
       const r = await searchSaved(q, limit, f);
@@ -68,9 +88,20 @@ export function searcher({ onChange, enabled = () => true }) {
     };
     fallback = setTimeout(here, isOffline() ? 0 : WAIT_MS);
     asking = true;
+    const only = `${f.in == null ? '' : `&in=${encodeURIComponent(f.in)}`}${f.who == null ? '' : `&who=${encodeURIComponent(f.who)}`}${f.mine ? '&mine=1' : ''}`;
+    const path = `search?q=${encodeURIComponent(q)}&limit=${limit}${only}`;
+    for (const { node, name } of nodes) {
+      away.read(node, path).then(({ status, body }) => {
+        if (now !== turn) return;
+        s.waiting--;
+        if (body?.results) far.set(node, { ...body, results: body.results.map((x) => ({ ...x, node })) });
+        else if (status === 0) s.quiet = [...s.quiet, name];
+        compose(f);
+        onChange();
+      });
+    }
     try {
-      const only = `${f.in == null ? '' : `&in=${encodeURIComponent(f.in)}`}${f.who == null ? '' : `&who=${encodeURIComponent(f.who)}`}${f.mine ? '&mine=1' : ''}`;
-      const r = await api(`search?q=${encodeURIComponent(s.q)}&limit=${limit}${only}`, { signal: mine.signal });
+      const r = await api(path, { signal: mine.signal });
       if (mine.signal.aborted) return;
       asking = false;
       answered = true;
@@ -85,7 +116,7 @@ export function searcher({ onChange, enabled = () => true }) {
       answered = true;
       if (e.status === 404 || e.status === 403) Object.assign(s, { off: true, status: 'idle', results: [], filter: ALL, facets: null });
       else if (e.status === 400) Object.assign(s, { status: 'idle', results: [] });
-      else Object.assign(s, { status: 'error', error: e.message });
+      else { Object.assign(s, { status: 'error', error: e.message }); own = { results: [] }; compose(f); }
     }
     if (ctl === mine) ctl = null;
     onChange();
@@ -93,6 +124,7 @@ export function searcher({ onChange, enabled = () => true }) {
   const narrow = (change) => {
     end();
     limit = PAGE;
+    forget();
     Object.assign(s, { filter: { ...s.filter, ...change }, results: [], more: false, partial: false, error: null, local: false });
     run();
   };
@@ -110,6 +142,7 @@ export function searcher({ onChange, enabled = () => true }) {
       if (s.q && t === s.q && s.status !== 'error') return;   // a space typed: the same search
       end();
       limit = PAGE;
+      forget();
       if (t !== s.q) Object.assign(s, { filter: was?.filter ?? ALL, facets: was?.facets ?? null });
       if (s.off || !enabled() || t.length < MIN_CHARS) { Object.assign(s, { q: '', status: 'idle', results: [], more: false, partial: false, error: null, local: false }); return; }
       s.q = t;
@@ -201,6 +234,19 @@ export async function openAt(hit) {
   const id = hit.chat ?? (await api('chats', { method: 'POST', body: { conversation: hit.conversation } })).id;
   keepGoto(id, hit);
   return id;
+}
+// A hit as the text another node's page is opened with (egptNative.openHit, then its #/goto/): what keepGoto keeps and
+// holds a value, the text cut so the whole stays under HIT_MAX characters.
+const HIT_MAX = 8000, MARKS_MAX = 50;
+export function hitJson({ wid, ts, who, mine, text, marks, trunc }) {
+  const say = (t, cut) => JSON.stringify({ ...(wid != null ? { wid } : {}), ts, who, ...(mine ? { mine: true } : {}), text: t,
+    marks: (marks ?? []).filter(([, to]) => to <= t.length).slice(0, MARKS_MAX), ...(cut ? { trunc: true } : {}) });
+  let t = String(text ?? ''), out = say(t, trunc);
+  while (out.length >= HIT_MAX && t) {
+    t = t.slice(0, Math.floor((t.length * HIT_MAX * 0.95) / out.length)).replace(/[\uD800-\uDBFF]$/, '');
+    out = say(t, true);
+  }
+  return out;
 }
 export function keepGoto(chatId, hit) {
   try { sessionStorage.setItem(GOTO + chatId, JSON.stringify({ wid: hit.wid ?? null, ts: hit.ts, who: hit.who, mine: !!hit.mine, text: hit.text, marks: hit.marks, trunc: !!hit.trunc })); } catch { /* nothing kept: the chat opens at its end */ }

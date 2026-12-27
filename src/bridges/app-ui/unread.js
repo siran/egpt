@@ -23,7 +23,7 @@ export function loadSeen() {
   try {
     const s = JSON.parse(raw);
     if (!s || typeof s.seen !== 'object') throw new Error('seen chats: not a record');
-    return { init: s.init === true, seen: s.seen };
+    return { init: s.init === true, seen: s.seen, ...(s.nodes ? { nodes: s.nodes } : {}) };
   } catch (e) { showError(e); return { init: false, seen: {} }; }
 }
 
@@ -48,6 +48,31 @@ export function firstUse(state, rows) {
   for (const r of rows) if (r.in?.length && !state.seen[r.key]) state.seen[r.key] = last(r.in);
   state.init = true;
   write(state);
+}
+
+// Another node's first answer: each of its chats (seen mark "<node> <key>") starts as this node's mark of it, else as it
+// stands. rows: its [{ key, in }].
+export function firstUseOf(state, node, rows) {
+  Object.assign(state, loadSeen());
+  if (state.nodes?.[node]) return;
+  for (const r of rows) {
+    const key = `${node} ${r.key}`, mark = state.seen[r.key] ?? (r.in?.length ? last(r.in) : null);
+    if (mark) state.seen[key] = mark;
+  }
+  state.nodes = { ...state.nodes, [node]: true };
+  write(state);
+}
+
+// How many lines of a row are new. A row of several nodes (at: nodes.js): the lowest count among those up that heard any.
+export function freshOf(state, i) {
+  if (!i.at) return freshCount(state, i.key, i.in);
+  const up = i.at.filter((a) => !a.down), heard = (up.length ? up : i.at).filter((a) => a.in?.length);
+  return heard.length ? Math.min(...heard.map((a) => freshCount(state, a.seen, a.in))) : 0;
+}
+// A row seen: on every node that has it.
+export function markRow(i) {
+  if (!i.at) return markSeen(i.key, i.in);
+  for (const a of i.at) markSeen(a.seen, a.in);
 }
 
 // A chat opened (or shown, with a line come): seen up to its newest line from others. Never taken back.
