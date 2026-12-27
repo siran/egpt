@@ -106,4 +106,49 @@ describe('uploads.js', () => {
     await flush();
     expect([kept.size, uploads.outbox('c').length, revoked.length]).toEqual([0, 0, 1]);
   });
+
+  // The app's side of a share: each file's bytes by chunks, and one claim.
+  function app(files, { claim = true } = {}) {
+    const left = new Map(Object.entries(files).map(([k, parts]) => [k, parts.map((p) => btoa(p))]));
+    const native = { photoQuality: () => 'original', sharedChunk: vi.fn((k) => left.get(k)?.shift() ?? ''), sharedClaim: vi.fn(() => claim && kept.size > 0), sharedRefused: vi.fn() };
+    win.egptNative = native;
+    return native;
+  }
+  const share = { id: 'S', items: [
+    { id: 'A', key: 'k1', name: 'a.jpg', type: 'image/jpeg', size: 4, text: '@ana mira', batch: { id: 'B', count: 2, index: 0 } },
+    { id: 'C', key: 'k2', name: 'b.pdf', type: 'application/pdf', size: 1, text: '', batch: { id: 'B', count: 2, index: 1 } },
+  ] };
+
+  it('a shared batch: read by chunks, stored before the claim, then sent as the page\'s own, the gallery\'s quality rules', async () => {
+    const { uploads } = await page();
+    const native = app({ k1: ['jp', 'eg'], k2: ['p'] });
+    await win.egptShared('c', share);
+    await flush();
+    expect(native.sharedClaim).toHaveBeenCalledWith('S');
+    expect(native.sharedRefused).not.toHaveBeenCalled();
+    expect(await xhrs[0].body.text()).toBe('jpeg');
+    expect(xhrs[0].headers).toMatchObject({ 'X-Id': 'A', 'X-Caption': encodeURIComponent('@ana mira'), 'X-Document': '1', 'X-Batch': 'B', 'X-Batch-Index': '0' });
+    expect(uploads.outbox('c')[0].url).toBe('blob:1');   // shown from the phone's copy
+    expect([...kept.keys()]).toEqual(['A', 'C']);
+    xhrs[0].answer('m1');
+    await flush();
+    expect(xhrs[1].headers).toMatchObject({ 'X-Id': 'C', 'X-Batch-Index': '1' });
+    expect(xhrs[1].headers).not.toHaveProperty('X-Document');
+  });
+
+  it('a note alone goes the same way; a claim the app refuses or a short file leaves nothing behind and nothing sent', async () => {
+    const { uploads } = await page();
+    app({});
+    await win.egptShared('c', { id: 'S', items: [{ id: 'T', text: 'hola' }] });
+    await flush();
+    expect(sent).toEqual([['messages', 'T']]);
+    sent.length = 0;
+    for (const native of [() => app({ k1: ['jpeg'], k2: ['p'] }, { claim: false }), () => app({ k1: ['jp'], k2: ['p'] })]) {
+      const n = native();
+      await win.egptShared('c', share);
+      await flush();
+      expect(n.sharedRefused).toHaveBeenCalledWith('S');
+      expect([sent.length, kept.size, uploads.outbox('c').length]).toEqual([0, 0, 0]);
+    }
+  });
 });
