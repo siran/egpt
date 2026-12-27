@@ -2,7 +2,7 @@
 import { api } from './api.js';
 import { h, header, hhmm, uptime, size, whenShort, showError, clearError, refreshing, inAndroid } from './dom.js';
 import { t, lang, setLang, num } from './i18n.js';
-import { theme, setTheme, MODES, DEFAULT_ACCENT, DEFAULT_ACCENT2 } from './theme.js';
+import { theme, setTheme, MODES, LOOKS } from './theme.js';
 import { photoQuality, setPhotoQuality } from './photo.js';
 import { withKeys, sendKey, setSendKey } from './composer.js';
 
@@ -33,16 +33,17 @@ function themeBox() {
   const box = h('div', { class: 'themebox' });
   const draw = () => {
     const cur = theme();
-    const modeName = { system: t('System'), light: t('Light'), dark: t('Dark') };
+    const modeName = { system: t('System'), light: t('Milk'), 'french-toast': t('French toast'), arabic: t('Arabic'), vienna: t('Vienna'), italian: t('Italian'), dark: t('Night') };
+    const look = (m) => h('span', LOOKS[m] ? { class: 'look', style: `--look-bg:${LOOKS[m].panel};--look-a:${LOOKS[m].accent}`, 'aria-hidden': 'true' } : { class: 'look auto', 'aria-hidden': 'true' });
+    const automatic = (key) => h('button', { type: 'button', class: 'swatch auto', 'data-color': 'auto', 'aria-pressed': String(cur[key] === ''), onclick: pick({ [key]: '' }) }, t('Automatic'));
     const pick = (patch) => () => { setTheme(patch); draw(); };
     const swatch = (key, color, name) => h('button', { type: 'button', class: 'swatch', style: `--sw:${color}`, 'aria-label': name, title: name, 'data-color': color, 'aria-pressed': String(cur[key] === color), onclick: pick({ [key]: color }) });
     box.replaceChildren(
-      h('div', { class: 'modes' }, MODES.map((m) => h('button', { type: 'button', class: cur.mode === m ? 'btn primary' : 'btn', 'data-mode': m, 'aria-pressed': String(cur.mode === m), onclick: pick({ mode: m }) }, modeName[m]))),
+      h('div', { class: 'modes' }, MODES.map((m) => h('button', { type: 'button', class: cur.mode === m ? 'btn primary' : 'btn', 'data-mode': m, 'aria-pressed': String(cur.mode === m), onclick: pick({ mode: m }) }, look(m), modeName[m]))),
       h('span', { class: 'lab' }, t('Accent color')),
-      h('div', { class: 'swatches' }, SWATCHES().map(([c, name]) => swatch('accent', c, name))),
+      h('div', { class: 'swatches' }, SWATCHES().map(([c, name]) => swatch('accent', c, name)), automatic('accent')),
       h('span', { class: 'lab' }, t('Second color')),
-      h('div', { class: 'swatches' }, SWATCHES().map(([c, name]) => swatch('accent2', c, name)),
-        h('button', { type: 'button', class: 'swatch auto', 'data-color': 'auto', 'aria-pressed': String(cur.accent2 === DEFAULT_ACCENT2), onclick: pick({ accent2: DEFAULT_ACCENT2 }) }, t('Automatic'))));
+      h('div', { class: 'swatches' }, SWATCHES().map(([c, name]) => swatch('accent2', c, name)), automatic('accent2')));
   };
   draw();
   return box;

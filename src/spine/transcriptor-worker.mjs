@@ -134,7 +134,7 @@ export function createTranscriptorWorker({
           onLog,
         });
         if (closed) { whisper.stop(); return; }   // stopped mid-start
-        transcribe = makeWhisperServerTranscriber({ url: whisper.url, ffmpeg: audioCfg.ffmpeg_command, language: audioCfg.language });
+        transcribe = makeWhisperServerTranscriber({ url: whisper.url, ffmpeg: audioCfg.ffmpeg_command, language: audioCfg.language, restart: whisper.restart });
       }
       const s = await listenRetrying(() => startTranscriptorServer({ port, bind, keyB64, audioCfg, transcribe, stateDir, onLog }), {
         signal: stopping.signal, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn,

@@ -41,19 +41,22 @@
 //        a sha already decoded or in flight is left as it is. 400 sha mismatch/bad json · 401 bad/stale
 //        signature · 422 empty transcript.
 
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { keyFromString } from './bus-sign.mjs';
 import { transcribeAudioFile } from './transcribe.mjs';
+import { createTurns } from './whisper-server.mjs';
 import { createDecodeOnce, fileStore, sha256Hex } from './decode-once.mjs';
 
 export const TRANSCRIPTOR_DEFAULT_PORT = 23390;
-const MAX_BODY_BYTES = 32 * 1024 * 1024;   // voice notes are <1MB; 32MB is a generous ceiling
+const MAX_BODY_BYTES = 50 * 1024 * 1024;   // the largest file the app takes
+const BEAT_MS = 10_000;
 const SIG_MAX_AGE_MS = 60_000;
-const CLIENT_TIMEOUT_MS = 45_000;          // GPU whisper is seconds; 45s covers a long note
+const CLIENT_TIMEOUT_MS = 45_000;          // the longest a worker may stay silent
 const MEMORY_FILE = 'transcriptor-decoded.json';   // the worker's decoded transcripts, in the node's state/
 
 // ── signing (shared by client + server; exported for tests) ──────────
@@ -88,16 +91,17 @@ export async function startTranscriptorServer({
   audioCfg = {},
   transcribe = transcribeAudioFile,
   stateDir = null,                          // the node's state/ folder: where the memory of decoded transcripts lives
+  beatMs = BEAT_MS,
   onLog = () => {},
 } = {}) {
   if (!keyB64) throw new Error('startTranscriptorServer: keyB64 (bus.key) is required');
 
   // ONE DECODE AT A TIME (operator 2026-09-16). This endpoint is the machine's chokepoint: on
   // 2026-09-14 dolly ran three whisper-cli at once and paged until none finished, and a resident
-  // whisper-server corrupts its state when two decodes overlap. Signed requests queue FIFO
-  // behind `tail`; `waiting` counts the ones in flight or queued (a request's arrival position).
-  // A caller that gives up while queued (its timeoutMs counts the wait) loses its turn: its
-  // decode never starts.
+  // whisper-server corrupts its state when two decodes overlap. Signed requests queue FIFO for
+  // a turn (createTurns: a long recording gives it up between pieces); `waiting` counts the ones in
+  // flight or queued (a request's arrival position). A caller that gives up while queued loses its
+  // turn: its decode never starts.
   //
   // ONE DECODE PER BYTES (src/tools/decode-once.mjs). The same note arrives from both nodes, and from
   // each node once per connection whose account is in the chat. A request whose bytes are already
@@ -108,25 +112,23 @@ export async function startTranscriptorServer({
   // THAT MEMORY OUTLIVES THE WORKER (operator 2026-09-17). With the node's state/ folder it is kept in
   // one file there (decode-once.mjs owns its bounds), so a node catching up after sleep or a restart is
   // answered without a decode, and a lookup (GET /v1/transcript/<sha256>) answers without the audio.
-  let tail = Promise.resolve();
+  const take = createTurns();
   let waiting = 0;
   const decodeOnce = createDecodeOnce({ store: stateDir ? fileStore(join(stateDir, MEMORY_FILE), (m) => onLog(`transcriptor: ${m}`)) : null });
 
-  // One body's decode, queued behind `tail`. job.waiters counts the requests waiting for it; when the
+  // One body's decode, queued for its turn. job.waiters counts the requests waiting for it; when the
   // last of them leaves before its turn, job.cancel() settles it empty, so nothing joins it any more.
   function enqueue(body, from, t0) {
     const job = { waiters: 0, started: false, cancelled: false };
     const position = waiting;
     waiting += 1;
     if (position > 0) onLog(`transcriptor: ${body.length}b from ${from} waits — queue position ${position}`);
-    const prev = tail;
-    let release;
-    tail = new Promise((r) => { release = r; });
+    const turn = take();
     job.result = new Promise((resolve, reject) => {
       job.cancel = () => { job.cancelled = true; resolve(null); };
       (async () => {
-        await prev;
-        if (job.cancelled) { release(); return null; }
+        await turn.ready;
+        if (job.cancelled) { turn.release(); return null; }
         job.started = true;
         const waited = Date.now() - t0;
         // Extension is irrelevant — ffmpeg sniffs the container from content.
@@ -135,7 +137,7 @@ export async function startTranscriptorServer({
         try {
           await writeFile(tmp, body);
           const vmeta = {};
-          const transcript = await transcribe(tmp, audioCfg, onLog, vmeta);
+          const transcript = await transcribe(tmp, audioCfg, onLog, vmeta, turn.between);
           if (!transcript) onLog(`transcriptor: transcription EMPTY (${body.length}b, waited ${waited}ms, decoded in ${Date.now() - t1}ms) — caller will fall back`);
           else onLog(`transcriptor: ${body.length}b → ${transcript.length}ch for ${from} (waited ${waited}ms, decoded in ${Date.now() - t1}ms)`);
           return { transcript, meta: vmeta };
@@ -144,7 +146,7 @@ export async function startTranscriptorServer({
           throw e;
         } finally {
           waiting -= 1;
-          release();
+          turn.release();
           unlink(tmp).catch(() => { /* tmp cleanup is best-effort */ });
         }
       })().then(resolve, reject);
@@ -170,8 +172,11 @@ export async function startTranscriptorServer({
           onLog(`transcriptor: ${from} left after ${Date.now() - t0}ms queued — its decode will not run`);
         });
       }
+      // "Still on it": an interim 102 while the caller waits, so a long decode is not taken for a dead worker.
+      const beat = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.writeProcessing(); }, beatMs);
       let decoded;
       try { decoded = await job.result; } catch (e) { return json(500, { ok: false, error: String(e?.message ?? e) }); }
+      finally { clearInterval(beat); }
       if (!decoded) return;                                      // every request for it left before its turn
       const ms = Date.now() - t0;
       if (!decoded.transcript) return json(422, { ok: false, error: 'transcription produced nothing', ms });
@@ -281,31 +286,58 @@ export async function startTranscriptorServer({
 // Throws on transport/auth/server errors and on empty transcription —
 // every throw is the wrapper's signal to fall back to local whisper.
 //
+// `timeoutMs` is the longest the worker may stay SILENT: a worker still on it says so (102), and the wait goes on.
+// (node:http, not fetch(): fetch() gives up on any response after 300s.)
+function send(url, { method = 'GET', headers, body, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const fail = (e) => { clearTimeout(timer); reject(e); };
+    const req = (url.startsWith('https:') ? httpsRequest : httpRequest)(url, { method, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => { arm(); chunks.push(c); });
+      res.on('error', fail);
+      res.on('end', () => {
+        clearTimeout(timer);
+        let json = {};
+        try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not ours: judged by status */ }
+        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json });
+      });
+    });
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => req.destroy(Object.assign(new Error(`timeout: no word from the worker in ${timeoutMs}ms`), { name: 'TimeoutError' })), timeoutMs);
+    };
+    req.on('information', arm);
+    req.on('error', fail);
+    arm();
+    req.end(body);
+  });
+}
+
 // HANDSHAKE FIRST (operator 2026-09-17): "the initial request is handshake of 'do you have this sha?': if
 // no then 'sending audio', if yes then 'response is transcript'". A lookup that is not a transcript (the
-// worker's 404 unknown, an older worker's 404 not found, any failure) reads as unknown and the audio is
-// POSTed as before, so a lookup never costs the transcript. One timeout covers both requests.
+// worker's 404 unknown, an older worker's 404 not found, any failure but a timeout) reads as unknown and the audio is
+// POSTed as before, so a lookup never costs the transcript.
 export async function transcribeViaEndpoint(audioPath, { endpoint, keyB64, timeoutMs = CLIENT_TIMEOUT_MS }, log = () => {}, meta = null) {
   const body = await readFile(audioPath);
   const sha = sha256Hex(body);
   const url = endpoint.replace(/\/+$/, '');
-  const signal = AbortSignal.timeout(timeoutMs);
   const signed = () => { const ts = Date.now(); return { 'x-egpt-ts': String(ts), 'x-egpt-sig': _signSha(keyB64, ts, sha) }; };
-  const known = await fetch(`${url}/v1/transcript/${sha}`, { headers: signed(), signal })
-    .then(async (r) => { const k = await r.json(); return r.ok && k.ok && k.transcript ? k : null; })
-    .catch(() => null);
+  const known = await send(`${url}/v1/transcript/${sha}`, { headers: signed(), timeoutMs })
+    .then((r) => (r.ok && r.json.ok && r.json.transcript ? r.json : null))
+    .catch((e) => { if (e.name === 'TimeoutError') throw e; return null; });
   let j = known;
   if (!j) {
-    const res = await fetch(`${url}/v1/transcribe`, {
+    const res = await send(`${url}/v1/transcribe`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
         ...signed(),
       },
       body,
-      signal,
+      timeoutMs,
     });
-    j = await res.json().catch(() => ({}));
+    j = res.json;
     if (!res.ok || !j.ok || !j.transcript) {
       // status rides on the error so the pipeline can tell a refused FILE (413) from a failing worker.
       throw Object.assign(new Error(`worker ${res.status}: ${j.error ?? 'no transcript'}`), { status: res.status });
