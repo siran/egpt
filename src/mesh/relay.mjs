@@ -157,7 +157,7 @@ const appendVia = (existing, hop) => { const e = String(existing ?? '').trim(); 
 // The `by:` for a sender with no name. A placeholder, not an identity: two envelopes carrying it are not
 // "the same person" (spine/mesh.mjs tests for it).
 export const ANON_SENDER = 'someone';
-const THINKING_STATUS = '🤔 thinking…';
+export const THINKING_STATUS = '🤔 thinking…';
 const STRUCTURAL_STATUS = '🔗 relaying…';
 // A shell origin has no editable message id; a synthetic `noid:N` key keeps two of its relays from sharing
 // one `awaiting` slot.

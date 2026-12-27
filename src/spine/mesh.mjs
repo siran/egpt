@@ -11,11 +11,10 @@
 //
 // The chat that carries an envelope is the relay agent's own `relay_channel`. A node with no
 // relay agents originates nothing; it can still answer what reaches it.
-import { createMeshRelay, encodeMesh, parseMesh, agentPaths, ANON_SENDER } from '../mesh/relay.mjs';
+import { createMeshRelay, encodeMesh, parseMesh, agentPaths, ANON_SENDER, THINKING_STATUS as PLACEHOLDER } from '../mesh/relay.mjs';
 import { personaStamp, makeWrapPersona } from '../bridges/persona-wrap.mjs';
 import { addressed, mayWake } from './router.mjs';
 import { makeOutbound } from './sender.mjs';
-const PLACEHOLDER = '🤔 thinking…';
 // A relayed turn queued behind another on the same key says so.
 const QUEUED = (ahead) => `🤔 waiting behind ${ahead}…`;
 const textOf = (v) => (typeof v === 'string' ? v : v?.text ?? '');
