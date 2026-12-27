@@ -1,5 +1,5 @@
 // app-ui-scroll.test.mjs — a chat's scroll while a reply streams (src/bridges/app-ui/chat.js), on a small fake DOM with a
-// stubbed layout: a new being's message is followed to the viewport's top, then left; scrolled up, it is never moved; a pill says what is below.
+// stubbed layout: a new being's message is followed to the viewport's top, then left; scrolled up, it is never moved; an arrow goes back down and counts what came.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 class El extends EventTarget {
@@ -91,9 +91,9 @@ describe('a chat scroll', () => {
     const grow = (i, h) => { heights.set(rows()[i], h); };
     await flush();
     rows().forEach(place);
-    const pill = v.el.find((e) => e.className === 'newpill');
+    const down = v.el.find((e) => e.className === 'godown'), count = () => { const n = down.find((e) => e.className === 'unread n'); return n.hidden ? null : n.textContent; };
     const stream = () => byUrl('/app/chats/app%3Aegpt/events?since=' + Math.max(0, ...messages.map((m) => m.seq)));
-    return { v, scroller, rows, pill, grow, place, stream, setTop: (t) => { top = t; scroller.dispatchEvent(new Event('scroll')); } };
+    return { v, scroller, rows, down, count, grow, place, stream, setTop: (t) => { top = t; scroller.dispatchEvent(new Event('scroll')); } };
   }
   const byUrl = (url) => streams.filter((s) => s.url === url).at(-1);
   const hist = () => Array.from({ length: 8 }, (_, i) => line(i + 1, i % 2 ? 'e' : 'operator', `m${i}`));
@@ -118,31 +118,32 @@ describe('a chat scroll', () => {
     v.dispose();
   });
 
-  it('scrolled up, edits never move the scroll; a pill appears, and a tap goes to the bottom', async () => {
-    const { v, scroller, rows, pill, grow, place, setTop, stream: es } = await open(hist());
-    expect(pill.hidden).toBe(true);
+  it('scrolled up, edits never move the scroll; the arrow shows, counts new messages, and a tap goes to the bottom', async () => {
+    const { v, scroller, rows, down, count, grow, place, setTop, stream: es } = await open(hist());
+    expect(down.hidden).toBe(true);
     push(es(), stream('a', 21)); place(rows()[8]);
     setTop(120);   // the reader goes up
-    expect(pill.hidden).toBe(true);
+    expect([down.hidden, count()]).toEqual([false, null]);
     grow(8, 800); push(es(), stream('ab', 22));
     grow(2, 400); push(es(), { ...line(3, 'operator', 'edit'), seq: 23 });
-    expect(scroller.scrollTop).toBe(120);
-    expect(pill.hidden).toBe(false);
+    expect([scroller.scrollTop, count()]).toEqual([120, null]);
     push(es(), line(30, 'e', 'otra'));
-    expect(scroller.scrollTop).toBe(120);
-    pill.dispatchEvent(new Event('click'));
+    expect([scroller.scrollTop, count()]).toEqual([120, '1']);
+    down.dispatchEvent(new Event('click'));
     expect(scroller.scrollTop).toBe(scroller.scrollHeight - VIEW);
-    expect(pill.hidden).toBe(true);
+    expect([down.hidden, count()]).toEqual([true, null]);
     v.dispose();
   });
 
-  it('the pill goes when the reader scrolls back to the bottom', async () => {
-    const { v, scroller, pill, setTop, stream: es } = await open(hist());
+  it('the arrow goes, its count with it, when the reader scrolls back to the bottom', async () => {
+    const { v, scroller, down, count, setTop, stream: es } = await open(hist());
     setTop(0);
     push(es(), line(30, 'e', 'otra'));
-    expect(pill.hidden).toBe(false);
+    expect([down.hidden, count()]).toEqual([false, '1']);
     setTop(scroller.scrollHeight);
-    expect(pill.hidden).toBe(true);
+    expect(down.hidden).toBe(true);
+    setTop(0);
+    expect(count()).toBe(null);
     v.dispose();
   });
 

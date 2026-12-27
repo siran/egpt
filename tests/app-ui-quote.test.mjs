@@ -69,14 +69,13 @@ async function open(messages) {
 }
 
 describe('the quote in a bubble', () => {
-  it('is a button; a tap scrolls to the message it answers, by its id or the chat\'s, and marks it for a moment', async () => {
+  it('is a button; a tap scrolls to the message it answers, by its id or the chat\'s, and marks it until another is', async () => {
     const t = await open([person(1, 'Ada', 'first'), person(2, 'Bo', 'two', { reply_to: { id: 'w1', from: 'Ada', text: 'first' } }),
       person(3, 'Cy', 'three', { reply_to: { wid: '2', from: 'Bo', text: 'two' } })]);
     expect([t.quote(1).tagName, t.quote(1).type, t.quote(1).title]).toEqual(['button', 'button', 'Go to the quoted message']);
     Object.assign(t.scroller, { scrollHeight: 2000, clientHeight: 300 });
     t.rows()[0].top = 500;
     t.rows()[1].top = 900;
-    vi.useFakeTimers();
     t.click(t.quote(1));
     expect(t.scroller.scrolls).toEqual([{ top: 400, behavior: 'smooth' }]);
     expect(t.rows()[0].classList.contains('found')).toBe(true);
@@ -84,8 +83,6 @@ describe('the quote in a bubble', () => {
     t.click(t.quote(2));
     expect(t.scroller.scrolls.at(-1).top).toBe(800);
     expect(t.rows().map((r) => r.classList.contains('found'))).toEqual([false, true, false]);
-    vi.advanceTimersByTime(3000);
-    expect(t.rows()[1].classList.contains('found')).toBe(false);
   });
 
   it('one the page has not got: what the node said of it, as an older search result; nothing said, a line', async () => {
