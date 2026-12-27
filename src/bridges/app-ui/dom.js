@@ -64,6 +64,8 @@ export function dayLabel(ts) {
 // A list's time: HH:mm today, the day otherwise.
 export const whenShort = (ts) => (!ts ? '' : dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
 
+export const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
+
 export function size(n) {
   if (n < 1024) return `${n} B`;
   const units = ['KB', 'MB', 'GB'];

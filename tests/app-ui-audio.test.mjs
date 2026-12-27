@@ -135,7 +135,7 @@ describe('audio in the chat', () => {
   describe('read aloud', () => {
     const readAloud = (v, row) => {
       row.find((e) => e.className === 'more').dispatchEvent(new Event('click'));
-      return v.el.find((e) => e.className === 'pressmenu').all((e) => e.tagName === 'button').find((b) => b.text() === 'Read aloud');
+      return v.el.find((e) => e.className === 'pressmenu').all((e) => e.tagName === 'button').find((b) => b.kids.at(-1).text?.() === 'Read aloud');
     };
     const native = () => { const speak = vi.fn(), stopSpeaking = vi.fn(); window.egptNative = { speak, stopSpeaking }; return { speak, stopSpeaking }; };
 

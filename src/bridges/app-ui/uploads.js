@@ -14,7 +14,7 @@ export const isMedia = (mime) => /^(image|video)\//.test(mime ?? '');
 
 // items: { chatId, id, n, file, text, …, state: 'taking' (a share not yet claimed) | 'ready' | 'going' | 'waiting' | 'held' (in the app's outbox) | 'failed' }
 const chats = new Map();     // chatId → { items, busy, watchers }
-const locals = new Map();    // `chatId message id` → { url, mime }: the phone's copy of what was sent
+const locals = new Map();    // `chatId message id` → { url, mime, file }: the phone's copy of what was sent
 const sentFiles = new Map(); // file id → { file, text, document }: what a failed save sends again
 let last = 0, restored = null;
 
@@ -27,7 +27,7 @@ export const forgetSent = (fileId) => sentFiles.delete(fileId);
 
 function keepLocal(chatId, msgId, item) {
   if (!item.url || locals.has(`${chatId} ${msgId}`)) return;
-  locals.set(`${chatId} ${msgId}`, { url: item.url, mime: item.file.type });
+  locals.set(`${chatId} ${msgId}`, { url: item.url, mime: item.file.type, file: item.file });
   for (const [k, v] of [...locals].slice(0, -LOCAL)) { URL.revokeObjectURL(v.url); locals.delete(k); }
 }
 

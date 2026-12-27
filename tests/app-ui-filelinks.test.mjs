@@ -95,7 +95,7 @@ describe('a hold on a path of the folder', () => {
     const t = await open(MSG);
     hold(t, t.anchor('desktop/obra/notas.md'));
     expect(t.menu.hidden).toBe(false);
-    expect(t.labels()).toEqual(['notas.md', 'Open', 'Go to folder', 'Download', 'Copy path', 'Select text', '(reactions)', 'Reply', 'Quote message', 'Copy']);
+    expect(t.labels()).toEqual(['notas.md', 'Open', 'Go to folder', 'Download', 'Copy path', 'Select text', '(reactions)', 'Reply', 'Forward', 'Select', 'Quote message', 'Copy']);
   });
 
   it('Open, Go to folder, Copy path and Select text do what they say, and the menu closes', async () => {
@@ -132,7 +132,7 @@ describe('a hold on a path of the folder', () => {
   it('a directory: the same without Download; Open is the directory, Go to folder the one above', async () => {
     const t = await open(MSG);
     hold(t, t.anchor('desktop/obra/'));
-    expect(t.labels()).toEqual(['obra', 'Open', 'Go to folder', 'Copy path', 'Select text', '(reactions)', 'Reply', 'Quote message', 'Copy']);
+    expect(t.labels()).toEqual(['obra', 'Open', 'Go to folder', 'Copy path', 'Select text', '(reactions)', 'Reply', 'Forward', 'Select', 'Quote message', 'Copy']);
     t.click(t.entry('Open'));
     expect(location.hash).toBe('#/folder/app%3Aegpt/desktop%2Fobra');
     hold(t, t.anchor('desktop/obra/'));
@@ -160,7 +160,7 @@ describe('a hold on a path of the folder', () => {
     const a = t.anchor('sin/conocer.md');
     expect(fire(t.bubble(), 'contextmenu', t.bubble().find((e) => e.className === 'md')).defaultPrevented).toBe(false);
     hold(t, a);
-    expect(t.labels()).toEqual(['(reactions)', 'Reply', 'Quote message', 'Copy', 'Select text']);
+    expect(t.labels()).toEqual(['(reactions)', 'Reply', 'Forward', 'Select', 'Quote message', 'Copy', 'Select text']);
   });
 
   it('closes with a tap outside, not one inside; scrolls instead of overflowing (a max height)', async () => {
@@ -179,7 +179,7 @@ describe('a hold elsewhere in a bubble, and a guest', () => {
   it('today\'s menu plus Select text, from a hold or from ⋯', async () => {
     const t = await open([line(1, 'e', 'sin rutas')]);
     hold(t);
-    expect(t.labels()).toEqual(['(reactions)', 'Reply', 'Quote message', 'Copy', 'Select text']);
+    expect(t.labels()).toEqual(['(reactions)', 'Reply', 'Forward', 'Select', 'Quote message', 'Copy', 'Select text']);
     t.click(t.entry('Select text'));
     expect(ranges).toEqual(['clear', t.v.el.find((e) => e.className === 'md')]);
     t.click(t.bubble().find((e) => e.className === 'more'));
@@ -190,7 +190,7 @@ describe('a hold elsewhere in a bubble, and a guest', () => {
     role = 'guest';
     const t = await open([line(1, 'e', 'Está en desktop/obra/notas.md')]);
     hold(t, t.anchor('desktop/obra/notas.md'));
-    expect(t.labels()).toEqual(['(reactions)', 'Reply', 'Quote message', 'Copy', 'Select text']);
+    expect(t.labels()).toEqual(['(reactions)', 'Reply', 'Forward', 'Select', 'Quote message', 'Copy', 'Select text']);
     expect(fetch.mock.calls.some(([u]) => u === '/app/folder/resolve')).toBe(false);
   });
 });

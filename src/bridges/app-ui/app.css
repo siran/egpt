@@ -354,6 +354,26 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .archtag { flex: none; padding: 0 6px; border-radius: 6px; background: var(--code); color: var(--muted); font-size: 0.72rem; font-weight: 400; }
 .chatmenu { position: fixed; bottom: 16px; z-index: 5; }
 .chatmenu button { min-height: 44px; min-width: 44px; }
+/* beside what opened it (archive.js, menu.js): vertical, one item per line, placed by script inside its pane */
+.pressmenu[data-beside] { position: absolute; bottom: auto; right: auto; transform: none; z-index: 5; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; min-width: 200px; max-width: calc(100% - 16px); overscroll-behavior: contain; border-radius: var(--radius); }
+.pressmenu[data-beside][hidden] { display: none; }
+.pressmenu[data-beside] > button, .pressmenu[data-beside] > a { display: flex; flex: none; align-items: center; gap: 12px; min-height: 44px; border-radius: 10px; text-align: left; }
+.pressmenu[data-beside] > button:hover, .pressmenu[data-beside] > a:hover { background: var(--code); }
+.pressmenu[data-beside] > .menutitle { flex: none; max-width: 18rem; align-self: center; }
+.pressmenu[data-beside] > .reactrow { flex: none; justify-content: center; }
+.pressmenu[data-beside] .ico { width: 1.25rem; height: 1.25rem; color: var(--muted); }
+/* selection mode (select.js): the whole row takes the tap, a check at its left */
+.bar[hidden] { display: none; }
+.messages.selecting .msg { position: relative; cursor: pointer; padding-left: 34px; border-radius: 8px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.messages.selecting .msg > * { pointer-events: none; }
+.messages.selecting .msg::before { content: ""; position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; border: 2px solid var(--muted); border-radius: 50%; line-height: 18px; text-align: center; font-size: 0.85rem; font-weight: 700; }
+.messages.selecting .msg.picked { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.messages.selecting .msg.picked::before { content: "✓"; background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.selbar .icon:disabled { opacity: 0.35; cursor: default; }
+.selbar .icon[hidden] { display: none; }
+.toast { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 4px; width: max-content; max-width: calc(100% - 24px); padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); box-shadow: 0 2px 8px rgb(0 0 0 / 0.25); font-size: 0.9rem; }
+.toast[hidden] { display: none; }
+.toast .said { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 /* a being's row (chats.js): its node after the name when another has one so named; a node not answering is dimmed (its text muted, never faded) */
 .row .where { flex: none; font-size: 0.75rem; font-weight: 400; color: var(--muted); }
 .row.down .title { color: var(--muted); }
@@ -399,6 +419,7 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .today .tsec .list2 .more { padding: 9px 16px; }
 
 /* a chat's header: the name is a button, its dropdown under the bar, over the messages */
+.view.chat { position: relative; }
 .view.chat > .bar { position: relative; }
 .bar h1 > .chatname { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 48px; margin: -6px 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .avatarbox { position: relative; flex: none; display: inline-flex; }
@@ -490,6 +511,16 @@ button.fab { border: 0; cursor: pointer; }
 .linknote { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
 .sendto { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg); }
 .sendto[hidden] { display: none; }
+.sendto .row.picked { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.sendto .row[aria-pressed]::before { content: ""; flex: none; box-sizing: border-box; width: 22px; height: 22px; border: 2px solid var(--muted); border-radius: 50%; line-height: 18px; text-align: center; font-weight: 700; }
+.sendto .row.picked::before { content: "✓"; background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.sendfoot { padding: 8px 12px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--border); }
+.sendfoot[hidden] { display: none; }
+.sendline { display: flex; align-items: center; gap: 12px; }
+.sendline .btn { min-height: 44px; }
+.sendline .btn:disabled { opacity: 0.4; cursor: default; }
+.leftout { color: var(--muted); max-height: 5rem; overflow-y: auto; }
+.leftout:not(:empty) { margin-bottom: 6px; }
 .photoq { display: flex; flex-wrap: wrap; gap: 6px; }
 .diary h2 { margin: 6px 4px 8px; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
 .diary h3 { margin: 12px 4px 6px; font-size: 0.9rem; color: var(--muted); }

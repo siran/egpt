@@ -9,7 +9,7 @@
 // An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
 // the picker to choose it again.
 // Text selected in a bubble shows Quote (quote.js). A hold on a bubble selects natively; the menu (⋯ in its meta line, or a
-// hold that ends with nothing selected) offers the reactions, Reply, Quote message, Copy and Select text; held on a path of the folder, that file's menu first (folder.js). Reply shows a strip over the
+// hold that ends with nothing selected) offers the reactions, Reply, Forward (forward.js), Select (select.js), Quote message, Copy and Select text; held on a path of the folder, that file's menu first (folder.js). Reply shows a strip over the
 // composer; the next text goes with reply_to, and the bubble quotes its message in a small header, a tap on it going there. In a door they are made on
 // its real chat: your reaction there is shown under your name (status.you), a message with no id in the chat yet says so.
 // A message's reactions (the emoji train, the steer ack, yours) are chips at its bubble's corner, redrawn as each edit comes;
@@ -28,7 +28,7 @@
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
 import { queueSend, queuedFor, unqueue, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
-import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop } from './dom.js';
+import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop, isAudio } from './dom.js';
 import { stampOf } from './chats.js';
 import { linkedNodes } from './nodes.js';
 import { t } from './i18n.js';
@@ -50,9 +50,13 @@ import { press } from './press.js';
 import { saved, textOf } from './saved.js';
 import { photoQuality, shrinkable, howToSend } from './photo.js';
 import * as uploads from './uploads.js';
+import { selection } from './select.js';
+import { sendTo, forwardLine } from './sendto.js';
+import { plan, forward } from './forward.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
 const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
+const TOAST_MS = 6000;
 const SIZES_KEY = 'egpt-img-sizes', SIZES_MAX = 500, THUMB_H = 320;   // THUMB_H: app.css's
 // Each image's size as it was first seen on this phone, so its room is held while it loads: { file id: [width, height] }.
 const sizes = () => { try { return JSON.parse(localStorage.getItem(SIZES_KEY)) ?? {}; } catch { return {}; } };
@@ -65,7 +69,6 @@ function keepSize(id, w, h) {
 }
 const isImage = (mime) => /^image\//.test(mime ?? '');
 const isVideo = (mime) => /^video\//.test(mime ?? '');
-const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
 
 export function chatView(chatId) {
   let chat = { id: chatId, emoji: '' };
@@ -142,16 +145,19 @@ export function chatView(chatId) {
     within: (r) => (bubbleOf(r.commonAncestorContainer) ? {} : null),
     onQuote: (text) => box.add(`${asQuote(text)}\n\n`),
   });
-  const menu = h('div', { class: 'pressmenu', hidden: true });
+  const menu = rowMenu({ cls: '', label: t('Message options'), pane: () => pane });
   const newCount = h('span', { class: 'unread n', hidden: true });
   const down = h('button', { type: 'button', class: 'godown', hidden: true, 'aria-label': t('Go to the latest message'), title: t('Go to the latest message'), onclick: () => { follow = null; toBottom(); } }, icon('chevron-down'), newCount);
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
-  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, down, stopBtn, menu, attach.el);
+  const toast = h('div', { class: 'toast', role: 'status', hidden: true });
+  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, down, stopBtn, toast, menu.el, attach.el);
   const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
   const tabs = chatTabs(chatId, { view, onTab });
   const head = header([nameBtn, live], { back: '#/', onBack: (e) => { if (shownPane !== 'chat') { e.preventDefault(); history.back(); } } });
   head.append(dropdown.el);
-  const el = h('section', { class: 'view chat' }, head, ...tabs.panes, found, pane, box.el);
+  const picking = sendTo();
+  const picks = selection({ list, head, rows: () => [...shown.values()], onCopy: copySelected, onForward: startForward, onSave: saveSelected });
+  const el = h('section', { class: 'view chat' }, head, picks.bar, ...tabs.panes, found, pane, box.el, picking.el);
 
   const shown = new Map();   // message id → { m, el }
   let placed = false;        // the first messages are in, and the list stands where it should
@@ -354,8 +360,8 @@ export function chatView(chatId) {
   // (the timer alone would race the native selection, and its menu covers the Quote button). The tap that ends it is not
   // a click on what is under it.
   const { hold, stop: stopPress } = press();
-  const closeMenu = () => { menu.hidden = true; document.removeEventListener('pointerdown', outside); };
-  function outside(e) { if (!menu.contains(e.target)) closeMenu(); }
+  const closeMenu = () => menu.close();
+  const mores = new WeakMap();   // row → its … button
   // Reactions: your own again takes it off; one per person, so another replaces it.
   const QUICK = ['👍', '👎', '❓', '❤️', '😂', '🙏'];
   const mineBy = (by) => mine({ from: by }) || (!!chat.conversation && by === me);
@@ -372,7 +378,50 @@ export function chatView(chatId) {
   };
   // The link to a path (a.path) at or above `n` in `bubble`, or null.
   const linkOf = (n, bubble) => { for (let x = n; x && x !== bubble; x = x.parentNode) if (x.classList?.contains('path') && /^a$/i.test(x.tagName)) return x; return null; };
-  const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).catch(showError) : showError(new Error(t('Copy is not available here'))));
+  const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, showError) : showError(new Error(t('Copy is not available here'))));
+  let toastFor = null, toasts = 0;
+  const hideToast = () => { clearTimeout(toastFor); toast.hidden = true; };
+  // A short line over the messages; open: a chat it leads to; stay: until tapped.
+  function say(text, { open = null, stay = false } = {}) {
+    hideToast();
+    toast.replaceChildren(h('button', { type: 'button', class: 'said grow', onclick: hideToast }, text),
+      ...(open ? [h('button', { type: 'button', class: 'link', onclick: () => { hideToast(); location.assign(`#/chat/${encodeURIComponent(open)}`); } }, t('Open'))] : []));
+    toast.hidden = false;
+    if (!stay) toastFor = setTimeout(hideToast, TOAST_MS);
+  }
+  async function copySelected(ms) {
+    const text = ms.map((m) => m.text).filter(Boolean).join('\n\n');
+    picks.end();
+    if (await copy(text)) say(t('Copied.'));
+  }
+  async function saveSelected(ms) {
+    picks.end();
+    const kept = ms.filter(textOf);
+    for (const m of kept) if (!saved.has(chat, m)) await saved.toggle(chat, m, mine(m));
+    if (!gone && kept.every((m) => saved.has(chat, m))) say(t('Saved.'));
+  }
+  // The picker; nothing goes before its Send.
+  function startForward(ms) {
+    const { go, left } = plan(chatId, ms);
+    picking.forward({ count: go.length, left, onSend: (chats) => sendOn(go, chats) });
+  }
+  async function sendOn(messages, chats) {
+    picks.end();
+    const toChat = chats.length === 1 ? chats[0].title ?? '' : null, to = toChat ?? chats.length;
+    const run = ++toasts, what = forwardLine(messages.length, to);
+    let open = null;
+    const going = () => { if (!gone && run === toasts) say(t('Forwarding {what}…', { what }), { open, stay: true }); };
+    going();
+    const r = await forward({ from: chatId, messages, chats, opened: (ids) => { if (toChat != null) open = ids[0] ?? null; going(); } });
+    const trouble = [
+      ...(r.queued ? [t('{n} queued, sends when back online', { n: r.queued })] : []),
+      ...(r.failed ? [t('{n} not sent', { n: r.failed })] : []),
+      ...(r.unread.length ? [t('Could not be read, not forwarded: {names}', { names: r.unread.join(', ') })] : [])];
+    const sent = !r.sent ? [] : !trouble.length ? [t('Forwarded {what}', { what })]
+      : [toChat != null ? t('Forwarded {what}', { what: forwardLine(r.sent, toChat) }) : t('{n} sent', { n: r.sent })];
+    if (gone) { if (trouble.length) showError(new Error(trouble.join(' · '))); return; }
+    if (run === toasts) say([...sent, ...trouble].join(' · '), { open, stay: !!trouble.length });
+  }
   // The message's text selected, so the native handles show.
   function selectText(bubble) {
     const md = bubble?.querySelector('.md'), sel = document.getSelection();
@@ -382,36 +431,41 @@ export function chatView(chatId) {
     sel.removeAllRanges();
     sel.addRange(r);
   }
-  // The menu of a message; held on a path of the folder, also that file's: its name on top, Open, Go to folder, Download, Copy path.
-  function offer(m, bubble = null, link = null) {
-    const act = (f) => () => { closeMenu(); f(); };
+  // The menu of a message, beside `at` (its …, or where it was held); held on a path of the folder, also that file's: its name on top, Open, Go to folder, Download, Copy path.
+  function offer(m, bubble, link, at) {
     const own = mineOn(m);
+    const act = (f) => () => { closeMenu(); f(); };
     const pick = (e) => act(() => reactTo(m, e, !own.includes(e)));
     const other = h('input', { class: 'emojiin', placeholder: t('emoji'), maxlength: 16, 'aria-label': t('Other emoji'),
       onkeydown: (e) => { if (e.key === 'Enter' && other.value.trim()) pick(other.value.trim())(); } });
+    const quick = [...QUICK.map((e) => h('button', { type: 'button', class: own.includes(e) ? 'on' : '', onclick: pick(e) }, e)), other];
+    const reactions = { el: h('div', { class: 'reactrow' }, ...quick), stops: quick };
+    const item = (name, label, run) => [[icon(name), h('span', {}, label)], run];
     const hit = link && links?.hit(link.dataset?.path);
-    const select = m.text ? h('button', { type: 'button', onclick: act(() => selectText(bubble)) }, t('Select text')) : null;
+    const select = m.text ? item('text-select', t('Select text'), () => selectText(bubble)) : null;
     const dirOf = hit && hit.path.slice(0, Math.max(0, hit.path.lastIndexOf('/')));
-    menu.replaceChildren(
+    const row = shown.get(m.id)?.el;
+    menu.open(null, [
       ...(hit ? [h('div', { class: 'menutitle' }, hit.name),
-        h('button', { type: 'button', onclick: act(() => { location.hash = (hit.type === 'dir' ? folderHref : fileHref)(hit.conversation, hit.path); }) }, t('Open')),
-        h('button', { type: 'button', onclick: act(() => { location.hash = folderHref(hit.conversation, dirOf); }) }, t('Go to folder')),
-        ...(hit.type === 'file' ? [h('a', { href: BASE + folderFilePath(hit.conversation, hit.path), download: hit.name, onclick: (e) => { closeMenu(); openInApp(e, hit); } }, t('Download'))] : []),
-        h('button', { type: 'button', onclick: act(() => copy(hit.path)) }, t('Copy path')), ...(select ? [select] : [])] : []),
-      h('div', { class: 'reactrow' }, ...QUICK.map((e) => h('button', { type: 'button', class: own.includes(e) ? 'on' : '', onclick: pick(e) }, e)), other),
-      h('button', { type: 'button', onclick: act(() => reply(m)) }, t('Reply')),
-      ...(speakable(m) ? [h('button', { type: 'button', onclick: act(() => speak(m)) }, t('Read aloud'))] : []),
-      ...(m.text ? [h('button', { type: 'button', onclick: act(() => box.add(`${asQuote(clip(m.text))}\n\n`)) }, t('Quote message')),
-        h('button', { type: 'button', onclick: act(() => copy(m.text)) }, t('Copy')), ...(hit ? [] : [select])] : []),
-      ...(saved.can && textOf(m) ? [h('button', { type: 'button', onclick: act(() => saved.toggle(chat, m, mine(m))) }, saved.has(chat, m) ? t('Unsave') : t('Save'))] : []));
-    menu.scrollTop = 0;
-    menu.hidden = false;
-    document.addEventListener('pointerdown', outside);
+        item('external-link', t('Open'), () => { location.hash = (hit.type === 'dir' ? folderHref : fileHref)(hit.conversation, hit.path); }),
+        item('folder', t('Go to folder'), () => { location.hash = folderHref(hit.conversation, dirOf); }),
+        ...(hit.type === 'file' ? [h('a', { href: BASE + folderFilePath(hit.conversation, hit.path), download: hit.name, onclick: (e) => { closeMenu(); openInApp(e, hit); } }, icon('download'), h('span', {}, t('Download')))] : []),
+        item('copy', t('Copy path'), () => copy(hit.path)), ...(select ? [select] : [])] : []),
+      reactions,
+      item('reply', t('Reply'), () => reply(m)),
+      item('forward', t('Forward'), () => startForward([shown.get(m.id)?.m ?? m])),   // as it is now
+      item('circle-check', t('Select'), () => { dropdown.close(); attach.close(); picks.start(m.id); }),
+      ...(speakable(m) ? [item('volume-2', t('Read aloud'), () => speak(m))] : []),
+      ...(m.text ? [item('quote', t('Quote message'), () => box.add(`${asQuote(clip(m.text))}\n\n`)),
+        item('copy', t('Copy'), () => copy(m.text)), ...(hit ? [] : [select])] : []),
+      ...(saved.can && textOf(m) ? [item('star', saved.has(chat, m) ? t('Unsave') : t('Save'), () => saved.toggle(chat, m, mine(m)))] : [])],
+    { focus: () => mores.get(row)?.focus() }, at);
   }
+  scroller.addEventListener('wheel', closeMenu, { passive: true });   // a finger or the scrollbar: the tap outside
   scroller.addEventListener('scroll', stopPress);
   // A hold on a path: press.js opens this menu on the contextmenu the WebView sends for it.
   function holdable(bubble, m) {
-    hold(bubble, { native: (e) => !!linkOf(e.target, bubble) || !!e.target?.closest?.('.quoted'), open: (e) => offer(m, bubble, linkOf(e.target, bubble)) });
+    hold(bubble, { native: (e) => !!linkOf(e.target, bubble) || !!e.target?.closest?.('.quoted'), open: (e) => offer(m, bubble, linkOf(e.target, bubble), e.clientX || e.clientY ? e : bubble) });
   }
 
   // A bubble with text selected in it is not redrawn (an edit, a link found) until the selection goes: it would lose it.
@@ -435,6 +489,9 @@ export function chatView(chatId) {
     el.classList.toggle('streaming', m.done === false);
     el.classList.toggle('reacted', reacted);
     const q = m.reply_to;
+    // Its pointerdown is held: a keyboard that is up stays up, and the menu beside it stays beside it.
+    const more = h('button', { type: 'button', class: 'more', 'aria-label': t('Message options'), 'aria-haspopup': 'true', onpointerdown: (e) => e.preventDefault(), onclick: (e) => offer(m, bubbleOf(e.currentTarget), null, e.currentTarget) }, icon('ellipsis'));
+    mores.set(el, more);
     const bubble = h('div', { class: 'bubble' },
       person ? h('div', { class: 'who' }, person) : null,
       q ? h('button', { type: 'button', class: 'quoted', title: t('Go to the quoted message'), onclick: () => jump(q) }, q.from ? h('span', { class: 'qwho' }, nameOf(q.from)) : null, q.text ?? '') : null,
@@ -443,7 +500,7 @@ export function chatView(chatId) {
         onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, t('transcript'), ' ', icon(folded.has(m.id) ? 'chevron-right' : 'chevron-down')) : null,
       m.text && (!m.transcript || !folded.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, t('note')) : null, m.edited ? t('edited · ') : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
-        h('button', { type: 'button', class: 'more', 'aria-label': t('Message options'), onclick: (e) => offer(m, bubbleOf(e.currentTarget)) }, icon('ellipsis'))),
+        more),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
     holdable(bubble, m);
@@ -489,6 +546,7 @@ export function chatView(chatId) {
     if (had) {
       const settled = ready && m.done && !had.m.done && !mine(m) && !document.hidden;   // a stream's line is in a door's transcript when it settles
       had.m = m; fill(had.el, m);
+      if (picks.active()) picks.redraw();
       if (settled) seeAgain();
       if (follow) followStep();
       else if (stick) toBottom();
@@ -499,11 +557,13 @@ export function chatView(chatId) {
     else cont = last.from === m.from && stampOf(last.text, beings) === stampOf(m.text, beings) && m.ts - last.ts < GROUP_MS;
     const row = reuse ?? h('div', {});
     row.className = `msg ${mine(m) ? 'mine' : 'theirs'}${cont ? ' cont' : ''}`;
+    picks.row(row, m.id);
     if (!mine(m)) { footAt = row; if (ready && !document.hidden) seeAgain(); }
     fill(row, m);
     list.append(row);
     shown.set(m.id, { m, el: row });
     last = m;
+    if (picks.active()) picks.redraw();
     if (!placed) return;   // the first ones: lay() stands the list once they are all in
     if (mine(m)) { stick = true; follow = null; toBottom(); }
     else if (stick) { follow = row; followStep(); }
@@ -702,7 +762,7 @@ export function chatView(chatId) {
 
   function onTab(name) {
     const was = shownPane;
-    if (was === 'chat' && name !== 'chat') { left = stick ? null : scroller.scrollTop; follow = null; closeMenu(); }
+    if (was === 'chat' && name !== 'chat') { left = stick ? null : scroller.scrollTop; follow = null; closeMenu(); picks.end(); }
     shownPane = name;
     el.setAttribute('data-tab', name);
     paneEl.textContent = name === 'media' ? t('Media') : name === 'links' ? t('Links') : '';
@@ -761,7 +821,7 @@ export function chatView(chatId) {
   // The node's answer: on open, and again when it is back (egpt-back; the draft, the place and the menus stay).
   async function load() {
     try {
-      saved.load();   // Save / Unsave in the menu, once it knows
+      saved.load().then(() => { if (!gone && picks.active()) picks.redraw(); });   // Save / Unsave in the menu, once it knows
       const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
       answered = true;
       clearTimeout(waited);
@@ -813,22 +873,31 @@ export function chatView(chatId) {
     if (viewer) viewer.back();
     else if (!dropdown.el.hidden) dropdown.close();
     else if (!attach.el.hidden) attach.close();
-    else if (!menu.hidden) closeMenu();
+    else if (!menu.el.hidden) closeMenu();
+    else if (picking.back()) return true;
+    else if (picks.end()) return true;
     else if (!found.hidden) found.hidden = true;
     else if (shownPane !== 'chat') { tabs.show('chat'); history.back(); }
     else return false;
     return true;
   }
 
+  // Escape ends what back() would close of these two; a menu's own comes first.
+  const onKey = (e) => {
+    if (e.key === 'Escape' && !e.defaultPrevented && menu.el.hidden && (picking.back() || picks.end())) e.preventDefault();
+  };
+  document.addEventListener('keydown', onKey);
+
   return {
     el,
     chatId,
     back,
-    onResize: keep,
+    onResize: () => { keep(); menu.place(); },
     stage: stageDropped,
     dispose() {
       keepScroll();
       gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      document.removeEventListener('keydown', onKey); hideToast(); picking.dispose();
       stopSpeech(); delete window.egptSpoken; stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();
