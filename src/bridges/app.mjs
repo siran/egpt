@@ -213,6 +213,7 @@ import { createSearch, parseQuery, MIN_CHARS } from './app-search.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
 import { mediaIndexFile } from '../room-core.mjs';
 import { parseMediaIndex } from '../media-save.mjs';
+import { replaceFile } from '../tools/replace-file.mjs';
 
 export const APP_PREFIX = 'app:';
 export const isAppChatId = (id) => String(id ?? '').startsWith(APP_PREFIX);
@@ -1650,7 +1651,7 @@ export async function startAppBridge({
     pinsWrite = pinsWrite.then(async () => {
       await mkdir(stateDir, { recursive: true });
       await writeFile(`${pinsFile}.tmp`, JSON.stringify({ pins: kept }), 'utf8');
-      await rename(`${pinsFile}.tmp`, pinsFile);
+      await replaceFile(`${pinsFile}.tmp`, pinsFile);
     });
     try { await pinsWrite; } catch (e) { pinsWrite = Promise.resolve(); log(`pins: not saved — ${e?.message ?? e}`); return json(res, 500, { error: 'pins not saved' }); }
     log(`pins: ${kept.length} by ${device}`);

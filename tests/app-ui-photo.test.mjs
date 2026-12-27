@@ -22,7 +22,8 @@ function exifJpeg() {
 
 describe('photo.js', () => {
   it('the long side comes down to the limit; within it, or smaller, nothing is done', () => {
-    expect(fit(8000, 6000, PRESETS.hd.long)).toEqual([4096, 3072]);
+    expect(fit(8000, 6000, PRESETS.hd.long)).toEqual([2560, 1920]);
+    expect(fit(4000, 3000, PRESETS.hd.long)).toEqual([2560, 1920]);   // a phone's 12 MP photo is always made smaller
     expect(fit(3000, 4000, PRESETS.standard.long)).toEqual([1200, 1600]);
     expect(fit(1600, 900, PRESETS.standard.long)).toBeNull();
     expect(fit(640, 480, PRESETS.hd.long)).toBeNull();
