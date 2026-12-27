@@ -142,7 +142,7 @@ import { createHeartbeats } from './heartbeats.mjs';
 import { createTimelines, parseTimelines } from './timelines.mjs';
 import { createHeartbeatLoader, parseFrequency, resolveTimeZone } from './heartbeat-loader.mjs';
 import { createScriptStore } from './script-store.mjs';
-import { createConfigResolver, parseEntityConfig, readHeartbeatFiles } from './config-resolver.mjs';
+import { createConfigResolver, readHeartbeatFiles } from './config-resolver.mjs';
 import { seedSkeletons, copyTreeIfMissing } from './seed.mjs';
 import { readRoomConfig, readRoomsFile, roomsFilePath, agentsFilePath } from '../rooms-file.mjs';
 import { RACY_MS } from '../stat-cache.mjs';

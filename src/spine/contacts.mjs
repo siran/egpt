@@ -216,7 +216,7 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           if (!failed) {
             renameHeld.delete(`${surface}\0${ens.jid}`);
             onLog(`re-slugged "${ens.renamedFrom}" → "${ens.renamedTo}" (${reason}${files.kind === 'merge' ? ', merged into the existing folder' : ''})`);
-            // appendRenameLog hard-codes the real fs, so append via the io seam to
+            // Append via the io seam to
             // stay in-memory-testable (operator: renames logged in the conv folder).
             if (files.kind !== 'none') {
               try { await appendFile(Room.forChat(surface, ens.renamedTo).renamesLogPath, renameLogLine(ens.renamedFrom, ens.renamedTo, reason), 'utf8'); }

@@ -20,7 +20,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import * as YAML from 'yaml';
-import { Room, ROOM_MEMBER_STATES, normalizeMemberState, isMemberStateAlias } from '../src/room-core.mjs';
+import { Room, ROOM_MEMBER_STATES, normalizeMemberState } from '../src/room-core.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 import { ROOMS_FILE } from '../src/rooms-file.mjs';
 import { rmSync as _rmRooms } from 'node:fs';
@@ -205,10 +205,6 @@ describe('normalizeMemberState — operator-friendly aliases', () => {
     expect(normalizeMemberState('whatever')).toBe(null);
     expect(normalizeMemberState('')).toBe(null);
     expect(normalizeMemberState(null)).toBe(null);
-  });
-  it('isMemberStateAlias is true for known + false for unknown', () => {
-    expect(isMemberStateAlias('on')).toBe(true);
-    expect(isMemberStateAlias('whatever')).toBe(false);
   });
 });
 

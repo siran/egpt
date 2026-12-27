@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  readRoomsFile, readRoomConfig, setRoomConfigBlock, setRoomConfigKey, removeRoomRow,
+  readRoomsFile, readRoomConfig, setRoomConfigBlock,
   roomsFilePath, agentsFilePath, readBrowserGroups, setBrowserGroup, browserUploadsOn,
   mergeRoomBeings, persistRoomBeings, mergeAgentBeings, persistAgentBeings,
 } from '../src/rooms-file.mjs';
@@ -55,28 +55,6 @@ describe('rooms.yaml — the room rung', () => {
     const io = mkIO(null);
     await setRoomConfigBlock('room/new', 'heartbeats', { dj: false }, io);
     expect(await readRoomConfig('room/new', io)).toEqual({ heartbeats: { dj: false } });
-  });
-
-  it('sets a DOTTED key inside a row', async () => {
-    const io2 = mkIO('rooms:\n');
-    await setRoomConfigKey('room/dj-son', 'radio_service.examplefm.enabled', false, io2);
-    expect(await readRoomConfig('room/dj-son', io2))
-      .toEqual({ radio_service: { examplefm: { enabled: false } } });
-  });
-
-  it('never splits ns — a slug with dots and spaces stays ONE key', async () => {
-    const io2 = mkIO('rooms:\n');
-    const ns = 'whatsapp/HFM - high.frequency-2606300017';
-    await setRoomConfigKey(ns, 'radio.join', 'examplefm', io2);
-    expect(await readRoomConfig(ns, io2)).toEqual({ radio: { join: 'examplefm' } });
-    expect(Object.keys(await readRoomsFile(io2))).toEqual([ns]);
-  });
-
-  it('removes a whole row without touching its siblings', async () => {
-    const io2 = mkIO('rooms:\n  room/a:\n    heartbeats: {x: true}\n  room/b:\n    heartbeats: {y: true}\n');
-    await removeRoomRow('room/a', io2);
-    expect(await readRoomConfig('room/a', io2)).toEqual({});
-    expect(await readRoomConfig('room/b', io2)).toEqual({ heartbeats: { y: true } });
   });
 });
 
@@ -135,15 +113,6 @@ describe('agents.yaml — the same rung, keyed agent/<name>', () => {
     expect(await readRoomConfig('agent/lyra', io)).toEqual({ agents: { lyra: { threadId: 'keep-me' } } });
     expect(await readRoomConfig('agent/wren', io))
       .toEqual({ access_level: 'all', agents: { wren: { threadId: 'w-2' } } });
-  });
-
-  it('setRoomConfigKey and removeRoomRow route by namespace too', async () => {
-    const vfs = mkVfs();
-    await setRoomConfigKey('agent/wren', 'agents.wren.access_level', 'all', vfs.io);
-    expect(Object.keys(vfs.files)).toEqual([agentsFilePath()]);
-    expect(await readRoomConfig('agent/wren', vfs.io)).toEqual({ agents: { wren: { access_level: 'all' } } });
-    await removeRoomRow('agent/wren', vfs.io);
-    expect(await readRoomConfig('agent/wren', vfs.io)).toEqual({});
   });
 
   it('agentsFilePath is resolved LAZILY, so a test profile is honoured', () => {

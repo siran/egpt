@@ -27,11 +27,9 @@
 // from conversations-state.mjs, so that module can delegate to it without an
 // import cycle (that is why Phase 0a moved the sanitizers).
 
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join, relative, sep, isAbsolute } from 'node:path';
 import { EGPT_HOME } from "./egpt-home.mjs";
-import { homedir } from 'node:os';
-import * as YAML from 'yaml';
 import { sanitizeSlug, SLUG_MAX } from './sanitize.mjs';
 import { readRoomConfig, setRoomConfigBlock } from './rooms-file.mjs';
 
@@ -223,12 +221,6 @@ const _MEMBER_STATE_ALIASES = {
 export function normalizeMemberState(token) {
   const t = String(token ?? '').trim().toLowerCase();
   return _MEMBER_STATE_ALIASES[t] ?? null;
-}
-
-// Recognized — useful for the CLI to know "this looks like a state word" before
-// it commits to the parse (e.g. distinguishing a state token from a member id).
-export function isMemberStateAlias(token) {
-  return normalizeMemberState(token) !== null;
 }
 
 /**

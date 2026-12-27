@@ -32,7 +32,6 @@
 import { withoutAddress } from '../auto-mode.mjs';
 
 // ── provenance encode / parse ─────────────────────────────────────────────
-const DIVIDER = /\n[ \t]*---[ \t]*\n/;
 // 'done' marks the final frame. The being's body_emoji is stamped INTO the body by
 // the responder (it owns the emoji), not carried as a key.
 // `via` is the per-hop forwarding trail (operator 2026-07-06): a YAML flow list of the relay

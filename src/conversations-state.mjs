@@ -1,20 +1,9 @@
-// conversations-state.mjs — pure-logic module for @e's per-contact
-// conversation registry.
-//
-// Per-contact (NOT per-JID) model: each human or group gets ONE
-// contact entry, keyed by a slug (e.g., "diego", "premise-driven-bitcoin").
-// Multiple WA JIDs can map to one contact (lid + phone-number form for
-// the same person) — they all live in the entry's `jids` array, share
-// one `threadId`.
-//
-// Operator (2026-05-19): registry is YAML for human readability, all
-// timestamps ISO 8601.
-//
-// This file: pure functions only — no fs/io side effects EXCEPT in
-// explicit read/write helpers at the bottom that take paths. Easy to
-// test, easy to call from any host.
+// conversations-state.mjs — the conversation registry (config/conversations.yaml): one entry per chat, under its
+// surface and chat id, with its folder slug and each being's thread and settings. Also the per-chat, per-contact and
+// per-being stats files, the identity feed and layers, and finding a conversation's folder on disk. Reads and writes
+// files; most entry points take an injectable io or path for tests.
 
-import { readFile, writeFile, mkdir, stat, rename, appendFile, readdir, unlink, lstat, rmdir, open } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, stat, rename, readdir, unlink, lstat, rmdir, open } from 'node:fs/promises';
 import { existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,11 +97,6 @@ export function slugDir(surface, slug) {
   // to reject path-unsafe surfaces).
   return Room.forChat(surface, slug).baseDir();
 }
-export function slugTranscriptPath(surface, slug) {
-  assertPathSafeSurface(surface, 'slugTranscriptPath');
-  return Room.forChat(surface, slug).transcriptPath;
-}
-
 // Archive the FINISHED thread's transcript so the new one starts empty (operator 2026-07-25:
 // "there must be a new transcript if thread-id changes"). Its home is the fresh moment — the
 // brainpool's no-thread branch, BEFORE the new thread writes anything — because that is when
@@ -551,14 +535,6 @@ export function createTranscriptsOf({ now = Date.now, everyMs = 60_000, stateOf 
     if (!w || now() - w.at >= everyMs) walks.set(key, (w = { at: now(), files: walk(root, node) }));
     return (await w.files).get(shortChatId(chatId)) ?? [];
   };
-}
-
-// The per-CONTACT stats file under state/stats/<surface>/ — one file per sender holding that
-// sender's rollup ACROSS ALL chats on the surface. Named by the sender's push name / number
-// when known (operator 2026-07-04), else the sanitized sender id. Async resolver — see statsPath.
-export async function contactStatsPath(surface, senderId, { name, io = {}, rename = false } = {}) {
-  const { path } = await resolveStatFilename({ dir: statsDir(surface), idField: 'sender_id', id: senderId, name, io, rename });
-  return path;
 }
 
 const STATS_HEADER = '# per-chat stats (spine-written — do not edit)\n';
@@ -1026,49 +1002,6 @@ export async function restoreSlugDir(r, { io = {}, dryRun = false } = {}) {
 export function renameLogLine(from, to, reason = '') {
   return `${new Date().toISOString()}  ${from}  →  ${to}${reason ? `  (${reason})` : ''}\n`;
 }
-export async function appendRenameLog(room, from, to, reason = '') {
-  try { await appendFile(room.renamesLogPath, renameLogLine(from, to, reason), 'utf8'); }
-  catch (e) { console.error(`!! appendRenameLog(${room?.baseDir?.() ?? '?'}): ${e?.message ?? e}`); }
-}
-
-// Pre-surface-layout slug dir — used only inside the legacy migration
-// chain that operates on the flat ~/.egpt/conversations/<slug>/ shape.
-// Once migrateToSurfaceLayout has run, callers use slugDir(surface, slug)
-// for the new ~/.egpt/conversations/<surface>/<slug>/ shape.
-function _legacySlugDir(slug) {
-  return join(EGPT_HOME, 'conversations', sanitizeSlug(slug));
-}
-
-// system-e shared dir. All operator-DM contacts with personality='system'
-// (WA Self DM, TG operator-bot-DM, future surfaces) share ONE conversation
-// thread and ONE transcript file living here. Operator (2026-05-21):
-// "system-e is a same conversation thread" across surfaces — distinct from
-// per-chat conversation-e which stays surface-scoped under whatsapp/, etc.
-export const SYSTEM_SLUG_DIR = join(EGPT_HOME, 'conversations', '_system', 'system-e');
-
-// Shared system-e thread state — sits at the YAML root, sibling to
-// `contacts:`. All system-personality dispatches read from / write to here
-// instead of the per-contact threadId field.
-//
-//   system_thread:
-//     threadId: <claude session id>
-//     threadCreatedAt: <iso>
-//     identityInjectedAt: <iso>
-//     threadCwd: <override path; usually null = homedir>
-export function getSystemThread(state) {
-  return state?.system_thread ?? null;
-}
-export function setSystemThread(state, patch) {
-  return { ...(state ?? {}), system_thread: { ...(state?.system_thread ?? {}), ...patch } };
-}
-
-// Per-JID media directory the bridge writes to (unchanged; for
-// permissioning purposes we add it to conversation-e's --add-dir set).
-export function jidMediaDir(jid) {
-  const sanitized = String(jid ?? '').replace(/@/g, '_').replace(/[^A-Za-z0-9_.-]/g, '_');
-  return join(EGPT_HOME, 'media', sanitized);
-}
-
 // Best-effort reverse of claude-code's project-dir sanitization.
 //
 // Claude-code derives the project-dir name from cwd by mapping `\`,
@@ -1170,26 +1103,6 @@ export function findThreadJsonl(threadId, candidateCwds = [], { projectsRoot = n
   return null;
 }
 
-// Detect whether the on-disk state uses the new JID-keyed shape.
-// JID-keyed entries always have '@' in the key; slug-keyed never do.
-function _isJidKeyed(state) {
-  const keys = Object.keys(state?.contacts ?? {});
-  return keys.length > 0 && keys[0].includes('@');
-}
-
-// New shape detection: top-level keys under contacts: are surface names, not
-// JIDs. The migration migrateToSurfaceLayout() converts JID-keyed →
-// surface-nested. Empty state counts as surface-layout (avoids re-running the
-// migration when nothing's there yet). Surfaces are open (no fixed list), so
-// this can't check membership in one — but a surface-bucket key never
-// contains '@' and a legacy JID key always does (same test _isJidKeyed uses,
-// inverted), which is all "is this the new shape" ever needed.
-function _isSurfaceLayout(state) {
-  const keys = Object.keys(state?.contacts ?? {});
-  if (keys.length === 0) return true;
-  return keys.every(k => !k.includes('@'));
-}
-
 // ── State shape ─────────────────────────────────────────────────────────────
 
 // emptyState() returns the empty registry.
@@ -1211,10 +1124,6 @@ export function slugSuffix(date = new Date()) {
   const mm = String(d.getUTCMinutes()).padStart(2, '0');
   return yy + MM + dd + HH + mm;
 }
-export function hasSlugSuffix(slug) {
-  return /-\d{10}$/.test(String(slug ?? ''));
-}
-
 // A slug is the sanitized title (operator 2026-11-19). Chats are found by id, so a time suffix bought
 // no safety and named one chat differently on each node.
 const LEGACY_SUFFIX = /-\d{10}$/;
@@ -1264,18 +1173,6 @@ export function reslug(state, surface, jid, from, slug) {
   const bucket = Object.entries(state.contacts?.[surface] ?? {})
     .map(([id, e]) => [id, id === jid || (isForkEntry(e) && e.slug === from) ? at(e) : e]);
   return { ...state, contacts: { ...state.contacts, [surface]: Object.fromEntries(bucket) } };
-}
-
-// A PLACEHOLDER slug is one whose BASE (slug minus the -yymmddhhmm suffix) is
-// empty or the generic 'contact' fallback — i.e. ensureContact had no name to
-// work with at first contact (Beeper title not resolved yet, etc.). These are
-// meant to self-heal: once the chat's real title is known, the slug — and its
-// on-disk folder — recompute to follow the name. 'contact-2606101622' →
-// placeholder; 'morgan-2606101622' → not. Without this, a chat first seen
-// before its title resolved stays nameless forever (operator 2026-06-14).
-export function isPlaceholderSlug(slug) {
-  const base = String(slug ?? '').replace(/-\d{10}$/, '');
-  return base === '' || base === 'contact';
 }
 
 // ── Slug sanitization (Windows-path-safe) ──────────────────────────────────
@@ -1814,109 +1711,6 @@ function _findByslug(state, surface, slug) {
   return null;
 }
 
-// Name-search: substring match (case-insensitive) on pushedName + slug.
-// Searches ALL surfaces unless one is named explicitly (operator might
-// want "@e new daniel" to disambiguate by surface later — for now,
-// cross-surface is the default). Returns an array of
-// { jid, slug, entry, pushedName, surface } for primary entries only.
-export function findContactsByName(state, term, surface = null) {
-  const needle = String(term ?? '').trim().toLowerCase();
-  if (!needle) return [];
-  const out = [];
-  const surfaces = surface ? [surface] : Object.keys(state.contacts ?? {});
-  for (const surf of surfaces) {
-    const bucket = state.contacts?.[surf] ?? {};
-    for (const [jid, entry] of Object.entries(bucket)) {
-      if (entry?.aliasOf || !entry?.slug) continue;
-      const pn = String(entry.pushedName ?? '').toLowerCase();
-      const sl = String(entry.slug ?? '').toLowerCase();
-      if (pn.includes(needle) || sl.includes(needle)) {
-        out.push({ jid, slug: entry.slug, entry, pushedName: entry.pushedName ?? '', surface: surf });
-      }
-    }
-  }
-  return out;
-}
-
-// Shared chat-target resolver for ANY slash command that takes a jid. Accepts:
-//   - a real @-jid          → resolved to its LIVE name (bridge group subject)
-//   - a fuzzy name term     → matched against the bridge's live chat names
-//                             first (the real WA subjects), then registered
-//                             contacts (pushedName + slug) as a fallback.
-// Returns { jid, name } on a unique hit, { error } on none/ambiguous, or {} for
-// an empty term (caller falls back to the current chat). `waBridge` is the live
-// WA bridge (ctx.waBridgeRef.current) or null; this module stays bridge-free —
-// the bridge is passed in. Always names the picked chat so a bare-jid echo is
-// never the only feedback ([[feedback-verify-wa-chat-name]]).
-export async function resolveChatTarget(term, { waBridge = null, surface = 'whatsapp', statePath = CONV_YAML_PATH } = {}) {
-  if (!term) return {};
-  // A JID/room-id (not a fuzzy name): a WA jid carries '@'; a Beeper room id is
-  // '!<room>:beeper.local' (no '@'). Recognize BOTH — else a Beeper id falls to
-  // the fuzzy-name path and never resolves (operator 2026-06-16: `/e auto status`
-  // showed raw `!…:beeper.local` ids because getChatName was never consulted).
-  const _t = String(term);
-  if (_t.includes('@') || _t.startsWith('!') || _t.includes(':beeper')) {
-    const live = waBridge?.getChatName?.(term) ?? null;
-    if (live) return { jid: term, name: live };
-    const cs = await readState(statePath);
-    return { jid: term, name: findContactByJid(cs, surface, term) ?? null };
-  }
-  const needle = String(term).trim().toLowerCase();
-  const hits = new Map();   // jid -> name
-  try {
-    // `all`/`limit`/`messagesPerChat`/`includeStatus` are baileys-era keys, inert against
-    // the Beeper bridge — `full: true` is the one that makes it walk every cursor page.
-    const chats = await waBridge?.listChats?.({ all: true, limit: 2000, messagesPerChat: 0, includeStatus: false, full: true }) ?? [];
-    for (const c of chats) {
-      const nm = String(c.name ?? '');
-      if (nm && c.jid && nm.toLowerCase().includes(needle)) hits.set(c.jid, nm);
-    }
-  } catch { /* bridge optional */ }
-  // The LIVE chat list is AUTHORITATIVE. Only consult the registry when NO live
-  // chat matched (e.g. an archived chat the bridge no longer lists) — otherwise
-  // stale/duplicate registry entries (a renamed or baileys→Beeper-migrated jid
-  // for the SAME group) create phantom "matches N" ambiguity for what is really
-  // one live chat (operator 2026-06-16: `/e auto on HFM` → "matches 2").
-  if (!hits.size) {
-    try {
-      const cs = await readState(statePath);
-      for (const m of findContactsByName(cs, term, surface)) {
-        if (!hits.has(m.jid)) hits.set(m.jid, m.pushedName || m.slug || m.jid);
-      }
-    } catch { /* conv-state optional */ }
-  }
-  const arr = [...hits.entries()];
-  if (!arr.length) return { error: `no chat matches "${term}" — try /channels to see exact names, or pass the @-jid` };
-  if (arr.length > 1) {
-    return { error: `"${term}" matches ${arr.length}: ${arr.slice(0, 8).map(([, n]) => n).join(', ')} — be more specific or pass the @-jid` };
-  }
-  return { jid: arr[0][0], name: arr[0][1] };
-}
-
-// Normalize a `residents` config value to a flat list of ENABLED being-names.
-// Accepts any of:
-//   ["e","l"]              — plain list of names
-//   [{e:true},{l:false}]   — list of {name: enabled} toggles
-//   {e:true, l:false}      — a {name: enabled} map
-// Falsy toggles are dropped. So the operator can write residents as a list OR
-// as an enable-map (which reads naturally: `e: true`, `l: false`).
-export function normalizeResidents(val) {
-  if (Array.isArray(val)) {
-    const out = [];
-    for (const item of val) {
-      if (typeof item === 'string') { if (item.trim()) out.push(item.trim()); }
-      else if (item && typeof item === 'object') {
-        for (const [k, v] of Object.entries(item)) if (v) out.push(k);
-      }
-    }
-    return out;
-  }
-  if (val && typeof val === 'object') {
-    return Object.entries(val).filter(([, v]) => v).map(([k]) => k);
-  }
-  return [];
-}
-
 // ── The LOBBY: the console's durable home ROOM ──────────────────────────────
 // The operator's console has ONE seat, and since 2026-08-28 it is a ROOM like any other
 // (operator: *"rooms is a shell… so we can have rooms/lobby, rooms/dj-son, rooms/radio"*):
@@ -2321,35 +2115,6 @@ function _entryByJidOrSlug(state, surface, jidOrSlug) {
   return _findByslug(state, surface, jidOrSlug)?.entry ?? null;
 }
 
-// DEAD PAIR — identityDir/readIdentityDir have had NO callers since the old spine died, and
-// they are STALE as of 2026-09-10: the live folder is `<slug>/directives/` (Room.directivesDir,
-// room-core.mjs), holds only the SHARED layers, and is written by seedIdentityLayers. These two
-// still name the pre-rename `identity.d/`, which now exists only in conversations seeded before
-// the rename (no migration, by operator ruling). Left in place deliberately — deleting dead code
-// was not part of that change — but do NOT reach for them: they are not the live path.
-//
-// <slug>/identity.d/ — the ordered set of files fed to conversation-e. Files
-// sort lexically; numeric prefixes give order + insertion gaps so the operator
-// (or E) can drop extras (e.g. 30-project.md) and they're fed too — no schema.
-export function identityDir(surface, slug) {
-  return join(slugDir(surface, slug), 'identity.d');
-}
-
-// Read + concat identity.d/*.md in lexical (= numeric-prefix) order, skipping
-// empty files. This is the full bundle fed to E on /e new and /e identity.
-export async function readIdentityDir(surface, slug) {
-  const idd = identityDir(surface, slug);
-  let names = [];
-  try { const { readdir } = await import('node:fs/promises'); names = await readdir(idd); }
-  catch { return ''; }
-  const parts = [];
-  for (const n of names.filter(x => x.endsWith('.md')).sort()) {
-    try { const t = (await readFile(join(idd, n), 'utf8')).trim(); if (t) parts.push(t); }
-    catch (e) { console.error(`!! readIdentityDir ${n}: ${e?.message ?? e}`); }
-  }
-  return parts.join('\n\n');
-}
-
 // ── Identities as flat .md files (operator 2026-07-03) ──────────────────────
 // An identity is ONE markdown file `config/agents/identities/<name>.md` (profile). The
 // kickoff feed = that identity file + the SHARED pointers/rules (the room template
@@ -2381,23 +2146,6 @@ export function resolveIdentityFile(name) {
   const safe = sanitizeSlug(name || 'egpt') || 'egpt';
   const p = join(IDENTITIES_PROFILE_DIR, `${safe}.md`);
   return existsSync(p) ? p : null;
-}
-
-// Enumerate identity-LAYER names for the `/e` wizard's personality pick: the *.md
-// basenames in the profile's config/agents/identities/ (operator-authored: seeded presets +
-// wizard free-text layers) PLUS 'egpt' (the shipped default, which lives in the room
-// template, not a profile file). Deduped case-insensitively + sorted. Never throws.
-export function listIdentityLayers() {
-  const seen = new Set();
-  const out = [];
-  const add = (n) => { const k = n.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(n); } };
-  add('egpt');
-  let ents = [];
-  try { ents = readdirSync(IDENTITIES_PROFILE_DIR, { withFileTypes: true }); } catch { ents = []; }
-  for (const ent of ents) {
-    if (ent.isFile() && ent.name.toLowerCase().endsWith('.md')) add(ent.name.slice(0, -3));
-  }
-  return out.sort();
 }
 
 // The identity slot: the ONE layer a named persona's own file replaces.
@@ -2615,35 +2363,6 @@ export async function readAutoModeLayer() {
   const profile = join(SKELETONS_PROFILE_DIR, 'auto-mode.md');
   const shipped = join(SKELETONS_SHIPPED_DIR, 'auto-mode.md');
   return (await _readFileOr(preferNewer(profile, shipped))).trim();
-}
-
-// Full-install announcement: the whole LAYER bundle (manifest +
-// personality + rules + pointers + any extras), re-grounding the model.
-export function buildIdentityAnnouncement(personalityName, feed) {
-  // Feed ONLY the identity text — no "Reboot complete / Installing persona" preamble
-  // (operator 2026-06-29: that framing reads like a roleplay setup the model declines).
-  return String(feed ?? '').trim();
-}
-
-// Legacy frame kept for slash/egpt.mjs (the cross-chat @egpt variant) until it
-// migrates to the layer feed. Embeds the manifest first when present.
-export function buildRebootAnnouncement(personalityName, bundle) {
-  const { manifest = '', identity = '', rules = '', pointers = '' } = bundle;
-  return [
-    'Reboot complete. All systems operational.',
-    `Installing persona: ${personalityName}`,
-    '',
-    manifest.trim(),
-    manifest.trim() ? '' : null,
-    identity.trim(),
-    '',
-    'Please, remember to:',
-    '- follow the ./rules.md:',
-    rules.trim(),
-    '',
-    '- read your ./pointers.md file when you think you lack an ability or tool:',
-    pointers.trim(),
-  ].filter(x => x != null).join('\n');
 }
 
 // ── YAML serialization ─────────────────────────────────────────────────────
@@ -2889,9 +2608,6 @@ export function migrateJsonToYaml(jsonMap) {
   return { state, migrated: Object.keys(state.contacts).length, jids: totalJids };
 }
 
-// LOAD-BEARING: readdirSync is used by listIdentityLayers. It sat under the
-// old-spine layout-migration section, which was removed with the old spine — the
-// import stays (ESM hoists it, so the mid-file position is harmless).
 import { readdirSync } from 'node:fs';
 // ── ISO time helper ────────────────────────────────────────────────────────
 

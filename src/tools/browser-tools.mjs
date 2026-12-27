@@ -23,7 +23,7 @@
 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { existsSync, readFileSync, writeFileSync, unlinkSync, realpathSync } from 'node:fs';
+import { existsSync, writeFileSync, unlinkSync, realpathSync } from 'node:fs';
 import { findTab, listTabs, openTab, closeTab, activateTarget, dispatchClick, cdpHost, cdpWire } from './cdp.mjs';
 import { EGPT_HOME } from '../egpt-home.mjs';   // profile-aware: EGPT_HOME selects the node
 
