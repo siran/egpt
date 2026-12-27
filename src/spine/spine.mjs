@@ -1517,10 +1517,11 @@ export function createSpine({
     return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, ambient, marks, answer, work }));
   }
 
-  // A turn open on ev's chat, for the app's doors (transcript.turn): said at once, then each state; 'done' ends it.
+  // A turn that opens a ⏳ in ev's chat, for the app's doors (transcript.turn): said at once, then each state; 'done' ends it.
+  // One with the emoji train opens none, there or here: its marks are what says it.
   let turnIds = 0;
   function atWork(to, ev, d, ahead) {
-    if (d.silent) return null;
+    if (d.silent || whole(d)) return null;
     const id = ++turnIds;
     const say = (state) => { void transcript.turn?.(ev, { being: to, id, state, ahead }); };
     say(ahead > 0 ? 'queued' : 'working');

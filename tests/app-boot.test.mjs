@@ -981,14 +981,14 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.node.stop();
   });
 
-  describe('a being at work shows in its door, as a row that is not a message', () => {
+  describe('a being at work shows in its door as it does in the chat: ⏳ where the chat has the bubble, a row that is not a message', () => {
     // Each turn waits for the test: { say (stream), end (reply text), fail }.
-    async function atWork() {
+    async function atWork(thinking_train = 'bubble') {
       const gates = [];
       const session = () => (opts) => ({ sessionId: opts.sessionId ?? 's1', turn(m, onUpdate) { return new Promise((res, rej) => { gates.push({ m, say: (t) => onUpdate(t), end: (text) => res({ text, sessionId: 's1' }), fail: () => rej(new Error('boom')) }); emit(); }); }, close() {} });
       const state = seeded();
       delete state.contacts.whatsapp[GROUP].agents.wren;
-      const n = await bootDoors({ state, session });
+      const n = await bootDoors({ state, session, mouth: thinking_train === 'emoji', cfg: { dispatch: { thinking_train } } });
       let k = 0;
       const ask = (text) => { n.spies.P.onIncoming(text, { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: `w${++k}`, atEStart: true, atEAnywhere: true }); };
       const newDoor = async () => encodeURIComponent((await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json()).id);
@@ -998,6 +998,20 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       return { ...n, gates, ask, newDoor, rows, shows, turn: async (i) => { await until(() => expect(gates.length).toBeGreaterThan(i)); return gates[i]; } };
     }
     const thinking = ['⏳ Thinking…', false, true];
+
+    it('with the emoji train there is no ⏳ row: the text as it comes, then the reply', async () => {
+      const n = await atWork('emoji');
+      const id = await n.newDoor();
+      n.ask('e, hola');
+      const turn = await n.turn(0);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await n.rows(id)).toEqual([]);
+      turn.say('va');
+      await n.shows(id, ['va', false, false]);
+      turn.end('lista');
+      await n.shows(id, ['lista', true, false]);
+      await idle(n);
+    });
 
     it('from the turn\'s opening: the placeholder row, then the streamed text, then the reply, all in one row; never a notification, a last line or a transcript line', async () => {
       const n = await atWork();
