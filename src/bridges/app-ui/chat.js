@@ -122,8 +122,11 @@ export function chatView(chatId) {
   let replying = null;   // the message the next text answers
   const voice = voiceSupported() ? recorder({ onVoice: (file) => deliver({ file, text: '', id: newId(), voice: true }) }) : null;
   const replyStrip = h('div', { class: 'ref replystrip', hidden: true });
+  // A tap opens the gallery; a hold, the sheet with the camera and the files too.
   const attachBtn = h('button', { type: 'button', class: 'icon', 'aria-label': t('Attach a file'), title: t('Attach a file'), 'aria-haspopup': 'true',
-    onclick: () => (attach.el.hidden ? openAttach() : attach.close()) }, icon('paperclip'));
+    onclick: () => (attach.el.hidden ? gallery.click() : attach.close()) }, icon('paperclip'));
+  const attachHold = press();
+  attachHold.hold(attachBtn, { open: () => openAttach() });
   const attach = rowMenu({ cls: 'attachmenu', toggle: attachBtn, label: t('Attach a file') });
   function openAttach() {
     const row = (name, text, from) => [[icon(name), h('span', {}, text)], () => from.click()];
@@ -768,7 +771,7 @@ export function chatView(chatId) {
     dispose() {
       keepScroll();
       gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
-      stopSpeech(); delete window.egptSpoken; stopPress(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
+      stopSpeech(); delete window.egptSpoken; stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();
       viewer?.dispose();
