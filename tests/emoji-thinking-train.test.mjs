@@ -960,6 +960,72 @@ describe('a reaction that wakes a being gets a sign', () => {
   });
 });
 
+describe('a voice note is marked when it arrives, where the being answers whatever the words', () => {
+  const note = (voiceLine, extra = {}) => msg(voiceLine === 'arrival' ? '[voice note]' : '[audio] qué tal', { voiceLine, msgId: 'v1', ...extra });
+  const REPLY = { replyToBeing: 'egpt', mention: { atEStart: false, atEAnywhere: false, replyToBot: true } };
+
+  for (const [what, mode, extra] of [["an 'on' chat", 'on', {}], ['a reply to the being', 'mention', REPLY]]) {
+    it(`${what}: 👾 at arrival, and the transcribed turn takes over that mark`, async () => {
+      const g = gate();
+      const b = build({ mode, work: async () => { await g.p; return { text: 'Bien.' }; } });
+      await b.bridge.emit(note('arrival', extra));
+      await flush();
+      expect(b.marks('v1')).toEqual(['+👾']);
+      expect(b.brain.calls).toEqual([]);
+      const done = b.bridge.emit(note('outcome', extra));
+      await until(() => b.brain.calls.length);
+      await flush();
+      expect(b.marks('v1')).toEqual(['+👾', '+🤔']);
+      g.open();
+      await done;
+      await flush();
+      expect(b.marks('v1')).toEqual(TRAIN);
+    });
+  }
+
+  it('a mention-mode group: nothing at arrival', async () => {
+    const b = build({ mode: 'mention', work: answers('Bien.') });
+    await b.bridge.emit(note('arrival'));
+    await flush();
+    expect(b.reactions()).toEqual([]);
+  });
+
+  it('a silent turn leaves the ack, as on a typed line', async () => {
+    const b = build({ mode: 'on', work: answers('…'), ack: '👍' });
+    await b.bridge.emit(note('arrival'));
+    await flush();
+    await b.bridge.emit(note('outcome'));
+    await flush(); await flush();
+    expect(left(b.marks('v1'))).toBe('👍');
+    expect(b.marks('v1').filter((m) => m === '+👾')).toHaveLength(1);
+  });
+
+  it('nothing answers after all: the mark comes off', async () => {
+    const b = build({ mode: 'on', work: answers('Bien.') });
+    await b.bridge.emit(note('arrival'));
+    await flush();
+    b.config.agents.egpt.mode = 'mention';
+    await b.bridge.emit(note('outcome'));
+    await flush(); await flush();
+    expect(b.brain.calls).toEqual([]);
+    expect(b.marks('v1')).toEqual(['+👾', '-👾']);
+  });
+
+  it('steered into the live turn: the arrival mark gives way to 👍', async () => {
+    const g = gate();
+    const b = build({ mode: 'on', steers: true, work: async () => { await g.p; return { text: 'Listo.' }; } });
+    const done = b.bridge.emit(msg('@e uno'));
+    await until(() => b.brain.calls.length);
+    await b.bridge.emit(note('arrival'));
+    await flush();
+    await b.bridge.emit(note('outcome', { body: '[audio] @e y esto', mention: mentionStatus('@e y esto', ['e']) }));
+    await until(() => b.marks('v1').includes('+👍'));
+    expect(b.marks('v1')).toEqual(['+👾', '-👾', '+👍']);
+    g.open();
+    await done;
+  });
+});
+
 describe('a chat the mouth is not in is known per chat, not per being', () => {
   it('REPRODUCE (kg 2026-12-15, SI Admin): the first line to egpt teaches the chat; the first line to wren already gets the ⏳', async () => {
     const b = build({ mode: 'on', wren: true, mouth: () => ({ route: async () => null, mouthIsElsewhere: () => true }), work: answers('Hola.') });
