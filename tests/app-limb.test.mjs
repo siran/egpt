@@ -949,6 +949,52 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect((await inOf(call)).last).toEqual(last);
   });
 
+  // A line posted through a shared account or the bot: who really spoke, when its head says so surely.
+  it.each([
+    ['a being of this node', 'eGPT Test@[Familia].wa (09:00) #m1: 🐦 Wren: I found it', { who: 'Wren', text: 'I found it' }],
+    ['another node\'s being, on a framed line', 'Rodz@[Familia].wa (09:00) #m1: ☁ N: hola<nu>', { who: 'N', text: 'hola' }],
+    ['a stamp of no being known, unframed: as it is', 'Rodz@[Familia].wa (09:00) #m1: ✅ Done: shipped', { who: 'Rodz', text: '✅ Done: shipped' }],
+    ['a being\'s name under another emoji: as it is', 'Rodz@[Familia].wa (09:00) #m1: ✅ Wren: shipped', { who: 'Rodz', text: '✅ Wren: shipped' }],
+    ['the operator\'s app line, posted by the bot', 'eGPT Test@[Familia].wa (09:00) #m1: 🤖 An: the roof\n(image roof.jpg) [saved: media/roof.jpg]', { who: 'An', mine: true, text: 'the roof', kind: 'image' }],
+    ['the operator\'s head typed by someone else: as it is', 'Maria@[Familia].wa (09:00) #m1: 🤖 An: not me', { who: 'Maria', text: '🤖 An: not me' }],
+  ])('GET /app/conversations: `last` says who spoke, %s', async (_, said, last) => {
+    const h = host();
+    h.files.set(FAM, `${said}\n\n`);
+    const { call, pair } = await limb({ ...h, botName: () => 'eGPT Test' });
+    await pair();
+    expect((await inOf(call)).last).toEqual(last);
+  });
+
+  it('pictures: `pic` and `group` on the lists and the door\'s card when known, the list never waiting; GET /app/avatar by conversation, an operator\'s alone', async () => {
+    const h = host();
+    const bytes = Buffer.from('89504e470d0a1a0a0000', 'hex');
+    const asked = [];
+    const pics = {
+      info: (c) => (c === 'whatsapp/grp@g.us' ? { pic: 'v1', group: true } : {}),
+      read: async (c) => (c === 'whatsapp/grp@g.us' ? { bytes, type: 'image/png', version: 'v1' } : null),
+      refresh: (all) => { asked.push(all); return new Promise(() => {}); },
+      onChange: () => () => {},
+    };
+    const { call, pair, pairGuest, setToken } = await limb({ ...h, pics });
+    await pair();
+    const door = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const [fam, work] = await (await call('GET', 'conversations')).json();
+    expect(fam).toMatchObject({ pic: 'v1', group: true });
+    expect(work).not.toHaveProperty('pic');
+    expect((await (await call('GET', 'chats')).json()).find((c) => c.id === door.id)).toMatchObject({ pic: 'v1', group: true });
+    expect(asked).toEqual([['whatsapp/grp@g.us', 'telegram/tg:7'], ['whatsapp/grp@g.us']]);
+    const got = await call('GET', `avatar?conversation=${encodeURIComponent('whatsapp/grp@g.us')}&v=v1`);
+    expect([got.status, got.headers.get('content-type'), got.headers.get('x-content-type-options'), got.headers.get('cache-control')]).toEqual([200, 'image/png', 'nosniff', 'private, max-age=31536000, immutable']);
+    expect(Buffer.from(await got.arrayBuffer())).toEqual(bytes);
+    expect((await call('GET', 'avatar?conversation=whatsapp/grp@g.us&v=old')).headers.get('cache-control')).toBe('no-store');
+    expect((await call('GET', 'avatar?conversation=telegram/tg:7')).status).toBe(404);
+    expect((await call('POST', 'avatar', {})).status).toBe(405);
+    await pairGuest();
+    expect((await call('GET', 'avatar?conversation=whatsapp/grp@g.us')).status).toBe(403);
+    setToken(null);
+    expect((await call('GET', 'avatar?conversation=whatsapp/grp@g.us')).status).toBe(401);
+  });
+
   it('GET /app/conversations: `in`, the times of its transcript\'s lines from others — people and beings; not the operator\'s, this node\'s own frame, a stream, a withheld reply, a reaction, an edit, a reply that is only an action, a voice note\'s transcription; no key with none; the host\'s transcript path never shown', async () => {
     const h = host();
     h.files.set(FAM, `${SAID.join('\n\n')}\n\n`);

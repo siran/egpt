@@ -1,6 +1,7 @@
 // dom.js — element building (text is always textContent; only `html` takes markup, the markdown renderer's), times, sizes.
 import { t, locale, num } from './i18n.js';
 import { icon } from './icons.js';
+import { BASE } from './api.js';
 import { offlineBadge, isOffline } from './offline.js';
 
 export function h(tag, props = {}, ...kids) {
@@ -13,6 +14,20 @@ export function h(tag, props = {}, ...kids) {
     else el.setAttribute(k, v === true ? '' : String(v));
   }
   el.append(...kids.flat(Infinity).filter((x) => x != null && x !== false));
+  return el;
+}
+
+const loaded = new Set();   // pictures this page has shown: a redraw shows them with no icon first
+// A chat's face, into el: its picture (of: the conversation, pic: its version key), else a person or a group icon, which
+// stays until the picture has loaded.
+export function face({ of, pic, group } = {}, el = h('span', { class: 'avatar face' })) {
+  const mark = icon(group ? 'users' : 'user');
+  el.replaceChildren(mark);
+  if (!pic) return el;
+  const src = `${BASE}avatar?conversation=${encodeURIComponent(of)}&v=${encodeURIComponent(pic)}`;
+  const img = h('img', { src, alt: '', loading: loaded.has(src) ? null : 'lazy', decoding: 'async', onload: () => { loaded.add(src); mark.remove(); }, onerror: () => el.replaceChildren(mark) });
+  if (loaded.has(src)) el.replaceChildren(img);
+  else el.append(img);
   return el;
 }
 

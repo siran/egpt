@@ -111,6 +111,10 @@
 //                                                    501 no transcriber on this node; operator devices only, else 403
 //   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, name?, type?, title?, url?, thumb_url?, from?, caption?, note?}]: that local day's
 //                                                    files, links and changed notes (a diary-* note left out), newest first; operator devices only, else 403
+//   GET  /app/avatar?conversation=<surface/id>&v=<pic> → the conversation's picture (app-pics.mjs; jpeg, png, webp or gif, 1 MB at
+//                                                    most, as its chat app has it); 404 none; operator devices only, else 403. An
+//                                                    operator's /app/chats (doors) and /app/conversations give pic: <version key>
+//                                                    when one is known, group: true on a group
 //   GET  /app/pins                                   → {pins: [key, …]}: the operator's pinned chats (a conversation, else a chat id), in their order
 //   PUT  /app/pins {pins: [key, …]}                  → {pins}: the list replaced (app-pins.json in the state dir); 400 not a list of strings; operator devices only, else 403
 //   GET  /app/plugins                                → [{name, title, pending: n|null, up}] (v1.4, app-plugins.mjs): the plugins of
@@ -345,6 +349,8 @@ export async function startAppBridge({
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
   beingsFor = async () => [], // (guest id | null) → [{ key, handle, name, emoji }]: the beings that take that guest; null: every one
   people = null,              // app-people.mjs createAppPeople: { search(q), start(contact) → conversation | null }; null: /app/people 404
+  botName = () => null,       // () → the name this node's Telegram bot shows under, or null
+  pics = null,                // app-pics.mjs createAppPics: a conversation's picture; null: no `pic`, /app/avatar 404
   onChat = async () => {},    // ({ chatId, chatName, being }), awaited by POST /app/chats: the conversation, that being resident
   conversations = async () => [],   // (being key, or null: every being) → [{ conversation, title, surface, beings, last_ts, transcript (its path) }] a door may open, newest first
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
@@ -470,7 +476,7 @@ export async function startAppBridge({
   };
   // A door's panel: seeded from its conversation's transcript at start and when made, then each record of that file, in
   // order; its reads wait for them.
-  const mirror = createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), timeZone, now,
+  const mirror = createDoorMirror({ panels, beingOf, operator, botName, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), timeZone, now,
     platformIdOf: (chat, id) => (chat.to ? msgIds?.resolve(chat.to, id) ?? null : null),
     mediaNames: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; },
     mediaIndex: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readFile(join(dir, 'media', mediaIndexFile()), 'utf8').catch(() => '') : ''; } });
@@ -634,6 +640,9 @@ export async function startAppBridge({
   };
   // The conversations' last_ts (every surface, so a WhatsApp line too): one look for all the streams opened with ?chats=1, only while one is open.
   const chatsWatching = () => [...feeds].some((s) => s.chats);
+  const sayChats = () => inFeed(() => { for (const s of feeds) if (s.chats) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ chats_changed: now() })}\n\n`); } });
+  const picsOff = pics?.onChange(sayChats);   // a picture learned: the lists are read again
+  const picOf = (conversation) => pics?.info(conversation) ?? {};
   let chatsSig = null, chatsTimer = null, chatsBusy = Promise.resolve();
   const chatsReset = () => { pluginTimers.clear(chatsTimer); chatsTimer = null; chatsSig = null; };
   const chatsLook = () => {
@@ -644,7 +653,7 @@ export async function startAppBridge({
       const sig = JSON.stringify([(await conversations(null)).map((c) => [c.conversation, c.last_ts ?? 0]), persons]);
       const changed = chatsSig !== null && sig !== chatsSig;
       chatsSig = sig;
-      if (changed) inFeed(() => { for (const s of feeds) if (s.chats) { s.sent++; panels.put(s.res, `data: ${JSON.stringify({ chats_changed: now() })}\n\n`); } });
+      if (changed) sayChats();
       if (!chatsTimer && chatsWatching() && !stopped) chatsTimer = pluginTimers.set(() => { chatsTimer = null; chatsLook(); }, CHATS_POLL_MS);
     }).catch((e) => log(`chats: ${e?.message ?? e}`));
     return chatsBusy;
@@ -825,8 +834,9 @@ export async function startAppBridge({
       const door = await doorNow(c);
       if (c.door && !door) continue;
       const ins = door ? await inOf(door.transcript) : c.log.filter((m) => m.from !== who.id && m.kind !== 'work').map((m) => m.ts).slice(-IN_MAX);
-      out.push({ ...cardFor(c, door, who), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null, ...(door ? { surface: door.surface } : {}), ...withIn(ins), ...(door ? lastOf(door.transcript) : withLast(lastSaid(c, who))) });
+      out.push({ ...cardFor(c, door, who), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null, ...(door ? { surface: door.surface, ...(who.role === 'operator' ? picOf(door.conversation) : {}) } : {}), ...withIn(ins), ...(door ? lastOf(door.transcript) : withLast(lastSaid(c, who))) });
     }
+    pics?.refresh(out.filter((c) => c.conversation).map((c) => c.conversation));   // not waited for
     return json(res, 200, out);
   }
 
@@ -1584,6 +1594,15 @@ export async function startAppBridge({
     return json(res, 200, await notes.put(id, { body: body.body, base, outbox: body.outbox === undefined ? undefined : outboxOf(body.outbox) }, device));
   }
 
+  // GET /app/avatar: under its own version key the phone may keep it for good.
+  async function avatarCall(res, url) {
+    const pic = await pics.read(url.searchParams.get('conversation') ?? '');
+    if (!pic) return json(res, 404, { error: 'no picture' });
+    res.writeHead(200, { 'Content-Type': pic.type, 'Content-Length': pic.bytes.length, 'Cache-Control': url.searchParams.get('v') === pic.version ? 'private, max-age=31536000, immutable' : 'no-store',
+      'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': FILE_CSP });
+    res.end(pic.bytes);
+  }
+
   // /app/pins: the operator's pinned chats, one ordered list in the state dir (atomic write). serve() lets only an operator device in.
   const pinsFile = stateDir ? join(stateDir, 'app-pins.json') : null;
   let pinsWrite = Promise.resolve();
@@ -1726,15 +1745,20 @@ export async function startAppBridge({
       try { return json(res, 200, await people.search(q)); }
       catch (e) { log(`people: ${e?.message ?? e}`); return json(res, 502, { error: `not searched: ${e?.message ?? e}` }); }
     }
+    if (what === 'avatar' && id == null && pics) {
+      if (route !== 'GET avatar') return json(res, 405, { error: 'method not allowed' });
+      return who.role === 'operator' ? avatarCall(res, url) : json(res, 403, { error: 'operator devices only' });
+    }
     if (what === 'conversations' && id == null) {
       if (route !== 'GET conversations') return json(res, 405, { error: 'method not allowed' });
       if (who.role !== 'operator') return json(res, 403, { error: 'operator devices only' });
       if (!url.searchParams.has('being')) {
-        const open = await openDoors();
-        return json(res, 200, await Promise.all((await conversations(null)).map(async ({ transcript, ...c }) => ({ ...c, chat: open.get(c.conversation)?.chat.chatId ?? null, ...(await inOf(transcript).then((ts) => ({ ...withIn(ts), ...lastOf(transcript) }))) }))));
+        const open = await openDoors(), all = await conversations(null);
+        pics?.refresh(all.map((c) => c.conversation));   // not waited for
+        return json(res, 200, await Promise.all(all.map(async ({ transcript, ...c }) => ({ ...c, ...picOf(c.conversation), chat: open.get(c.conversation)?.chat.chatId ?? null, ...(await inOf(transcript).then((ts) => ({ ...withIn(ts), ...lastOf(transcript) }))) }))));
       }
       const b = beingOf(String(url.searchParams.get('being') ?? '').trim());
-      return b ? json(res, 200, (await conversations(b.key)).map(({ transcript, ...c }) => c)) : json(res, 404, { error: 'no such being on this node' });
+      return b ? json(res, 200, (await conversations(b.key)).map(({ transcript, ...c }) => ({ ...c, ...picOf(c.conversation) }))) : json(res, 404, { error: 'no such being on this node' });
     }
     const reacting = action === 'messages' && more.length === 2 && more[1] === 'reactions';
     if (what !== 'chats' || (more.length && !reacting)) return json(res, 404, { error: 'not found' });
@@ -1810,6 +1834,7 @@ export async function startAppBridge({
       stopped = true;
       clearInterval(ping);
       stopNotesWatch();
+      picsOff?.();
       pluginsStopTimer();
       chatsReset();
       for (const b of batches.values()) b.stop();

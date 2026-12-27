@@ -27,7 +27,7 @@
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, upload, sendText, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE, MAX_FILE_BYTES, ApiError } from './api.js';
 import { queueSend, queuedFor, unqueue, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
-import { h, header, hhmm, dayKey, dayLabel, size, showError } from './dom.js';
+import { h, header, hhmm, dayKey, dayLabel, size, showError, face } from './dom.js';
 import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
@@ -71,7 +71,8 @@ export function chatView(chatId) {
   const live = h('span', { class: 'live', title: t('live') });
   const titleEl = h('span', { class: 'chatttl' }, '…');
   const paneEl = h('span', { class: 'sub', hidden: true });   // which pane is open
-  const avatarEl = h('span', { class: 'avatar sm' });
+  const avatarEl = h('span', { class: 'avatar sm face' });
+  let faced = null;
   const workDot = h('span', { class: 'workdot', hidden: true });
   const netEl = h('span');
   let shownPane = 'chat', left = null;   // chat | media | links; the messages' place while a pane is over them (null: the bottom)
@@ -606,8 +607,12 @@ export function chatView(chatId) {
     if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { hasFolder = true; links ??= pathLinks(chatId); }
     canCall = typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being;
     titleEl.textContent = chat.title ?? chatId;
-    if (chat.conversation && !chat.being) avatarEl.replaceChildren(icon('user'));
-    else avatarEl.textContent = chat.emoji || '•';
+    if (!chat.conversation) avatarEl.textContent = chat.emoji || '•';
+    else {   // a conversation's: its picture, redrawn only when it changes
+      const now = JSON.stringify([chat.conversation, chat.pic, chat.group]);
+      if (now !== faced) face({ of: chat.conversation, pic: chat.pic, group: chat.group }, avatarEl);
+      faced = now;
+    }
     netEl.replaceChildren(netIcon(chat.surface ?? 'app'));
     if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
     drawBadge();

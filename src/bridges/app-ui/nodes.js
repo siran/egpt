@@ -55,7 +55,8 @@ export function mergeRows(mine, others, hereDown) {
       if (i.own) continue;
       const key = i.key.startsWith('app:') ? `${node} ${i.key}` : i.key;
       if (!rows.has(key)) rows.set(key, []);
-      rows.get(key).push({ node, item: i.key === key ? i : { ...i, key }, down });
+      // Its picture is that node's own (a text-only nodeRead cannot bring it): the icon.
+      rows.get(key).push({ node, item: { ...i, key, ...(i.face ? { face: { group: i.face.group } } : {}) }, down });
     }
   }
   return [...rows.values()].map((sources) => {
