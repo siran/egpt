@@ -342,6 +342,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // The app's pictures (app-pics.mjs): an asset's bytes (Beeper), a chat's photo and a file's bytes (the Telegram bot).
     async assetBytes(url, max) { return real.assetBytes ? await real.assetBytes(url, max) : null; },
     async chatPhoto(chat) { return real.chatPhoto ? await real.chatPhoto(chat) : null; },
+    async userPhoto(user) { return real.userPhoto ? await real.userPhoto(user) : null; },
     async fileBytes(fileId, max) { return real.fileBytes ? await real.fileBytes(fileId, max) : null; },
     async chatRaw(chat) {
       return real.chatRaw ? await real.chatRaw(chat) : null;

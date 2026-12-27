@@ -13,7 +13,8 @@
 //   - any other stage direction, a withheld reply, a stream block read back: not shown
 // …and the spine's own reactions as it places and takes them off (reacted), one per account, never recorded: the emoji
 // train, the steer ack. One placed on the holder's account comes back through the ear as the operator's: not shown so.
-// m.wid: the chat's own id of a message (its line's #<id>), which reactions and edits name.
+// m.wid: the chat's own id of a message (its line's #<id>), which reactions and edits name; m.replyWid: the one it answers
+// ([re #<id>], a being's /reply), m.quote: that message, when it is older than the panel.
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { transcriptEntries } from '../transcript-log.mjs';
@@ -93,13 +94,14 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
   async function messagesOf(chat, e) {
     const body = bodyOf(e);
     if (body == null) return [];
-    const at = { ts: e.ts, ...(e.id ? { wid: e.id } : {}) };
+    const re = (id) => (id ? { replyWid: id } : {});
+    const at = { ts: e.ts, ...(e.id ? { wid: e.id } : {}), ...re(e.replyTo) };
     const being = keyOf(e.sender);
     if (being) {
       const { prose, run } = parseReplyActions(body, { chatId: chat.chatId });
       const out = prose.trim() ? [{ from: 'being', being, text: stripInvisible(prose.trim()), ...at }] : [];
       for (const a of run) {
-        if (a.type === 'reply' || a.type === 'question') { if (a.text?.trim()) out.push({ from: 'being', being, text: stripInvisible(a.text.trim()), ...(a.type === 'question' ? { question: true } : {}), ...at }); continue; }
+        if (a.type === 'reply' || a.type === 'question') { if (a.text?.trim()) out.push({ from: 'being', being, text: stripInvisible(a.text.trim()), ...(a.type === 'question' ? { question: true } : {}), ...at, ...re(a.targetId) }); continue; }
         const file = a.type === 'media' ? await fileOf(chat, a.path) : null;
         if (file) out.push({ from: 'being', being, text: stripInvisible(a.caption ?? ''), file, ...at });
       }
@@ -257,9 +259,16 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
         if (!h) list.push(...await messagesOf(chat, e));
         else if (h.fresh) list.push(h.m);
       }
+      const panel = list.slice(-LOG_MAX), held = new Set(panel.map((m) => m.wid));
+      const older = panel.filter((m) => m.replyWid && !held.has(m.replyWid));
+      if (older.length) {
+        const wanted = new Set(older.map((m) => m.replyWid)), found = new Map();
+        for (const e of transcriptEntries(text, { at: now(), timeZone })) if (!e.stage && !e.tag && wanted.has(e.id)) found.set(e.id, (await messagesOf(chat, e))[0]);
+        for (const m of older) { const o = found.get(m.replyWid); if (o) m.quote = { from: o.from, being: o.being, text: o.text || o.file?.name || '', ts: o.ts }; }
+      }
       chat.log.length = 0;
       chat.streams = new Map();
-      for (const m of list.slice(-LOG_MAX)) add(chat, { ...m, settled: 0 });
+      for (const m of panel) add(chat, { ...m, settled: 0 });
     },
     // One recorded entry.
     async entry(chat, text) {
@@ -274,7 +283,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
           const was = already(chat, m);
           if (!was) { early(chat, m); add(chat, m); continue; }
           if (m.from === 'being') chat.streams.delete(m.being);
-          Object.assign(was, { text: m.text, done: true, ...(m.question ? { question: true } : {}), ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: saved(was, m.file) } : {}) });
+          Object.assign(was, { text: m.text, done: true, ...(m.replyWid && !was.reply ? { replyWid: m.replyWid } : {}), ...(m.question ? { question: true } : {}), ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: saved(was, m.file) } : {}) });
           early(chat, was);
           panels.changed(chat, was);
         }

@@ -112,7 +112,8 @@
 //                                                    501 no transcriber on this node; operator devices only, else 403
 //   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, name?, type?, title?, url?, thumb_url?, from?, caption?, note?}]: that local day's
 //                                                    files, links and changed notes (a diary-* note left out), newest first; operator devices only, else 403
-//   GET  /app/avatar?conversation=<surface/id>&v=<pic> → the conversation's picture (app-pics.mjs; jpeg, png, webp or gif, 1 MB at
+//   GET  /app/avatar?conversation=<surface/id>[&person=<name>]&v=<pic> → the conversation's picture, or that of a person in
+//                                                    it (a door's message: name, pic) (app-pics.mjs; jpeg, png, webp or gif, 1 MB at
 //                                                    most, as its chat app has it); 404 none; operator devices only, else 403. An
 //                                                    operator's /app/chats (doors) and /app/conversations give pic: <version key>
 //                                                    when one is known, group: true on a group
@@ -172,7 +173,8 @@
 // reactions: [{emoji, by}] (by: a being's handle, "operator", or a guest's id), once a message has had one ([] when taken off): the emoji train and
 // the steer ack, placed as on Beeper — one per sender, replaced on change; in a door, as the spine places them in its chat
 // (onReacted), and the chat's recorded ones. A change is no /app/events notification.
-// reply_to: {id, from, text} — the message a line answers (text: its first line, clipped), as the panel quotes it in the bubble.
+// reply_to: {id, from, text} — the message a line answers (text: its first line, clipped; a file with no words, its name), as
+// the panel quotes it in the bubble. A door's original older than the panel: {wid, from, text, ts}; unknown: {id} or {wid}.
 // transcript: true — the text is its audio file's transcription (a voice note in a door).
 import { readdir, readFile, writeFile, stat, mkdir, unlink, open, realpath, rm, rename } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -432,12 +434,14 @@ export async function startAppBridge({
     return { id: chat.chatId, title: person.name, being: null, emoji: '', kind: 'dm', person };
   };
   // The message a line answers, as its quote: who said it and its first line; its id alone if it has left the log.
-  const quoted = (id, chat) => {
-    const t = chat.log.find((x) => x.id === id);
-    if (!t) return { id };
-    const by = t.from === 'being' ? (t.being ?? chat.being) : null;
-    const first = String(t.text ?? '').trim().split('\n')[0];
-    return { id, from: by ? handleOf(by) : t.from, text: first.length > REPLY_CLIP ? `${first.slice(0, REPLY_CLIP).trimEnd()}…` : first };
+  // m.reply: its id in the panel; m.replyWid (a door's transcript line): the chat's id; m.quote: that one when the panel has not got it.
+  const quoted = (m, chat) => {
+    const t = m.reply ? chat.log.find((x) => x.id === m.reply) : chat.log.findLast((x) => x.wid === m.replyWid);
+    const of = t ?? m.quote;
+    if (!of) return m.reply ? { id: m.reply } : { wid: m.replyWid };
+    const by = of.from === 'being' ? (of.being ?? chat.being) : null;
+    const first = String(of.text || of.file?.name || '').trim().split('\n')[0];
+    return { ...(t ? { id: t.id } : { wid: m.replyWid, ts: of.ts }), from: by ? handleOf(by) : of.from, text: first.length > REPLY_CLIP ? `${first.slice(0, REPLY_CLIP).trimEnd()}…` : first };
   };
   // A being's message: the being that said it (the persona its send named), else the chat's.
   const view = (m, chat) => {
@@ -446,7 +450,8 @@ export async function startAppBridge({
       seq: m.seq, id: m.id, from: by ? handleOf(by) : m.from, ...(by ? { emoji: emojiOf(by) } : {}), ...(m.name ? { name: m.name } : {}), text: m.text, ts: m.ts, edited: !!m.edited, done: m.done,
       ...(m.wid != null ? { wid: String(m.wid) } : {}),
       ...(m.note ? { note: true } : {}),
-      ...(m.reply ? { reply_to: quoted(m.reply, chat) } : {}),
+      ...(m.reply || m.replyWid ? { reply_to: quoted(m, chat) } : {}),
+      ...(!by && m.name && chat.conversation ? pics?.person(chat.conversation, m.name) : {}),
       ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null, ...(m.file.failed ? { failed: true } : {}) } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
       ...(m.transcript ? { transcript: true } : {}),
@@ -473,7 +478,7 @@ export async function startAppBridge({
   const doorNow = async (chat) => {
     if (!chat.door) return null;
     const door = await doorOf(chat.chatId);
-    if (door) { chat.title = nameOf(chat, door); chat.path = door.transcript ?? null; chat.to = door.to ?? null; }
+    if (door) { chat.title = nameOf(chat, door); chat.path = door.transcript ?? null; chat.to = door.to ?? null; chat.conversation = door.conversation; }
     return door;
   };
   // A door's panel: seeded from its conversation's transcript at start and when made, then each record of that file, in
@@ -1598,7 +1603,7 @@ export async function startAppBridge({
 
   // GET /app/avatar: under its own version key the phone may keep it for good.
   async function avatarCall(res, url) {
-    const pic = await pics.read(url.searchParams.get('conversation') ?? '');
+    const pic = await pics.read(url.searchParams.get('conversation') ?? '', url.searchParams.get('person'));
     if (!pic) return json(res, 404, { error: 'no picture' });
     res.writeHead(200, { 'Content-Type': pic.type, 'Content-Length': pic.bytes.length, 'Cache-Control': url.searchParams.get('v') === pic.version ? 'private, max-age=31536000, immutable' : 'no-store',
       'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': FILE_CSP });
@@ -1781,7 +1786,10 @@ export async function startAppBridge({
     }
     const call = `${req.method} ${action}`;
     if (call === 'POST messages') return post(chat, door, who, device, req, res);
-    if (call === 'GET messages') return json(res, 200, panels.since(chat, sinceOf(req, url)));
+    if (call === 'GET messages') {
+      if (door) await pics?.people(door.conversation);   // the node's own file; Beeper and the bot are not waited for
+      return json(res, 200, panels.since(chat, sinceOf(req, url)));
+    }
     if (call === 'GET media') return mediaCall(chat, who, url, res);
     if (call === 'GET links') return linksCall(chat, url, res);
     if (call === 'GET events') return events(chat, device, req, res, url);
