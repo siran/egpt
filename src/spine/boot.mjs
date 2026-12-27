@@ -4937,8 +4937,8 @@ ${more}`, 'utf8');
         const link = m.link && beingLink.forBeing({ being, surface, slug, boxed: m.opened.sandboxed === true });
         brain.adoptKey(h.key, held[h.key] ?? m.conv);
         // A turn still running is shown at work again (the app's doors) until it ends.
-        const conv = a.orphan ? brain.convOfKey(h.key) : null;
-        const say = (state) => { if (conv) void services.transcript.turn(conv, { being: conv.being, id: `adopted:${h.key}`, state }); };
+        const conv = a.orphan ? brain.convOfKey(h.key) : null, marked = conv && turns.canMarkNow(conv.being, conv);
+        const say = (state) => { if (conv && !marked) void services.transcript.turn(conv, { being: conv.being, id: `adopted:${h.key}`, state }); };
         say('working');
         pool.adopt(h.key, { onTurnEnd: () => say('done'), brainOptions: { ...m.opened, sessionId: a.sessionId ?? m.sessionId ?? null, adopt: a, ...(link ? { beingLink: { mint: () => link.mint(m.link) } } : {}) }, klass: m.klass, idleTtlMs: m.idleTtlMs, opened: m.opened, launch: m.launch ?? undefined });
         log.line?.(`[cli-host] adopted ${h.key} pid ${a.pid}${a.background?.length ? ` (${a.background.length} background task(s))` : ''}${a.orphan ? ' — a turn still running' : ''}`);
