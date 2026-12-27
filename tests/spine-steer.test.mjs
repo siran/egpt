@@ -479,3 +479,115 @@ describe("spine — a SHARED SCOPE puts two chats on one key; only the live turn
     expect(await turns.steerRelayedTurn({ to: 'e', ev, live: { senderId: 'an', chatId: ROOM } })).toBe(true);
   });
 });
+
+// A line handed to a live turn brings the lines of its chat recorded since that turn read its prompt (mode accum).
+describe('a steered line carries what the being missed', () => {
+  const HEAD = 'THIS LINE IS THE PROMPT — answer THIS:\n';
+  const line = (who, id, text) => `${who}@[fam].wa (14:00) #${id}: ${text}`;
+  const PICTURE = line('an', 'm2', '(image foto.jpg) [saved: media/foto.jpg]\nlook at this');
+  function missing({ mode = 'accum', scopeOf = null, ack = { ok: true } } = {}) {
+    const bridge = fakeBridge();
+    const sender = recordingSender();
+    const brain = steerableBrain({ allow: 'same_sender', scopeOf });
+    if (ack) brain.steer = (being, ev) => { brain.steered.push(ev.line); return { ack: Promise.resolve(ack) }; };
+    else brain.steer = () => false;
+    const files = new Map();
+    const record = (chatId, text) => files.set(chatId, `${files.get(chatId) ?? ''}${text}\n\n`);
+    const spine = createSpine({
+      bridge, brain, sender,
+      peerMouth: { route: async () => null, mouthIsElsewhere: () => false },
+      identity: { build: (m) => ({ ...fakeIdentity.build(m), line: line(m.senderName, m.msgId, m.body) }), spineEvent: async (surface, chatId) => ({ surface, chatId, chatName: 'fam', node: 'wa' }) },
+      router: fakeRouter,
+      gating: { async decide(_to, ev) { return { mode, receives: true, mayReply: ev.body.startsWith('e ') || ev.cause === 'background' }; }, surfaces: () => true },
+      transcript: { async log(ev, reply) { record(ev.chatId, reply ? line('e', 'r', reply.text) : ev.line); } },
+      readTranscript: async (chatId) => files.get(chatId) ?? '',
+      fromThisNode: (ev) => ev.fromNode === 'kg',
+      heartbeats: fakeHeartbeats, clock: { now: () => 1000 }, log: { line() {} },
+    });
+    spine.start();
+    const live = bridge.emit(msg('e one', 'm1'));
+    const say = async (body, id, chatId = CHAT) => { const p = bridge.emit(msg(body, id, 'an', chatId)); await flush(); return { p }; };
+    const done = async () => { brain.releaseFirst(); await live; await spine.idle(); };
+    return { spine, sender, brain, record, say, done };
+  }
+
+  it('the missed lines, in the form a turn\'s prompt has them, once, and not in the next turn', async () => {
+    const h = missing();
+    await flush();
+    await h.say('(image foto.jpg) [saved: media/foto.jpg]\nlook at this', 'm2');
+    await h.say('e that is with you', 'm3');
+    await h.say('e and this', 'm4');
+    expect(h.brain.steered[0].startsWith(`${HEAD}${line('an', 'm3', 'e that is with you')}\n\nTHE FOLLOWING IS ACCUMULATED CONTEXT`)).toBe(true);
+    expect(h.brain.steered[0].endsWith(`do not answer it.\n${PICTURE}`)).toBe(true);
+    expect(h.brain.steered[1]).toBe(line('an', 'm4', 'e and this'));
+    await h.done();
+    await h.say('e next', 'm5');
+    await h.spine.idle();
+    expect(h.brain.calls[1].ev.line).toBe(line('an', 'm5', 'e next'));
+  });
+
+  it('nothing missed: the line exactly as before', async () => {
+    const h = missing();
+    await flush();
+    await h.say('e that is with you', 'm2');
+    expect(h.brain.steered).toEqual([line('an', 'm2', 'e that is with you')]);
+    await h.done();
+  });
+
+  it('what the being wrote meanwhile is not repeated to it', async () => {
+    const h = missing();
+    await flush();
+    h.record(CHAT, 'e@[fam].wa (14:00): (streaming) thinking it over\n\nstill writing');
+    h.record(CHAT, line('rodz', 'm8', '🐶 E: on it<kg>'));
+    h.record(CHAT, '[ rodz@[fam].wa (14:00): edited #m8\n    - 🐶 E: on it\n    + 🐶 E: on it now<kg> ]');
+    h.record(CHAT, line('bea', 'm2', 'a remark'));
+    await h.say('e see', 'm3');
+    expect(h.brain.steered[0]).toContain('a remark');
+    expect(h.brain.steered[0]).not.toContain('thinking it over');
+    expect(h.brain.steered[0]).not.toContain('still writing');
+    expect(h.brain.steered[0]).not.toContain('on it');
+    await h.done();
+  });
+
+  it('mode mention: a turn\'s prompt carries no such lines, so neither does the steer', async () => {
+    const h = missing({ mode: 'mention' });
+    await flush();
+    await h.say('an aside', 'm2');
+    await h.say('e see', 'm3');
+    expect(h.brain.steered).toEqual([line('an', 'm3', 'e see')]);
+    await h.done();
+  });
+
+  it('the size cap keeps the most recent, and says so', async () => {
+    const h = missing();
+    await flush();
+    await h.say(`old ${'x'.repeat(5000)}`, 'm2');
+    await h.say(`new ${'y'.repeat(5000)}`, 'm3');
+    await h.say('e see', 'm4');
+    expect(h.brain.steered[0]).toContain('[earlier messages omitted');
+    expect(h.brain.steered[0]).toContain('new yyy');
+    expect(h.brain.steered[0]).not.toContain('old xxx');
+    await h.done();
+  });
+
+  it('a being pinned across chats gets the lines of the steered message\'s chat only', async () => {
+    const h = missing({ scopeOf: async () => ({ surface: 'agent', chatId: 'wren', pinned: true }) });
+    await flush();
+    await h.say('here', 'm2');
+    await h.say('elsewhere', 'm3', 'chat-B@g.us');
+    await h.say('e see', 'm4');
+    expect(h.brain.steered[0]).toContain(': here');
+    expect(h.brain.steered[0]).not.toContain('elsewhere');
+    await h.done();
+  });
+
+  it('never taken by the model: the CLI\'s own turn on the composed line is matched to the message', async () => {
+    const h = missing({ ack: { ok: false } });
+    await flush();
+    await h.say('an aside', 'm2');
+    await h.say('e see', 'm3');
+    await h.done();
+    await h.spine.wakeOnBackground({ being: 'e', surface: 'wa', chatId: CHAT, steered: [h.brain.steered[0]], reply: 'seen' });
+    expect(h.sender.placeholders.at(-1).opts.answers).toEqual(['m3']);
+  });
+});

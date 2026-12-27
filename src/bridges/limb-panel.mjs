@@ -90,7 +90,7 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
   };
   // A reply cut by the restart is settled as it stood. No file: null.
   const readLog = async (key) => {
-    try { return JSON.parse(await readFile(file(key), 'utf8')).slice(-LOG_MAX).map((m) => ({ ...m, done: true })); }
+    try { return JSON.parse(await readFile(file(key), 'utf8')).filter((m) => !m.working).slice(-LOG_MAX).map((m) => ({ ...m, done: true })); }
     catch (e) { if (e?.code === 'ENOENT') return null; log(`${file(key)} unreadable (${e?.message ?? e}) — that conversation starts with no history`); return []; }
   };
   const saveLog = (chat) => {
@@ -125,10 +125,21 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
     if (chat.log.length > LOG_MAX) chat.log.splice(0, chat.log.length - LOG_MAX);
     return m;
   };
-  const since = (chat, after) => ({ seq: Math.max(after, ...chat.log.map((m) => m.seq)), messages: chat.log.filter((m) => m.seq > after).map((m) => view(m, chat)) });
+  // A row that is not a message (m.working: a being's turn in progress) is said again to every read and stream, whatever its
+  // cursor, and leaves with { id, gone: true }.
+  const drop = (chat, m) => {
+    const i = chat.log.indexOf(m);
+    if (i < 0) return;
+    chat.log.splice(i, 1);
+    const seq = nextTick();
+    for (const res of chat.subs) put(res, `id: ${seq}\ndata: ${JSON.stringify({ seq, id: m.id, gone: true })}\n\n`);
+    saveLog(chat);
+  };
+  const due = (m, after) => m.seq > after || !!m.working;
+  const since = (chat, after) => ({ seq: Math.max(after, ...chat.log.map((m) => m.seq)), messages: chat.log.filter((m) => due(m, after)).map((m) => view(m, chat)) });
   const stream = (res, chat, after, headers = {}) => {
     openStream(res, headers);
-    for (const m of chat.log) if (m.seq > after) res.write(frame(m, chat));
+    for (const m of chat.log) if (due(m, after)) res.write(frame(m, chat));
     chat.subs.add(res);
     res.on('close', () => chat.subs.delete(res));
   };
@@ -217,5 +228,5 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
     };
   }
 
-  return { open, readLog, saveLog, removeLog, chain, saved: () => saving, nextTick, changed, append, since, stream, put, ping, outbound };
+  return { open, readLog, saveLog, removeLog, chain, saved: () => saving, nextTick, changed, append, drop, since, stream, put, ping, outbound };
 }

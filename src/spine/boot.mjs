@@ -4936,7 +4936,11 @@ ${more}`, 'utf8');
         const a = await cliHost.adopt(h.hid);
         const link = m.link && beingLink.forBeing({ being, surface, slug, boxed: m.opened.sandboxed === true });
         brain.adoptKey(h.key, held[h.key] ?? m.conv);
-        pool.adopt(h.key, { brainOptions: { ...m.opened, sessionId: a.sessionId ?? m.sessionId ?? null, adopt: a, ...(link ? { beingLink: { mint: () => link.mint(m.link) } } : {}) }, klass: m.klass, idleTtlMs: m.idleTtlMs, opened: m.opened, launch: m.launch ?? undefined });
+        // A turn still running is shown at work again (the app's doors) until it ends.
+        const conv = a.orphan ? brain.convOfKey(h.key) : null;
+        const say = (state) => { if (conv) void services.transcript.turn(conv, { being: conv.being, id: `adopted:${h.key}`, state }); };
+        say('working');
+        pool.adopt(h.key, { onTurnEnd: () => say('done'), brainOptions: { ...m.opened, sessionId: a.sessionId ?? m.sessionId ?? null, adopt: a, ...(link ? { beingLink: { mint: () => link.mint(m.link) } } : {}) }, klass: m.klass, idleTtlMs: m.idleTtlMs, opened: m.opened, launch: m.launch ?? undefined });
         log.line?.(`[cli-host] adopted ${h.key} pid ${a.pid}${a.background?.length ? ` (${a.background.length} background task(s))` : ''}${a.orphan ? ' — a turn still running' : ''}`);
       } catch (e) { log.line?.(`[cli-host] could not adopt ${h.key}, ending it: ${e?.message ?? e}`); cliHost.kill(h.hid); }
     }

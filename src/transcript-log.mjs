@@ -325,6 +325,27 @@ export function joinTranscripts(sources, { being = null, now = Date.now(), timeZ
   return out.join('\n\n');
 }
 
+const _FRAME_END = /<([^<>\s]+)>(?:\s*\])?\s*$/;
+
+/**
+ * What `text` holds that `given` (the text a live turn was prompted from) did not: the lines a line steered into that
+ * turn brings along. The being's own lines, what `ownNode(name)` says this node posted (a line or edit ending `<name>`,
+ * its own output coming back) and `exclude` (the steered line) are left out; capped like contextSinceLastTurn.
+ *
+ * @returns {{ blocks: string[], truncated: boolean }}
+ */
+export function contextNotGiven(text, given, { being = null, maxChars = RECENT_CONTEXT_MAX_CHARS, exclude = null, ownNode = () => false } = {}) {
+  const own = _ownLabels(being);
+  const mine = own.length ? beingReplyRe(own) : null;
+  const had = new Set(datedEntries(given).map((e) => e.key));
+  if (exclude) had.add(_keyOf(String(exclude).trim()));
+  const posted = (t) => { const f = _FRAME_END.exec(t); return !!f && ownNode(f[1]); };
+  const fresh = datedEntries(text).filter((e) => !had.has(e.key) && !mine?.test(e.text) && !posted(e.text));
+  let used = 0, from = fresh.length;
+  while (from > 0 && used + fresh[from - 1].text.length <= maxChars) used += fresh[--from].text.length;
+  return { blocks: fresh.slice(from).map((e) => e.text), truncated: from > 0 };
+}
+
 /**
  * The labelled prompt (ROADMAP §backburner: "this line is THE prompt; the following is
  * accumulated context"). The trigger comes FIRST under an unmistakable header — without

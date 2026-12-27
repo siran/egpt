@@ -537,6 +537,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     // the live-turn identity register. Set as the turn body's FIRST act, cleared in the same
     // `finally` that drops the train.
     setLive: (key, live) => { liveTurnBy.set(key, live); },
+    liveOf: (key) => liveTurnBy.get(key),
     clearLive: (key) => { liveTurnBy.delete(key); for (const resolve of liveEnds.get(key) ?? []) resolve(); liveEnds.delete(key); },
     // Resolves when the turn live on this key ends (at once when none is): what a line steered into it waits for.
     whenLiveEnds: (key) => (liveTurnBy.has(key) ? new Promise((resolve) => liveEnds.set(key, [...(liveEnds.get(key) ?? []), resolve])) : Promise.resolve()),

@@ -41,7 +41,8 @@ export function createTranscript({
   // (ev) => what the conversation this inbound would CREATE starts with ({ agents, … }; boot: the stranger rule), or null.
   seedOf = () => null,
   // Each record as it lands (boot: the app's doors): { path, entry } — the entry as written, no front matter or day mark — or,
-  // for a being's own stream, { path, being (its label), streaming (the text so far) }. Never awaited; a throw is logged.
+  // for a being's own stream, { path, being (its label), streaming (the text so far) }; for a turn (turn()), { path, being,
+  // turn: { id, state, ahead } }. Never awaited; a throw is logged.
   onRecord = () => {},
 } = {}) {
   if (typeof contacts?.resolve !== 'function') {
@@ -279,6 +280,16 @@ export function createTranscript({
       const bytes = streamRecord(before, after);
       if (!bytes) return Promise.resolve(false);
       return onFile(ev, () => appendStream(ev, bytes, { being, after }));
+    },
+
+    // A being's turn on ev's chat, told to onRecord and never written. state: 'queued' | 'working' | 'done'.
+    turn(ev, { being, id, state, ahead = 0 }) {
+      if (!ev?.chatId) return Promise.resolve(false);
+      return onFile(ev, async () => { try {
+        const t = await target(ev);
+        if (t) record({ path: t.transcriptPath, being: labelOf(being), turn: { id, state, ahead } });
+        return !!t;
+      } catch (e) { onLog(`turn ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; } });
     },
 
     /**

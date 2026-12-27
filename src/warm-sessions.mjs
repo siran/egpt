@@ -427,8 +427,8 @@ export function createWarmPool({
 
   // A process the daemon held across a spine restart (src/cli-host.mjs) becomes this key's entry
   // again: no spawn, no --resume. brainOptions carries the adopted process (`adopt`); an adopted turn
-  // still running keeps the entry busy until it ends.
-  function adopt(key, { brainOptions = {}, klass = 'sibling', idleTtlMs, opened = {}, launch } = {}) {
+  // still running keeps the entry busy until it ends (onTurnEnd then).
+  function adopt(key, { brainOptions = {}, klass = 'sibling', idleTtlMs, opened = {}, launch, onTurnEnd = null } = {}) {
     if (_s.has(key)) { onLog(`warm: adopt ${key} refused — the key is already open`); return false; }
     const seam = { ...(onBackgroundDone ? { onBackgroundDone: (info) => _backgroundDone(key, info) } : {}), ...(onTaskStart ? { onTaskStart: (tasks) => onTaskStart(key, tasks) } : {}) };
     const o = { ...opened };
@@ -438,7 +438,7 @@ export function createWarmPool({
     onLog(`warm: adopted ${key} (klass=${klass}${orphan ? ', a turn still running' : ''}); size=${_size()}`);
     if (!orphan) { _armIdle(key); return true; }
     e.busy = true;
-    e.chain = Promise.resolve(orphan).then(() => {}, () => {}).then(() => { e.busy = false; if (_s.get(key) === e) _armIdle(key); });
+    e.chain = Promise.resolve(orphan).then(() => {}, () => {}).then(() => { e.busy = false; if (_s.get(key) === e) _armIdle(key); onTurnEnd?.(); });
     return true;
   }
 
