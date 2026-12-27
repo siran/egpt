@@ -527,14 +527,15 @@ describe('the node refusing or never answering: what the phone has', () => {
   // What the phone kept of the list: COPIES, and the two counts.
   const keepList = () => store.set('egpt-chats-cache', JSON.stringify({ chats: COPIES['/app/chats'], convs: COPIES['/app/conversations'], guest: false, beings: [], counts: { saved: 1, pending: 2 } }));
 
-  it('the list kept on the phone paints whole in one go: the Saved tile and the number on ⋮ with it', async () => {
+  it('the list kept on the phone paints whole in one go: the number on ⋮ and Saved in it', async () => {
     keepList();
     saved({});
     node(never);
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     const v = chatsView();   // no flush: the first frame
     expect(shown(all(v.el, (e) => e.className === 'icon menubtn')[0]).trim()).toContain('2');
-    expect(all(v.el, (e) => e.className === 'tile saved')).toHaveLength(1);
+    for (let k = 0; k < 2; k++) all(v.el, (e) => e.className === 'icon menubtn')[0].dispatchEvent(new Event('click'));   // this fake DOM starts a hidden menu as ''
+    expect(all(v.el, (e) => e.className === 'sub').map((e) => shown(e).trim())).toContain('1');
     expect(shown(v.el)).toContain('Huerta');
     v.dispose();
   });

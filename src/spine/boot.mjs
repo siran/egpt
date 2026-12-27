@@ -2819,6 +2819,7 @@ ${more}`, 'utf8');
       // POST /app/node/restart: the /restart command's own exit (announceAndExit 43, the same drain and lines), audited as the command is.
       restart: async (device) => { await commands.audit({ chatName: 'app', senderName: device }, 'restart'); await announceAndExit(43); },
       beingOf: appBeingOf,
+      signsOf: (being) => [cfg.bridge_signature_close ?? '', agentSignatureCloseOf(being)],
       // Every being here; for a guest, those that take it (router.mayWake: its id or guest:* named, never '*'), asked as
       // its line in its own chat with that being would be.
       beingsFor: async (guest) => {

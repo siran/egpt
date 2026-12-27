@@ -93,3 +93,17 @@ describe('a door in the chat', () => {
     rw.v.dispose();
   });
 });
+
+describe('a list\'s line of a transcript (app-door.mjs)', () => {
+  const read = async (text) => {
+    const { createDoorMirror } = await import('../src/bridges/app-door.mjs');
+    const beingOf = (w) => (w === 'wren' ? { key: 'wren', name: 'wren', emoji: '🐦' } : null);
+    return createDoorMirror({ panels: {}, beingOf, operator: 'An', node: () => ({ name: 'kg' }), signsOf: (being) => (being === 'wren' ? ['🏰', '🐤'] : ['🏰']) }).read(text, Date.now()).last;
+  };
+  it('a being\'s line without the signs that close its posts; a person\'s as typed', async () => {
+    expect(await read('wren@[Plans].wa (09:00) #m1: eGPT 0.35.0 🐤 🏰\u{E0001}\u{E007F}\n\n')).toEqual({ who: 'wren', text: 'eGPT 0.35.0' });
+    expect(await read('Sam@[Plans].wa (09:00) #m2: 🐦 wren: eGPT 0.35.0 🏰 <do>\n\n')).toEqual({ who: 'wren', text: 'eGPT 0.35.0' });
+    expect(await read('wren@[Plans].wa (09:00) #m3: (document plan.pdf) 🏰\n\n')).toEqual({ who: 'wren', text: '(document plan.pdf)' });
+    expect(await read('Sam@[Plans].wa (09:00) #m4: our 🏰\n\n')).toEqual({ who: 'Sam', text: 'our 🏰' });
+  });
+});

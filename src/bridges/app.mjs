@@ -348,6 +348,7 @@ export async function startAppBridge({
   status = async () => ({}),  // () → GET /app/status's body, an operator's
   restart = null,             // async (device) → asks the node's /restart (the spine's one lifecycle exit); null: POST /app/node/restart is 404
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
+  signsOf = undefined,        // (being key or name) → the visible signs that close its posts, outermost first: not in a list's line
   beingsFor = async () => [], // (guest id | null) → [{ key, handle, name, emoji }]: the beings that take that guest; null: every one
   people = null,              // app-people.mjs createAppPeople: { search(q), start(contact) → conversation | null }; null: /app/people 404
   botName = () => null,       // () → the name this node's Telegram bot shows under, or null
@@ -477,7 +478,7 @@ export async function startAppBridge({
   };
   // A door's panel: seeded from its conversation's transcript at start and when made, then each record of that file, in
   // order; its reads wait for them.
-  const mirror = createDoorMirror({ panels, beingOf, operator, botName, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), timeZone, now,
+  const mirror = createDoorMirror({ panels, beingOf, operator, botName, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), signsOf, timeZone, now,
     platformIdOf: (chat, id) => (chat.to ? msgIds?.resolve(chat.to, id) ?? null : null),
     mediaNames: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; },
     mediaIndex: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readFile(join(dir, 'media', mediaIndexFile()), 'utf8').catch(() => '') : ''; } });

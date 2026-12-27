@@ -826,6 +826,15 @@ describe('a chat says what runs now, from the node\'s registry', () => {
     v.dispose();
   });
 
+  it('a turn that ended is its reply: no "done" line under it', async () => {
+    const turn = (state, more) => item('t', APP, state, { kind: 'turn', being: 'e', title: 'hola', ...more });
+    const { v, badge, foot, node } = await openChat(A, [{ ...line(1, 'e', 'ok'), emoji: '🐶' }], [turn('running', { started_ts: T - min })]);
+    expect(foot().hidden).toBe(false);
+    push(node(), { node_work: turn('done', { ended_ts: T }) });
+    expect([foot().hidden, badge.hidden]).toEqual([true, true]);
+    v.dispose();
+  });
+
   it('the registry\'s running tasks of the chat\'s being count: a pinned being\'s from any chat, another\'s from that chat alone', async () => {
     const tasks = [
       item('a', WA, 'running', { pinned: true, started_ts: T - 7 * min }),

@@ -137,7 +137,7 @@ export function chatWork(chatOf, changed, { history = false } = {}) {
   }
   function now(t = Date.now()) {
     const all = from === 'registry' ? [...tasks.items.values()].filter((x) => ofChat(x, chatOf())).sort(byRank) : from === 'posts' ? fromPosts(t) : [];
-    return { known: !!from, all, running: all.filter((x) => x.state === 'running'), recent: all.filter((x) => x.state !== 'running' && t - (x.ended_ts ?? 0) < JUST_MS) };
+    return { known: !!from, all, running: all.filter((x) => x.state === 'running'), recent: all.filter((x) => x.state !== 'running' && x.kind !== 'turn' && t - (x.ended_ts ?? 0) < JUST_MS) };   // a turn that ended is its reply, above
   }
   // The phone's copy of the registry, until it is read.
   const seed = (list) => { if (!from && Array.isArray(list)) { tasks.read(list); from = 'registry'; changed(); } };
