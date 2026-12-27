@@ -533,7 +533,7 @@ export function confinedFile(convDir, path) {
 // wake = spine.wakeOnBackground, which carries the outcome back to the being as a turn.
 // onUndeliverable({ being, chatId, what, reason }) (2026-10-19): a limb that said nothing anywhere —
 // boot posts it to log_to_group, once (the sender's own hook, for the reply).
-export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, onReacted = null, bodyEmojiOf = () => null, labelOf = () => null, resolveConvDir = async () => null, askAdvice = null, resolveMsgId = null, limbs = {}, actionsOf = () => null, handlesOf = () => null, wake = null, onUndeliverable = async () => {}, ffmpegCommand = null, transcode = transcodeToOpus, onLog = () => {} } = {}) {
+export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, onReacted = null, onPosted = null, bodyEmojiOf = () => null, labelOf = () => null, resolveConvDir = async () => null, askAdvice = null, resolveMsgId = null, limbs = {}, actionsOf = () => null, handlesOf = () => null, wake = null, onUndeliverable = async () => {}, ffmpegCommand = null, transcode = transcodeToOpus, onLog = () => {} } = {}) {
   if (!bridge) throw new Error('createReplyActions: bridge is required');
   const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onReacted, onLog });
   const lost = async (out, ev, being, what, why = null) => {
@@ -574,6 +574,11 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
     }
   }
 
+  // What landed, told to onPosted: `via` the room it was said in when that is not this chat's own connection.
+  const posted = (said, out, ev, being, text) => {
+    if (said) onPosted?.({ being, ev, text, id: said.r.confirmedId, via: said.on === out.bridge && said.room === ev.chatId ? null : { bridge: said.on, chatId: said.room } });
+  };
+
   // `confineEv`: the conversation whose FOLDER the file must sit in, when that is not the chat it is said to (a heartbeat
   // posting into another chat sends ITS OWN files). Absent = ev's own, as ever.
   async function runMedia(a, ev, being, confineEv = null) {
@@ -590,7 +595,9 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
     }
     const abs = ogg?.path ?? f.path;
     try {
-      const ok = await out.say((on, room) => on.sendMedia?.(room, abs, { caption: a.caption, bodyEmoji: bodyEmojiOf(being), label: labelOf(being), persona: being }), { what: 'media' });
+      let said = null;
+      const ok = await out.say(async (on, room) => { const r = await on.sendMedia?.(room, abs, { caption: a.caption, bodyEmoji: bodyEmojiOf(being), label: labelOf(being), persona: being }); if (r) said = { r, on, room }; return r; }, { what: 'media' });
+      if (ok) posted(said, out, ev, being, a.caption || basename(a.path));
       if (!ok) { onLog(`media: send failed "${a.path}"`); await lost(out, ev, being, `/media ${a.path}`); }
       return !!ok;
     } finally {
@@ -652,9 +659,11 @@ export function createReplyActions({ bridge, bridgeOf = null, peerMouth = null, 
         // (sender.mjs makeOutbound `say`).
         const out = outbound(being, ev.chatId);
         const tag = { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), persona: being };
-        const send = async (on, room, replyTo) => { const r = await on.send?.(room, a.text, { replyTo, ...tag }); return !(r?.blocked || r == null); };
+        let said = null;
+        const send = async (on, room, replyTo) => { const r = await on.send?.(room, a.text, { replyTo, ...tag }); const landed = !(r?.blocked || r == null); if (landed) said = { r, on, room }; return landed; };
         const ok = await out.say(send, { msgId: a.targetId, keyOf: out.keyOf(a.targetId, 'reply'), text: a.text, tag });
         if (!ok) { onLog(`reply: → #${shown} not delivered`); await lost(out, ev, being, `/reply #${shown}`); }
+        else posted(said, out, ev, being, a.text);
         return ok;
       }
       case 'ask': {

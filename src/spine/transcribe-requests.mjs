@@ -9,7 +9,8 @@ import { extname, join } from 'node:path';
 import { sha256Hex } from '../tools/decode-once.mjs';
 
 export const REQUESTS_DIR = '_transcribe';
-export const MAX_AUDIO = 25 * 1024 * 1024;
+export const MAX_AUDIO = 50 * 1024 * 1024;
+export const LONG_AUDIO = 512 * 1024;   // larger is a long recording: answered beside the short notes, not ahead of them
 export const RETRY_MS = [60_000, 300_000, 1_800_000];   // a decode that gave no text is tried again; after the last, the answer is its failure
 const NODE = '[a-z0-9]+(?:-[a-z0-9]+)*';
 const FILE = new RegExp(`^(${NODE})\\.([0-9a-f]{64})\\.(req|ans)\\.json$`);
@@ -48,7 +49,8 @@ export function createTranscribeRequests({ root, node, now = Date.now }) {
   };
 }
 
-// The named node's side: a poll of its own request dir, one decode at a time, oldest request first.
+// The named node's side: a poll of its own request dir, oldest request first, one short and one long at a time (the
+// whisper queue behind `transcribe` decodes one piece at a time).
 export function createTranscribeAnswerer({
   root, node,
   transcribe,            // async (audioPath, meta) -> transcript | null: this node's own chain, its answer_with rungs
@@ -59,7 +61,8 @@ export function createTranscribeAnswerer({
 }) {
   const dir = join(root, REQUESTS_DIR, node);
   const tried = new Map();   // request name -> { n, at }
-  let timer = null, run = null;
+  let timer = null;
+  const runs = [null, null];   // short, long
 
   async function answer(name, from, sha) {
     const path = join(dir, name), ans = `${from}.${sha}.ans.json`;
@@ -94,7 +97,7 @@ export function createTranscribeAnswerer({
     return true;
   }
 
-  async function pass() {
+  async function pass(long) {
     const names = new Set(await readdir(dir).catch(() => []));
     const waiting = [];
     for (const name of names) {
@@ -103,15 +106,16 @@ export function createTranscribeAnswerer({
       const [, from, sha, kind] = m, other = `${from}.${sha}.${kind === 'req' ? 'ans' : 'req'}.json`;
       if (kind === 'ans') { if (!names.has(other)) await rm(join(dir, name), { force: true }); continue; }
       if (names.has(other) || tried.get(name)?.at > now()) continue;
-      const at = await lstat(join(dir, name)).then((s) => s.mtimeMs, () => null);
-      if (at !== null) waiting.push({ name, from, sha, at });
+      const st = await lstat(join(dir, name)).catch(() => null);
+      if (st && (st.size > LONG_AUDIO * 4 / 3) === long) waiting.push({ name, from, sha, at: st.mtimeMs });
     }
     for (const w of waiting.sort((a, b) => a.at - b.at)) if (await answer(w.name, w.from, w.sha)) return;
   }
 
   function sweep() {
-    run ??= pass().catch((e) => onLog(`sweep failed: ${e?.message ?? e}`)).finally(() => { run = null; });
-    return run;
+    return Promise.all([false, true].map((long, i) => (
+      runs[i] ??= pass(long).catch((e) => onLog(`sweep failed: ${e?.message ?? e}`)).finally(() => { runs[i] = null; })
+    )));
   }
 
   return {

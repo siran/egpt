@@ -127,48 +127,102 @@ export async function writeConfigKey(path, dottedKey, value) {
   let text;
   try { text = await readFile(path, 'utf8'); }
   catch (e) { if (e?.code !== 'ENOENT') throw e; text = ''; }
+  await writeFile(path, configTextWith(text, dottedKey, value), 'utf8');
+}
 
+// One line of YAML for `value`: a multi-line string is double-quoted (a block scalar's indent would not survive inline).
+const inlineYaml = (value) => (typeof value === 'string' && value.includes('\n') ? JSON.stringify(value) : serializeScalarYaml(value));
+
+// A block list rewritten item by item: an item that stays keeps its own lines, comments above it included.
+function blockListText(node, text, list, scalar) {
+  const col = (() => { const at = node.items[0].range[0]; return text.slice(text.lastIndexOf('\n', at - 1) + 1, at).indexOf('-'); })();
+  const lines = [];
+  let from = node.range[0] - col;
+  if (from < 0 || text.slice(from, node.range[0]).trim()) from = node.range[0];
+  for (const item of node.items) {
+    const end = lineEndAt(text, item.range[1] - 1);
+    lines.push({ value: item.toJSON(), chunk: text.slice(from, end).replace(/\r?\n$/, '') });
+    from = end;
+  }
+  const pad = ' '.repeat(col);
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  return { from: node.range[0] - col, to: from, text: list.map((v) => {
+    const i = lines.findIndex((l) => isDeepStrictEqual(l.value, v));
+    return i === -1 ? `${pad}- ${scalar(v)}` : lines.splice(i, 1)[0].chunk;
+  }).join(eol) + eol };
+}
+
+/** config.yaml's text with ONE dotted key set to `value`; every other byte as it was. */
+export function configTextWith(text, dottedKey, value) {
   const segments = dottedKey.split('.');
   const doc = YAML.parseDocument(text);
-  const scalarText = serializeScalarYaml(value);
+  const scalarText = inlineYaml(value);
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const insert = (at, lines) => text.slice(0, at) + (at > 0 && text[at - 1] !== '\n' ? eol : '') + lines.join(eol) + eol + text.slice(at);
+  const nested = (keys, indent) => keys.map((seg, i) => `${' '.repeat(indent + i * 2)}${seg}:${i === keys.length - 1 ? ` ${scalarText}` : ''}`);
+  const inFlow = (map, keys) => {
+    const entry = `${keys[0]}: ${keys.length === 1 ? scalarText : keys.slice(1).reduceRight((inner, k) => `{ ${k}: ${inner} }`, scalarText)}`;
+    if (!map.items.length) return text.slice(0, map.range[0]) + `{ ${entry} }` + text.slice(map.range[1]);
+    const at = map.items[map.items.length - 1].value.range[1];
+    return `${text.slice(0, at)}, ${entry}${text.slice(at)}`;
+  };
 
   // Walk down through existing YAMLMaps as far as the dotted path already goes.
   let node = doc.contents;
   let depth = 0;
-  while (depth < segments.length - 1 && isMap(node)) {
-    const pair = node.items.find((p) => String(p.key.value) === segments[depth]);
-    if (!pair || !isMap(pair.value)) break;
+  let pair = null;
+  while (isMap(node)) {
+    pair = node.items.find((p) => String(p.key.value) === segments[depth]);
+    if (!pair || depth === segments.length - 1 || !isMap(pair.value)) break;
     node = pair.value;
     depth++;
   }
   const remaining = segments.slice(depth);
 
-  if (remaining.length === 1 && isMap(node)) {
-    const leafPair = node.items.find((p) => String(p.key.value) === remaining[0]);
-    if (leafPair) {
-      const [start, end] = leafPair.value.range;
-      await writeFile(path, text.slice(0, start) + scalarText + text.slice(end), 'utf8');
-      return;
+  if (pair && remaining.length === 1) {
+    const old = pair.value;
+    if (Array.isArray(value) && value.length && YAML.isSeq(old) && !old.flow && old.items.length) {
+      const r = blockListText(old, text, value, inlineYaml);
+      return text.slice(0, r.from) + r.text + text.slice(r.to);
     }
-    const indent = blockIndent(node, text) ?? depth * 2;
-    const at = blockInsertionPoint(node, text);
-    const nl = at > 0 && text[at - 1] !== '\n' ? '\n' : '';
-    const line = `${nl}${' '.repeat(indent)}${remaining[0]}: ${scalarText}\n`;
-    await writeFile(path, text.slice(0, at) + line + text.slice(at), 'utf8');
-    return;
+    if (!old) return `${text.slice(0, pair.key.range[1])}: ${scalarText}${text.slice(pair.key.range[1])}`;
+    const [start] = old.range;
+    const end = (YAML.isSeq(old) || YAML.isMap(old)) && !old.flow ? contentEnd(old) : old.range[1];
+    const tail = /\s*$/.exec(text.slice(start, end))[0];
+    // `key:` with nothing after it: the value goes right after the colon.
+    const bare = start === end && text[start - 1] === ':';
+    return text.slice(0, start) + (bare ? ' ' : '') + scalarText + tail + text.slice(end);
   }
+  // `block:` with nothing under it: its children go on the lines below it.
+  if (pair && YAML.isScalar(pair.value) && pair.value.value == null) {
+    const keyAt = pair.key.range[0];
+    const indent = keyAt - (text.lastIndexOf('\n', keyAt - 1) + 1);
+    const at = lineEndAt(text, keyAt);
+    return insert(at, nested(remaining.slice(1), indent + 2));
+  }
+  if (isMap(node) && node.flow) return inFlow(node, remaining);
+  const indent = isMap(node) ? (blockIndent(node, text) ?? depth * 2) : 0;
+  return insert(isMap(node) ? blockInsertionPoint(node, text) : text.length, nested(remaining, indent));
+}
 
-  // One or more ancestor blocks don't exist yet — build them fresh, nested under whichever
-  // ancestor DID resolve (or at document root/EOF if none did).
-  const baseIndent = isMap(node) ? (blockIndent(node, text) ?? depth * 2) : 0;
-  const lines = remaining.map((seg, i) => {
-    const pad = ' '.repeat(baseIndent + i * 2);
-    return i === remaining.length - 1 ? `${pad}${seg}: ${scalarText}` : `${pad}${seg}:`;
-  });
-  const at = isMap(node) ? blockInsertionPoint(node, text) : text.length;
-  const nl = at > 0 && text[at - 1] !== '\n' ? '\n' : '';
-  const block = `${nl}${lines.join('\n')}\n`;
-  await writeFile(path, text.slice(0, at) + block + text.slice(at), 'utf8');
+/** config.yaml's text without one dotted key: its own lines (the comments above it stay). Absent: unchanged. */
+export function configTextWithout(text, dottedKey) {
+  const segments = dottedKey.split('.');
+  const key = segments.pop();
+  const doc = YAML.parseDocument(text);
+  const map = segments.length ? doc.getIn(segments, true) : doc.contents;
+  if (!isMap(map)) return text;
+  const i = map.items.findIndex((p) => String(p.key.value) === key);
+  if (i === -1) return text;
+  const pair = map.items[i];
+  if (map.flow) {
+    const next = map.items[i + 1], prev = map.items[i - 1];
+    const from = next || !prev ? pair.key.range[0] : prev.value.range[1];
+    const to = next ? next.key.range[0] : pair.value.range[1];
+    return text.slice(0, from) + text.slice(to);
+  }
+  const { keyAt, end } = yamlKeyLines(text, segments, { key });
+  return text.slice(0, text.lastIndexOf('\n', keyAt - 1) + 1) + text.slice(end);
 }
 
 // ─── THE SPLICE: edit config TEXT by replacing only the bytes of ONE node ─────────────────

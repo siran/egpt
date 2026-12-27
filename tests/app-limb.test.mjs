@@ -1534,14 +1534,14 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       expect((await L.react('nope', { emoji: '👍' })).status).toBe(404);
     });
 
-    it('a reply is posted as a real reply: doorSend gets replyTo, the panel message quotes its target; no id there yet: 409', async () => {
+    it('a reply is posted as a real reply: doorSend gets replyTo, the panel message quotes its target; the quote goes along for a chat that knows no such id', async () => {
       const h = host();
       const L = await open(h);
       const r = await L.call('POST', `chats/${encodeURIComponent(L.id)}/messages`, { text: 'gracias', reply_to: 'wm1' });
       expect(r.status).toBe(200);
       const { message } = await r.json();
       expect(message).toMatchObject({ from: 'operator', text: 'gracias', reply_to: { id: 'wm1', from: 'Maria', text: 'buenos días' } });
-      expect(h.sent).toEqual([{ chatId: L.id, text: 'gracias', file: null, replyTo: 'm1' }]);
+      expect(h.sent).toEqual([{ chatId: L.id, text: 'gracias', file: null, replyTo: 'm1', unquoted: 'gracias\n\n> buenos días' }]);
       expect((await L.call('POST', `chats/${encodeURIComponent(L.id)}/messages`, { text: 'x', reply_to: 'zzz' })).status).toBe(404);
       const own = (await said(L.call, L.id)).find((m) => m.id === message.id);
       const again = await L.call('POST', `chats/${encodeURIComponent(L.id)}/messages`, { text: 'y', reply_to: own.id });
@@ -1996,7 +1996,7 @@ describe('web UI (v0.4)', () => {
     }
     const sw = await L.byCookie('GET', 'ui/sw.js');
     expect([sw.status, sw.headers.get('content-type')]).toEqual([200, 'text/javascript; charset=utf-8']);
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat-tabs.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'diary.js', 'dom.js', 'find.js', 'folder.js', 'forward.js', 'i18n.js', 'icons.js', 'linklog.js', 'links.js', 'markdown.js', 'match.js', 'menu.js', 'net.js', 'nodes.js', 'notes-store.js', 'notes.js', 'offline.js', 'photo.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'select.js', 'sendto.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'uploads.js', 'viewer.js', 'voice.js', 'wide.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat-tabs.js', 'chat.js', 'chats.js', 'composer.js', 'config.js', 'devices.js', 'diary.js', 'dom.js', 'find.js', 'folder.js', 'forward.js', 'i18n.js', 'icons.js', 'linklog.js', 'links.js', 'markdown.js', 'match.js', 'menu.js', 'net.js', 'nodes.js', 'notes-store.js', 'notes.js', 'offline.js', 'photo.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'select.js', 'sendto.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'uploads.js', 'viewer.js', 'voice.js', 'wide.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {

@@ -2360,8 +2360,8 @@ export const CONFIG_SCHEMA = {
             POST to endpoint + token (HMAC).
               connect_timeout_ms  liveness probe — fail fast if the endpoint is
                                   down. DEFAULT: 3000
-              timeout_ms          DECODE budget — a working server legitimately
-                                  takes seconds on a long note.
+              timeout_ms          the longest the worker may stay silent; one
+                                  still decoding says so every 10 s and is waited for.
                                   DEFAULT: 120000
               cooldown_ms         circuit-breaker — a failed/unreachable remote
                                   is SKIPPED until it elapses. DEFAULT: 30000
@@ -2369,6 +2369,7 @@ export const CONFIG_SCHEMA = {
             Resident whisper.cpp server: command, model, host, port, language,
             extra_args, anti_repetition. LAZY-spawned the first time it is
             reached; cli covers the warm-up.
+              timeout_ms  as on whisper-server-ecs
               audio_ctx  "auto" | absent — as on whisper-cli, sent per request
                          (4.5 s note on large-v3: 23.9 s → 8.6 s, same text).
                          The cli's audio_ctx, when set, wins (like language).
@@ -2385,7 +2386,9 @@ export const CONFIG_SCHEMA = {
                                   DEFAULT: 600000
               poll_ms             task poll while waking. DEFAULT: 5000
               connect_timeout_ms  GET / readiness probe. DEFAULT: 3000
-              timeout_ms          DECODE budget. DEFAULT: 120000
+              timeout_ms          DECODE budget per request, plus 2 s per second
+                                  of audio, 290 s at most. A recording over 60 s
+                                  is one request per piece. DEFAULT: 120000
               language            wins over the cli's language on this rung
               audio_ctx           as on whisper-server-local
           type: "synced"
@@ -2408,7 +2411,7 @@ export const CONFIG_SCHEMA = {
                         changed). DEFAULT: 2000
               ask       true: also ask that node, for a note it never hears
                         (this node's app, or heard while it was off). The
-                        audio (max 25 MB) goes in one request file in
+                        audio (max 50 MB) goes in one request file in
                         knowledge/_transcribe/<from>/, so it needs sync with
                         knowledge on, on both nodes; every sync.nodes node
                         holds it until answered. DEFAULT: off

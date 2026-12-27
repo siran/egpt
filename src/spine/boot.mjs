@@ -26,6 +26,7 @@ import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
+import { createAppConfig } from './app-config.mjs';
 import { createAppPeople } from './app-people.mjs';
 import { createAppPics, beeperMediaRoots } from './app-pics.mjs';
 import { startMcpBridge, isMcpChatId, isOpenConnector, isSignedInConnector, connectorsOf } from '../bridges/mcp.mjs';
@@ -2677,22 +2678,25 @@ ${more}`, 'utf8');
   };
   // The operator's line (or file) posted in the chat `at.to` of `at.surface` as his: a door's (doorSend), and the answer to a being's /question
   // from the Pending tab (answerPending). Throws why it cannot.
-  const postAsOperator = async (at, { text, file, document, replyTo }) => {
+  const postAsOperator = async (at, { text, file, document, replyTo, unquoted = null }) => {
     const why = appDoorReadOnly(at);
     if (why) throw new Error(why);
     const answers = replyTo != null ? msgIds.resolve(at.to, replyTo) : null;
-    if (replyTo != null && !answers) throw new Error('that message is not known in this chat');
+    // `unquoted`: the same answer as a line of its own that quotes the text, for a message with no id to reply to.
+    if (replyTo != null && !answers && unquoted == null) throw new Error('that message is not known in this chat');
+    const asText = !answers && unquoted != null ? { text: unquoted } : {};
+    if (!answers && unquoted != null) text = unquoted;
     if (isTelegramChatId(at.to)) {   // the bot posts it ("<name>: <text>") and the limb takes it as his own line; nothing comes back
       const r = await telegramPort.postAsOperator(at.to, { text: text || '', file: file || null, document, replyTo: answers, ...tgOperator() });
       if (!r) throw new Error(telegramPort.sendFailure?.(at.to) ?? 'the send failed');
-      return { id: r.displayId ?? r.confirmedId ?? null };
+      return { id: r.displayId ?? r.confirmedId ?? null, ...asText };
     }
     const on = postBridgeFor('primary');
     const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
     const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null, ...(document ? { document: true } : {}) }) : await on.send(at.to, text, opts);
     if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
     const platformId = (await r.confirmedId) ?? null;   // the display id its record will carry, as the Telegram branch answers
-    return { id: platformId == null ? null : msgIds.assign(at.to, platformId, Date.now()) };
+    return { id: platformId == null ? null : msgIds.assign(at.to, platformId, Date.now()), ...asText };
   };
   const appDoorNow = async (chatId) => {
     const at = appDoorOf(await _loadState(), chatId);
@@ -2819,6 +2823,8 @@ ${more}`, 'utf8');
       health: appHealth,
       // POST /app/node/restart: the /restart command's own exit (announceAndExit 43, the same drain and lines), audited as the command is.
       restart: async (device) => { await commands.audit({ chatName: 'app', senderName: device }, 'restart'); await announceAndExit(43); },
+      // GET/PUT /app/config: config.yaml's options, a change audited as /config.
+      config: createAppConfig({ path: CONFIG_YAML_PATH, running: () => cfg, check: assertConfig, audit: (device, path) => commands.audit({ chatName: 'app', senderName: device }, `config ${path}`), log: alog }),
       beingOf: appBeingOf,
       signsOf: (being) => [cfg.bridge_signature_close ?? '', agentSignatureCloseOf(being)],
       // Every being here; for a guest, those that take it (router.mayWake: its id or guest:* named, never '*'), asked as
@@ -2891,10 +2897,10 @@ ${more}`, 'utf8');
       // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
       // typed it there (operator 2026-12-04). A Telegram bot chat: through the bot, which the limb then takes as his line (2026-12-20).
       // replyTo: the chat's id of the message it answers (a display id or the platform's), as /react and /send name one.
-      doorSend: async ({ chatId, text, file, document, replyTo }) => {
+      doorSend: async ({ chatId, text, file, document, replyTo, unquoted }) => {
         const at = appDoorOf(await _loadState(), chatId);
         if (!at) throw new Error('no such door');
-        return postAsOperator(at, { text, file, document, replyTo });
+        return postAsOperator(at, { text, file, document, replyTo, unquoted });
       },
       // A door's reaction: the operator's own on the real chat, through the same connection and guard as doorSend; heard back as his (own: false).
       doorReact: async ({ chatId, msgId, emoji, on }) => {
@@ -3612,10 +3618,16 @@ ${more}`, 'utf8');
   // The bridges' 🎧 listening mark reacts through it too (`outboundFor`, bridgeForEndpoint above).
   const outbound = makeOutbound({ bridge: shellAwareBridge, bridgeOf: shellAwareBridgeOf, peerMouth, onReacted: (r) => appReacted(r), onLog: mouthLog });
   // A chat nothing has arrived in since boot is placed first (placeChat: a no-op once known, on one connection, or for a bot id).
-  const sayOnce = async ({ being = null, chatId, text, opts, tag = {}, what }) => {
+  const sayOnce = async ({ being = null, chatId, text, opts, tag = {}, what, onSent = null }) => {
     if (!isBotChat(chatId)) await placeChat(chatId, `[${what}]`);
-    return outbound(being, chatId).say(
-      async (on, room) => { const r = await on.send?.(room, text, opts); return !(r?.blocked || r == null); },
+    const out = outbound(being, chatId);
+    return out.say(
+      async (on, room) => {
+        const r = await on.send?.(room, text, opts);
+        const landed = !(r?.blocked || r == null);
+        if (landed) onSent?.({ id: r.confirmedId, via: on === out.bridge && room === chatId ? null : { bridge: on, chatId: room } });
+        return landed;
+      },
       { text, tag, what },
     );
   };
@@ -4484,7 +4496,24 @@ ${more}`, 'utf8');
     if (r == null) return { outcome: 'not-supported', detail: `this chat's bridge cannot change a group's ${a.what} (Telegram groups only)` };
     return r.ok ? { outcome: 'set' } : { outcome: 'failed', detail: r.reason };
   };
-  const actions = createReplyActions({ bridge, bridgeOf: rawBridgeOf, resolveMsgId: (chatId, id) => msgIds.resolve(chatId, id), peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { ban: banLimb.ban, book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being), question: (a, ev, being) => questionLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
+  // A BEING'S POST ON THE RECORD (the app's doors reply to it, react, quote it): its display id once delivered, as a stage
+  // line (transcript.logPosted). `via`: the room it was said in when not the chat's own connection (a local mouth's), where
+  // the id is that account's, so the chat's own copy is found by its key. Never awaited by a turn.
+  const notePosted = appDevices ? async ({ being = null, ev, text, id, via = null }) => {
+    try {
+      if (!ev?.chatId || ['app', 'room', 'agent', 'mcp', 'http'].includes(ev.surface)) return;
+      let pid = (await id) ?? null;
+      if (pid == null) return;
+      const own = outbound(null, ev.chatId);
+      if (via?.bridge && (via.bridge !== own.bridge || via.chatId !== ev.chatId)) {
+        const hit = await peerMouth?.quote?.({ bridge: own.bridge, chatId: ev.chatId }, await own.keyOf(pid, 'posted', via)());
+        if (!hit?.ok) { log.line?.(`[app] ${being} ${ev.chatId}: post #${pid} not found on the chat's own connection (${hit?.reason ?? 'no answer'}) — no id on the record`); return; }
+        pid = hit.msgId;
+      }
+      await services.transcript.logPosted(ev, { being, id: msgIds.assign(ev.chatId, pid, now()), text });
+    } catch (e) { log.line?.(`[app] ${being} ${ev?.chatId}: the post's id is not on the record — ${e?.message ?? e}`); }
+  } : null;
+  const actions = createReplyActions({ onPosted: notePosted, bridge, bridgeOf: rawBridgeOf, resolveMsgId: (chatId, id) => msgIds.resolve(chatId, id), peerMouth, onReacted: (r) => appReacted(r), bodyEmojiOf, labelOf, resolveConvDir, askAdvice: (a) => advice.ask(a), limbs: { ban: banLimb.ban, book: bookLimb.book, email: mail.email, group: groupLimb, msg: (a, ev, being) => msgLimb(a, ev, being), question: (a, ev, being) => questionLimb(a, ev, being) }, actionsOf: (being) => getConfig()?.agents?.[being]?.actions, handlesOf: (being) => { const agent = getConfig()?.agents?.[being]; return agent && typeof agent === 'object' ? [...wakeTokens(being, agent), String(being).toLowerCase()] : null; }, wake: async (r) => { if (spineLate) await placeChat(r.chatId, `[wake] ${r.being}`); return spineLate?.wakeOnBackground(r); }, onUndeliverable: ({ being, chatId, what, reason }) => reportUndelivered({ what, chatId, being, why: reason }), ffmpegCommand: tx.cliCfg.ffmpeg_command, onLog: (m) => log.line?.(`[actions] ${m}`) });
 
   // Heartbeats are DECLARATIVE now (operator 2026-07-01): the loader collects
   // them from the node config.heartbeats block + every conversation/room entity's
@@ -4636,7 +4665,8 @@ ${more}`, 'utf8');
   // said → throws, and the beat's outcome line says FAILED.
   const heartbeatSay = async ({ being, ns, ev, text, tag, recordAs, what }) => {
     await services.transcript.log(ev, { text, being: recordAs });
-    if (!(await sayOnce({ being, chatId: ev.chatId, text, opts: tag, tag, what }))) throw new Error(`not delivered to ${ns}`);
+    const onSent = (sent) => notePosted?.({ being: recordAs, ev, text, ...sent });
+    if (!(await sayOnce({ being, chatId: ev.chatId, text, opts: tag, tag, what, onSent }))) throw new Error(`not delivered to ${ns}`);
   };
 
   // WHICH CONNECTION HOLDS A HEARTBEAT'S CHAT, recorded BEFORE it is needed (2026-09-16). Every
@@ -4875,7 +4905,7 @@ ${more}`, 'utf8');
     report: async (r) => { const line = logMsg('untranscribed_notes', r); if (line) { log.line?.(`[late-transcripts] ${line}`); await logToGroup(line); } },
     onLog: (m) => log.line?.(`[late-transcripts] ${m}`),
   }) : null;
-  const spine = createSpine({ lateTranscripts, timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
+  const spine = createSpine({ notePosted, lateTranscripts, timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
   appLiveTurns = spine.liveTurns;
   // Bind the advice service's answer-routing dispatch now that the spine exists: an
   // operator answer in the advice channel re-enters the pipe as a turn in the origin chat.
@@ -5255,6 +5285,7 @@ ${more}`, 'utf8');
     const tag = { bodyEmoji: bodyEmojiOf(being), label: labelOf(being), persona: being };
     const id = await ingestPost(ev.chatId, (on, room, own) => on.send?.(room, shown.text, { ...tag, ...(own ? { replyTo: String(a.targetId) } : {}) }));
     if (id == null) return false;
+    notePosted?.({ being, ev, text: a.text, id });
     await ingestAsks.add({ chatId: ev.chatId, ids: [String(id)], question: { being, ...(choices ? { choices } : {}) }, ...askClock(expiresAt, shown.minutes, id, a.text, `${a.text}\n\n⌛ expired, no answer`) });
     log.line?.(`[question] ${being} ${ev.chatId}: asked (#${id}) — waiting for the operator's ${choices ? 'number' : 'yes / no'}${expiresAt != null ? `, ${minutesLeft(expiresAt - now())} min` : ''}`);
     return true;

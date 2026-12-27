@@ -203,6 +203,7 @@ export function createSpine({
   radioRelay = null,                   // optional (ev) => Promise<void> — air a WhatsApp voice note on the internet radio station its room is joined to (createRadioNoteRelay, boot-wired). Called ONLY for ev.isVoice + humanTurn(ev) (below), fire-and-forget with its own catch — a side effect that must never touch the message path. Null = no radio relay (byte-identical to before).
   synthesize = null,                   // optional (text, voice, log) => Promise<Buffer|null> — voice-reply TTS (createVoiceSynthesis, boot-wired). Null = no voice pipeline wired (byte-identical to today: every reply is text).
   voice = null,                        // optional string — the persona's own voice name (voice_service's active profile.voice). Null = voice-out can never render even if synthesize is set (falls back to text).
+  notePosted = null,                   // ({ being, ev, text, id, via }) once a reply is delivered (boot: its id on the record, for the app's doors)
   labelOf = (being) => String(being ?? ''),   // a being's DISPLAY NAME — THE resolver (boot.mjs labelOf: the agents-registry `name:`, else the map key), the same one the sender and the transcript service are handed. The accum boundary needs it because a reply line's speaker IS that name since 2026-08-28. Default identity (tests, an un-wired caller) = the key, which is what the record used to carry.
   timeZone = null,                     // the node's config default_time_zone (boot-resolved) — the zone the CYCLE's reply lines render in, the same clock identity/transcript use so the accumulated prompt never disagrees with the file. null → UTC, unchanged.
   clock = { now: () => Date.now() },
@@ -1864,6 +1865,7 @@ export function createSpine({
         // "processing (/react)" record; OFF (the system default) → the quiet reaction-only resolution.
         verbose: reply?.verbose === true,
       });
+      if (deliverable && d.replyChatId == null) notePosted?.({ being: to, ev, text: proseText, id: out.confirmedId, via: out.confirmedIn });
       // Off before the limbs: one reaction per account per message (WhatsApp, a Telegram bot), so a /react
       // would replace the mark and the mark's removal would take the /react. Awaited only then: a 👾
       // still waiting for the mouth's copy must not hold the turn. With limbs, off for every turn on the line.

@@ -17,6 +17,10 @@
 //   POST /app/node/restart {confirm: true}           → 202 {restarting: true}: the node's /restart (waits for turns in flight, says going down / back up in its
 //                                                    own chats), audited as /restart by this device; 400 without confirm: true; 404 on a node that offers none;
 //                                                    an operator device's alone (403), the cookie's write needs X-Egpt-App: 1
+//   GET  /app/config                                 → {node, groups, options, pending, auto_restart} (app-config.mjs): config.yaml's catalogued options; a
+//                                                    secret or personal one only as set: true|false; pending: the changed keys that wait for a restart
+//   PUT  /app/config {path, value | unset: true, was} → {option, pending, auto_restart, applies: now|restart}; 400 not an option or not a value of it;
+//                                                    409 no longer `was`; /app/config is an operator device's alone, else 403; 404 on a node that offers none
 //   GET  /app/chats                                  → [{id, title, being, emoji, last_ts, conversation, surface?, read_only?, in?, last?}]; conversation: null but
 //                                                    in a door (surface: its network; title: the conversation's own name); read_only: why a door takes no line;
 //                                                    in: the times (epoch ms, oldest first, at most 10) of the newest lines from others, people or beings (not
@@ -354,6 +358,7 @@ export async function startAppBridge({
   node = () => ({}),          // () → { name, version }
   status = async () => ({}),  // () → GET /app/status's body, an operator's
   restart = null,             // async (device) → asks the node's /restart (the spine's one lifecycle exit); null: POST /app/node/restart is 404
+  config = null,              // app-config.mjs createAppConfig: { read(), write(body, device) }; null: /app/config 404
   beingOf = () => null,       // (handle or key) → { key, handle, name, emoji } of a being on this node, or null
   signsOf = undefined,        // (being key or name) → the visible signs that close its posts, outermost first: not in a list's line
   beingsFor = async () => [], // (guest id | null) → [{ key, handle, name, emoji }]: the beings that take that guest; null: every one
@@ -921,7 +926,6 @@ export async function startAppBridge({
     const replyId = body.reply_to == null ? null : String(body.reply_to);
     const target = replyId != null ? chat.log.find((x) => x.id === replyId && x.kind !== 'work' && !x.working) : null;
     if (replyId != null && !target) return json(res, 404, { error: 'unknown message' });
-    if (door && target && target.wid == null) return json(res, 409, { error: 'that message has no id in its chat yet' });
     const n = now(), note = body.note === true;
     const wait = guestWait(who, n);
     if (wait) return tooMany(res, wait);
@@ -977,18 +981,28 @@ export async function startAppBridge({
     catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message, ...e.more }); }
   };
   const readOnly = (res, door) => json(res, 403, { error: door.readOnly ?? 'this door cannot post', read_only: true });
+  // An answer to a message the chat has no id for, as one line: a being's handle first (so it is woken), the answer, then
+  // the text quoted, its own mentions defused so that nobody else is.
+  const QUOTED_MAX = 200;
+  function quotedInline(of, text) {
+    const handle = of.from === 'being' && !text.startsWith('/') ? handleOf(of.being) : null;
+    const said = String(of.text || of.file?.name || '').replace(/\s+/g, ' ').trim().replaceAll('@', '＠');
+    const quote = said.length > QUOTED_MAX ? `${said.slice(0, QUOTED_MAX - 1).trimEnd()}…` : said;
+    return `${handle ? `@${handle} ` : ''}${text}${quote ? `\n\n> ${quote}` : ''}`;
+  }
   // A door's line or file, posted in its chat as the operator (doorSend), then on the panel: as the chat's record of it
   // if that came first (its id), else the operator's line the record will settle (app-door.mjs entry). file: { path, name,
   // size, mime }, text its caption.
-  async function viaDoor(chat, { text, file = null, replyTo = null }) {
+  async function viaDoor(chat, { text: typed, file = null, replyTo = null }) {
     await chat.mirroring;
     let r;
-    try { r = await doorSend({ chatId: chat.chatId, text, file: file?.path ?? null, ...(file?.document ? { document: true } : {}), ...(replyTo ? { replyTo: replyTo.wid } : {}) }); }
+    try { r = await doorSend({ chatId: chat.chatId, text: typed, file: file?.path ?? null, ...(file?.document ? { document: true } : {}), ...(replyTo ? { replyTo: replyTo.wid ?? null, unquoted: quotedInline(replyTo, typed) } : {}) }); }
     catch (e) { log(`${chat.chatId}: not posted — ${e?.message ?? e}`); throw refusal(502, `not posted: ${e?.message ?? e}`); }
     const wid = r?.id != null ? String(r.id) : null;
+    const text = r?.text ?? typed;   // the line as posted: with the quote in it when the chat could not be told which message
     log(`posted [${chat.chatId}]${wid ? ` #${wid}` : ''}: ${file ? `file ${JSON.stringify(file.name)}` : JSON.stringify(text.slice(0, 60))}`);
     const m = (wid && chat.log.findLast((x) => x.wid === wid))
-      || panels.append(chat, OPERATOR, text, true, { sent: true, ...(replyTo ? { reply: replyTo.id } : {}), ...(wid ? { wid } : {}), ...(file ? { file: { id: newFileId(), name: file.name, size: file.size, mime: file.mime, path: null } } : {}) });
+      || panels.append(chat, OPERATOR, text, true, { sent: true, ...(replyTo && r?.text == null ? { reply: replyTo.id } : {}), ...(wid ? { wid } : {}), ...(file ? { file: { id: newFileId(), name: file.name, size: file.size, mime: file.mime, path: null } } : {}) });
     return { message: view(m, chat) };
   }
 
@@ -1556,6 +1570,18 @@ export async function startAppBridge({
     const r = await answerPending(chatId, decodeURIComponent(action), answer);
     return r === 'ok' ? json(res, 200, { ok: true }) : r === 'bad' ? json(res, 400, { error: 'not an answer to that question' }) : json(res, 410, { error: 'already answered or expired' });
   }
+  // /app/config: config.yaml's options. serve() lets only an operator device in.
+  async function configCall(req, res, device) {
+    if (req.method !== 'GET' && req.method !== 'PUT') { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
+    const body = req.method === 'PUT' ? await bodyOf(req, res, 65536, {}) : null;
+    if (req.method === 'PUT' && !body) return;
+    try { return json(res, 200, req.method === 'PUT' ? await config.write(body, device) : await config.read()); }
+    catch (e) {
+      if (!e?.refused) log(`config: ${e?.code ?? e?.name ?? 'failed'}`);
+      return json(res, e?.refused ? e.status : 500, { error: e?.refused ? e.message : 'config.yaml not read or written' });
+    }
+  }
+
   // /app/node/*: the node's own work and heartbeats (v0.7). serve() lets only an operator device in.
   async function nodeCall(req, res, device, [what, id, action, ...more]) {
     const one = id == null;
@@ -1777,6 +1803,7 @@ export async function startAppBridge({
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'config' && id == null && config) return operatorOnly(device) ? configCall(req, res, device) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pending') return operatorOnly(device) ? pendingCall(req, res, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'diary' && id && action == null) return operatorOnly(device) ? diaryCall(req, res, who, id, url) : json(res, 403, { error: 'operator devices only' });

@@ -491,12 +491,16 @@ function fakeBotApi() {
   const chat = { id: -100, type: 'supergroup', title: 'Trabajo' };
   const ok = (result) => ({ status: 200, json: async () => ({ ok: true, result }) });
   let next = 600;
+  const posts = new Map([[5, { message_id: 5, chat, from: { id: 77, first_name: 'Pedro' }, text: 'buen día' }]]);
+  const kept = (m) => { posts.set(m.message_id, m); return ok(m); };
+  const plain = (t) => String(t).replace(/<[^<>]*>/g, (tag) => (/^<\/?(b|i|a|code|pre|blockquote)\b/.test(tag) ? '' : tag)).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
   const api = { calls, failing: false, of: (m) => calls.filter((c) => c.method === m).map((c) => c.body) };
   const fields = (form) => Object.fromEntries([...form.entries()].map(([k, v]) => [k, typeof v === 'string' ? v : { name: v.name }]));
   const date = () => Math.floor(Date.now() / 1000);
   const answers = {
     getMe: () => ok(me),
-    sendMessage: (b) => ok({ message_id: next++, date: date(), chat, from: me, text: b.text, ...(b.reply_parameters ? { reply_to_message: { message_id: b.reply_parameters.message_id, chat, from: { id: 77, first_name: 'Pedro' }, text: 'buen día' } } : {}) }),
+    sendMessage: (b) => kept({ message_id: next++, date: date(), chat, from: me, text: plain(b.text), ...(b.reply_parameters ? { reply_to_message: { ...posts.get(b.reply_parameters.message_id), reply_to_message: undefined } } : {}) }),
+    editMessageText: (b) => kept({ ...posts.get(b.message_id), text: plain(b.text) }),
     sendDocument: (b) => ok({ message_id: next++, date: date(), chat, from: me, ...(b.caption ? { caption: b.caption } : {}), document: { file_id: 'F1', file_name: b.document.name, mime_type: 'text/plain' } }),
     getFile: (b) => ok({ file_id: b.file_id, file_path: `docs/${b.file_id}` }),
   };
@@ -557,7 +561,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     async listChatsRaw() { return [{ id: '!familia-s:beeper.com', type: 'group', participants: roster(['an', AN], ['maria', MARIA], ['pedro', PEDRO]) }]; },
     recentMessages: () => spy.copies,
   });
-  function beepers({ mouth = false, primary = {} } = {}) {
+  function beepers({ mouth = false, primary = {}, secondary = {} } = {}) {
     const spies = {};
     const start = async (opts) => {
       const spy = spies[opts.beeperToken] = { onIncoming: opts.onIncoming, onMedia: opts.onMedia, sent: [], media: [], streams: [], ids: new Set(), reactions: [], copies: [], outboundFor: opts.outboundFor };
@@ -571,14 +575,14 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
         async sendReaction(chatId, msgId, key) { spy.reactions.push(`+${key} ${chatId} #${msgId}`); return true; },
         async removeReaction(chatId, msgId, key) { spy.reactions.push(`-${key} ${chatId} #${msgId}`); return true; },
         ...(mouth ? worldOf(opts.beeperToken, spy) : {}),
-        ...(opts.beeperToken === 'P' ? primary : {}),
+        ...(opts.beeperToken === 'P' ? primary : secondary),
         isAlive: () => true, stop() {},
       };
     };
     return { spies, start };
   }
-  async function bootDoors({ agents = AGENTS, networks = null, state = seeded(), io, session = threadBrain, mouth = false, cfg = {}, telegram = null, primary = {} } = {}) {
-    const { spies, start } = beepers({ mouth, primary });
+  async function bootDoors({ agents = AGENTS, networks = null, state = seeded(), io, session = threadBrain, mouth = false, cfg = {}, telegram = null, primary = {}, secondary = {} } = {}) {
+    const { spies, start } = beepers({ mouth, primary, secondary });
     const n = await bootApp({ state, session, startBridge: start, telegram, app: { operator_name: 'An' }, io,
       cfg: { agents, beeper: { primary: { account: 'you@example.com', token: 'P', ...(networks ? { networks } : {}) }, secondary: { account: 'rodz@example.com', token: 'S' } }, ...cfg } });
     await n.pairWith(n.node.appDevices.issue('pixel').code);
@@ -904,6 +908,128 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       expect(door.read_only).toMatch(/^a chatbox visitor/);
       await n.node.stop();
     });
+  });
+
+  // REPRODUCE (the operator, 2026-12-27): Reply on an agent's message in a door answered "HTTP 409 — that message has no id".
+  describe('a being\'s message has its id in a door', () => {
+    const TG_STATE = () => { const st = seeded(); st.contacts.telegram[TG].agents = { egpt: { mode: 'mention', threadId: 't-e' }, wren: { mode: 'mention', threadId: 't-wren' } }; return st; };
+    // "dos veces": two /reply at the line's id; else the reply names the being's thread.
+    let said = 0;
+    const session = (turns) => (opts) => ({
+      sessionId: opts.sessionId ?? 'sess-new',
+      async turn(m) {
+        turns.push({ sessionId: this.sessionId, m });
+        return { text: /dos veces/.test(m) ? `/reply #5 uno ${this.sessionId}\n/reply #5 dos ${this.sessionId}` : `respuesta de ${this.sessionId} (${++said})`, sessionId: this.sessionId };
+      },
+      close() {},
+    });
+    async function open(over = {}) {
+      const api = over.api ?? fakeBotApi();
+      const n = await bootDoors({ telegram: api, state: TG_STATE(), session, ...over });
+      if (!over.io) n.io.files.set(transcriptOf(n, 'telegram', TG), 'Pedro@[Trabajo].telegram (09:00) #5: buen día\n\n');
+      const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `telegram/${TG}` })).json();
+      const chat = encodeURIComponent(door.id);
+      const post = (body) => n.call('POST', `chats/${chat}/messages`, body);
+      const all = () => n.messages(chat);
+      const find = async (re) => { let m; await vi.waitFor(async () => { m = (await all()).find((x) => re.test(x.text) && x.wid); expect(m).toBeDefined(); }, { timeout: 5000 }); return m; };
+      // The platform's id of the bot's message that says `re` now.
+      const botId = (re) => api.calls.filter((c) => c.method === 'editMessageText' && re.test(c.body.text)).at(-1)?.body.message_id;
+      return { ...n, api, door, post, all, find, botId };
+    }
+    const turnsAfter = async (n, count, total) => { await until(() => expect(n.turns.length).toBeGreaterThanOrEqual(count + total)); await idle(n); return n.turns.slice(count).map((t) => t.sessionId); };
+
+    it('Telegram: a fresh reply, and after a restart, is answered natively and wakes that being alone', async () => {
+      const n = await open();
+      await n.post({ text: '@e hola' });
+      const first = await n.find(/respuesta de t-e \(1\)/);
+      expect(first.from).toBe('e');
+      const path = transcriptOf(n, 'telegram', TG);
+      expect(n.io.files.get(path)).toMatch(new RegExp(`^\\[ \\S+@\\[Trabajo\\]\\.tg \\(\\d\\d:\\d\\d\\): posted #${first.wid} "respuesta de t-e \\(1\\)" \\]$`, 'm'));
+      await idle(n);
+      let r = await n.post({ text: 'otra', reply_to: first.id });
+      expect(r.status).toBe(200);
+      expect(await turnsAfter(n, 1, 1)).toEqual(['t-e']);
+      expect(n.api.of('sendMessage').find((b) => b.text === '🤖 An: otra').reply_parameters.message_id).toBe(n.botId(/respuesta de t-e \(1\)/));
+      expect(n.turns[1].m).not.toMatch(/posted #/);
+      await n.node.stop();
+
+      const again = await open({ api: n.api, io: () => n.io, state: n.state() });
+      const same = await again.find(/respuesta de t-e \(1\)/);
+      expect(same.wid).toBe(first.wid);
+      r = await again.post({ text: 'y otra', reply_to: same.id });
+      expect(r.status).toBe(200);
+      expect(await turnsAfter(again, 0, 1)).toEqual(['t-e']);
+      expect(again.api.of('sendMessage').find((b) => b.text === '🤖 An: y otra').reply_parameters.message_id).toBe(again.botId(/respuesta de t-e \(1\)/));
+      await again.node.stop();
+    });
+
+    it('Telegram: several /reply in one turn each have their own id; with two beings the answer wakes the one answered', async () => {
+      const n = await open();
+      await n.post({ text: '@wren dos veces' });
+      const one = await n.find(/^uno t-wren$/), two = await n.find(/^dos t-wren$/);
+      expect(one.wid).not.toBe(two.wid);
+      await idle(n);
+      const before = n.turns.length;
+      expect((await n.post({ text: 'vale', reply_to: two.id })).status).toBe(200);
+      expect(await turnsAfter(n, before, 1)).toEqual(['t-wren']);
+      const posted = n.api.of('sendMessage');
+      expect(posted.find((b) => b.text === '🤖 An: vale').reply_parameters.message_id).toBe(600 + posted.findIndex((b) => /dos t-wren/.test(b.text)));
+      await n.node.stop();
+    });
+
+    it('a being\'s line with no id (from before): no error, the answer is posted quoting it, and wakes that being alone', async () => {
+      const api = fakeBotApi();
+      const n = await bootDoors({ telegram: api, state: TG_STATE(), session });
+      n.io.files.set(transcriptOf(n, 'telegram', TG), 'Wren@[Trabajo].tg (09:00): ¿vienes @e?\n\n');
+      const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `telegram/${TG}` })).json();
+      const chat = encodeURIComponent(door.id);
+      const [old] = await n.messages(chat);
+      expect(old).not.toHaveProperty('wid');
+      const r = await n.call('POST', `chats/${chat}/messages`, { text: 'sí, voy', reply_to: old.id });
+      expect(r.status).toBe(200);
+      const line = '@wren sí, voy\n\n> ¿vienes ＠e?';
+      expect((await r.json()).message).toMatchObject({ from: 'operator', text: line });
+      expect(api.of('sendMessage')[0]).toEqual(expect.objectContaining({ text: `🤖 An: ${line.replace('>', '&gt;')}` }));
+      expect(api.of('sendMessage')[0]).not.toHaveProperty('reply_parameters');
+      expect(await turnsAfter(n, 0, 1)).toEqual(['t-wren']);
+      expect((await n.messages(chat)).filter((m) => m.from === 'operator')).toHaveLength(1);
+      await n.node.stop();
+    });
+
+    it('an old line whose post came back through the ear has the id that says', async () => {
+      const n = await bootDoors();
+      n.io.files.set(transcriptOf(n, 'whatsapp', GROUP), 'Wren@[Familia].wa (09:01): buenas\n\nRodz@[Familia].wa (09:01) #m2: 🐦 Wren: buenas <kg>\n\n');
+      const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+      const msgs = await n.messages(encodeURIComponent(door.id));
+      expect(msgs.map((m) => [m.from, m.text, m.wid])).toEqual([['wren', 'buenas', 'm2']]);
+      await n.node.stop();
+    });
+
+    // WhatsApp: the id the chat's own connection holds, whichever account said it.
+    for (const mouth of [false, true]) {
+      it(`WhatsApp, ${mouth ? 'said by the agents\' account' : 'one account'}: a reply and a reaction from the door reach the being's post by the ear's id`, async () => {
+        const wire = [];   // what was posted in the group: each account's copy under its own id
+        const stream = (init) => {
+          const m = { id: `${mouth ? 'S' : 'P'}-s${wire.length + 1}`, text: init, timestamp: new Date().toISOString() };
+          wire.push(m);
+          return { update() {}, async finish(t) { m.text = t; this.delivered = true; }, get confirmedId() { return m.id; } };
+        };
+        const says = { startStreamMessage: stream, async listMessagesRaw() { return wire; } };
+        const n = await bootDoors({ mouth, ...(mouth ? { secondary: says, primary: { recentMessages: () => wire.map((m) => ({ ...m, id: `ear-${m.id}` })) } } : { primary: says }) });
+        const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+        const chat = encodeURIComponent(door.id);
+        await n.spies.P.onIncoming('@wren hola', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: 'h1', atEStart: true, atEAnywhere: true });
+        await idle(n);
+        let posted;
+        await vi.waitFor(async () => { posted = (await n.messages(chat)).find((m) => m.from === 'wren' && m.wid && /respuesta/.test(m.text)); expect(posted).toBeDefined(); }, { timeout: 5000 });
+        const platform = `${mouth ? 'ear-' : ''}${wire.find((m) => /🐦.*respuesta/s.test(m.text)).id}`;
+        expect((await n.call('POST', `chats/${chat}/messages`, { text: 'gracias', reply_to: posted.id })).status).toBe(200);
+        expect(n.spies.P.sent.find((x) => x.text === 'gracias')).toEqual({ text: 'gracias', chatId: GROUP, replyTo: platform });
+        expect((await n.call('POST', `chats/${chat}/messages/${posted.id}/reactions`, { emoji: '👍' })).status).toBe(200);
+        expect(n.spies.P.reactions).toContain(`+👍 ${GROUP} #${platform}`);
+        await n.node.stop();
+      });
+    }
   });
 
   it('a door into a Beeper chat the ear of this node does not listen to (its networks:) shows it and takes no line; one it listens to takes it', async () => {
@@ -1715,5 +1841,22 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     expect((await post(n, 'app:egpt', 'm1', 'yes')).status).toBe(403);
     expect(taken(n, 'approved by')).toHaveLength(0);
     await n.node.stop();
+  });
+});
+
+describe('GET/PUT /app/config through boot', () => {
+  it('reads and writes the node\'s config.yaml; the change is audited as /config on the logging group\'s line', async () => {
+    const file = join(_HOME, 'config', 'config.yaml');
+    await fs.mkdir(dirname(file), { recursive: true });
+    const n = await bootApp();
+    await fs.writeFile(file, 'node_name: kg\n# mine\nstop_phrase: HALT NOW\n');
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    const got = await (await n.call('GET', 'config')).json();
+    expect(got.options.find((o) => o.path === 'stop_phrase')).toMatchObject({ set: true, value: 'HALT NOW' });
+    const r = await n.call('PUT', 'config', { path: 'stop_phrase', value: 'HALT', was: 'HALT NOW' });
+    expect(r.status).toBe(200);
+    expect(await fs.readFile(file, 'utf8')).toBe('node_name: kg\n# mine\nstop_phrase: HALT\n');
+    await n.node.stop();
+    await fs.rm(dirname(file), { recursive: true, force: true });
   });
 });
