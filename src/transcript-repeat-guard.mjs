@@ -1,20 +1,6 @@
-// transcript-repeat-guard.mjs — detect degenerate whisper output (the
-// repetition / hallucination loop) and flag it instead of surfacing garbage.
-//
-// whisper.cpp, fed silence / music / background noise / a too-long segment, can
-// fall into a loop that emits one short phrase over and over ("Gracias,
-// Michelle. Michelle. Michelle. …" ×17 — operator 2026-06-16, the `morgan`
-// voice-note thread). The transcript then misrepresents what was actually said.
-// We cannot always prevent it at the whisper layer (the useful flags —
-// `--no-context`, `--entropy-thold`, temperature fallback — depend on the
-// whisper.cpp build, and a wrong flag breaks ALL transcription), so the nucleus
-// runs this cheap post-pass on EVERY transcript at the shared
-// `transcribeVoiceNote` chokepoint (every limb, both transcriber backends) and
-// replaces an obvious loop with an honest "(transcription unreliable …)" marker,
-// keeping one instance of the phrase for context.
-//
-// Pure + Node-free: it lives in the shared incoming-media path, which is bundled
-// into the browser extension, so it must import nothing Node-only.
+// Flags whisper's repetition loop (one phrase over and over, on silence, noise or long segments) on every
+// transcript: it is replaced by one instance and a marker saying it is unreliable.
+// Pure, no Node imports: it is bundled into the browser extension.
 
 function eqWindow(words, a, b, len) {
   for (let i = 0; i < len; i++) if (words[a + i] !== words[b + i]) return false;
@@ -22,17 +8,12 @@ function eqWindow(words, a, b, len) {
 }
 
 /**
- * Find the longest run of a back-to-back repeated word-window (window length
- * 1..maxLen). Returns { isLoop, start, len, count, covered, phrase } — `isLoop`
- * is true only when the repeated span both repeats enough (>= minRepeats) AND
- * covers enough of the text (>= minCoverage), so emphatic human repetition
- * ("no no no") below the threshold passes through untouched.
+ * The longest run of a back-to-back repeated phrase of 1..maxLen words. isLoop needs at least minRepeats repeats
+ * covering minCoverage of the text, so human emphasis passes.
  *
  * @param {string} text
- * @param {object} [o]
- * @param {number} [o.minRepeats=6]  consecutive repeats to count as a loop
- * @param {number} [o.minCoverage=0.6] fraction of the text the loop must cover
- * @param {number} [o.maxLen=5]      longest phrase (in words) to consider
+ * @param {{minRepeats?: number, minCoverage?: number, maxLen?: number}} [o]
+ * @returns {{isLoop: boolean, start?: number, len?: number, count?: number, covered?: number, phrase?: string}}
  */
 export function detectRepeatLoop(text, { minRepeats = 6, minCoverage = 0.6, maxLen = 5 } = {}) {
   const s = String(text ?? '').trim();
@@ -51,7 +32,7 @@ export function detectRepeatLoop(text, { minRepeats = 6, minCoverage = 0.6, maxL
           best = { start, len, count, covered, phrase: words.slice(start, start + len).join(' ') };
         }
       }
-      // Skip past this run so a long loop stays roughly linear, not O(n²).
+      // Skip past the run, so a long loop stays roughly linear.
       if (count > 1) start += (count - 1) * len;
     }
   }
@@ -60,10 +41,7 @@ export function detectRepeatLoop(text, { minRepeats = 6, minCoverage = 0.6, maxL
 }
 
 /**
- * If `text` is a degenerate repetition loop, collapse it: keep everything before
- * the loop + ONE instance of the looped phrase, then append an honest marker.
- * Otherwise return `text` unchanged. The result is what reaches the model, the
- * transcript, and the 👂 ack — a fidelity fix, not a cosmetic one.
+ * A looped transcript cut to what preceded the loop, one instance of the phrase and a marker; else `text` unchanged.
  */
 export function flagDegenerateTranscript(text, opts = {}) {
   const r = detectRepeatLoop(text, opts);

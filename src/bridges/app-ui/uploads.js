@@ -1,7 +1,5 @@
-// uploads.js — what is being sent, kept for the page's life and not a view's: one queue per chat, in the order sent. A file
-// (and a line sent behind one) is also kept in IndexedDB until the node has it or it is discarded, and goes on at the next
-// opening under the same id. It waits while the node does not answer. A sent photo or video is shown from the phone's own copy.
-// A share from another app comes in here too: the app hands it over (window.egptShared).
+// uploads.js — what is being sent, one queue per chat, kept for the page's life, not a view's. Files are also kept in
+// IndexedDB until the node has them, and resume under the same id.
 import { upload, sendText, ApiError, MAX_FILE_BYTES } from './api.js';
 import { queueSend, unqueue } from './offline.js';
 import { PRESETS, shrink, photoQuality, howToSend } from './photo.js';
@@ -13,8 +11,8 @@ const KEEP_BYTES = 200 * 1024 * 1024, KEEP_MS = 7 * 864e5, LOCAL = 50;
 export const isMedia = (mime) => /^(image|video)\//.test(mime ?? '');
 
 // items: { chatId, id, n, file, text, …, state: 'taking' (a share not yet claimed) | 'ready' | 'going' | 'waiting' | 'held' (in the app's outbox) | 'failed' }
-const chats = new Map();     // chatId → { items, busy, watchers }
-const locals = new Map();    // `chatId message id` → { url, mime, file }: the phone's copy of what was sent
+const chats = new Map();
+const locals = new Map();
 const sentFiles = new Map(); // file id → { file, text, document }: what a failed save sends again
 let last = 0, restored = null;
 
@@ -31,7 +29,6 @@ function keepLocal(chatId, msgId, item) {
   for (const [k, v] of [...locals].slice(0, -LOCAL)) { URL.revokeObjectURL(v.url); locals.delete(k); }
 }
 
-// ── kept on the phone ──
 let db = null;
 function store(mode, run) {
   if (typeof indexedDB === 'undefined') return Promise.reject(new Error('no IndexedDB'));
@@ -77,7 +74,7 @@ async function restore() {
   for (const chatId of chats.keys()) run(chatId);
 }
 
-// Once per page: what was left goes on, and what waits goes when the node is back.
+// Once per page.
 export function start() {
   if (restored) return;
   window.addEventListener('egpt-back', () => {
@@ -90,7 +87,6 @@ export function start() {
   window.egptShared = take;
 }
 
-// ── sending ──
 export function watch(chatId, fn) {
   start();
   const { watchers } = chatOf(chatId);
@@ -129,20 +125,19 @@ export function discard(item) {
   emit(item, 'gone');
   run(item.chatId);
 }
-// ── a share from another app ──
-// The app's copy of a file, a chunk at a time (each chunk is read once).
+// Each chunk is readable once.
 async function read({ key, name, type, size: length }) {
   const parts = [];
   for (let b; (b = window.egptNative.sharedChunk(key)); ) {
     parts.push(Uint8Array.from(atob(b), (c) => c.charCodeAt(0)));
-    await new Promise((r) => setTimeout(r));   // the page paints between chunks
+    await new Promise((r) => setTimeout(r));
   }
   const file = new File(parts, name, { type });
   if (file.size !== length) throw new Error(`${name}: ${file.size} of ${length} bytes`);
   return file;
 }
-// The app keeps the share until the claim: everything is read and stored first, so a page that dies after it loses nothing.
-// Not claimed (unreadable, no room to store it, or the app took it back): dropped here, the app sends it under the same ids.
+// The app keeps the share until the claim, so everything is read and stored first. Not claimed (unreadable, no room,
+// or taken back): dropped here, and the app sends it under the same ids.
 async function take(chatId, { id, items }) {
   const made = [];
   try {
@@ -167,14 +162,14 @@ async function take(chatId, { id, items }) {
   run(chatId);
 }
 
-// The node's message for an upload still going (its stream can be ahead of the POST's answer): the item, once.
+// The POST's answer can come after the stream already has the message.
 export function claim(chatId, m) {
   const item = chatOf(chatId).items.find((x) => x.state === 'going' && x.file && !x.msgId && x.going?.name === m.file.name && x.going.size === m.file.size);
   if (item) { item.msgId = m.id; keepLocal(chatId, m.id, item); }
   return item ?? null;
 }
 
-// One at a time, in order; one that waits for the node holds back those after it.
+// One waiting for the node holds back those after it.
 async function run(chatId) {
   const c = chatOf(chatId);
   if (c.busy) return;
@@ -208,7 +203,7 @@ async function attempt(item) {
     if (file) keepLocal(item.chatId, message.id, item);
     emit(item, 'sent', message);
   } catch (e) {
-    const q = !item.file && e.status === 0 ? item.queued ?? queueSend(item.chatId, item.text) : null;   // in the app: the phone sends it once the node answers
+    const q = !item.file && e.status === 0 ? item.queued ?? queueSend(item.chatId, item.text) : null;   // in the app, the phone sends it once the node answers
     if (q) {
       item.queued = q;
       item.id = q.id;

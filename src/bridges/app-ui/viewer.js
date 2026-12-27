@@ -1,6 +1,4 @@
-// viewer.js — a gallery full screen over a view: two fingers pinch, one pans (zoomed) or swipes to the next or previous
-// (at 1×), a double tap 1× / 2×; ‹ › and the arrow keys do the same; "3 / 12" says where. A video plays inline.
-// Open, it is a history entry: Back (the app's too) closes it, the view under it as it was.
+// viewer.js — a gallery full screen over a view. Open, it is a history entry, so Back closes it.
 import { h } from './dom.js';
 import { t, num } from './i18n.js';
 import { icon } from './icons.js';
@@ -9,14 +7,14 @@ const MAX_SCALE = 5;
 const SWIPE_PX = 60;
 const TAP_PX = 10;
 const DOUBLE_MS = 300;
-const CONTROLS_PX = 64;   // a video's own controls, at the stage's foot: no swipe from there
+const CONTROLS_PX = 64;   // a video's controls: no swipe from there
 
-// items: [{ src, name, video?, actions: () => the bar's buttons for it }], from items[at]; onClosed once it is gone.
-// more?: { has(), load() → the items after the last }, asked when the end is near.
+// items: [{ src, name, video?, actions() → the bar's buttons }], from items[at]; onClosed once gone.
+// more?: { has(), load() → later items }, asked near the end.
 export function imageViewer(items, at, onClosed, more) {
   items = [...items];
   let i = at, s = 1, tx = 0, ty = 0, g = null, lastTap = null, open = true, loading = false;
-  const pts = new Map();   // pointer id → { x, y }
+  const pts = new Map();
   const img = h('img', { alt: '', draggable: 'false' });
   const video = h('video', { controls: true, playsinline: true, hidden: true });
   const count = h('span', { class: 'count' });
@@ -29,7 +27,6 @@ export function imageViewer(items, at, onClosed, more) {
   const el = h('div', { class: 'viewer', role: 'dialog', 'aria-modal': 'true' }, h('header', { class: 'bar' }, h('h1', {}, name), count, acts), stage);
 
   const draw = () => { img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`; };
-  // The pan kept within the picture as shown (contained in the stage) at this scale.
   function clamp() {
     const W = stage.clientWidth, H = stage.clientHeight, nw = img.naturalWidth || W, nh = img.naturalHeight || H;
     const fit = Math.min(W / nw, H / nh);
@@ -37,7 +34,7 @@ export function imageViewer(items, at, onClosed, more) {
     tx = Math.min(mx, Math.max(-mx, tx));
     ty = Math.min(my, Math.max(-my, ty));
   }
-  // To scale `to`, the picture's point that was at (from.x, from.y) under from's scale and pan now at (x, y).
+  // The picture point under `from` ends at (x, y).
   function zoom(to, x, y, from = { s, tx, ty, x, y }) {
     const r = stage.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, k = to / from.s;
     s = to;
@@ -71,7 +68,7 @@ export function imageViewer(items, at, onClosed, more) {
     try { items.push(...await more.load()); } catch { /* the grid's own error shows */ } finally { loading = false; }
     if (open) chrome();
   }
-  // To the next (1) or previous (-1); at the end, what the list can still load first. False: it stays.
+  // False: it stays.
   function step(d) {
     const n = i + d;
     if (n < 0) return false;
@@ -85,7 +82,7 @@ export function imageViewer(items, at, onClosed, more) {
     else if (e.key === 'Escape') close();
   }
 
-  // A gesture from where the fingers are now; moved and multi (two fingers at some point) last until all are up.
+  // A gesture from where the fingers are now; moved and multi (ever two fingers) last until all are up.
   function begin() {
     const [a, b] = pts.values();
     g = { s, tx, ty, a, moved: g?.moved ?? false, multi: !!g?.multi || !!b };
@@ -138,12 +135,11 @@ export function imageViewer(items, at, onClosed, more) {
     el.remove();
     onClosed();
   }
-  // Its history entry popped: popstate, then gone.
   const close = () => history.back();
   history.pushState({ viewer: true }, '');
   window.addEventListener('popstate', onPop);
   window.addEventListener('keydown', onKey);
   show(at);
-  // back: Android's Back (app.js), closed at once, its history entry popped after.
+  // Android's Back: closes at once, pops its history entry after.
   return { el, close, dispose, back() { dispose(); history.back(); } };
 }

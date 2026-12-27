@@ -1,11 +1,7 @@
-// app-pics.mjs — the pictures of the app's conversations (app.mjs: `pic` in the lists, GET /app/avatar): the Beeper chat of
-// that id (the primary account's, else the secondary's), its own imgURL, else the other person's; a Telegram bot chat's
-// (tg:…), the Bot API's. info() answers from an index kept on disk and filled by refresh(), which no list waits for; the
-// bytes are fetched when asked for and kept beside it. Nothing of a request becomes a path or a URL: it only looks the
-// index up.
-// A person in a conversation (a door's messages, by the name the transcript has): the id the chat's stats give that name
-// (members()), else the name itself, against the chat's participants, or the bot's profile photo of that id; a name that is
-// two people's has none.
+// app-pics.mjs — the pictures of the app's conversations and of the people in them (app.mjs: `pic` in the lists,
+// GET /app/avatar). From Beeper (primary account first), or the Bot API for a Telegram bot chat (tg:…). info() answers
+// from an on-disk index that refresh() fills and no list waits for; bytes are fetched when asked for. Nothing of a
+// request becomes a path or a URL: it is only looked up in the index. A name two people share has no picture.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -22,8 +18,7 @@ const ACCOUNTS = ['primary', 'secondary'];
 const BOT = /^telegram\/(tg:.+)$/;
 const MEMBERS_MAX = 100;   // of a bot chat, asked for their photo
 
-// Where Beeper Desktop keeps its pictures: the default profile's media, and that of each profile setup/ makes under
-// EGPT_HOME/state (<name>-beeper, itself or its userdata).
+// Beeper Desktop's media folders: the default profile's, and each setup/ profile under EGPT_HOME/state (<name>-beeper).
 export function beeperMediaRoots(egptHome, { platform = process.platform, env = process.env, home = homedir() } = {}) {
   const data = platform === 'win32' ? env.APPDATA ?? join(home, 'AppData', 'Roaming') : platform === 'darwin' ? join(home, 'Library', 'Application Support') : env.XDG_CONFIG_HOME ?? join(home, '.config');
   const state = join(egptHome, 'state');
@@ -74,7 +69,7 @@ export function createAppPics({
     if (b?.key && !at) at = { version: versionOf(b.key), fileId: b.fileId };
     return { group, at };
   };
-  // What a list says of a conversation: { pic? (a version key), group? }.
+  // → { pic?: version key, group?: true }
   const info = (conversation) => {
     const { group, at } = find(conversation);
     return { ...(at ? { pic: at.version } : {}), ...(group ? { group: true } : {}) };
@@ -94,7 +89,7 @@ export function createAppPics({
     return b?.key ? { version: versionOf(b.key), fileId: b.fileId } : at;
   };
   const person = (conversation, name) => { const at = findPerson(conversation, name); return at ? { pic: at.version } : {}; };
-  // The conversation's members read again, at most every AGAIN_MS; then its pictures brought up to date, not waited for.
+  // Members are re-read at most every AGAIN_MS; the refresh is not waited for.
   async function people(conversation) {
     if (now() - (known.get(conversation)?.at ?? -Infinity) >= AGAIN_MS) {
       const list = await members(conversation).catch((e) => { log(`pics: members not read — ${e?.code ?? 'error'}`); return []; });
@@ -130,7 +125,7 @@ export function createAppPics({
     }
     return ok;
   }
-  // The index brought up to date, at most every AGAIN_MS; a bot chat of `conversations`, once a day.
+  // The chats are listed at most every AGAIN_MS; a bot chat's photos once a day.
   function refresh(conversations = []) {
     walking ??= (async () => {
       const was = signature();
@@ -154,7 +149,7 @@ export function createAppPics({
     return walking;
   }
 
-  // A file of Beeper's own media folders, by its real path; else null.
+  // Reads only inside Beeper's own media folders, by real path.
   async function fromDisk(url) {
     const file = await realpath(url.startsWith('file:') ? fileURLToPath(url) : url);
     for (const root of roots()) {

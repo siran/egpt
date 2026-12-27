@@ -1,7 +1,6 @@
-// script-store.mjs — a conversation's textecutables (<conversation folder>/scripts/*.x.md, run by src/tools/textecute.mjs)
-// for the operator's app (Work -> Scripts): list, read, edit, delete, new from a suggestion. Plain files read fresh on each
-// run, so nothing is reloaded and nothing is validated here: the `.x.md` consent rule is textecute's (isTextecutable).
-// An id is base64url(`<ns>\n<file stem>`); the conversations are the config resolver's snapshot, as the heartbeat loader's create().
+// script-store.mjs — a conversation's textecutables (scripts/*.x.md) for the operator's app: list, read, edit, delete,
+// new from a suggestion. Nothing is validated here: the consent rule is textecute's (isTextecutable).
+// An id is base64url(`<ns>\n<file stem>`).
 import { readFile as fsReadFile, writeFile as fsWriteFile, mkdir as fsMkdir, readdir as fsReaddir, rename as fsRename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,8 +8,8 @@ import * as YAML from 'yaml';
 import { SCRIPTS_DIR, nodeFile } from '../room-core.mjs';
 import { isTextecutable } from '../tools/textecute.mjs';
 
-const NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;      // a NEW script's name
-const STEM_RE = /^[a-z0-9][a-z0-9_.-]*$/;     // an existing one's file stem (a node-named copy has a dot: timeline.mer)
+const NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;   // a new script's name
+const STEM_RE = /^[a-z0-9][a-z0-9_.-]*$/;   // an existing stem; a node-named copy has a dot
 const EXT = '.x.md';
 const refused = (m) => Object.assign(new Error(m), { refused: true });
 
@@ -19,7 +18,7 @@ export function createScriptStore({ resolver, now = Date.now, skeletons = fileUR
   const readdir = io.readdir ?? fsReaddir, rename = io.rename ?? fsRename;
   const entities = () => [...(resolver.snapshot?.()?.entities.values() ?? [])];
   const idOf = (ns, stem) => Buffer.from(`${ns}\n${stem}`).toString('base64url');
-  // id → { ns, stem, file }, or null: not an id, a path trick, or a conversation the resolver does not know.
+  // → { ns, stem, file }, or null: not an id, a path trick, or an unknown conversation.
   function locate(id) {
     const [ns, stem, ...rest] = Buffer.from(String(id), 'base64url').toString('utf8').split('\n');
     const entity = rest.length || !STEM_RE.test(stem ?? '') ? null : entities().find((x) => x.ns === ns);
@@ -28,7 +27,7 @@ export function createScriptStore({ resolver, now = Date.now, skeletons = fileUR
   const _missing = (err) => { if (err.code === 'ENOENT') return null; throw err; };
   const exists = (file) => readFile(file, 'utf8').then(() => true, (err) => _missing(err) ?? false);
 
-  // Every script, by conversation: [{ id, name, ns }]
+  // → [{ id, name, ns }]
   async function list() {
     const out = [];
     for (const { ns, dir } of entities()) {
@@ -44,14 +43,14 @@ export function createScriptStore({ resolver, now = Date.now, skeletons = fileUR
     const at = locate(id);
     return at && readFile(at.file, 'utf8').then((text) => ({ text }), _missing);
   }
-  // Only a script that exists: a new one is create()'s.
+  // Only an existing script.
   async function save(id, text) {
     const at = locate(id);
     if (!at || !await exists(at.file)) return null;
     await writeFile(at.file, text, 'utf8');
     return { id, name: at.stem, ns: at.ns };
   }
-  // Never destroyed: scripts/.deleted/<stem>.<ISO>.x.md
+  // Moved to scripts/.deleted/<stem>.<ISO>.x.md, never destroyed.
   async function remove(id) {
     const at = locate(id);
     if (!at || !await exists(at.file)) return null;
@@ -60,7 +59,7 @@ export function createScriptStore({ resolver, now = Date.now, skeletons = fileUR
     await rename(at.file, dest);
     return { id, deleted: true };
   }
-  // A new script in conversation `ns`; null: no such conversation. Exclusive: an existing file is never overwritten.
+  // null: no such conversation. Never overwrites.
   async function create({ ns, name, text }) {
     const entity = entities().find((x) => x.ns === ns);
     if (!entity) return null;
@@ -72,7 +71,7 @@ export function createScriptStore({ resolver, now = Date.now, skeletons = fileUR
     const stem = file.slice(0, -EXT.length);
     return { id: idOf(ns, stem), name: stem, ns };
   }
-  // The shipped starting points (config/skeletons/script-suggestions.yaml) and the conversations a script can go in.
+  // The shipped suggestions and the conversations a script can go in.
   async function suggestions() {
     const doc = YAML.parse(await fsReadFile(join(skeletons, 'script-suggestions.yaml'), 'utf8')) ?? {};
     return { templates: Object.entries(doc).map(([key, v]) => ({ key, title: v.title, text: v.text })), namespaces: entities().map((x) => x.ns) };

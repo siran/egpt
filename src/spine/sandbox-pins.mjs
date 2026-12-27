@@ -1,10 +1,7 @@
-// sandbox-pins.mjs — a being pinned to ONE sandbox pool account in ONE conversation (operator
-// 2026-10-27: "this E should be tied only to this sandbox account, sticky... when the account is
-// released all access permission is reset"). Opted in by conversations.yaml
-// contacts.<surface>.<id>.agents.<being>.sandbox_pin, a map in the allowed_paths shape (`{}` = pinned,
-// no standing paths). The launcher claims the account and keeps the standing grants
-// (setup/sandbox-account.ps1, PINNED ACCOUNTS); this module names a pin, and releases every pin whose
-// opt-in is gone (setup/release-sandbox-pin.ps1) on the spine's tick.
+// sandbox-pins.mjs — a being pinned to one sandbox pool account in one conversation
+// (contacts.<surface>.<id>.agents.<being>.sandbox_pin in conversations.yaml, a map shaped like allowed_paths; `{}` =
+// pinned, no standing paths). The launcher claims the account and keeps the grants (setup/sandbox-account.ps1); this
+// module names a pin and, on the spine's tick, releases each one whose opt-in is gone, which resets its access.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,11 +13,11 @@ const RELEASE_DONE = 0;   // release-sandbox-pin.ps1: released, or no such pin
 
 export const isSandboxPin = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 
-// The launcher's -PinKey and the pin file's key= line. `chatId` is the contact's PRIMARY id (getBeing's
-// `jid`), so an alias of the chat names the same pin.
+// The launcher's -PinKey and the pin file's key= line. `chatId` is the contact's primary id, so an alias names the
+// same pin.
 export const sandboxPinKeyOf = (being, surface, chatId) => `${being}:${surface}:${chatId}`;
 
-// Every pin conversations.yaml still asks for, read through getBeing like a turn reads it.
+// Every pin conversations.yaml still asks for.
 export function optedInPinKeys(state) {
   const keys = new Set();
   for (const [surface, byId] of Object.entries(state?.contacts ?? {})) {
@@ -34,7 +31,7 @@ export function optedInPinKeys(state) {
   return keys;
 }
 
-// The key= line of each <account>.pin. No directory = no pins; any other read failure throws.
+// The key= line of each <account>.pin. No directory = no pins; other read failures throw.
 export function readPinKeys(dir = SANDBOX_PINS_DIR, { readdir = readdirSync, readFile = readFileSync } = {}) {
   let names;
   try { names = readdir(dir); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
@@ -44,9 +41,8 @@ export function readPinKeys(dir = SANDBOX_PINS_DIR, { readdir = readdirSync, rea
   });
 }
 
-// Once per `everyMs` (and at the first tick): for each pin whose opt-in is gone, end that being's warm
-// session there (once per pin — it holds the account), then release. A release that did not finish
-// (busy, or something still granted) is retried next time.
+// At most once per `everyMs`: for each pin whose opt-in is gone, end that being's warm session (it holds the account),
+// then release. An unfinished release is retried.
 export function createSandboxPinReleaser({ loadState, evictWarm = () => {}, platform = process.platform, dir = SANDBOX_PINS_DIR, everyMs = 60_000, spawn = nodeSpawn, readdir, readFile, onLog = () => {} } = {}) {
   let last = -Infinity;
   let running = null;
@@ -86,7 +82,7 @@ export function createSandboxPinReleaser({ loadState, evictWarm = () => {}, plat
 
   return {
     sweep,
-    // The sweep in flight, if this tick started one (the spine ignores it).
+    // → the sweep in flight, if this tick started one.
     tick(now) {
       if (platform !== 'win32' || running || now - last < everyMs) return null;
       last = now;

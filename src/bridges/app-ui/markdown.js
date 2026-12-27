@@ -1,11 +1,7 @@
-// markdown.js — text as HTML: escaped first, then a small markdown (bold, italic, strike, inline and fenced code,
-// lists, quotes, headings, GFM tables, links). Only http(s) and mailto links; everything else stays text. No DOM.
-// A message's lines break where written; a document's ({ doc: true }, the reader's) run on into paragraphs and list
-// items, with real headings, rules and lists nested by indent.
+// markdown.js — text as HTML: escaped first, then a small markdown; only http(s) and mailto links. No DOM.
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ESC[c]);
 
-// An escaped URL fit for href, or null.
 export const safeHref = (url) => (/^(https?:\/\/|mailto:)/i.test(url) ? url : null);
 const link = (href, label) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 
@@ -16,7 +12,7 @@ const emphasis = (s) => s
   .replace(/(^|\W)_([^\s_](?:[^_]*?[^\s_])?)_(?!\w)/g, '$1<em>$2</em>')
   .replace(/~~(?=\S)(.*?\S)~~/g, '<del>$1</del>');
 
-// The resolver of a document's own files (renderMarkdown's files): their links and pictures. Set while it renders.
+// The resolver of a document's own files (renderMarkdown's files), set while it renders.
 let fileOf = null;
 const FILE_LINK_RE = /(!?)\[([^\]]*)\]\(((?:[^()\s\u0000]|\([^()\s\u0000]*\))+)\)/g;
 const ownFiles = (s, hold) => s.replace(FILE_LINK_RE, (all, bang, label, url) => {
@@ -25,7 +21,6 @@ const ownFiles = (s, hold) => s.replace(FILE_LINK_RE, (all, bang, label, url) =>
   return bang && safeHref(url) ? hold(link(url, label || url)) : all;
 });
 
-// One line: code spans, links and bare URLs are held aside while the rest gets its emphasis.
 export function inline(raw) {
   const held = [];
   const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
@@ -50,10 +45,9 @@ const RULE_RE = /^\s{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const DELIM_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const BREAK_RE = /(?: {2,}|\\)$/;
 
-// A document's lines as one run of text: two trailing spaces or a backslash break the line.
 const runOn = (ls) => inline(ls.map((l, i) => (i < ls.length - 1 && BREAK_RE.test(l) ? `${l.replace(BREAK_RE, '').trim()}\n` : `${l.trim()} `)).join('').trim()).replace(/\n/g, '<br>');
 
-// A table row's cells: outer pipes dropped, split on the others; \| is a pipe in a cell.
+// \| is a pipe inside a cell.
 function cells(line) {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
@@ -69,7 +63,7 @@ function table(head, delim, rows) {
 
 // Items [{ indent, ordered, start, lines }]: a deeper indent nests under the item before.
 function list(items, doc) {
-  const open = [];   // [{ tag, indent }]
+  const open = [];
   let html = '';
   for (const it of items) {
     const tag = it.ordered ? 'ol' : 'ul';
@@ -83,7 +77,6 @@ function list(items, doc) {
   return html;
 }
 
-// files(url): the path of a file the text names, or null.
 export function renderMarkdown(text, { doc = false, files = null } = {}) {
   fileOf = files;
   try { return blocks(text, doc); } finally { fileOf = null; }
@@ -92,7 +85,7 @@ export function renderMarkdown(text, { doc = false, files = null } = {}) {
 function blocks(text, doc) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];
-  let block = null;   // { kind: 'p' | 'quote', lines } | { kind: 'list', items }
+  let block = null;
   const flush = () => {
     if (!block) return;
     const { kind, lines: ls, items } = block;

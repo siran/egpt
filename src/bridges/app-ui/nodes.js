@@ -1,35 +1,31 @@
-// nodes.js — the app's linked nodes (Android): who they are, the list's own page among their pages, a GET of another one,
-// and their chats merged into this node's list. Each egptNative function may be missing (an older app, a browser).
+// nodes.js — the app's linked nodes (Android). Each egptNative function may be missing (an older app, a browser).
 import { newId } from './api.js';
 import { WAIT_MS } from './offline.js';
 
-// The phone's linked nodes and their beings, as the app last saw them; none in a browser, an older app, a guest's page ('') or
-// a malformed answer.
+// None in a browser, older app, guest's page ('') or on a malformed answer.
 export function linkedNodes() {
   try {
     return JSON.parse(window.egptNative?.nodeBeings?.() || '[]').filter((n) => n && typeof n.node === 'string' && Array.isArray(n.beings));
   } catch { return []; }
 }
 
-// The one list is one node's page (listNode): whether this is another's.
+// The one list is one node's page (listNode): is this another's?
 export function onOtherNode() {
   try {
     const n = window.egptNative, list = n?.listNode?.(), here = linkedNodes().find((x) => x.here)?.node;
     return !!list && !!here && list !== here && typeof n.toList === 'function';
   } catch { return false; }
 }
-// On another's, the app is asked to show the list's. True when asked.
 export function toListNode() {
   if (!onOtherNode()) return false;
   try { window.egptNative.toList(); return true; } catch { return false; }
 }
 
-// Whether the app can read and open other nodes' chats.
 export const canMerge = () => typeof window.egptNative?.nodeRead === 'function' && typeof window.egptNative?.openChat === 'function';
 
-// GETs of other nodes: read(node, path) → { status, body (parsed, of a 200) }; status 0: no answer in WAIT_MS, or refused.
+// status 0: no answer in WAIT_MS, or refused.
 export function nodeReader() {
-  const waiting = new Map();   // request id → { take, timer }
+  const waiting = new Map();
   const on = (e) => waiting.get(e.detail?.id)?.take(e.detail);
   window.addEventListener('egpt-node-read', on);
   return {
@@ -47,17 +43,15 @@ export function nodeReader() {
   };
 }
 
-// One list of this node's rows (chats.js itemsOf) and the other nodes' (others: [{ node, down, items }]): a conversation
-// once; another node's app chats (with a person, or a being's own) stay its own rows. A row another node
-// has too says where it is (at: [{ node (null: here), chat, conversation, in, down, seen: its mark's key }]) and where it
-// opens (away: the at of another node; else here): here if up, else another node that is up, else the copy here.
+// A conversation once; another node's app chats stay its own rows. A row on several nodes opens here if up, else on a
+// node that is up, else the copy here.
 export function mergeRows(mine, others, hereDown) {
   const rows = new Map(mine.map((i) => [i.key, [{ node: null, item: i, down: hereDown }]]));
   for (const { node, down, items } of others) {
     for (const i of items) {
       const key = i.key.startsWith('app:') ? `${node} ${i.key}` : i.key;
       if (!rows.has(key)) rows.set(key, []);
-      // Its picture is that node's own (a text-only nodeRead cannot bring it): the icon.
+      // A text-only nodeRead cannot bring that node's picture: the icon.
       rows.get(key).push({ node, mark: `${node} ${i.key}`, item: { ...i, key, ...(i.face ? { face: { group: i.face.group } } : {}) }, down });
     }
   }

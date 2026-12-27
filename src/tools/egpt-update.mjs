@@ -1,11 +1,9 @@
-// egpt-update.mjs — keeping eGPT itself current: the 6-hourly look at the checkout's upstream, the
-// log_to_group notice, auto-full → `/upgrade full` when the daemon's own files changed (else `/upgrade`),
-// auto → `/upgrade`, and the ask_on_boot line. The sibling of beeper-update.mjs
-// (same cadence, same noticed/autoTried state, same say/hint). Applying is the existing `/upgrade [full]`:
-// boot's announceAndExit(46 | 42), which drains turns (the next quiet moment) and waits for a busy Beeper update.
-//
-// config: auto_update.egpt = auto-full | auto | manual | none (default auto-full), auto_update.ask_on_boot = true | false
-// (default true) (config-schema.mjs). Beeper's own method stays in beeper.auto_update.<os>.method.
+// Keeping eGPT current: the 6-hourly look at the upstream, the log_to_group notice, the automatic
+// upgrade and the ask_on_boot line. Sibling of beeper-update.mjs. Applying is `/upgrade [full]`:
+// boot's announceAndExit(46 | 42), which drains turns and waits for a busy Beeper update.
+// auto-full does `/upgrade full` only when the daemon's own files changed, else `/upgrade`.
+// Config: auto_update.egpt = auto-full (default) | auto | manual | none; auto_update.ask_on_boot
+// (default true). Beeper's method is beeper.auto_update.<os>.method.
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -94,10 +92,10 @@ export function createEgptUpdate({
     await io.writeFile(`${statePath}.tmp`, JSON.stringify(st), 'utf8');
     await io.rename(`${statePath}.tmp`, statePath);
   };
-  const say = (text) => { if (text == null) return null; onLog(text); return logToGroup(text); };   // null: blanked in system_messages   // the spine log keeps it when log_to_group is unset
+  const say = (text) => { if (text == null) return null; onLog(text); return logToGroup(text); };  // null: blanked in system_messages
 
-  // The checkout's upstream, fetched, against HEAD → r without `how`; null when the state is unknown
-  // (no upstream, detached HEAD) or the fetch failed: a log line, nothing else.
+  // Fetch the upstream and compare with HEAD -> r without `how`; null if unknown or the fetch
+  // failed.
   async function probe() {
     let branch, upstream;
     try { [branch, upstream] = (await git(['rev-parse', '--abbrev-ref', 'HEAD', '@{u}'])).split('\n'); }
@@ -111,8 +109,8 @@ export function createEgptUpdate({
     return { branch, upstream, from, to, behind, ahead, subjects, changed };
   }
 
-  // At boot, every 6 h: ONE notice per new upstream sha; auto-full / auto apply it, ONCE per sha (persisted
-  // before the exit: a pull that leaves the checkout behind must not loop the node).
+  // One notice per new upstream sha; auto modes apply it once per sha, persisted before the exit
+  // so a pull that stays behind cannot loop the node.
   async function check() {
     const m = egptMethod(cfg());
     if (m.method === 'none') return null;
@@ -121,8 +119,8 @@ export function createEgptUpdate({
     if (!r?.behind) return r;
     await load();
     const live = !r.ahead && (m.method === 'auto-full' || m.method === 'auto') && supervised() && st.autoTried !== r.to;
-    // auto-full: the daemon is renewed only when a file it loads changed (its import graph, or package files if it
-    // imports a package); where nothing respawns it, that is NOT done: spine only, and a human is told.
+    // auto-full renews the daemon only if a file it loads changed; with nothing to respawn it,
+    // spine only, and a human is told.
     let mode = m.method, why = null, stuck = false;
     if (live && mode === 'auto-full') {
       const hit = daemonChanges(r.changed, await daemonFiles());
@@ -157,9 +155,8 @@ export function createEgptUpdate({
     return run;
   }
 
-  // Boot, after the "back up" line: ONE line of what is pending (eGPT and/or Beeper), or null. It waits
-  // for the boot look, which the spine's first tick makes, and asks Beeper only after it: nothing here
-  // reaches out on its own (a node whose spine never ticks reads no install and fetches no feed).
+  // The one line of what is pending (eGPT and/or Beeper), or null. Waits for the boot look made
+  // by the spine's first tick; nothing here reaches out on its own.
   async function askOnBoot() {
     if (String(cfg().auto_update?.ask_on_boot ?? true).trim().toLowerCase() === 'false') return null;
     const r = await bootLook;
@@ -181,7 +178,7 @@ export function createEgptUpdate({
     return askLine(items, cfg());
   }
 
-  // What the latest look found ({ behind, to }), or null before one: the app's server panel.
+  // The latest look ({ behind, to }) or null, for the app's server panel.
   const pending = () => look;
 
   return { tick, check, askOnBoot, pending };

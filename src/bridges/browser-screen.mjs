@@ -1,27 +1,23 @@
-// browser-screen.mjs — THE BROWSER SCREEN OF A DESKTOP NODE (operator 2026-12-15: "a link that opens kg's browser on my phone,
-// like a tunnel"): /<handle> browser, on a node with no virtual screens (Windows), answers with
-// <limbs.app.public_url>/screen/<token>; the page shows the group's Chrome live and takes taps, drags and keys. The app limb's own
-// server (behind its HTTPS front door) serves it, ahead of and apart from the device auth, like the secrets page
-// (http-secrets.mjs): no VNC, no tunnel. Linux container nodes keep their noVNC screens and tunnel (browser-screens.mjs).
-//
-//   /screen/<token>[/]      not claimed: an Open button only (a link-preview bot's GET changes nothing); claimed, by this browser: the page
-//   /screen/<token>/claim   POST, once: the first browser to press Open gets the owner cookie (screen_session, HttpOnly, Secure, SameSite=Strict,
-//                           Path=/screen/<token>; a hash of it is kept here) and the page opens at once; no confirmation in chat
-//   /screen/<token>/page.js its script;  /screen/<token>/ws  the WebSocket (upgrade), owner cookie only, one live at a time (a newer one replaces)
-//   anything else, any other browser, an unknown or ended token → 404 (wrong tokens are logged and rate-limited)
-// On the WebSocket: JSON text both ways, and the picture as a binary jpeg right after its {t:'frame', …metadata}. The page sends
-// {t:'tap'|'wheel'|'text'|'key'|'nav'|'back'|'forward'|'reload'|'tab'|'newtab'|'tabs'} (screen-view.mjs maps them to CDP).
-// LIFETIME: a link nobody opens ends after 15 minutes; an opened one lasts while it is used: it ends after chrome.idle_minutes (default 30)
-// with no input from the page (a tap, a key, an address, a tab — the picture and the ping are not input) unless it was opened with `keep`; at
-// /browser stop or close; when the group's Chrome goes away. A restart of the spine ends every link. One link per group: asking again ends
-// the old one. Opening and closing are audited (the group and the reason, never the screen).
+// browser-screen.mjs — the browser screen of a node with no virtual screens (Windows): /<handle> browser
+// answers <limbs.app.public_url>/screen/<token>, a page showing the group's Chrome live that takes
+// taps, drags and keys. The app limb serves it, apart from the device auth. Linux nodes use noVNC
+// (browser-screens.mjs).
+//   /screen/<token>[/]       unclaimed: an Open button only (link-preview bots GET it); owner: the page
+//   /screen/<token>/claim    POST, once: sets the owner cookie
+//   /screen/<token>/page.js, /screen/<token>/ws (owner only; a newer socket replaces the old)
+//   anything else → 404 (wrong tokens logged and rate-limited)
+// The socket: JSON text both ways, the picture as a binary jpeg after its {t:'frame'}; screen-view.mjs
+// maps the page's messages to CDP.
+// Lifetime: unopened 15 minutes; opened, until chrome.idle_minutes with no input (frames and pings are
+// not input) unless `keep`; also on close or when the Chrome goes. A restart ends every link; one per
+// group. Opening and closing are audited, never the screen.
 import { readFileSync } from 'node:fs';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { createChannelTransport } from '../tools/cdp.mjs';
 import { createScreenView } from '../tools/screen-view.mjs';
 
-export const SCREEN_CLAIM_MS = 15 * 60_000;   // a link nobody opened
+export const SCREEN_CLAIM_MS = 15 * 60_000;
 export const SCREEN_SWEEP_MS = 15_000;
 const MISS_LIMIT = 20, MISS_WINDOW_MS = 60_000;
 const WS_PING_MS = 20_000;
@@ -43,13 +39,13 @@ const PAGE = file('browser-screen.html'), SCRIPT = file('browser-screen.js');
  * Seams: now, json (limb-panel.mjs), timer/untimer, WebSocketServer.
  */
 export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30, appLimb = () => true, audit = () => {}, onEnded = () => {}, json, log = () => {}, timer = setInterval, untimer = clearInterval, makeTransport = createChannelTransport, makeView = createScreenView }) {
-  const live = new Map();   // token → session
-  let clientOf = null;       // (group) → { client } | null, set by commands (attach): the group's Chrome in the spine's pool
+  const live = new Map();  // token → session
+  let clientOf = null;  // (group) → { client } | null, set by attach
   let ended = onEnded;
   let misses = [];
   let sweeper = null;
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE });
-  const transports = new WeakMap();   // a group Chrome's channel → the one transport on it
+  const transports = new WeakMap();  // a group Chrome's channel → its one transport
   const auditSafe = (a) => { try { audit(a); } catch (e) { log(`screen audit failed — ${e?.message ?? e}`); } };
   const headers = (type, csp = "default-src 'none'") => ({
     'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp,
@@ -62,7 +58,7 @@ export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30
     let hit = null;
     for (const [t, s] of live) {
       const have = Buffer.from(t);
-      if (have.length === given.length && timingSafeEqual(have, given)) hit = s;   // every token compared, constant time
+      if (have.length === given.length && timingSafeEqual(have, given)) hit = s;  // every token compared, constant time
     }
     return hit;
   }
@@ -109,7 +105,7 @@ export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30
     }
   }
 
-  // The group's Chrome, up (or not): { client } — the spine's own connection, never launched here.
+  // The group's Chrome through the spine's own connection, never launched here.
   async function chromeOf(group) {
     const r = clientOf ? await clientOf(group) : null;
     if (!r?.client || typeof r.client.channel !== 'function') return null;
@@ -171,20 +167,20 @@ export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30
     return null;
   };
 
-  // Safari before 15 does not count wss: on the same host as 'self'.
+
   const wsHost = (req) => { const h = String(req.headers?.host ?? ''); return /^[\w.-]+(:\d+)?$/.test(h) ? ` wss://${h}` : ''; };
-  // serve(req, res, url, [token, …rest]): the routes after /screen/.
+  // The routes after /screen/.
   async function serve(req, res, url, [token, ...rest]) {
     const s = gate(req, res, token);
     if (!s) return;
     const route = rest.join('/');
     const prefix = prefixOf(token);
-    if (!s.claim) {   // the Open button (a GET changes nothing) or the claim itself, nothing else
+    if (!s.claim) {  // unclaimed: only the Open button or the claim
       if (route === '' && req.method === 'GET') return text(res, 'text/html; charset=utf-8', CLAIM_PAGE(`${prefix}/claim`), "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'");
       if (route !== 'claim' || req.method !== 'POST') return fail(res, 404, 'not found');
       const cookie = randomBytes(32).toString('base64url');
       s.claim = sha(cookie);
-      s.lastInput = now();   // the idle clock starts when it is opened
+      s.lastInput = now();  // the idle clock starts when it is opened
       auditSafe({ action: 'claimed', group: s.group, who: s.who });
       log(`screen of "${s.group}" opened in a browser (${s.who}'s link)`);
       res.writeHead(303, { ...headers('text/plain'), Location: `${prefix}/`, 'Set-Cookie': `${COOKIE}=${cookie}; HttpOnly; Secure; SameSite=Strict; Path=${prefix}` });
@@ -201,7 +197,7 @@ export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30
     return fail(res, 404, 'not found');
   }
 
-  // The upgrade of /screen/<token>/ws: refused with a bare status line, like any other wrong request.
+  // The upgrade of /screen/<token>/ws.
   function upgrade(req, socket, head, [token, ...rest]) {
     const refuse = (status, line) => { try { socket.end(`HTTP/1.1 ${status} ${line}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); } catch { /* gone */ } };
     const s = check(token);
@@ -214,9 +210,9 @@ export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30
   }
 
   return {
-    // commands: clientOf(group) → { client } | null (the group's Chrome in the spine's pool, never launched here); onEnded(session, reason) → a line to its chat.
+    // Set by commands: clientOf(group) → { client } | null; onEnded(session, reason).
     attach({ clientOf: c = null, onEnded: e = null } = {}) { if (c) clientOf = c; if (e) ended = e; },
-    // A link for `group` → { token, path: '/screen/<token>' }. A link already open for the group ends first.
+    // A new link for `group`, ending an open one.
     open({ group, chatId = null, who = 'operator', keep = false, appUrl = '' }) {
       const app = String(appUrl ?? '').trim().replace(/\/+$/, '');
       if (!app) throw new Error('limbs.app.public_url is not set');
@@ -230,7 +226,7 @@ export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30
       if (!sweeper) { sweeper = timer(sweep, SCREEN_SWEEP_MS); sweeper.unref?.(); }
       return { token, url: `${app}${prefixOf(token)}` };
     },
-    // Ends the group's link; false when none is open.
+    // false when none is open.
     close: (group, reason = 'closed') => { const t = byGroup(group); return t ? end(t, reason) : false; },
     isOpen: (group) => byGroup(group) != null,
     groups: () => [...live.values()].map((s) => s.group),
@@ -238,7 +234,7 @@ export function createScreenHub({ now = () => Date.now(), idleMinutes = () => 30
     serve,
     upgrade,
     stop() { for (const t of [...live.keys()]) end(t, 'the spine stopped'); if (sweeper) { untimer(sweeper); sweeper = null; } wss.close(); },
-    // For app.mjs: serve /screen/… only while limbs.app.public_url is set (commands' condition for giving that link). Set by boot.
+    // app.mjs serves /screen/… only while this is true; boot sets it.
     enabled: () => true,
   };
 }

@@ -1,7 +1,6 @@
-// tools/chrome-launcher.mjs — locate Chrome, find the brain profile, the args a browser group's
-// Chrome is launched with over --remote-debugging-pipe (by the S1 daemon, src/chrome-host.mjs), the
-// group's name and color stamped into its profile, and the OS process probes its orphan sweep uses.
-// Nothing here launches a Chrome on a debug port.
+// Locate Chrome and the brain profile, build the args for a browser group's Chrome (launched over
+// --remote-debugging-pipe by the S1 daemon, src/chrome-host.mjs), stamp the group's name and
+// color into its profile, and probe processes for the orphan sweep. Never a debug port.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync, readFileSync, writeFileSync, renameSync, rmSync, openSync, closeSync, readlinkSync } from 'node:fs';
@@ -32,44 +31,34 @@ export function findChromeExecutable() {
   return null;
 }
 
-// Login history for the AI surfaces the brain drives lives in a Chrome profile's
-// Default/History or Default/Network/Cookies as these domain substrings. A profile that
-// mentions any of them has been logged in to an AI site — that's the "brain" profile the
-// operator actually used, vs. a blank fresh one.
+// Domains in a profile's History or Cookies that mark it as used for an AI site (the brain
+// profile).
 const AI_SITE_MARKERS = ['chatgpt', 'openai', 'claude.ai', 'grok'];
 
-// Real-fs seams, injectable so tests point resolveBrainProfile at temp dirs (never a real
-// profile). readFile is separated from the rest so a test can hand in a THROWING reader to
-// model a locked History (Chrome holds a lock while running) without touching disk.
+// fs seams for tests; readFile is separate so a test can model a locked History.
 const defaultFs = { existsSync, readdirSync, statSync };
 const defaultReadFile = (p) => readFileSync(p, 'latin1');
 
-// Immediate subdirectory names of `dir`, or [] if it doesn't exist / can't be read. Never
-// throws — a missing chrome/profiles tree is the common case on a fresh v2 install.
+// Subdirectory names of `dir`, or []; never throws.
 function listSubdirs(fs, dir) {
   try {
     return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
   } catch { return []; }
 }
 
-// A candidate is a REAL Chrome profile iff its Default subdir carries a Preferences file (or
-// a Network/Cookies) — the two artifacts Chrome writes the moment a profile is used. A bare
-// directory (or one we invented as the fresh fallback) fails this.
+// A real profile has Default/Preferences or Network/Cookies.
 function isRealProfile(fs, dir) {
   const def = join(dir, 'Default');
   return fs.existsSync(join(def, 'Preferences')) || fs.existsSync(join(def, 'Network', 'Cookies'));
 }
 
-// Read a profile artifact defensively: a MISSING or LOCKED file (Chrome may be running and
-// holding the History/Cookies lock) yields '' instead of throwing, so classification degrades
-// to "not AI" rather than exploding.
+// A missing or locked file (Chrome holds History and Cookies) reads as ''.
 function safeRead(readFile, file) {
   try { return readFile(file) || ''; } catch { return ''; }
 }
 
-// A real profile is an AI-brain iff its History OR Cookies mentions an AI-site domain. Read
-// as latin1 + substring-match: History/Cookies are SQLite blobs, but the URLs inside are
-// plain ASCII, so a defensive .includes on the raw bytes finds them without a DB open.
+// History or Cookies mentions an AI domain. They are SQLite blobs but the URLs are ASCII, so a
+// substring test needs no DB.
 function isAiBrain(fs, readFile, dir) {
   const def = join(dir, 'Default');
   for (const f of [join(def, 'History'), join(def, 'Network', 'Cookies')]) {
@@ -79,33 +68,16 @@ function isAiBrain(fs, readFile, dir) {
   return false;
 }
 
-// Cookies mtime as a millisecond clock (−Infinity when absent/unreadable) — the "last active"
-// proxy used to break a tie between multiple AI-brains.
+// Cookies mtime (-Infinity if unreadable): breaks ties between AI profiles.
 function cookiesMtimeMs(fs, dir) {
   try { return fs.statSync(join(dir, 'Default', 'Network', 'Cookies')).mtimeMs; } catch { return -Infinity; }
 }
 
 /**
- * Find the Chrome profile the operator's AI brain actually lives in, instead of blindly
- * defaulting to the (usually blank) v2 profile dir. Pure-ish + NEVER throws: every fs touch is
- * read-only and wrapped, and all seams are injectable so tests run against temp dirs.
- *
- * Candidate roots, in PRIORITY order — ALL under <egptHome>:
- *   1. <egptHome>/chrome/profiles/brain            — the v2 default
- *   2. every OTHER immediate subdir of <egptHome>/chrome/profiles/  — discovers any additional
- *      profile the operator used (e.g. a future `brain2`), NOT hardcoded
- *
- * Preference of the returned dir:
- *   (a) an AI-brain (History/Cookies mentions an AI site) — if several qualify, the v2 default
- *       wins when it's one of them, else the most-recently-active by Cookies mtime;
- *   (b) else the first REAL, USED profile (a Network/Cookies exists);
- *   (c) else the v2 default (fresh — Chrome creates it on launch).
- *
- * @param {object}   [opts]
- * @param {string}   [opts.egptHome]  - profile root (default: EGPT_HOME)
- * @param {object}   [opts.fs]        - { existsSync, readdirSync, statSync } (default: node:fs)
- * @param {function} [opts.readFile]  - (path) => string; defaults to readFileSync(path,'latin1')
- * @returns {string} an absolute profile directory, always under egptHome
+ * The Chrome profile under <egptHome>/chrome/profiles that holds the AI brain. Read-only, never
+ * throws. In order: an AI-site profile (the default "brain" one, else the latest by Cookies
+ * mtime), else the first used profile, else the fresh default.
+ * @returns {string} an absolute profile directory
  */
 export function resolveBrainProfile({ egptHome = EGPT_HOME, fs = defaultFs, readFile = defaultReadFile } = {}) {
   const profilesRoot = join(egptHome, 'chrome', 'profiles');
@@ -120,29 +92,26 @@ export function resolveBrainProfile({ egptHome = EGPT_HOME, fs = defaultFs, read
   const aiBrains = real.filter((dir) => isAiBrain(fs, readFile, dir));
 
   if (aiBrains.length) {
-    // (a) prefer the v2 default when it itself is an AI-brain, else the most-recently-active.
+    // Prefer the default profile, else the most recently active.
     if (aiBrains.includes(v2Default)) return v2Default;
     return aiBrains.reduce((best, dir) => (cookiesMtimeMs(fs, dir) > cookiesMtimeMs(fs, best) ? dir : best));
   }
 
-  // (b) first real, USED profile (has Cookies), preserving candidate priority order.
+  // The first used profile, in candidate order.
   const used = real.find((dir) => fs.existsSync(join(dir, 'Default', 'Network', 'Cookies')));
   if (used) return used;
 
-  // (c) the fresh v2 default — Chrome materializes it on first launch.
+  // A fresh default; Chrome creates it on launch.
   return v2Default;
 }
 
-// Pipe-mode flags (chunk 3b): --remote-debugging-pipe instead of a port, and NO --remote-allow-origins
-// (that is port/WS-only). Keeps the non-default --user-data-dir (Chrome 136 requires it), --no-first-run,
-// the no-banner --silent-debugger-extension-api, and the renderer-alive flags. --load-extension still opts.
-// --restore-last-session: a relaunch (an eviction, a crash, a daemon restart) reopens the group's tabs.
-// --window-name: the title of the window Chrome opens at startup (a restored window keeps its saved one).
+// Pipe mode, no port. Chrome 136+ requires a non-default --user-data-dir.
+// --restore-last-session reopens the group's tabs on relaunch; --window-name titles the window
+// opened at startup (a restored one keeps its saved title).
 export function chromePipeArgs({ userDataDir, extensionDir, url = 'about:blank', windowName }) {
   const args = [
     '--remote-debugging-pipe',
-    // The pipe alone sets navigator.webdriver = true for every site, so captchas and bot filters
-    // refuse the operator's own browsing (LOGIN_PORTAL, ticket sites; measured 2026-10-27).
+    // The pipe alone sets navigator.webdriver, which captchas and bot filters refuse.
     '--disable-blink-features=AutomationControlled',
     `--user-data-dir=${userDataDir}`,
     '--no-first-run',
@@ -160,8 +129,8 @@ export function chromePipeArgs({ userDataDir, extensionDir, url = 'about:blank',
   return args;
 }
 
-// A plain Chrome on a group's profile: no pipe, no automation flags. A human signs in or passes a
-// check there (/browser refresh); the group's pipe Chrome reuses that session afterwards.
+// A plain Chrome (no pipe or automation flags) for a human to sign in or pass a check
+// (/browser refresh); the pipe Chrome then reuses the session.
 export function chromePlainArgs({ userDataDir, url = 'about:blank' }) {
   return [`--user-data-dir=${userDataDir}`, '--no-first-run', url];
 }
@@ -177,9 +146,8 @@ export function groupColor(group, colors = {}) {
   return GROUP_PALETTE[(h >>> 0) % GROUP_PALETTE.length];
 }
 
-// Chrome 155's keys for the profile's name and its theme color (what Settings > Customize profile and
-// Customize Chrome > color write). Chrome rewrites both files on exit: call only while no Chrome holds
-// the profile. A missing or unparsable file is skipped and logged; never throws.
+// Stamp the name and theme color into the profile. Chrome rewrites these files on exit, so call
+// only while none holds the profile. A missing or bad file is logged and skipped; never throws.
 export function stampGroupProfile({ userDataDir, group, colors = {}, log = () => {} }) {
   const color = groupColor(group, colors);
   if (colors?.[group] !== undefined && colors[group]?.toLowerCase?.() !== color) {
@@ -207,7 +175,7 @@ const dict = (o, ...keys) => keys.reduce((d, k) => (d[k] && typeof d[k] === 'obj
 // Numbers keep their source text, so a double Chrome wrote as 1.0 is not read back as an int.
 const keepNumbers = (k, v, ctx) => (typeof v === 'number' ? JSON.rawJSON(ctx.source) : v);
 
-// Parse, apply, write via tmp+rename only if something changed. True when the file was rewritten.
+// Parse, apply, write by tmp+rename only if changed -> true when rewritten.
 function editProfileJson(file, log, apply) {
   const tmp = `${file}.egpt-tmp`;
   try {
@@ -223,9 +191,8 @@ function editProfileJson(file, log, apply) {
   }
 }
 
-// Who already runs a Chrome on this --user-data-dir, or null. A running Chrome holds <dir>/lockfile
-// open without write sharing (Windows) or points <dir>/SingletonLock at <host>-<pid> (POSIX); both
-// outlive a Chrome that exited, so the probe is the open / the pid, never mere existence.
+// Who already runs Chrome on this dir, or null. The lockfile (Windows) and SingletonLock (POSIX)
+// outlive an exited Chrome, so open it / check the pid; existence means nothing.
 export function profileHolder(userDataDir) {
   if (process.platform === 'win32') {
     try { closeSync(openSync(join(userDataDir, 'lockfile'), 'r+')); return null; }
@@ -236,9 +203,8 @@ export function profileHolder(userDataDir) {
   try { process.kill(pid, 0); return `pid ${pid}`; } catch (e) { return e.code === 'EPERM' ? `pid ${pid}` : null; }
 }
 
-// Does this Chrome command line run on EXACTLY this --user-data-dir? The one place that is decided (never a substring:
-// /p/work must not match /p/work2). The value is quoted ("--user-data-dir=a b", --user-data-dir="a b") or bare (to whitespace);
-// compared path-normalized: Windows ignores case and \ vs /, Linux/macOS is exact. A trailing slash is ignored.
+// Does this command line use exactly this --user-data-dir? Never a substring match (/p/work vs
+// /p/work2). Quoted or bare values; Windows ignores case and slash direction; trailing slash ignored.
 export function cmdUsesProfile(cmd, profileDir, platform = process.platform) {
   if (!cmd || !profileDir) return false;
   const norm = (p) => { const t = String(p).replace(/[\\/]+$/, ''); return platform === 'win32' ? t.replace(/\\/g, '/').toLowerCase() : t; };
@@ -249,7 +215,7 @@ export function cmdUsesProfile(cmd, profileDir, platform = process.platform) {
   return false;
 }
 
-// Every running chrome.exe as { pid, cmd } (its command line) — the daemon's orphan sweep (src/chrome-host.mjs).
+// Every running chrome.exe as { pid, cmd }, for the orphan sweep.
 export function chromeProcesses() {
   if (process.platform === 'win32') {
     const ps = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress";

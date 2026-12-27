@@ -1,30 +1,21 @@
-// src/tools/agent-tools.mjs — Phase-1 agentic tools for the local operator
-// (@l) and any future tool-using brain. Each tool is an OpenAI-style function
-// schema + an executor. The HOST gates execution by per-tool permission
-// (allow / ask / deny — see EGPT_CONFIG.tools and `/e tool`): an unleashed
-// local model will NOT self-refuse a destructive call, so confinement + the
-// permission gate live here, not in the model.
-//
-// Phase 1 is read + communicate only (read_file, list_dir, web_fetch,
-// send_message), file tools confined to a sandbox root. write_file / bash come
-// in later phases behind ask/deny.
+// Tools for a local model (read and communicate: read_file, list_dir, web_fetch, send_message),
+// each an OpenAI-style schema plus an executor. The host gates each by permission (allow / ask /
+// deny) since a local model will not refuse a destructive call itself. File tools are confined to
+// a sandbox root.
 
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 
 const MODES = ['allow', 'ask', 'deny'];
 
-// Resolve a tool's permission: explicit entry, else the configured default,
-// else 'ask' (safe). Unknown mode strings fall back to 'ask'.
+// The tool's permission: explicit entry, else the default, else 'ask'.
 export function toolMode(toolsCfg, name) {
   const c = toolsCfg && typeof toolsCfg === 'object' ? toolsCfg : {};
   const m = c[name] ?? c.default ?? 'ask';
   return MODES.includes(m) ? m : 'ask';
 }
 
-// Confine a path to the sandbox root; throws if it escapes. Phase-1
-// string-resolve confinement (path.resolve + prefix check); symlink hardening
-// (realpath on the parent) is a later pass.
+// Confine a path to the sandbox root, or throw. String resolve only: symlinks are not followed.
 export function confinePath(root, p) {
   const base = resolve(root);
   const full = resolve(base, p == null || p === '' ? '.' : String(p));
@@ -37,7 +28,7 @@ export function confinePath(root, p) {
 const CAP = 8000;
 const _cap = (s) => (s.length > CAP ? s.slice(0, CAP) + '\n…[truncated]' : s);
 
-// Registry. Each: { schema (OpenAI function), run(args, ctx) -> string }.
+// Each: { schema (OpenAI function), run(args, ctx) -> string }.
 export const AGENT_TOOLS = {
   read_file: {
     schema: { type: 'function', function: {
@@ -91,17 +82,15 @@ export const AGENT_TOOLS = {
   },
 };
 
-// The tool schemas the model should SEE this turn: everything not denied
-// (denied tools are hidden so the model doesn't even attempt them).
+// Schemas the model sees: denied tools are hidden.
 export function agentToolSchemas(toolsCfg) {
   return Object.entries(AGENT_TOOLS)
     .filter(([name]) => toolMode(toolsCfg, name) !== 'deny')
     .map(([, t]) => t.schema);
 }
 
-// Execute one tool call with permission gating.
-// ctx: { toolsCfg, sandboxRoot, sendMessage?, confirm?(name,args)->Promise<bool> }
-// Returns { ok, result } — result is always a string to feed back to the model.
+// Run one tool call with permission gating. ctx: { toolsCfg, sandboxRoot, sendMessage?,
+// confirm?(name, args) -> Promise<bool> }. Returns { ok, result }, result always a string.
 export async function runAgentTool(name, args, ctx = {}) {
   const tool = AGENT_TOOLS[name];
   if (!tool) return { ok: false, result: `!! unknown tool: ${name}` };

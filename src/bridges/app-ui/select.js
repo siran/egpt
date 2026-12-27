@@ -1,13 +1,12 @@
-// select.js — a chat's selection mode: a tap on a message (anywhere in its row) takes or drops it, Shift+click the range from
-// the last one; its bar takes the header's place. What is in the rows does nothing meanwhile (app.css, and the click held).
+// select.js — a chat's selection mode; what is in the rows is inert meanwhile (app.css, and the click held).
 import { h } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { saved, textOf } from './saved.js';
 
-// list: the messages' box; rows(): [{ m, el }] in chat order; head: the header it replaces.
+// rows(): [{ m, el }] in chat order; head: the header replaced.
 export function selection({ list, head, rows, onCopy, onForward, onSave }) {
-  let picked = null, last = null;   // message ids; null: not selecting
+  let picked = null, last = null;
   const count = h('h1', {});
   const button = (name, text, run) => h('button', { type: 'button', class: 'icon', 'aria-label': text, title: text, onclick: run }, icon(name));
   const copyBtn = button('copy', t('Copy'), () => onCopy(messages()));
@@ -59,7 +58,6 @@ export function selection({ list, head, rows, onCopy, onForward, onSave }) {
       draw();
     },
     end,
-    // A message's row, once: it takes the taps while selecting.
     row(el, id) {
       el.addEventListener('click', (e) => { if (!picked) return; e.preventDefault(); e.stopPropagation(); tap(id, e.shiftKey); }, true);
       el.addEventListener('keydown', (e) => { if (picked && e.target === el && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); tap(id, e.shiftKey); } });

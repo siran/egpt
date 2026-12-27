@@ -1,18 +1,17 @@
-// app-health.mjs — which network of this node (status().health: beeper, telegram, http, mcp) has been down long enough to tell
-// the phone, and when it is back. Pure: the clock is injected, nothing is polled here; the app limb feeds it from its keepalive.
-// A limb that is down for less than DOWN_MS (an upgrade restart takes under a minute) is never said, nor its return.
+// app-health.mjs — which network has been down long enough to tell the phone, and its return. A down shorter than
+// DOWN_MS (an upgrade restart) is never said.
 
 import { PING_MS } from './limb-panel.mjs';
 
-export const DOWN_MS = 5 * 60_000;   // as the log group's INSTALL_GONE_MS: a connection that stays gone
-export const GAP_MS = 3 * PING_MS;   // longer between two looks: nobody was watching, so a run not yet said is not known to be one
+export const DOWN_MS = 5 * 60_000;
+export const GAP_MS = 3 * PING_MS;   // a longer gap between two looks means nobody was watching, so a run not yet said restarts
 
 export function createHealthWatch({ now = () => Date.now(), downMs = DOWN_MS, gapMs = GAP_MS } = {}) {
-  const downSince = new Map();   // limb → when first seen down, while it is
-  const lastTold = new Map();    // limb → the last { limb, state, since, at } said
+  const downSince = new Map();
+  const lastTold = new Map();
   let lastLook = null;
   return {
-    // health: { limb: 'ok'|'down' } → the events to say now: { limb, state: 'down'|'ok', since, at }
+    // Returns the events to say now: { limb, state, since, at }.
     observe(health) {
       const out = [], t = now();
       if (lastLook !== null && t - lastLook > gapMs) for (const limb of [...downSince.keys()]) if (lastTold.get(limb)?.state !== 'down') downSince.delete(limb);
@@ -31,7 +30,7 @@ export function createHealthWatch({ now = () => Date.now(), downMs = DOWN_MS, ga
       for (const e of out) lastTold.set(e.limb, e);
       return out;
     },
-    // Every limb as it is now, for a stream opening: down if said down, ok if up (since: when it went down, if said), none for a down not yet said.
+    // For a stream opening; a down not yet said is left out.
     snapshot(health) {
       const t = now();
       return Object.entries(health ?? {}).flatMap(([limb, v]) => {

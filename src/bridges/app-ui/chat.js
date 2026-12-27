@@ -1,31 +1,5 @@
-// chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
-// by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
-// The header's name (avatar, title) opens the chat's dropdown: Call, Media, Links, Folder, Work, only what applies.
-// Work messages (v0.6) are not shown, nor trusted: the dropdown's Work row says what runs for the chat now (chatWork, work.js:
-// the node's registry) and opens the chat's work queue, a dot on the avatar while something runs; a footer under the being's last
-// message says it too, its items on a tap.
-// Images open in the viewer over the chat (viewer.js): the chat's, from a message; a staged one, from its chip.
-// 📎 opens Gallery, Camera, File; how a photo goes is photo.js's. Sends are uploads.js's: they go on without this view, a photo shown from the phone's copy.
-// An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
-// the picker to choose it again.
-// Text selected in a bubble shows Quote (quote.js). A hold on a bubble selects natively; the menu (⋯ in its meta line, or a
-// hold that ends with nothing selected) offers the reactions, Reply, Forward (forward.js), Select (select.js), Quote message, Copy and Select text; held on a path of the folder, that file's menu first (folder.js). Reply shows a strip over the
-// composer; the next text goes with reply_to, and the bubble quotes its message in a small header, a tap on it going there. In a door they are made on
-// its real chat: your reaction there is shown under your name (status.you), a message with no id in the chat yet says so.
-// A message's reactions (the emoji train, the steer ack, yours) are chips at its bubble's corner, redrawn as each edit comes;
-// a bubble held offers a quick row of reactions (👍 👎 ❓ ❤️ 😂 🙏 and any other), yours again takes it off.
-// 🎤 (voice.js) records a voice note and sends it as a file with X-Voice: 1: in a being's chat the node transcribes it for the being,
-// in a door it is posted on the real chat as audio.
-// Call (the app's, egptNative.startCall) opens the call screen: talk with the chat's being, in its own chat, hands-free (the app listens, sends what is said as a voice note, reads the answer aloud).
-// Media and Links (chat-tabs.js): the chat's files and links, by node request, in the chat's place; a history entry, so Back returns
-// to the messages where they were. Folder opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
-// Audio (a voice note) plays inline, one <audio> per file kept across redraws, its transcript open under it (a tap folds it).
-// One ending starts the next below: its audio, else its text read aloud (Read aloud in the menu starts the chain from a text
-// message; the phone's voice, egptNative.speak, else the browser's, speechSynthesis; neither: no item). The row read is marked and
-// ⏹ stops it; a message neither playable nor readable is passed over; a failed voice (egptSpoken(token, false)) stops the chain.
-// A door (v1.3) is its chat: a person's line says who (name); one that takes no line (read_only) says why instead of a composer.
-// Opened, and with each line from another while it is shown, the chat is seen (unread.js): up to the newest line its card, in the chats
-// list, names (`in`); a hidden page marks nothing, and does when shown again.
+// chat.js — one chat: its messages, live over SSE, and the composer. A door is its real chat: what is done in it is
+// done there. Work posts are not shown nor trusted: what runs comes from the node's registry (work.js chatWork).
 import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
 import { queuedFor, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop, isAudio } from './dom.js';
@@ -54,44 +28,44 @@ import { selection } from './select.js';
 import { sendTo, forwardLine } from './sendto.js';
 import { plan, forward } from './forward.js';
 
-const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
-const IMG_RETRIES = 3;          // a thumbnail that fails loads again after 1, 2, 4 s
+const GROUP_MS = 5 * 60_000;
+const IMG_RETRIES = 3;          // retried after 1, 2, 4 s
 const TOAST_MS = 6000;
 const SIZES_KEY = 'egpt-img-sizes', SIZES_MAX = 500, THUMB_H = 320;   // THUMB_H: app.css's
-// Each image's size as it was first seen on this phone, so its room is held while it loads: { file id: [width, height] }.
+// Image sizes seen on this phone, to hold their room while they load.
 const sizes = () => { try { return JSON.parse(localStorage.getItem(SIZES_KEY)) ?? {}; } catch { return {}; } };
 function keepSize(id, w, h) {
   if (!(w > 0) || !(h > 0)) return;
   const all = sizes(), k = Math.min(1, THUMB_H / h);
   all[id] = [Math.round(w * k), Math.round(h * k)];
   for (const old of Object.keys(all).slice(0, -SIZES_MAX)) delete all[old];
-  try { localStorage.setItem(SIZES_KEY, JSON.stringify(all)); } catch { /* full or blocked */ }
+  try { localStorage.setItem(SIZES_KEY, JSON.stringify(all)); } catch { }
 }
 const isImage = (mime) => /^image\//.test(mime ?? '');
 const isVideo = (mime) => /^video\//.test(mime ?? '');
 
 export function chatView(chatId) {
   let chat = { id: chatId, emoji: '' };
-  let me = null;   // the operator's name: what a reaction of yours in a door is shown under
-  let beings = [];   // this node's and every linked node's: a line one of them posted through an account shows its emoji
-  // The viewer's own line: the operator's; a guest's (v1.0), whose chats are its own. In a DM, the side the other is not.
+  let me = null;   // what your reaction in a door is shown under
+  let beings = [];   // every node's, for the emoji of a line posted through an account
+  // In a DM, the viewer's side is the one the other is not.
   const isGuest = (from) => String(from ?? '').startsWith('guest:');
   const mine = (m) => (chat.kind === 'dm' ? (isGuest(chat.person?.id) ? m.from === 'operator' : isGuest(m.from)) : m.from === 'operator' || isGuest(m.from));
   const live = h('span', { class: 'live', title: t('live') });
   const titleEl = h('span', { class: 'chatttl' }, '…');
-  const paneEl = h('span', { class: 'sub', hidden: true });   // which pane is open
+  const paneEl = h('span', { class: 'sub', hidden: true });
   const avatarEl = h('span', { class: 'avatar sm face' });
   let faced = null;
   const workDot = h('span', { class: 'workdot', hidden: true });
   const netEl = h('span');
-  let shownPane = 'chat', left = null;   // chat | media | links; the messages' place while a pane is over them (null: the bottom)
+  let shownPane = 'chat', left = null;   // left: the messages' place under a pane; null: the bottom
   let canCall = false, hasFolder = false;
   const nameBtn = h('button', { type: 'button', class: 'chatname', 'aria-haspopup': 'true', 'aria-expanded': 'false',
     onclick: () => (dropdown.el.hidden ? openDropdown() : dropdown.close()) },
   h('span', { class: 'avatarbox' }, avatarEl, workDot), netEl, h('span', { class: 'chatlines' }, titleEl, paneEl), icon('chevron-down'));
   const dropdown = rowMenu({ cls: 'dropdown', toggle: nameBtn, onClose: () => nameBtn.setAttribute('aria-expanded', 'false') });
-  const workRow = h('span', { class: 'worksaid' });   // the Work row's words, redrawn in place while the dropdown is open
-  // A call with the chat's being: only in an app that has egptNative.startCall (the call screen is the app's), never in a DM or a guest's chat. A door's opens the being's own chat and calls there: nothing said is posted on the real chat.
+  const workRow = h('span', { class: 'worksaid' });
+  // A door calls in the being's own chat, so nothing said is posted on the real chat.
   async function callBeing() {
     try {
       const own = chat.conversation ? await api('chats', { method: 'POST', body: { being: chat.being } }) : chat;
@@ -125,10 +99,10 @@ export function chatView(chatId) {
   const gallery = input({ accept: 'image/*,video/*', multiple: true });
   const camera = input({ accept: 'image/*', capture: 'environment' });
   const chips = h('div', { class: 'chips staged', hidden: true });
-  let replying = null;   // the message the next text answers
+  let replying = null;
   const voice = voiceSupported() ? recorder({ onVoice: (file) => deliver({ file, text: '', id: newId(), voice: true }) }) : null;
   const replyStrip = h('div', { class: 'ref replystrip', hidden: true });
-  // A tap opens the gallery; a hold, the sheet with the camera and the files too. A desktop's click: the file picker.
+  // Tap: gallery; hold: camera and files too.
   const attachBtn = h('button', { type: 'button', class: 'icon', 'aria-label': t('Attach a file'), title: t('Attach a file'), 'aria-haspopup': 'true',
     onclick: () => (attach.el.hidden ? (desktop() ? picker : gallery).click() : attach.close()) }, icon('paperclip'));
   const attachHold = press();
@@ -151,7 +125,7 @@ export function chatView(chatId) {
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
   const toast = h('div', { class: 'toast', role: 'status', hidden: true });
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, down, stopBtn, toast, menu.el, attach.el);
-  const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
+  const found = h('div', { class: 'foundbox', hidden: true });
   const tabs = chatTabs(chatId, { view, onTab });
   const head = header([nameBtn, live], { back: '#/', onBack: (e) => { if (shownPane !== 'chat') { e.preventDefault(); history.back(); } } });
   head.append(dropdown.el);
@@ -159,29 +133,28 @@ export function chatView(chatId) {
   const picks = selection({ list, head, rows: () => [...shown.values()].filter(({ m }) => !m.working), onCopy: copySelected, onForward: startForward, onSave: saveSelected });
   const el = h('section', { class: 'view chat' }, head, picks.bar, ...tabs.panes, found, pane, box.el, picking.el);
 
-  const shown = new Map();   // message id → { m, el }
-  let placed = false;        // the first messages are in, and the list stands where it should
+  const shown = new Map();
+  let placed = false;
   let seq = 0, last = null, es = null, retry = null, fails = 0, dropped = false, gone = false, stick = true, follow = null, auto = 0, ready = false;
-  // Seen, in the list's own key, up to what the node's card of this chat says now (read again: its `in` is the node's word).
   const seeing = (card) => { if (!document.hidden && !gone) markSeen(card?.conversation ?? chatId, card?.in); };
   const seeAgain = () => api('chats').then((cs) => seeing(cs.find((c) => c.id === chatId))).catch(showError);
-  let work = null, tick = null;   // what the Work row says (chatWork's now()); its redraw while shown
+  let work = null, tick = null;
   const foot = h('div', { class: 'workfoot', hidden: true });
-  let footAt = null, footOpen = false;   // the being's last row; the items listed
-  const staged = [];         // files picked, sent with the next Send
-  const thumbs = new Map();  // a staged image → its object URL
-  const dims = new WeakMap();   // … → its size, so its room is held once sent
-  const asFile = new WeakSet();   // staged through File: sent as it is, whatever the photo setting
-  let hdNow = null;   // the HD mark's choice for this Send; null: the setting's
+  let footAt = null, footOpen = false;
+  const staged = [];
+  const thumbs = new Map();
+  const dims = new WeakMap();
+  const asFile = new WeakSet();   // sent as it is, whatever the photo setting
+  let hdNow = null;   // this Send's HD choice; null: the setting
   const isHd = () => hdNow ?? photoQuality() === 'hd';
-  const resent = new Set();     // file ids sent again
-  const pictures = new Map();   // image file id → its thumbnail, reused by each redraw (a reaction, an edit): it does not load again
-  const audios = new Map();     // audio file id → its <audio>, reused by each redraw so playback goes on
-  const folded = new Set();     // message ids whose transcript is folded (open by default)
-  let viewer = null, links = null;   // links: the chat's folder paths (pathLinks), an operator's
+  const resent = new Set();
+  const pictures = new Map();   // reused by redraws, so no reload
+  const audios = new Map();     // reused so playback goes on
+  const folded = new Set();
+  let viewer = null, links = null;
   const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  let below = 0;   // messages come in since the reader left the bottom
-  const drawDown = () => {   // ↓, while the list is not at its end
+  let below = 0;
+  const drawDown = () => {
     if (stick) below = 0;
     down.hidden = stick;
     newCount.hidden = !below;
@@ -190,7 +163,7 @@ export function chatView(chatId) {
   const setTop = (v) => { scroller.scrollTop = v; auto = scroller.scrollTop; stick = atBottom(); drawDown(); };
   const toBottom = () => setTop(scroller.scrollHeight);
   const keep = () => { if (stick) toBottom(); };
-  // A new being's message is followed down until its top reaches the viewport's top; then the reader reads on from its start.
+  // A new being's message is followed down only until its top reaches the viewport's top.
   const topOf = (row) => row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
   function followStep() {
     const to = Math.min(scroller.scrollHeight - scroller.clientHeight, topOf(follow));
@@ -200,15 +173,11 @@ export function chatView(chatId) {
   scroller.addEventListener('scroll', () => {
     stick = atBottom();
     drawDown();
-    if (!stick && scroller.scrollTop < auto - 1) follow = null;   // the reader moved it up, not us
+    if (!stick && scroller.scrollTop < auto - 1) follow = null;
     auto = scroller.scrollTop;
   });
 
-  // Tap a file: an image opens in the viewer; markdown, text and HTML in the reader; any other the app downloads with its
-  // token and opens; a browser follows the link (the cookie). Not saved yet (ready: false): processing…, until its edit.
-  // Its save failed: failed — tap to retry (redraw: its message again).
-  const media = new Map();   // message id → the element of a sent photo or video, moved from row to row (no reload, no blink)
-  // A photo or video shown from the phone's copy, its room held once its size is known; open: what its tap does.
+  const media = new Map();   // element moved from row to row: no reload, no blink
   function thumbOf({ url, mime }, name, dim) {
     const k = dim ? Math.min(1, THUMB_H / dim[1]) : 0;
     const what = isVideo(mime) ? h('video', { src: url, muted: true, playsinline: true, preload: 'metadata' })
@@ -271,25 +240,24 @@ export function chatView(chatId) {
     return a;
   }
 
-  // The chain: the message below the one `is` finds plays (its audio, else its text read aloud), else it stops.
   function playAfter(is) {
     const ms = [...shown.values()].map((x) => x.m);
     const at = ms.findIndex(is);
-    if (at < 0) return;   // gone from the list: stop
-    for (const n of ms.slice(at + 1)) {   // what is neither played nor read (image, only code, a work notice) is passed over
+    if (at < 0) return;
+    for (const n of ms.slice(at + 1)) {
       const f = n.file;
       if (f && f.ready !== false && !f.failed && isAudio(f)) return void player(f).play()?.catch(showError);
       if (speakable(n)) return speak(n);
     }
   }
-  // Read aloud: the phone's voice (egptNative.speak, ends with egptSpoken(token)) else the browser's. A voice note's transcript is not spoken.
+  // Transcripts are not read aloud.
   const native = () => (typeof window.egptNative?.speak === 'function' ? window.egptNative : null);
   const canSpeak = () => !!native() || !!window.speechSynthesis;
   const speakable = (m) => canSpeak() && m.kind !== 'work' && !!m.text && !m.transcript && m.done !== false && !!plainText(m.text);
   const plainText = (t) => t.replace(/```[\s\S]*?```/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, ' ')
     .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/[*_`~#>|]/g, '').replace(/\s+/g, ' ').trim();
-  let speaking = null, tokens = 0;   // { token, id }: the utterance now spoken; only its end continues the chain
-  const mark = (id) => {   // the row being read: a `reading` class, and ⏹ shown meanwhile
+  let speaking = null, tokens = 0;   // only the current token's end continues the chain
+  const mark = (id) => {
     for (const x of shown.values()) x.el.classList.toggle('reading', x.m.id === id);
     stopBtn.hidden = id == null;
   };
@@ -311,7 +279,7 @@ export function chatView(chatId) {
     u.onerror = () => window.egptSpoken?.(token, false);
     window.speechSynthesis.speak(u);
   }
-  window.egptSpoken = (token, ok) => {   // the app's voice (or the browser's) ended; ok === false: it failed
+  window.egptSpoken = (token, ok) => {
     if (token !== speaking?.token) return;
     const { id } = speaking;
     speaking = null;
@@ -320,8 +288,6 @@ export function chatView(chatId) {
     playAfter((x) => x.id === id);
   };
 
-  // A tap on a quote: its message, scrolled to and marked until another is. Not among these: what the node said of it, as a
-  // search result older than the list is shown; with nothing said of it, a line.
   let marked = null;
   function markFound(row) {
     marked?.classList.remove('found');
@@ -343,9 +309,8 @@ export function chatView(chatId) {
     markFound(at.el);
   }
 
-  // Beside another's line: the emoji of the being that said it, else the person's picture, else their letter. A row keeps
-  // its element while that is the same, so a redraw loads nothing again.
-  const avatars = new WeakMap();   // row → [what it shows, element]
+  // Kept while unchanged, so a redraw loads nothing again.
+  const avatars = new WeakMap();
   function avatarOf(row, m, person) {
     const emoji = m.emoji ?? (person ? stampOf(m.text, beings)?.emoji : null);
     const pic = emoji == null && person ? m.pic : null;
@@ -356,13 +321,12 @@ export function chatView(chatId) {
     return had[1];
   }
 
-  // A hold on a bubble is the WebView's: it selects the word. Only a hold that ends with nothing selected opens the menu
-  // (the timer alone would race the native selection, and its menu covers the Quote button). The tap that ends it is not
-  // a click on what is under it.
+  // A hold is the WebView's and selects the word; only one that ends with nothing selected opens the menu (a timer alone
+  // would race the selection, and the menu would cover Quote). The tap ending it is not a click.
   const { hold, stop: stopPress } = press();
   const closeMenu = () => menu.close();
-  const mores = new WeakMap();   // row → its … button
-  // Reactions: your own again takes it off; one per person, so another replaces it.
+  const mores = new WeakMap();
+  // One reaction per person.
   const QUICK = ['👍', '👎', '❓', '❤️', '😂', '🙏'];
   const mineBy = (by) => mine({ from: by }) || (!!chat.conversation && by === me);
   const mineOn = (m) => (m.reactions ?? []).filter((r) => mineBy(r.by)).map((r) => r.emoji);
@@ -376,12 +340,10 @@ export function chatView(chatId) {
     replyStrip.hidden = false;
     box.input.focus();
   };
-  // The link to a path (a.path) at or above `n` in `bubble`, or null.
   const linkOf = (n, bubble) => { for (let x = n; x && x !== bubble; x = x.parentNode) if (x.classList?.contains('path') && /^a$/i.test(x.tagName)) return x; return null; };
   const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, showError) : showError(new Error(t('Copy is not available here'))));
   let toastFor = null, toasts = 0;
   const hideToast = () => { clearTimeout(toastFor); toast.hidden = true; };
-  // A short line over the messages; open: a chat it leads to; stay: until tapped.
   function say(text, { open = null, stay = false } = {}) {
     hideToast();
     toast.replaceChildren(h('button', { type: 'button', class: 'said grow', onclick: hideToast }, text),
@@ -400,7 +362,6 @@ export function chatView(chatId) {
     for (const m of kept) if (!saved.has(chat, m)) await saved.toggle(chat, m, mine(m));
     if (!gone && kept.every((m) => saved.has(chat, m))) say(t('Saved.'));
   }
-  // The picker; nothing goes before its Send.
   function startForward(ms) {
     const { go, left } = plan(chatId, ms);
     picking.forward({ count: go.length, left, onSend: (chats) => sendOn(go, chats) });
@@ -422,7 +383,6 @@ export function chatView(chatId) {
     if (gone) { if (trouble.length) showError(new Error(trouble.join(' · '))); return; }
     if (run === toasts) say([...sent, ...trouble].join(' · '), { open, stay: !!trouble.length });
   }
-  // The message's text selected, so the native handles show.
   function selectText(bubble) {
     const md = bubble?.querySelector('.md'), sel = document.getSelection();
     if (!md || !sel) return;
@@ -431,7 +391,6 @@ export function chatView(chatId) {
     sel.removeAllRanges();
     sel.addRange(r);
   }
-  // The menu of a message, beside `at` (its …, or where it was held); held on a path of the folder, also that file's: its name on top, Open, Go to folder, Download, Copy path.
   function offer(m, bubble, link, at) {
     const own = mineOn(m);
     const act = (f) => () => { closeMenu(); f(); };
@@ -453,7 +412,7 @@ export function chatView(chatId) {
         item('copy', t('Copy path'), () => copy(hit.path)), ...(select ? [select] : [])] : []),
       reactions,
       item('reply', t('Reply'), () => reply(m)),
-      item('forward', t('Forward'), () => startForward([shown.get(m.id)?.m ?? m])),   // as it is now
+      item('forward', t('Forward'), () => startForward([shown.get(m.id)?.m ?? m])),
       item('circle-check', t('Select'), () => { dropdown.close(); attach.close(); picks.start(m.id); }),
       ...(speakable(m) ? [item('volume-2', t('Read aloud'), () => speak(m))] : []),
       ...(m.text ? [item('quote', t('Quote message'), () => box.add(`${asQuote(clip(m.text))}\n\n`)),
@@ -461,15 +420,15 @@ export function chatView(chatId) {
       ...(saved.can && textOf(m) ? [item('star', saved.has(chat, m) ? t('Unsave') : t('Save'), () => saved.toggle(chat, m, mine(m)))] : [])],
     { focus: () => mores.get(row)?.focus() }, at);
   }
-  scroller.addEventListener('wheel', closeMenu, { passive: true });   // a finger or the scrollbar: the tap outside
+  scroller.addEventListener('wheel', closeMenu, { passive: true });
   scroller.addEventListener('scroll', stopPress);
-  // A hold on a path: press.js opens this menu on the contextmenu the WebView sends for it.
+  // The WebView sends contextmenu for a hold on a path.
   function holdable(bubble, m) {
     hold(bubble, { native: (e) => !!linkOf(e.target, bubble) || !!e.target?.closest?.('.quoted'), open: (e) => offer(m, bubble, linkOf(e.target, bubble), e.clientX || e.clientY ? e : bubble) });
   }
 
-  // A bubble with text selected in it is not redrawn (an edit, a link found) until the selection goes: it would lose it.
-  const deferred = new Map();   // row → its message id
+  // A redraw would lose a bubble's selection, so it waits.
+  const deferred = new Map();
   const selectedIn = (el) => {
     const sel = document.getSelection?.();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
@@ -489,7 +448,7 @@ export function chatView(chatId) {
     el.classList.toggle('streaming', m.done === false);
     el.classList.toggle('reacted', reacted);
     const q = m.reply_to;
-    // Its pointerdown is held: a keyboard that is up stays up, and the menu beside it stays beside it.
+    // Keeps an open keyboard up.
     const more = h('button', { type: 'button', class: 'more', 'aria-label': t('Message options'), 'aria-haspopup': 'true', onpointerdown: (e) => e.preventDefault(), onclick: (e) => offer(m, bubbleOf(e.currentTarget), null, e.currentTarget) }, icon('ellipsis'));
     mores.set(el, more);
     const bubble = h('div', { class: 'bubble' },
@@ -510,8 +469,6 @@ export function chatView(chatId) {
     }
   }
 
-  // The Work row: a gear, n running and the longest's minutes, or what finished (a tick, done) for JUST_MS. The avatar's dot while
-  // something runs. Redrawn every 30 s while there is any: minutes, expiry.
   function drawBadge() {
     clearTimeout(tick);
     work = jobs.now();
@@ -523,7 +480,6 @@ export function chatView(chatId) {
     drawFoot();
   }
   const runningSaid = () => `${t('{n} running', { n: work.running.length })} · ${t('{n} min', { n: Math.max(...work.running.map((x) => minutesOf(x))) })}`;
-  // As the Work row: n running · the longest's minutes, or done: the titles; a tap lists them, running first.
   function drawFoot() {
     const { running, recent } = work, now = Date.now(), s = settled(recent);
     foot.hidden = !running.length && !recent.length;
@@ -537,8 +493,6 @@ export function chatView(chatId) {
   const jobs = chatWork(() => chat, drawBadge);
   drawBadge();
 
-  // A message new (appended, under its day) or known (redrawn in place: an edit, a stream's update, its settling).
-  // A row that is not a message (m.working, a being's turn in progress) leaves: its day, left empty, with it.
   function removeRow(id) {
     const at = shown.get(id);
     if (!at) return;
@@ -554,9 +508,9 @@ export function chatView(chatId) {
     if (m.gone) return removeRow(m.id);
     const had = shown.get(m.id);
     if (!had && !reuse && m.file && mine(m)) reuse = taken(uploads.claim(chatId, m), m.id);
-    if (had && m.seq < had.m.seq) return;   // an older copy (a POST's answer after its edit came)
+    if (had && m.seq < had.m.seq) return;   // an older copy: a POST's answer after its edit
     if (had) {
-      const settled = ready && m.done && !had.m.done && !mine(m) && !document.hidden;   // a stream's line is in a door's transcript when it settles
+      const settled = ready && m.done && !had.m.done && !mine(m) && !document.hidden;   // a stream's line is in a door's transcript once it settles
       const came = had.m.working && !m.working;   // the turn's row is its reply now: a message from here on
       if (came) { picks.row(had.el, m.id); footAt = had.el; }
       had.m = m; fill(had.el, m);
@@ -579,7 +533,7 @@ export function chatView(chatId) {
     shown.set(m.id, { m, el: row });
     last = m;
     if (picks.active()) picks.redraw();
-    if (!placed) return;   // the first ones: lay() stands the list once they are all in
+    if (!placed) return;
     if (mine(m)) { stick = true; follow = null; toBottom(); }
     else if (stick) { follow = row; followStep(); }
     else if (!m.working) { below++; drawDown(); }
@@ -591,21 +545,21 @@ export function chatView(chatId) {
     es = new EventSource(`${BASE}${chatPath(chatId)}/events?since=${seq}`);
     es.onopen = () => {
       fails = 0; live.classList.add('on');
-      for (const [id, at] of [...shown]) if (at.m.working) removeRow(id);   // the stream says again what is at work now
-      if (dropped && !document.hidden) seeAgain();   // the node may have restarted: a read says which UI it serves now
+      for (const [id, at] of [...shown]) if (at.m.working) removeRow(id);
+      if (dropped && !document.hidden) seeAgain();   // the node may have restarted with a new UI
       dropped = false;
     };
     es.onmessage = (e) => { const m = JSON.parse(e.data); seq = Math.max(seq, m.seq); upsert(m); };
     es.onerror = () => {
       live.classList.remove('on');
       dropped = true;
-      if (es?.readyState !== EventSource.CLOSED) return;   // the browser reconnects by itself, from the last id
+      if (es?.readyState !== EventSource.CLOSED) return;   // otherwise the browser reconnects by itself
       es = null;
       later();
     };
   }
   const later = () => { if (!gone) retry = setTimeout(catchUp, Math.min(30_000, 1000 * 2 ** fails++)); };
-  // A stream the browser gave up on: the read says why (a 401 renews the session, api.js); what was missed, then a new stream.
+  // The browser gave up: the read says why (a 401 renews the session).
   async function catchUp() {
     if (gone) return;
     try {
@@ -625,7 +579,6 @@ export function chatView(chatId) {
   };
   document.addEventListener('visibilitychange', onShow);
 
-  // An image's chip: its thumbnail, a tap previews it.
   function hdMark() {
     if (photoQuality() === 'original' || !staged.some((f) => !asFile.has(f) && shrinkable(f.type))) return [];
     const label = isHd() ? t('Photo quality: HD') : t('Photo quality: Standard');
@@ -655,7 +608,6 @@ export function chatView(chatId) {
     box.input.focus();
   }
   for (const from of [gallery, camera, picker]) from.addEventListener('change', () => { stage(from.files, from === picker); from.value = ''; });
-  // Dropped or pasted (wide.js): as through File. The messages come back first, where the chips are.
   const stageDropped = (files) => {
     if (chat.read_only) return;
     if (shownPane !== 'chat') history.back();
@@ -667,7 +619,6 @@ export function chatView(chatId) {
     viewer = imageViewer(items, at, () => { viewer = null; }, more);
     el.append(viewer.el);
   }
-  // The chat's images and videos, from the one tapped, each with Download (the app's, or the link). A sent one: the phone's copy.
   function viewImages(fileId) {
     const all = [...shown.values()].map(({ m }) => ({ f: m.file, here: m.file && uploads.local(chatId, m.id) }))
       .filter(({ f, here }) => f && (here || (f.ready !== false && (isImage(f.mime) || isVideo(f.mime)))));
@@ -682,11 +633,11 @@ export function chatView(chatId) {
     files.indexOf(file));
   }
 
-  // Text alone is a message; with files, each file is one, the text the first one's caption.
+  // With files, the text is the first one's caption.
   function send() {
     if (!box.input.value.trim() && !staged.length) return;
     const files = staged.splice(0);
-    const urls = files.map((f) => thumbs.get(f));   // the rows' now
+    const urls = files.map((f) => thumbs.get(f));
     files.forEach((f) => thumbs.delete(f));
     const quality = photoQuality() === 'original' ? 'original' : isHd() ? 'hd' : 'standard';
     hdNow = null;
@@ -702,8 +653,8 @@ export function chatView(chatId) {
     files.forEach((file, i) => deliver({ file, ...how(file), url: urls[i], dims: dims.get(file), text: i === 0 && text.trim() ? text : '', id: newId(), batch: batch && { id: batch, count: files.length, index: i } }));
   }
 
-  const rows = new Map();   // an item being sent (uploads.js) → its row here
-  // Shown at once; sent in order, by the page and not by this view; on failure the node's answer, Retry and Discard.
+  const rows = new Map();
+  // Sends go on without this view.
   function deliver(p) {
     let settled = false;
     uploads.add(chatId, { ...p, settle: () => { if (!settled) { settled = true; box.settled(p.text); } } });
@@ -732,7 +683,7 @@ export function chatView(chatId) {
     return r;
   }
   function draw(item) {
-    if (item.msgId && item.state === 'going') return;   // its message is here already
+    if (item.msgId && item.state === 'going') return;
     const { el: row, status, acts, bar, pic } = rowOf(item);
     const waits = item.state === 'held' || item.state === 'waiting', failed = item.state === 'failed';
     row.classList[failed ? 'add' : 'remove']('failed');
@@ -744,7 +695,6 @@ export function chatView(chatId) {
       ...(item.status === 413 ? [] : [button(t('Retry'), () => uploads.retry(item))]),
       button(t('Discard'), () => uploads.discard(item))] : []));
   }
-  // The row an item had, taken for its message.
   function taken(item, msgId) {
     const r = item && rows.get(item);
     if (!r) return null;
@@ -761,13 +711,12 @@ export function chatView(chatId) {
     if (message.file && item.dims) keepSize(message.file.id, ...item.dims);
     upsert(message, row);
     const had = shown.get(message.id);
-    if (had?.m.file) fill(had.el, had.m);   // the phone's copy; and a failure that came before this answer can be retried
+    if (had?.m.file) fill(had.el, had.m);   // so a failure that came before this answer can be retried
     keep();
   }
   const unwatch = uploads.watch(chatId, onUpload);
   uploads.outbox(chatId).forEach(draw);
 
-  // Off to the reader scrolled up: back here, the same place (sessionStorage, read once).
   const scrollKey = `egpt-scroll:${chatId}`;
   function scrolled() {
     try { const v = sessionStorage.getItem(scrollKey); sessionStorage.removeItem(scrollKey); return v == null ? null : Number(v); } catch (e) { showError(e); return null; }
@@ -786,7 +735,7 @@ export function chatView(chatId) {
     if (name === 'chat' && was !== 'chat') { if (left == null) toBottom(); else setTop(left); }
     labelName();
   }
-  // From the messages a pane is a new history entry, from the other pane the same one: Back returns to the messages.
+  // So Back returns to the messages.
   function openPane(name) {
     history[shownPane === 'chat' ? 'pushState' : 'replaceState']({ pane: name, chat: chatId }, '');
     tabs.show(name);
@@ -795,7 +744,6 @@ export function chatView(chatId) {
   const onPop = () => { dropdown.close(); const name = paneOfEntry(); if (name !== shownPane) tabs.show(name); };
   window.addEventListener('popstate', onPop);
 
-  // The chat's header, from its card in the chats list and the node's status.
   function describe(chats, status) {
     chat = chats.find((c) => c.id === chatId) ?? chat;
     me = status?.you?.name ?? null;
@@ -804,7 +752,7 @@ export function chatView(chatId) {
     canCall = typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being;
     titleEl.textContent = chat.title ?? chatId;
     if (!chat.conversation) avatarEl.textContent = chat.emoji || '•';
-    else {   // a conversation's: its picture, redrawn only when it changes
+    else {
       const now = JSON.stringify([chat.conversation, chat.pic, chat.group]);
       if (now !== faced) face({ of: chat.conversation, pic: chat.pic, group: chat.group }, avatarEl);
       faced = now;
@@ -813,7 +761,6 @@ export function chatView(chatId) {
     if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
     drawBadge();
   }
-  // The messages (the copy's, then the node's: only what differs is redrawn), and on the first ones where to stand.
   function lay(first) {
     none.remove();
     for (const m of first.messages) if (JSON.stringify(shown.get(m.id)?.m) !== JSON.stringify(m)) upsert(m);
@@ -822,22 +769,21 @@ export function chatView(chatId) {
     placed = true;
     follow = null;
     const back = scrolled(), goto = takeGoto(chatId), at = goto && shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id);
-    if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); markFound(at.el); }   // a search result: that message
+    if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); markFound(at.el); }
     else if (back == null) toBottom();
     else setTop(back);
-    if (paneOfEntry() !== 'chat') tabs.show(paneOfEntry());   // back here from the folder or the work queue, opened over a pane
+    if (paneOfEntry() !== 'chat') tabs.show(paneOfEntry());
     if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
   }
-  // No copy of it and no answer: said, until the node's messages come.
   const none = h('p', { class: 'muted pad' }, t('This chat has not been saved on this phone.'));
   const unsaved = () => { if (!gone && !placed) list.replaceChildren(none); };
   let waited = null;
 
   let answered = false;
-  // The node's answer: on open, and again when it is back (egpt-back; the draft, the place and the menus stay).
+  // Draft, place and menus stay.
   async function load() {
     try {
-      saved.load().then(() => { if (!gone && picks.active()) picks.redraw(); });   // Save / Unsave in the menu, once it knows
+      saved.load().then(() => { if (!gone && picks.active()) picks.redraw(); });
       const [chats, first, status] = await Promise.all([api('chats'), api(`${chatPath(chatId)}/messages?since=0`), api('status').catch(() => null)]);
       answered = true;
       clearTimeout(waited);
@@ -856,7 +802,6 @@ export function chatView(chatId) {
       labelName();
     }
   }
-  // The phone's queued lines, under their ids: one with no row gets one, one that waits is sent again.
   function sendQueued() {
     for (const q of queuedFor(chatId)) {
       const item = uploads.outbox(chatId).find((x) => x.id === q.id);
@@ -866,12 +811,11 @@ export function chatView(chatId) {
     for (const item of uploads.outbox(chatId)) if (item.state === 'waiting') uploads.retry(item);
   }
   (() => {
-    // The header from the Chats list this phone kept, in the first frame.
     try {
       const c = JSON.parse(localStorage.getItem('egpt-chats-cache'));
       if (c?.chats?.some((x) => x.id === chatId)) describe(c.chats, { you: { role: c.guest ? 'guest' : 'operator' } });
-    } catch { /* blocked or not a list: the copy below */ }
-    // What the phone has, at once: a node that does not answer is not waited for.
+    } catch { }
+    // A node that does not answer is not waited for.
     Promise.all(['chats', `${chatPath(chatId)}/messages?since=0`, 'status', 'node/work'].map(savedCopy)).then(([chats, first, status, work]) => {
       if (gone || answered) return;
       jobs.seed(work);
@@ -884,7 +828,7 @@ export function chatView(chatId) {
   load();
   window.addEventListener('egpt-back', load);
 
-  // Android's Back (app.js): what is open over the messages closes, a pane returns to them; else the app's.
+  // Android's Back (app.js).
   function back() {
     if (viewer) viewer.back();
     else if (!dropdown.el.hidden) dropdown.close();
@@ -898,7 +842,6 @@ export function chatView(chatId) {
     return true;
   }
 
-  // Escape ends what back() would close of these two; a menu's own comes first.
   const onKey = (e) => {
     if (e.key === 'Escape' && !e.defaultPrevented && menu.el.hidden && (picking.back() || picks.end())) e.preventDefault();
   };

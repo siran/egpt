@@ -1,13 +1,12 @@
-// claude-memory-repair.mjs — one-off: Claude Code memory stranded by conversation-folder renames made before
-// contacts.resolve moved it (src/claude-memory.mjs). For every boxed thread store (~/.egpt-jsonl/<threadId>) with
-// more than one dir under projects/, the thread's CURRENT folder is read off conversations.yaml (+ rooms.yaml,
-// agents.yaml; read only, never written), and every other dir's memory/ merges into the current one by
-// mergeMemory's rules (never overwrites; the old path is left a link). A dir that is no conversation/room/agent
-// folder of this profile (C--Users-egpt-sbx-NN-egpt) is skipped while its memory is empty. A thread no
-// registry names is reported, not touched.
+// One-off: merge Claude Code memory stranded by conversation-folder renames (src/claude-memory.mjs).
+// For each boxed thread store (~/.egpt-jsonl/<threadId>) with several dirs under projects/, the
+// thread's current folder is read from conversations.yaml, rooms.yaml and agents.yaml (read only)
+// and the other dirs' memory/ merges into it (never overwrites; the old path becomes a link). Dirs
+// that are no conversation, room or agent folder are skipped while empty; an unnamed thread is only
+// reported.
 //
-//   node src/tools/claude-memory-repair.mjs [--dry-run]   # what it would do (the default)
-//   node src/tools/claude-memory-repair.mjs --apply       # do it
+//   node src/tools/claude-memory-repair.mjs [--dry-run]   # the default
+//   node src/tools/claude-memory-repair.mjs --apply
 //   EGPT_HOME picks the profile; --store-root <dir> the stores (default ~/.egpt-jsonl).
 import { readFileSync, existsSync } from 'node:fs';
 import { readdir, lstat } from 'node:fs/promises';
@@ -27,7 +26,7 @@ export async function repairClaudeMemory({ state, storeRoot = jsonlStoreRootOf()
   const ls = io.readdir ?? readdir, st = io.lstat ?? lstat;
   const cwds = new Map();   // threadId → Map(cwd → surface)
   for (const t of threadFolders(state)) cwds.set(t.threadId, (cwds.get(t.threadId) ?? new Map()).set(slugDir(t.surface, t.slug), t.surface));
-  // On a chat AND a room/agent, the room/agent is its scope (spine/identity-scope.mjs: an invited group, a pinned being).
+  // A chat that is also a room or agent belongs to the room or agent.
   const currentOf = (threadId) => {
     const all = [...(cwds.get(threadId) ?? new Map())];
     const scopes = all.filter(([, surface]) => surface === 'room' || surface === 'agent');

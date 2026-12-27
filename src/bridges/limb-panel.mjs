@@ -1,13 +1,12 @@
-// limb-panel.mjs — what a web limb (the chatbox, http.mjs; the app, app.mjs) shares: its node:http server,
-// the JSON reply and body read, a POST's client-id retry, and its conversations as panels — each a message
-// log (the last LOG_MAX, kept in <dir>/<key>.json) live to its SSE streams, with the port's outbound over them.
+// What the web limbs (http.mjs, app.mjs) share: the server, JSON and body helpers, POST retries, and
+// conversations as panels (a log of LOG_MAX messages, saved, streamed over SSE, with the port's outbound).
 import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripInvisible } from '../invisible.mjs';
 
 export const LOG_MAX = 200;
-export const PING_MS = 25_000;                 // SSE keep-alive, under common proxy idle timeouts
+export const PING_MS = 25_000;  // SSE keep-alive, under common proxy idle timeouts
 export const RETRY_MS = 10 * 60_000;           // a POST's id is remembered this long
 export const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 

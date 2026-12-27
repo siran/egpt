@@ -1,105 +1,71 @@
-// liveness.mjs — the chat sees that a being is alive (operator 2026-10-15: "there are turns
-// running... perhaps the bridge can maintain an animation"; "bridge must not evict background
-// agents on its own ... instead we can prompt model if they're still necessary. if
-// unresponsiveness then post in egpt logging group").
-//
-// Rides the spine's tick (STOP-first):
-//   · a running turn: its placeholder (THE reply path's, sender.open) shows the elapsed time, pulsed with
-//     the sender's `pulse`; once the placeholder is past its edit window a status message takes over,
-//     rolled to a fresh one each window, settled ✓ with the turn by the sender's `end`.
-//   · background work: ONE status per chat, listing every being's tasks there (operator 2026-10-30: "group
-//     these jobs by chat"), each with when it started — POSTED, never edited (operator 2026-10-30: "en
-//     lugar de editar los mensajes, puedes solo publicar el estatus de todas las tareas en un mensaje cada
-//     cierto tiempo"; earlier: "puedes dar updates cada minuto, o cuando terminen"). A fresh message
-//     (sender.post) when the chat's task list changes — a task appears or finishes — at the first pulse
-//     liveness.background_change_ms after the last post, ONE post however many did (operator, 2026-11-02: "this is
-//     probably too much :)"), else every liveness.background_every_ms while work runs; the tasks finished since
-//     the last post are listed as each ended, the CLI's own verdict, never the being's words (operator 2026-10-31,
-//     2026-10-31: "si termina en error (muy raro) debería mostrar una X y el mensaje de error? esto debe ser
-//     estructural, no pongas al SI a determinar el error cuando falla el proceso"): ✓ done:, ✗ failed:
-//     with the CLI's message, ⏹ stopped, ◦ not known — no success it cannot see. The first is posted when
-//     a turn ends leaving work running, as that turn's being, a reply to its own message, as is every
-//     later one. A finished task's wake answers in its own placeholder. Once the chat has no work left
-//     (one quiet pulse, and no turn running there: a wake may start more), a last post lists what
-//     finished — "done" only if all of it completed, else "ended", ⚠️ if any failed; a /standdown's line
-//     is posted instead. A task a listed agent launched is listed under it, └, as deep as they go (operator 2026-10-31,
-//     2026-10-31: "are you listing parent and child process in the same level? in that case why not nest?");
-//     one whose agent is not in the post stands on its own. A level's shell commands (the CLI's local_bash),
-//     of one being, running or ended alike, are one line: their count, never the command (operator 2026-11-20:
-//     "no need to show noisy command; keep it tidy"); a failed one stays listed. One that ended well waits for
-//     the last post, and a shell command starting or ending is no reason to post (operator 2026-11-20).
-//     The CLI's ambient tasks (watchers — "not activity", its own doc) are in no status and keep none going.
-//   · background running ASK_AFTER_MS: the being is asked through the wake path whether it is still
-//     needed; no answer → one line to the logging group. Nothing is evicted or killed here.
+// liveness.mjs — the chat sees that a being is alive. Rides the spine's tick (STOP-first).
+//   · A running turn: its placeholder shows the elapsed time; past the placeholder's edit window a status message takes over,
+//     rolled each window and settled ✓ when the turn ends.
+//   · Background work: one status per chat for every being's tasks there, always posted as a new message, never edited. It is
+//     posted when a turn ends leaving work running, then when the task list changes (at most once per background_change_ms),
+//     else every background_every_ms. With no work left, a last post says what finished; "done" only if all of it completed.
+//     How a task ended is the CLI's own verdict, never the being's words. Child tasks nest under the agent that launched them;
+//     shell commands are only counted, and one ending well is no news until the last post; ambient tasks are ignored.
+//   · Work running ASK_AFTER_MS: the being is asked whether it is still needed; no answer → a line to the logging group. Nothing
+//     is evicted or killed here.
 import { STILL_THINKING } from '../dispatch-line.mjs';
 import { elapsed } from './sender.mjs';
 
-export const LIVENESS_EVERY_MS = 15_000;       // every live message's pulse (operator 2026-10-16); config liveness.every_ms overrides (read each tick)
-export const LIVENESS_BACKGROUND_EVERY_MS = 10 * 60_000;   // a chat's unchanged background status, posted again (operator 2026-10-30); config liveness.background_every_ms overrides (read each tick)
-export const LIVENESS_BACKGROUND_CHANGE_MS = 2 * 60_000;   // a change to a chat's background work waits this long after its last status (2026-11-02); config liveness.background_change_ms overrides (read each tick)
-export const ASK_AFTER_MS = 2 * 3_600_000;     // continuous background work this long → ask, then once per interval
-export const ASK_ANSWER_MS = 30 * 60_000;      // an ask with no answer by then → the logging group
+export const LIVENESS_EVERY_MS = 15_000;       // live messages' pulse; config liveness.every_ms
+export const LIVENESS_BACKGROUND_EVERY_MS = 10 * 60_000;   // unchanged background status re-posted; config liveness.background_every_ms
+export const LIVENESS_BACKGROUND_CHANGE_MS = 2 * 60_000;   // a change waits this long after the last status; config liveness.background_change_ms
+export const ASK_AFTER_MS = 2 * 3_600_000;     // continuous background work this long → ask, once per interval
+export const ASK_ANSWER_MS = 30 * 60_000;      // unanswered by then → the logging group
 
-// A finished task's mark, by how its session's CLI said it ended; none known → ◦.
+// By how the CLI said a task ended; unknown → ◦.
 const ENDED = { completed: '✓ done:', failed: '✗ failed:', stopped: '⏹ stopped:' };
-// …and as a work item's state (the app's work queue, API v0.6, and the node's, v0.7: background.mjs); none known → ended.
+// The same as a work item's state (the app's and the node's work queue); unknown → ended.
 export const STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' };
-// A status line's duration in plain whole minutes (operator 2026-11-20: "4s is confusing next to a check"). Not sender's
-// `elapsed`: that one is the ⏳ counter's, and stop-guard matches its shape.
+// Whole minutes. Not sender's `elapsed`: stop-guard matches that one's shape.
 const wholeMin = (ms) => Math.round(Math.max(0, ms) / 60_000);
 const mins = (ms) => {
   const m = wholeMin(ms);
   return m < 1 ? '<1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
 const SHELL = 'local_bash';
-// A shell command that ended and did not fail: held back from a status while work still runs.
+// A shell command that ended and did not fail: held back while work still runs.
 const quiet = (x) => x.taskType === SHELL && x.outcome?.status !== 'failed';
 
-// A chat's background work as its status says it: each task labelled by its being, unless all of it is
-// `being`'s own — the being the line is posted as, whose stamp already says whose it is.
+// A chat's tasks as its status says them, each labelled by its being unless all are `being`'s own (the one posting).
 export function workOf(tasks, being, labelOf) {
   const own = tasks.every((t) => t.being === being);
   return tasks.map((t) => (own ? t.description : `${labelOf(t.being)} — ${t.description}`));
 }
 
-// `allBackground`: () => [{ being, surface, chatId, taskId, taskType?, parentTaskId?, ambient?, description, since }] — every live background task,
-// in the chat a finished one would wake (boot: the pool's). `outcomeOf`: ({ being, chatId, taskId }) =>
-// { status, message } | null — how a finished one ended, as its session's CLI said it (boot: the pool's).
+// `allBackground`: () => [{ being, surface, chatId, taskId, taskType?, parentTaskId?, ambient?, description, since }], every live
+// task, in the chat a finished one would wake. `outcomeOf`: ({ being, chatId, taskId }) => { status, message } | null.
 export function createLiveness({ sender, allBackground = null, outcomeOf = null, now, everyMs = () => LIVENESS_EVERY_MS, backgroundEveryMs = () => LIVENESS_BACKGROUND_EVERY_MS, backgroundChangeMs = () => LIVENESS_BACKGROUND_CHANGE_MS, stopped = () => false, labelOf = (b) => b, ask = null, report = null, format = null, note = () => {}, onTurn = () => {} }) {
-  const turns = new Set();     // { out, being, ev, chat, auto, since, last, status }
+  const turns = new Set();  // { out, being, ev, chat, auto, since, last, status }
   let turnSeq = 0;
-  // A turn as the node's Work lists it (kind "turn"): its id, being, chat, the line it answers, when it began; onTurn hears it start and end.
-  // Titled by the message alone: ev.line is the whole dispatch line, its header first.
+  // A turn as a Work item, titled by the message (ev.line is the whole dispatch line, header first).
   const turnItem = (x, state = 'running', t = now()) => ({ id: x.id, kind: 'turn', being: x.being, chat: { surface: x.ev.surface ?? null, id: x.ev.chatId ?? null, title: x.ev.chatName ?? null },
     title: String(x.ev.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'turn', state, started_ts: x.since, minutes: Math.floor((t - x.since) / 60_000), ...(state === 'running' ? {} : { ended_ts: t }) });
   const tellTurn = (x, state) => { try { onTurn(turnItem(x, state)); } catch (e) { note(`liveness: onTurn threw — ${e?.message ?? e}`); } };
-  const bg = new Map();        // chatId → { being, ev, chat, auto, reply, last, posted, changed, seen, done, quiet, asks }; `being` posts it
-  const chatNames = new Map(); // chatId → the chat's name, for the logging-group line
+  const bg = new Map();  // chatId → { being, ev, chat, auto, reply, last, posted, changed, seen, done, quiet, asks }; `being` posts it
+  const chatNames = new Map();  // for the logging-group line
   const names = (tasks) => tasks.map((t) => t.description).join('; ');
   const age = (tasks, t) => t - Math.min(...tasks.map((x) => x.since ?? t));
   const open = (e, label) => sender.open(e.chat, { being: e.being, status: label, auto: e.auto, origin: e.ev.chatId });
   const end = (out, text = null) => Promise.resolve(out?.end?.(text)).catch((err) => note(`liveness: could not settle a status — ${err?.message ?? err}`));
-  // A task, across pulses: the session's own id where it has one.
+  // A task's identity across pulses.
   const keyOf = (x) => `${x.being}\0${x.taskId ?? x.description}\0${x.since}`;
   const kept = (x, t) => ({ being: x.being, taskId: x.taskId, taskType: x.taskType, parentTaskId: x.parentTaskId, description: x.description, since: x.since ?? t });
-  // The work a status lists: not the CLI's ambient tasks — its doc: "hosts should exclude them from activity indicators".
+  // Ambient tasks are excluded, as the CLI's doc asks.
   const working = () => (allBackground?.() ?? []).filter((x) => !x.ambient);
-  // Said once, whole, as the chat's status being, a reply to its turn's message.
-  // `work`: { state, items: [{ title, state, minutes }] }, the same post as data, for a limb that shows it apart (the app).
+  // `work`: { state, items: [{ title, state, minutes }] }, the same post as data, for the app.
   const say = (s, text, work) => Promise.resolve()
     .then(() => sender.post(s.chat, text, { being: s.being, auto: s.auto, ...s.reply, work }))
     .catch((err) => note(`liveness: could not post a status — ${err?.message ?? err}`));
-  // …and after a finished one, what the CLI said of its failure, or that it was stopped.
   const why = (o) => (o?.status === 'failed' && o.message ? ` — ${o.message}` : '');
-  // The chat's status: its running tasks •, those finished since the last post marked as each ended (ENDED),
-  // each running one with how long it has run, as of the post (operator 2026-11-20: elapsed, not "since 12:17" — an unchanged
-  // status is posted again every 10 min, so the newest is never far behind), and each ended one with how long it took, one per line (operator 2026-10-30: "una por línea, con su bullet"), each under
-  // the listed agent that launched it, └ (operator 2026-10-31). The count is every running task, nested ones included.
-  // The last says "done" only if all of it completed (operator 2026-10-31).
+  // The chat's status: each task on its own line with how long it has run or took. The count includes nested ones.
   function post(s, running, t) {
     const live = new Set(running);
-    // While work runs, a shell command that ended well is not news (operator 2026-11-20: "why does it show a
-    // checkmark if it's not done"): it waits for the last post.
+    // While work runs, a shell command that ended well waits for the last post.
     const held = running.length ? s.done.filter(quiet) : [];
     const listed = rollUp([...running, ...s.done.filter((x) => !held.includes(x))], live);
     const what = workOf(listed, s.being, labelOf);
@@ -122,8 +88,7 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
     return say(s, `${head}${lines.join('')}`, { state: running.length ? 'running' : ok ? 'done' : 'ended', items });
   }
 
-  // A level's shell commands — same parent in the post, same being, all running or all ended the same way, not
-  // failed — however many: one line where the first was, timed by the oldest. `live` gains a running one.
+  // Shell commands of one level, being and ending (not failed) become one counted line. `live` gains a running one.
   function rollUp(listed, live) {
     const parentOf = (x) => (x.parentTaskId ? listed.find((p) => p.being === x.being && p.taskId === x.parentTaskId) : undefined);
     const groupOf = (x) => (x.taskType === SHELL && x.outcome?.status !== 'failed' ? `${x.being}\0${parentOf(x)?.taskId ?? ''}\0${live.has(x) ? '•' : x.outcome?.status}` : null);
@@ -139,7 +104,7 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
     });
   }
 
-  // Pulse `out`; once it is past its edit window, freeze it and open a fresh status in its place.
+  // Pulse `out`; past its edit window, freeze it and open a fresh status.
   function roll(out, e, label, ms) {
     if (out && out.pulse?.(ms, label) !== false) return out;
     if (out) end(out);
@@ -150,11 +115,11 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
     if (a.reported || stopped()) return;
     a.reported = true;
     note(`liveness: ${a.text}`);
-    const out = format ? format('background_unanswered', a.vars) : a.text;   // format: system_messages (null = blanked)
+    const out = format ? format('background_unanswered', a.vars) : a.text;  // format: system_messages (null = blanked)
     if (report && out) Promise.resolve(report(out)).catch((err) => note(`liveness: logging group refused the line — ${err?.message ?? err}`));
   }
 
-  // Per being: `tasks` are `being`'s own in the chat of status `s`, and the ask wakes that being.
+  // `tasks` are `being`'s own in the chat of status `s`.
   function maybeAsk(s, being, tasks, t) {
     const a = s.asks.get(being);
     const ms = age(tasks, t);
@@ -188,7 +153,7 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
       all ??= working();
       const tasks = all.filter((x) => x.chatId === chatId);
       const live = new Set(tasks.map(keyOf));
-      // gone from the list: how it ended is read now — the CLI said it before it dropped the task
+      // Gone from the list: the CLI reported how it ended before dropping it.
       for (const [k, x] of s.seen) {
         if (live.has(k)) continue;
         const ended = { ...x, ended: t, outcome: outcomeOf?.({ being: x.being, chatId, taskId: x.taskId }) ?? null };
@@ -196,10 +161,10 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
         s.done.push(ended);
         if (!quiet(ended)) s.changed = true;
       }
-      // a shell command starting is not a change worth a post either
+      // A shell command starting is no reason to post.
       for (const x of tasks) if (!s.seen.has(keyOf(x))) { s.seen.set(keyOf(x), kept(x, t)); if (x.taskType !== SHELL) s.changed = true; }
       if (!tasks.length) {
-        // one quiet pulse: a wake may be on its way — and none while a turn runs here: it may start more
+        // One quiet pulse first (a wake may be on its way), and not while a turn runs here.
         if (!s.quiet || [...turns].some((x) => x.ev.chatId === chatId)) { s.quiet = true; continue; }
         bg.delete(chatId);
         post(s, [], t);
@@ -214,9 +179,9 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
 
   return {
     tick() { try { tick(); } catch (err) { note(`liveness: tick failed — ${err?.message ?? err}`); } },
-    // Every turn in flight, as Work items.
+    // Turns in flight, as Work items.
     liveTurns() { return [...turns].map((x) => turnItem(x)); },
-    // A reply turn is live: its placeholder is pulsed until it ends.
+    // The placeholder is pulsed until the turn ends.
     turnStarted({ out, being, ev, chat, auto = false }) {
       const x = { id: `turn:${++turnSeq}`, out, being, ev, chat, auto, since: now(), last: now(), status: null };
       turns.add(x);
@@ -224,7 +189,7 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
       if (ev.chatName) chatNames.set(ev.chatId, ev.chatName);
       return x;
     },
-    // …and ended: settle its overflow status; background work left running in its chat gets the chat's ONE status.
+    // Settles the overflow status; background work left running gets the chat's one status.
     turnEnded(x) {
       if (!x || !turns.delete(x)) return;
       tellTurn(x, 'done');
@@ -234,15 +199,14 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
       if (bg.has(chatId) || stopped()) return;
       const tasks = working().filter((task) => task.chatId === chatId);
       if (!tasks.length) return;
-      const reply = { replyTo: x.out?.confirmedId ?? null, replyIn: x.out?.confirmedIn ?? null };   // the turn's own message, where it was said
+      const reply = { replyTo: x.out?.confirmedId ?? null, replyIn: x.out?.confirmedIn ?? null };  // the turn's own message, where it was said
       const s = { being: x.being, ev: x.ev, chat: x.chat, auto: x.auto, reply, last: t, posted: t, changed: false, seen: new Map(), done: [], quiet: false, asks: new Map() };
       for (const task of tasks) s.seen.set(keyOf(task), kept(task, t));
       bg.set(chatId, s);
       post(s, tasks.map((task) => s.seen.get(keyOf(task))), t);
       note(`liveness: ${x.being}/${chatId} — background task(s) ${workOf(tasks, x.being, labelOf).join('; ')} still running, status posted`);
     },
-    // A /standdown ended the chat's work: its line is posted as the status was, and nothing follows it.
-    // False: the chat had no status (the caller says the line itself).
+    // A /standdown ended the chat's work: its line replaces the status. False: there was none (the caller says it).
     async endStatus(chatId, text) {
       const s = bg.get(chatId);
       if (!s) return false;

@@ -1,17 +1,8 @@
-// media-save.mjs — pure helpers for persisting an incoming attachment into a
-// chat's media/ folder (CONTRACT C2). Division of labour:
-//   bridge  — downloads the attachment + decides whether to (shouldDownload),
-//             then hands egpt the local path via onMedia(meta).
-//   egpt    — copies it into slugDir/media/ with a meaningful name
-//             (mediaFileName) + a sidecar caption + an index line
-//             (mediaIndexLine).
-// These are the pure pieces, exported so tests/media-save.test.mjs locks the
-// shape the bridge end-to-end test guards (the regression: a voice note was
-// transcribed but its file dropped instead of saved).
-
+// Pure helpers for saving an incoming attachment into a chat's media/ folder: its file name and
+// index line.
 import { MIME_BY_EXT, mediaKind } from './media-kind.mjs';
 
-// Reverse of MIME_BY_EXT: first ext that maps to a given mimetype.
+// First extension per mimetype.
 const EXT_BY_MIME = (() => {
   const m = {};
   for (const [ext, mime] of Object.entries(MIME_BY_EXT)) if (!(mime in m)) m[mime] = ext;
@@ -20,9 +11,7 @@ const EXT_BY_MIME = (() => {
 
 const KIND_DEFAULT_EXT = { image: 'jpg', video: 'mp4', audio: 'ogg', document: 'bin' };
 
-// Best file extension for an attachment: the original fileName's ext wins (it
-// carries the truest type), else derive from the mimetype, else a kind default.
-// Lowercased, no leading dot.
+// The original file name's extension wins, then the mimetype, then a default per kind.
 export function extFromMeta({ fileName, mime, kind } = {}) {
   const fromName = String(fileName ?? '').match(/\.([A-Za-z0-9]{1,8})$/)?.[1];
   if (fromName) return fromName.toLowerCase();
@@ -31,10 +20,8 @@ export function extFromMeta({ fileName, mime, kind } = {}) {
   return KIND_DEFAULT_EXT[kind ?? mediaKind(mime, '')] ?? 'bin';
 }
 
-// Download policy (whatsapp.media.download):
-//   'off'         → save nothing
-//   'images_docs' → save only image + document (skip audio/video)
-//   'all'         → save everything (default; also the fallback for unknowns)
+// whatsapp.media.download: 'off' | 'images_docs' (image + document) | 'all' (default, also for
+// unknown values).
 export function shouldDownload(policy, kind) {
   const p = String(policy ?? 'all').toLowerCase();
   if (p === 'off') return false;
@@ -44,7 +31,7 @@ export function shouldDownload(policy, kind) {
 
 const pad = (n) => String(n).padStart(2, '0');
 
-// 'YYYYMMDD-HHMMSS' (UTC) — consistent with the dispatch-line/transcript clocks.
+// 'YYYYMMDD-HHMMSS', UTC.
 function tsStamp(ts) {
   const d = new Date(ts ?? Date.now());
   return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`
@@ -56,11 +43,8 @@ export function slugPart(s, fallback) {
   return v || fallback;
 }
 
-// Meaningful, collision-resistant filename:
-//   <YYYYMMDD-HHMMSS>-<sender>-<kind>[-<msgId>|-<fingerprint>].<ext>
-// The timestamp + msgId keep two notes in the same second distinct; sender+kind make the folder
-// human-scannable. With sync on (2026-12-12) the fingerprint (8 hex of the bytes' sha256) replaces the
-// msgId, so the same bytes get the same name on every node.
+// <YYYYMMDD-HHMMSS>-<sender>-<kind>[-<msgId>|-<fingerprint>].<ext>. With sync on, the
+// fingerprint (8 hex of the bytes' sha256) replaces msgId so every node names the file alike.
 export function mediaFileName({ ts, senderName, kind, msgId, fingerprint, fileName, mime } = {}) {
   const k = kind ?? mediaKind(mime, '');
   const ext = extFromMeta({ fileName, mime, kind: k });
@@ -70,7 +54,7 @@ export function mediaFileName({ ts, senderName, kind, msgId, fingerprint, fileNa
   return `${parts.join('-')}.${ext}`;
 }
 
-// One markdown line appended to the media index, linking the saved file; `#<msgId>` (sync on) names its message.
+// One line of the media index; `#<msgId>` (sync on) names its message.
 export function mediaIndexLine({ ts, senderName, kind, msgId, savedName, caption } = {}) {
   const d = new Date(ts ?? Date.now());
   const iso = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} `
@@ -82,8 +66,8 @@ export function mediaIndexLine({ ts, senderName, kind, msgId, savedName, caption
   return `- ${iso} · ${senderName ?? 'someone'} · ${kind ?? 'media'}${id} · [${savedName}](${savedName})${cap}\n`;
 }
 
-// The saved file of message `msgId` in a media index: its `#<msgId>` line of one of `kinds`, or (a line written
-// before the id was recorded) the one whose name ends -<kind>-<msgId>.<ext>. The last such line wins.
+// The saved file of message `msgId`: its `#<msgId>` line of one of `kinds`, or, for lines
+// without an id, the name ending -<kind>-<msgId>.<ext>. The last wins.
 const INDEX_LINE = / · ([^·\s]+)(?: · #(\S+))? · \[([^\]]+)\]\(/;
 export function mediaIndexName(text, msgId, kinds) {
   const legacy = new RegExp(`-(?:${kinds.join('|')})-${slugPart(msgId, 'x')}\\.\\w+$`);
@@ -95,8 +79,8 @@ export function mediaIndexName(text, msgId, kinds) {
   return hit;
 }
 
-// Every entry of a media index, as written by mediaIndexLine: [{ name, kind, msgId, ts, from, caption }] (ts: epoch ms, UTC; the file
-// name's own stamp when it has one, else the line's minute).
+// Every index entry: [{ name, kind, msgId, ts, from, caption }]. ts is epoch ms from the file
+// name's stamp, else the line's minute.
 const ENTRY = /^- (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d) · (.*?) · ([^·\s]+)(?: · #(\S+))? · \[([^\]]+)\]\([^)]*\)?(?: — (.*))?/;
 const STAMP = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-/;
 export function parseMediaIndex(text) {

@@ -1,6 +1,4 @@
-// archive.js — chats put away from the Chats list, and the small menu of a row (a message's and a chat's header dropdown too). Nothing changes in the chat, on the node or in
-// WhatsApp/Telegram: the phone keeps a list of the list's keys (a conversation, else the chat's id) in localStorage,
-// egpt-chats-archived, read and written here alone. A key of a chat no longer listed does no harm and is not counted.
+// archive.js — archived chats (kept on this phone only, nothing changes on the node) and the small row menu.
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
 import { placeMenu, rectOf } from './menu.js';
@@ -21,7 +19,6 @@ export function archiveStore() {
   const keys = load();
   return {
     has: (key) => keys.has(key),
-    // Archive it, or take it back; true when it is archived now.
     toggle(key) {
       const on = !keys.delete(key);
       if (on) keys.add(key);
@@ -31,9 +28,7 @@ export function archiveStore() {
   };
 }
 
-// One menu for the view (over its bottom; cls 'dropdown': under a chat's header; pane: vertical, beside what opened it,
-// inside that element): a title, if any, and buttons; closed by a choice, Escape or a tap outside. toggle: the button whose
-// own tap opens and closes it.
+// toggle: the button whose own tap opens and closes it. pane: opens beside what opened it.
 export function rowMenu({ cls = 'chatmenu', toggle = null, onClose, label = t('Chat options'), pane = null } = {}) {
   let back = null, anchor = null, stops = [];
   const el = h('div', { class: ['pressmenu', cls].filter(Boolean).join(' '), 'data-beside': !!pane, role: 'group', 'aria-label': label, hidden: true,
@@ -41,7 +36,7 @@ export function rowMenu({ cls = 'chatmenu', toggle = null, onClose, label = t('C
       if (e.key === 'Escape') { e.preventDefault(); close(true); } else if (pane && move(e.key, e.target)) e.preventDefault();
     } });
   const outside = (e) => { if (!el.contains(e.target) && !toggle?.contains(e.target)) close(); };
-  const escape = (e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); close(true); } };   // the focus elsewhere
+  const escape = (e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); close(true); } };
   function close(refocus = false) {
     el.hidden = true;
     document.removeEventListener('pointerdown', outside);
@@ -49,7 +44,6 @@ export function rowMenu({ cls = 'chatmenu', toggle = null, onClose, label = t('C
     onClose?.();
     if (refocus) back?.focus();
   }
-  // Up and Down from line to line, Left and Right within one (the reactions).
   function move(key, from) {
     const line = stops.findIndex((s) => s.includes(from));
     const down = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0, right = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
@@ -67,8 +61,7 @@ export function rowMenu({ cls = 'chatmenu', toggle = null, onClose, label = t('C
       { width: el.offsetWidth ?? 0, height: el.offsetHeight ?? 0 }, in_);
     Object.assign(el.style, { left: `${to.left}px`, top: `${to.top}px`, maxHeight: `${to.maxHeight}px` });
   }
-  // entries: [[label, run, attributes?]], an element of the caller's, or { el, stops: its focusable ones }; from: what gets the
-  // focus again on Escape; at: where it opens beside (an element, or a pointer's event), else from.
+  // entries: [[label, run, attributes?]], an element, or { el, stops }; from: refocused on Escape; at: opens beside it.
   function open(title, entries, from, at = from) {
     back = from;
     const point = at?.clientX || at?.clientY ? at : null;
@@ -85,7 +78,7 @@ export function rowMenu({ cls = 'chatmenu', toggle = null, onClose, label = t('C
     place();
     document.addEventListener('pointerdown', outside);
     if (pane) document.addEventListener('keydown', escape);
-    // Beside a message, a phone's keyboard that is up stays up.
+    // Beside a message, a phone's open keyboard stays up.
     const typing = pane && /^(input|textarea)$/i.test(document.activeElement?.tagName ?? '') && !globalThis.matchMedia?.('(pointer: fine)').matches;
     if (!typing) stops[0]?.[0].focus({ preventScroll: true });
   }

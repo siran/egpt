@@ -1,20 +1,6 @@
-// tools/butler.mjs — ephemeral haiku sub-agent for delegated tasks.
-//
-// Conversation-e (or operator) hands butler-e a prompt; butler spawns
-// a fresh `claude --print --model haiku` subprocess with NO session
-// memory (no --resume), executes the prompt with full tool access by
-// default, captures stdout, and dies. The output flows back to the
-// caller — either printed to the shell (operator-direct invocation)
-// or dispatched as a system turn into a contact's thread (when
-// butler was invoked via outbox by conversation-e).
-//
-// Operator (2026-05-19): butler-e uses default-all-tools for now.
-// Sandboxed modes (r, cr, crd, ...) deferred to a later iteration.
-//
-// Token win: butler carries no context across calls. Each invocation
-// pays only for the prompt + tool use; nothing accumulates. Cheaper
-// than burning conversation-e's per-contact context on file lookups
-// and grep-style work.
+// An ephemeral haiku sub-agent: a fresh `claude --print --model haiku` with no session memory and
+// all tools by default. It runs the prompt, returns stdout and dies, so nothing accumulates in the
+// caller's context. Output goes to the shell, or into a contact's thread when invoked via outbox.
 
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -22,7 +8,7 @@ import { join } from 'node:path';
 
 const DEFAULT_CWD = homedir();
 const DEFAULT_MODEL = 'haiku';
-const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;  // 5 min — long enough for grep/summarize, short enough to bound runaway
+const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;  // long enough to grep, bounds a runaway
 
 /**
  * Run an ephemeral butler turn.

@@ -1,7 +1,5 @@
-# tools/watch-play.ps1 — print play.md whenever it changes.
-# Run in a terminal window during conversations:
-#   powershell -NoProfile -File tools\watch-play.ps1
-# Polls every 2s, redraws on change. Exit with Ctrl+C.
+# Print play.md whenever it changes (polls every 2s, Ctrl+C to exit):
+#   powershell -NoProfile -File src\tools\watch-play.ps1
 
 $path = Join-Path $env:USERPROFILE 'Documents\notes-markdown\projects\egpt\play.md'
 $last = $null

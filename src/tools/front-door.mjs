@@ -1,14 +1,13 @@
-// src/tools/front-door.mjs — limbs.app.front_door: the app limb's HTTPS door, a Caddy the spine installs, configures and
-// keeps running. { caddy: { domain, port: 443, email: null, bin: null, download_domain: null } }:
-//   - bin, else SYSTEM_CADDY when it runs and is CADDY_VERSION (the image's, allowed to bind 443), else a pinned
-//     official release (CADDY_ASSETS: SHA-512 from the release's checksums.txt) into EGPT_HOME/bin;
-//   - a generated EGPT_HOME/state/Caddyfile: reverse_proxy to the limb, admin off, storage EGPT_HOME/state/caddy; download_domain: a second
-//     host that serves only / → /app/download (the APK; /stable its stable one) and 404s the rest;
-//   - certificates by ACME TLS-ALPN-01 on that port alone (no :80, no DNS credentials): it must be the internet's 443;
-//     or, with dns.route53 (bin must be a Caddy built with that module), DNS-01 in Route 53 so the port may be any, with
-//     secrets/<node>/route53-acme.credentials (AWS shared-credentials format) passed to the Caddy child's env alone;
-//   - restarted with backoff while the spine runs, stopped with it. Its pid is kept in state/caddy/caddy.pid, so one a
-//     killed spine left holding the port is stopped by the next spine before it starts its own.
+// limbs.app.front_door: the app limb's HTTPS door, a Caddy the spine installs, configures and
+// keeps running. { caddy: { domain, port: 443, email, bin, download_domain } }:
+//   - bin, else SYSTEM_CADDY if it is CADDY_VERSION, else a pinned release checked by SHA-512;
+//   - a generated state/Caddyfile: reverse_proxy to the limb, admin off; download_domain serves
+//     only / -> /app/download (the APK; /stable the stable one) and 404s the rest;
+//   - certificates by TLS-ALPN-01 on that port alone, so it must be the internet's 443; or with
+//     dns.route53 (a Caddy built with that module) by DNS-01, so any port, using
+//     secrets/<node>/route53-acme.credentials, passed to the Caddy child only;
+//   - restarted with backoff, stopped with the spine; its pid is kept so the next spine stops a
+//     Caddy a killed one left holding the port.
 import { spawn as nodeSpawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { gunzipSync, inflateRawSync } from 'node:zlib';

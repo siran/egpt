@@ -1,21 +1,17 @@
-// work.js — background work. #/work: the node's (v0.7, GET /app/node/work), every task grouped by chat across surfaces,
-// running first, live over /app/events?node_work=1 ({node_work}); its Heartbeats tab, #/heartbeats (GET
-// /app/node/heartbeats): next run, last result, Pause/Resume, Run now, Edit/Delete of a beat's own file, New from a suggestion; its Pending tab, #/pending (GET /app/pending): the open yes / no questions, answered by buttons (POST /app/pending/<chat>/<id>); its Scripts tab, #/scripts (GET /app/node/scripts): the same for a chat's scripts/*.x.md. #/work/<chat id>: that chat's queue, what runs for
-// it now (chatWork, also the chat's badge and footer), then its work messages (GET /app/work) as posted: history.
+// work.js — background work: the node's (#/work, with Heartbeats, Pending and Scripts tabs) and one chat's (#/work/<id>).
 import { api, BASE } from './api.js';
 import { h, header, hhmm, dayKey, dayLabel, showError, refreshing, inSettings } from './dom.js';
 import { t, num } from './i18n.js';
 import { icon } from './icons.js';
 import { nodeTitle, nodeSwitch } from './chats.js';
 
-// A task state's mark: the icon's name; markIcon(state) draws it (one the page does not know: a dot).
 export const MARK = { running: 'settings', done: 'check', failed: 'x', stopped: 'square', ended: 'circle' };
 export const markIcon = (state) => icon(MARK[state] ?? 'circle');
-// A task's state as a word the page's language says; one the page does not know is shown as it came.
+// An unknown state is shown as it came.
 export const stateWord = (s) => ({ running: () => t('running'), done: () => t('done'), failed: () => t('failed'), stopped: () => t('stopped'), ended: () => t('ended') })[s]?.() ?? s;
-const JUST_MS = 10 * 60_000;    // finished work keeps its mark this long
-const LONG_MS = 15 * 60_000;    // a running task older than this is marked amber
-const STALE_MS = 15 * 60_000;   // a running post with nothing newer: liveness posts again every 10 min while work runs
+const JUST_MS = 10 * 60_000;
+const LONG_MS = 15 * 60_000;    // marked amber past this
+const STALE_MS = 15 * 60_000;   // liveness posts again every 10 min while work runs
 const when = (ts) => (dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : `${dayLabel(ts)} ${hhmm(ts)}`);
 const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const tabs = (on) => inSettings() ? null : h('nav', { class: 'tabs' },
@@ -23,12 +19,9 @@ const tabs = (on) => inSettings() ? null : h('nav', { class: 'tabs' },
   h('a', { class: on === 'heartbeats' ? 'tab on' : 'tab', href: '#/heartbeats' }, t('Heartbeats|tab')),
   h('a', { class: on === 'scripts' ? 'tab on' : 'tab', href: '#/scripts' }, t('Scripts')),
   h('a', { class: on === 'pending' ? 'tab on' : 'tab', href: '#/pending' }, t('Pending')));
-// A chat card's title: the chat (an app chat links to it) and its surface.
 const chatTitle = (chat) => [chat.surface === 'app' && chat.id ? h('a', { href: chatHref(chat.id) }, chat.title ?? chat.id) : (chat.title ?? chat.id ?? '?'), ' ', h('span', { class: 'surface' }, chat.surface ?? '?')];
 
-// A list read from path() and kept live over /app/events (events: its query), the stream opened first, so what comes while
-// the list is read comes over it (take: each event; put: the list); a stream the browser gave up on: read again later.
-// refused: the read answered 403 or 404 — stopped, and told. Returns its stop.
+// The stream opens before the read, so nothing is lost between them. refused: called on a 403 or 404. Returns stop.
 export function liveList(path, take, put, events = '', refused = null) {
   let es = null, retry = null, fails = 0, gone = false;
   function connect() {
@@ -66,20 +59,16 @@ export function liveList(path, take, put, events = '', refused = null) {
   return stop;
 }
 
-// A task's minutes: a running one's as of t.
 export const minutesOf = (x, t = Date.now()) => (x.state === 'running' && x.started_ts ? Math.floor((t - x.started_ts) / 60_000) : x.minutes ?? 0);
-// Running first (newest first), then finished (latest first).
 const rank = (x) => (x.state === 'running' ? [0, -(x.started_ts ?? 0)] : [1, -(x.ended_ts ?? 0)]);
 export const byRank = (a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1];
-// Finished work as one word: done if all of it was, failed if any failed, else ended.
 export const settled = (list) => (list.every((x) => x.state === 'done') ? 'done' : list.some((x) => x.state === 'failed') ? 'failed' : 'ended');
-// A registry task is a chat's when it is its being's and there (the chat, or a door's conversation); a pinned being's (one
-// instance everywhere, scope:) wherever it was last addressed.
+// A pinned being's task (one instance everywhere) counts wherever it was last addressed.
 export const ofChat = (x, chat) => !!chat?.being && x.being === chat.being
   && (!!x.pinned || x.chat?.id === chat.id || (!!chat.conversation && `${x.chat?.surface}/${x.chat?.id}` === chat.conversation));
 
-// The registry's tasks by id. A finished one is never taken back to running by a list read before it ended; a running one
-// a later read lacks is gone, unless an event told it after that read began.
+// A list read before a task ended never makes it running again; a running one missing from a later read is gone,
+// unless an event told it after that read began.
 export function taskStore() {
   const items = new Map();
   let told = new Set();
@@ -96,8 +85,7 @@ export function taskStore() {
   };
 }
 
-// A task as a Work row: its mark and title; being, kind, how it finished, minutes. node: the node page's, the being a chip and
-// the row accented (failed red, running long amber, just finished green); the chat's queue keeps the plain one.
+// node: the node page's variant.
 export const taskRow = (x, node = false) => {
   const rest = [x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, t('{n} min', { n: minutesOf(x) })].filter(Boolean).join(' · ');
   const now = Date.now(), mark = !node ? '' : x.state === 'failed' ? ' bad' : x.state === 'running' ? (now - (x.started_ts ?? now) > LONG_MS ? ' slow' : '') : now - (x.ended_ts ?? 0) < JUST_MS ? ' fresh' : '';
@@ -106,15 +94,12 @@ export const taskRow = (x, node = false) => {
     h('div', { class: 'meta' }, node ? [x.being ? [h('b', { class: 'tag being' }, x.being), ' · '] : null, rest] : [x.being, rest].filter(Boolean).join(' · ')));
 };
 
-// What a chat's badge, footer and queue say of its work, kept live; changed() on each change. now(): { known, all, running,
-// recent } (recent: finished in the last JUST_MS; known: false until a first read). An operator's device: the node's
-// registry, the chat's tasks (ofChat). Else (GET /app/node/work refused): the work posts of every chat (GET /app/work), the
-// chat's newest one's running items believed until STALE_MS, or until a newer post of its being has the item finished.
-// history: the chat's posts kept either way, newest first. chatOf: () → the chat's card ({ id, being, conversation? }).
+// now(): { known, all, running, recent }. An operator's device reads the node's registry; where that is refused, the
+// chat's work posts, their running items believed until STALE_MS or until a newer post has them finished.
 export function chatWork(chatOf, changed, { history = false } = {}) {
   const tasks = taskStore();
-  const posts = new Map();   // chat id + message id → message
-  let from = null, seq = 0, stopPosts = null;   // from: 'registry' or 'posts', once known
+  const posts = new Map();
+  let from = null, seq = 0, stopPosts = null;   // 'registry' or 'posts', once known
   const saw = ({ chat, message }) => {
     if (message?.kind !== 'work') return false;
     posts.set(`${chat.id}\n${message.id}`, { chat: chat.id, ...message });
@@ -137,14 +122,13 @@ export function chatWork(chatOf, changed, { history = false } = {}) {
   }
   function now(t = Date.now()) {
     const all = from === 'registry' ? [...tasks.items.values()].filter((x) => ofChat(x, chatOf())).sort(byRank) : from === 'posts' ? fromPosts(t) : [];
-    return { known: !!from, all, running: all.filter((x) => x.state === 'running'), recent: all.filter((x) => x.state !== 'running' && x.kind !== 'turn' && t - (x.ended_ts ?? 0) < JUST_MS) };   // a turn that ended is its reply, above
+    return { known: !!from, all, running: all.filter((x) => x.state === 'running'), recent: all.filter((x) => x.state !== 'running' && x.kind !== 'turn' && t - (x.ended_ts ?? 0) < JUST_MS) };
   }
-  // The phone's copy of the registry, until it is read.
+  // The phone's copy, until the registry is read.
   const seed = (list) => { if (!from && Array.isArray(list)) { tasks.read(list); from = 'registry'; changed(); } };
   return { now, seed, history: mine, stop() { stopTasks(); stopPosts?.(); } };
 }
 
-// One chat's work: what runs for it now and what finished (chatWork), then its work posts as they were posted, newest first.
 export function workView(only) {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const el = h('section', { class: 'view' }, header(t('Background work'), { back: chatHref(only) }), h('div', { class: 'scroll' }, body));
@@ -161,24 +145,20 @@ export function workView(only) {
   const readChat = () => api('chats').then((list) => { if (gone) return; chat = list.find((c) => c.id === only) ?? chat; draw(); }).catch((e) => { if (!gone) showError(e); });
   readChat();
   window.addEventListener('egpt-back', readChat);
-  const timer = setInterval(draw, 30_000);   // running minutes
+  const timer = setInterval(draw, 30_000);
   return { el, dispose() { gone = true; jobs.stop(); clearInterval(timer); window.removeEventListener('egpt-back', readChat); } };
 }
 
-// The node's work: grouped by chat, the chat with running work first. A chip row picks what shows (Running, the default: the
-// running tasks, the finished folded under Done; Done; Failed; All), kept in localStorage. Finished: failed first, at most
-// 5 until Show all; consecutive voice transcriptions are one row. The node's selector (chats.js) is the title, when the app has one.
 const FILTERS = [['running', () => t('Running')], ['done', () => t('Done')], ['failed', () => t('Failed')], ['all', () => t('All')]], FILTER_KEY = 'egpt-work-filter', SHOWN = 5;
 export function nodeWorkView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const count = h('span', { class: 'tag' }), bar = h('div', { class: 'chips workbar' });
   const el = h('section', { class: 'view' }, header([nodeTitle() ?? t('Work'), ' ', count], { back: '#/' }), tabs('work'), bar, h('div', { class: 'scroll' }, body));
-  const tasks = taskStore(), opened = new Set(), more = new Set();   // opened: cards whose Done is unfolded; more: whose Show all was tapped
+  const tasks = taskStore(), opened = new Set(), more = new Set();
   let filter = 'running';
   try { const f = localStorage.getItem(FILTER_KEY); if (FILTERS.some(([k]) => k === f)) filter = f; } catch (e) { showError(e); }
   const pick = (k) => { filter = k; try { localStorage.setItem(FILTER_KEY, k); } catch (e) { showError(e); } draw(); };
   const flip = (set, k) => { set.has(k) ? set.delete(k) : set.add(k); draw(); };
-  // Finished tasks as rows, a run of voice transcriptions (not failed) as one.
   const finRows = (list) => {
     const rows = [];
     for (let i = 0; i < list.length; i++) {
@@ -220,14 +200,12 @@ export function nodeWorkView() {
   return { el, dispose() { stop(); clearInterval(timer); } };
 }
 
-// Every heartbeat, grouped by chat (the node's own first): its being, kind, schedule, next run, last result; Pause or
-// Resume; Run now and Delete after a confirm; Edit (the beat's yaml in a box) and New (a suggested yaml, any chat, created
-// paused) for a beat that is a file of its own, the rest say where they are declared.
+// Only a beat that is a file of its own can be edited, deleted or created (created paused).
 export function heartbeatsView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, t('New'));
   const el = h('section', { class: 'view' }, header(t('Heartbeats'), { back: '#/', actions: [newBtn] }), tabs('heartbeats'), h('div', { class: 'scroll' }, body));
-  let beats = [], gone = false, busy = false, editing = null;   // editing: { beat?, text, error, sugg?, ns?, name? } while the box is open (the refresh leaves the screen alone)
+  let beats = [], gone = false, busy = false, editing = null;   // while the edit box is open the refresh leaves the screen alone
   const took = (ms) => (ms < 1000 ? `${num(ms)} ms` : `${num(ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`);
 
   async function act(b, action) {
@@ -268,19 +246,17 @@ export function heartbeatsView() {
     finally { busy = false; }
   }
   const pick = (opts, value, onchange) => h('select', { onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, label]) => h('option', { value: v, ...(v === value ? { selected: true } : {}) }, label)));
-  // The fields and the yaml are one text (editing.text): a field rewrites its key's line, the yaml box is the text itself.
-  // A double-quoted value is what yset wrote (JSON.stringify): read it back with JSON.parse, so quotes and newlines round-trip.
+  // Fields and yaml are one text; yset writes JSON strings, so JSON.parse round-trips quotes and newlines.
   const yget = (text, key) => {
     const m = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(text), v = m ? m[1].trim() : '';
-    if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { /* not JSON: shown as written */ } }
+    if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { } }
     return v.replace(/^'(.*)'$/, '$1');
   };
   const yset = (text, key, value, quote) => {
     const line = `${key}: ${quote ? JSON.stringify(value) : value}`, re = new RegExp(`^${key}:.*$`, 'm');
     return re.test(text) ? text.replace(re, () => line) : `${text.replace(/\n*$/, '\n')}${line}\n`;
   };
-  // daily: is one time or a flow list of them; the field shows them comma-separated and writes a list only when there are several.
-  // A list over several lines (a block list) has no inline value: the field leaves it alone.
+  // A block list has no inline value and is left alone.
   const dailyBlock = (text) => /^daily:[ \t]*(#.*)?$/m.test(text);
   const whenOf = (text) => {
     const d = yget(text, 'daily');
@@ -291,9 +267,7 @@ export function heartbeatsView() {
     return times.length > 1 ? yset(text, 'daily', `[${times.map((x) => JSON.stringify(x)).join(', ')}]`) : yset(text, 'daily', times[0] ?? '', true);
   };
   const ydrop = (text, key) => text.replace(new RegExp(`^${key}:.*\\n?`, 'm'), '');
-  // The beings that can do a beat here: the picked chat's (a new beat) or the beat's own chat's (an edit).
   const beingsOf = () => editing.beings ?? editing.sugg?.chats.find((c) => c.ns === editing.ns)?.beings ?? [];
-  // An agent that is not one of the chat's beings (HANDLE, or the previous chat's) becomes its default, else its first.
   const useChatBeing = () => {
     const list = beingsOf(), was = yget(editing.text, 'agent'), want = editing.sugg?.chats.find((c) => c.ns === editing.ns)?.being || list[0];
     if (list.length && !list.includes(was)) editing.text = yset(editing.text, 'agent', want);
@@ -308,7 +282,6 @@ export function heartbeatsView() {
     ref.kind = pick([['daily', t('Every day at')], ['frequency', t('Every')]], kind(), (k) => { setWhen(k, ref.when.value || (k === 'daily' ? '09:00' : '1h')); ref.yaml.value = e.text; });
     ref.when = h('input', { type: 'text', value: dailyBlock(e.text) ? '' : whenOf(e.text), 'aria-label': t('Schedule'), placeholder: t('09:00 or 2h'), ...(dailyBlock(e.text) ? whenProps() : {}), oninput: (ev) => { setWhen(kind(), ev.target.value); ref.yaml.value = e.text; } });
     ref.kind.disabled = dailyBlock(e.text);
-    // Being: a select of the chat's beings (a free-text box only when it has none); both write the agent: line.
     const setAgent = (v) => { e.text = yset(e.text, 'agent', v); ref.yaml.value = e.text; };
     ref.agent = h('select', { 'aria-label': t('Being'), onchange: (ev) => setAgent(ev.target.value) });
     ref.agentText = h('input', { type: 'text', 'aria-label': t('Being'), oninput: (ev) => setAgent(ev.target.value) });
@@ -322,7 +295,6 @@ export function heartbeatsView() {
     ref.prompt = h('textarea', { rows: 4, 'aria-label': t('Prompt'), ...(block ? { disabled: true, title: t('a multi-line prompt: edit it in Advanced') } : {}), oninput: (ev) => { e.text = yset(e.text, 'prompt', ev.target.value, true); ref.yaml.value = e.text; } }, block ? '' : yget(e.text, 'prompt'));
     ref.yaml = h('textarea', { rows: 12, 'aria-label': t('Heartbeat yaml'), class: e.advanced ? '' : 'hidden', oninput: edit((v) => { e.text = v; }) }, e.text);
     const field = (label, ...input) => h('label', { class: 'field' }, h('span', { class: 'lab' }, label), input);
-    // A command: beat has no being and no prompt: those fields go.
     const aiFields = [field(t('Being'), ref.agent, ref.agentText), field(t('Prompt'), ref.prompt)];
     function shown() { for (const f of aiFields) f.className = /^command:/m.test(e.text) ? 'field hidden' : 'field'; }
     fillBeings(); shown();
@@ -364,7 +336,7 @@ export function heartbeatsView() {
     const shown = [...groups.values()].filter((g) => g.list.length);
     body.replaceChildren(...[editing ? editor() : null, ...(shown.length
       ? shown.map(({ chat, list }) => h('div', { class: 'card' }, h('h2', {}, chat ? chatTitle(chat) : t('Node')), list.map(row)))
-      : [h('p', { class: 'muted pad' }, t('No heartbeats.'))])].filter(Boolean));   // a null child would be written as the text "null"
+      : [h('p', { class: 'muted pad' }, t('No heartbeats.'))])].filter(Boolean));
     editing?.card.scrollIntoView?.({ block: 'start' });
   }
   const stop = refreshing(15_000, async () => {
@@ -376,13 +348,12 @@ export function heartbeatsView() {
   return { el, dispose() { gone = true; stop(); } };
 }
 
-// Every script (a conversation's scripts/*.x.md), grouped by chat: Edit (its text in a box), Delete after a confirm (the file
-// is kept in scripts/.deleted/), New (a suggested text, any chat). Plain files: nothing runs or reloads from here.
+// Delete keeps the file in scripts/.deleted/. Nothing runs or reloads from here.
 export function scriptsView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const newBtn = h('button', { type: 'button', class: 'btn', onclick: () => openNew() }, t('New'));
   const el = h('section', { class: 'view' }, header(t('Scripts'), { back: '#/', actions: [newBtn] }), tabs('scripts'), h('div', { class: 'scroll' }, body));
-  let list = [], gone = false, busy = false, editing = null;   // editing: { item?, text, error, sugg?, ns?, name?, card? } while the box is open (the refresh leaves the screen alone)
+  let list = [], gone = false, busy = false, editing = null;   // while the edit box is open the refresh leaves the screen alone
   const done = (next) => { editing = null; if (!gone) { if (next) list = list.some((x) => x.id === next.id) ? list.map((x) => (x.id === next.id ? next : x)) : [...list, next]; draw(); } };
   async function openEdit(x) {
     try { editing = { item: x, text: (await api(`node/scripts/${encodeURIComponent(x.id)}/text`)).text, error: null }; draw(); } catch (e) { showError(e); }
@@ -439,7 +410,7 @@ export function scriptsView() {
     }
     body.replaceChildren(...[editing ? editor() : null, ...(groups.size
       ? [...groups.values()].map(({ chat, list: l }) => h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), l.map(row)))
-      : [h('p', { class: 'muted pad' }, t('No scripts.'))])].filter(Boolean));   // a null child would be written as the text "null"
+      : [h('p', { class: 'muted pad' }, t('No scripts.'))])].filter(Boolean));
     editing?.card.scrollIntoView?.({ block: 'start' });
   }
   const stop = refreshing(15_000, async () => {
@@ -451,19 +422,16 @@ export function scriptsView() {
   return { el, dispose() { gone = true; stop(); } };
 }
 
-// The open yes / no questions the node waits on (GET /app/pending), each with a Yes / No button, or one per numbered choice and
-// No. The countdown runs in the page from expiresAt (one local 1-s timer, no request); the list is read again as the other
-// tabs are. An answer takes the item off; 410 (answered in the chat meanwhile, or expired) says so and takes it off too.
+// The countdown runs in the page. 410 (answered in the chat or expired) also takes the item off.
 export const left = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-// embed: { limit, onCount } — the list alone, without its header and tabs, for another page (Today): at most `limit` rows,
-// onCount(n) told how many are open.
+// embed: { limit, onCount } — only the list, for another page (Today).
 export function pendingView(embed = null) {
   const body = h('div', { class: embed ? '' : 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const el = embed ? body : h('section', { class: 'view' }, header(nodeSwitch() ?? t('Pending'), { back: '#/' }), tabs('pending'), h('div', { class: 'scroll' }, body));
   let list = [], gone = false, tick = null, note = null;
-  const sending = new Set();   // keys being answered: a second tap is not a second answer
+  const sending = new Set();
   const key = (q) => `${q.chatId}\n${q.id}`;
-  const clocks = new Map();   // key → the element that shows its time left
+  const clocks = new Map();
   async function answer(q, a) {
     if (sending.has(key(q))) return;
     sending.add(key(q));
@@ -490,7 +458,7 @@ export function pendingView(embed = null) {
     clocks.clear();
     embed?.onCount(list.length);
     body.replaceChildren(...[note ? h('p', { class: 'muted pad' }, note) : null,
-      ...(list.length ? [h('div', { class: 'card' }, list.slice(0, embed?.limit ?? list.length).map(row))] : [h('p', { class: 'muted pad' }, t('Nothing pending.'))])].filter(Boolean));   // a null child would be written as the text "null"
+      ...(list.length ? [h('div', { class: 'card' }, list.slice(0, embed?.limit ?? list.length).map(row))] : [h('p', { class: 'muted pad' }, t('Nothing pending.'))])].filter(Boolean));
   }
   function ticking() {
     clearTimeout(tick);

@@ -1,19 +1,6 @@
-// synthesizer-worker.mjs — the WORKER ROLE for Piper text-to-speech (operator 2026-08-09).
-// Topology: ONE main spine owns all conversation context + every outbound send; other
-// machines (e.g. DOLLY, the GPU box) run the SAME egpt in a WORKER role. `synthesizer`
-// is the TTS counterpart to `transcriptor` (src/spine/transcriptor-worker.mjs): it serves
-// the signed POST /v1/synthesize endpoint (src/tools/synthesizer.mjs) for the main
-// spine's voice replies — main spine sends text, the worker renders it with Piper and
-// transcodes to Opus/ogg. This module owns the worker's lifecycle inside boot: config
-// resolution, the :23391 HTTP server, and its teardown.
-//
-// UNLIKE transcriptor-worker.mjs there is no resident supervised process here — piper
-// and ffmpeg are spawned per-request, inside startSynthesizerServer itself. This module
-// only wires the HTTP server up/down.
-//
-// FIRE-AND-FORGET: start() is not awaited by boot — mirrors transcriptor-worker.mjs so a
-// slow/failing worker start never stalls the spine's tick + alive heartbeat. start() is
-// itself awaitable so callers (tests) can observe the resolved wiring deterministically.
+// synthesizer-worker.mjs — the `synthesizer` worker role: a node serving the signed POST /v1/synthesize endpoint
+// (tools/synthesizer.mjs) that renders another spine's voice replies to Opus/ogg. Owns the :23391 HTTP server; piper
+// and ffmpeg are spawned per request. boot does not await start().
 
 import { posix, win32 } from 'node:path';
 import { startSynthesizerServer as realStartSynthesizerServer, SYNTHESIZER_DEFAULT_PORT } from '../tools/synthesizer.mjs';
@@ -21,28 +8,19 @@ import { listenRetrying } from './bind-retry.mjs';
 import { readSecret, SYNTH_TOKEN_FILE } from '../secrets.mjs';
 import { EGPT_HOME } from '../egpt-home.mjs';
 
-// ── config resolution (mirrors transcriptor-worker.mjs's resolveToken shape — pure +
-//    exported so the fallback ladder is test-locked). `synthesizer:` is the WORKER-role
-//    block (mirrors `transcriptor:`); `voice_service:` is the CLIENT/rung-resolved block
-//    (mirrors `transcription_service:`) — a node running both roles may collapse the
-//    token onto either, so both are read, worker's own block first. ──────────────────
-// …then the file $EGPT_HOME/secrets/synthesizer.token: a config value still wins.
+// `synthesizer:` is the worker's block, `voice_service:` the client's; else $EGPT_HOME/secrets/synthesizer.token.
 export function resolveToken(cfg, { home = EGPT_HOME } = {}) {
   return cfg?.synthesizer?.server?.token ?? cfg?.voice_service?.server?.token ?? readSecret(home, SYNTH_TOKEN_FILE).token;
 }
 
-// ffmpeg binary path. Deliberately NOT coupled to transcription.cli.ffmpeg_command in
-// code — the synthesizer and transcription config trees stay logically separate; an
-// operator who wants the same ffmpeg path in both is free to set it in both configs,
-// that's a config-time choice, not a code-level fallback.
+// Deliberately not falling back to transcription.cli.ffmpeg_command.
 export function resolveFfmpegCommand(cfg) {
   return cfg?.synthesizer?.ffmpeg_command ?? 'ffmpeg';
 }
 
 export function createSynthesizerWorker({
   getConfig = () => ({}),
-  // process-boundary seam — defaults to the real spawner; tests inject a fake so no real
-  // port is bound (piper/ffmpeg spawn per-request inside startSynthesizerServer itself).
+  // Seam: tests bind no port.
   startSynthesizerServer = realStartSynthesizerServer,
   setTimeout: setTimeoutFn = globalThis.setTimeout,       // the bind retry's timer seams
   clearTimeout: clearTimeoutFn = globalThis.clearTimeout,
@@ -50,16 +28,14 @@ export function createSynthesizerWorker({
   platform = process.platform,
 } = {}) {
   let server = null, closed = false;
-  const stopping = new AbortController();   // stop() ends a pending bind retry (src/spine/bind-retry.mjs)
+  const stopping = new AbortController();   // ends a pending bind retry on stop()
 
   async function start() {
     const cfg = getConfig() ?? {};
     const scfg = cfg.synthesizer;
     if (!scfg?.enabled) return;   // gate: not a synthesizer worker → nothing to run
 
-    // RADIO_PIPER is read directly from the environment — an operator must NOT hardcode
-    // this path in config.yaml (station-engineer requirement: it's machine-local layout,
-    // not a portable config value).
+    // The piper install is machine layout: from the environment, never config.yaml.
     const radioPiper = process.env.RADIO_PIPER;
     const engine = scfg.engine ?? 'piper';
     const kcfg = scfg.kokoro ?? {};
@@ -101,8 +77,7 @@ export function createSynthesizerWorker({
     }
   }
 
-  // Teardown: close the HTTP server. Idempotent; safe if start() is still in flight (the
-  // mid-start `closed` check catches it). boot.stop() calls this.
+  // Idempotent, and safe while start() is in flight.
   function stop() {
     closed = true;
     stopping.abort();

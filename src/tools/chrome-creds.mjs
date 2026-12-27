@@ -1,25 +1,10 @@
-// tools/chrome-creds.mjs — read the brain Chrome profile's OWN saved login for a domain.
-//
-// Approach (2) of the auto-login limb (plan plans/2610082200-EGPT-LOGIN-PLAN.md): approach (ii)
-// "ride Chrome's own autofill" proved impossible (no CDP command triggers Chrome's saved-password
-// autofill, and a CDP click does not fill it), so the spine reads Chrome's own saved password the
-// way Chrome stores it and types it. This module does ONLY the read + decrypt; login.mjs types the
-// result through cdp.fill and nulls it. NOTHING here is logged, returned to a being, or posted.
-//
-// THE FOUR STEPS (validated live against the operator's ClassDojo store):
-//   1. <profile>/Local State → os_crypt.encrypted_key (base64). Decode; strip a leading ascii
-//      "DPAPI" (5 bytes) if present.
-//   2. DPAPI-Unprotect that blob (CurrentUser) via PowerShell → the 32-byte AES-256-GCM key. The PS
-//      command embeds only the ENCRYPTED key blob — NEVER a password. Add-Type is required on
-//      Windows PowerShell 5.1.
-//   3. Copy <profile>/Default/Login Data to a temp file (Chrome locks the live one) and read
-//      `logins` via node:sqlite.
-//   4. For a row whose origin shares the target's REGISTRABLE DOMAIN, AES-256-GCM-decrypt
-//      password_value (v10/v11 blob: nonce=bytes[3:15], ct=bytes[15:-16], tag=bytes[-16:]).
-//
-// SEAMS: the PowerShell call, the Local State read, and the sqlite read are injected (defaults do
-// the real thing) so the parsing/branching unit-tests with no live profile, Chrome, or DPAPI. The
-// AES-GCM decrypt runs for real on whatever bytes a seam supplies (node:crypto, always available).
+// Read the brain Chrome profile's saved login for a domain: no CDP command triggers Chrome's own
+// autofill, so the spine reads and decrypts the password and login.mjs types it. Nothing here is
+// logged, returned to a being or posted.
+// Steps: os_crypt.encrypted_key from Local State (drop the "DPAPI" prefix); DPAPI-unprotect it via
+// PowerShell (only the encrypted blob goes on the command line); copy Default/Login Data (Chrome
+// locks it) and read `logins` with node:sqlite; AES-256-GCM-decrypt a row of the same registrable
+// domain (v10/v11: nonce [3:15], tag last 16). The I/O calls are injectable for tests.
 
 import { readFileSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,7 +12,6 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createDecipheriv } from 'node:crypto';
 
-// Hostname of a URL or a bare host string, lowercased; null if there's nothing usable.
 function hostnameOf(urlOrHost) {
   const s = String(urlOrHost || '').trim();
   if (!s) return null;
@@ -37,10 +21,8 @@ function hostnameOf(urlOrHost) {
   return s.replace(/^\/+/, '').split('/')[0].split(':')[0].toLowerCase() || null;
 }
 
-// Registrable domain ≈ eTLD+1 via the pragmatic "last two labels" rule — enough for the targeted
-// case (the saved origin www.classdojo.com and the login page home.classdojo.com BOTH reduce to
-// classdojo.com, so the saved row matches the page). It does NOT handle multi-part public suffixes
-// (example.co.uk → co.uk); this limb signs in to single-label-TLD sites and does not need it.
+// Registrable domain as the last two labels, so home.x.com matches a login saved for www.x.com.
+// Multi-part public suffixes (co.uk) are not handled.
 function registrableDomain(urlOrHost) {
   const host = hostnameOf(urlOrHost);
   if (!host) return null;
@@ -49,15 +31,14 @@ function registrableDomain(urlOrHost) {
   return labels.slice(-2).join('.');
 }
 
-// Normalize a value column (node:sqlite returns BLOBs as Uint8Array, not Buffer) to a Buffer.
+// node:sqlite returns BLOBs as Uint8Array.
 function toBuf(x) {
   if (Buffer.isBuffer(x)) return x;
   if (x instanceof Uint8Array || Array.isArray(x)) return Buffer.from(x);
   return null;
 }
 
-// Decrypt a Chrome `password_value`. v10/v11 = AES-256-GCM; anything else (older DPAPI-only blobs,
-// or garbage) → null so the caller skips the row. Never throws.
+// v10/v11 is AES-256-GCM; anything else -> null so the row is skipped. Never throws.
 function decryptPassword(value, aesKey) {
   const buf = toBuf(value);
   if (!buf || buf.length < 3 + 12 + 16) return null;         // prefix + nonce + tag minimum
@@ -73,8 +54,7 @@ function decryptPassword(value, aesKey) {
   } catch { return null; }
 }
 
-// The DPAPI-unprotect PowerShell one-liner. Embeds ONLY the encrypted key blob (base64) — no
-// secret of ours, and never a password. Add-Type loads System.Security on Windows PowerShell 5.1.
+// Embeds only the encrypted key blob, never a password. Add-Type is needed on PowerShell 5.1.
 function dpapiUnprotectScript(encKeyBlobB64) {
   return [
     'Add-Type -AssemblyName System.Security;',
@@ -84,9 +64,7 @@ function dpapiUnprotectScript(encKeyBlobB64) {
   ].join(' ');
 }
 
-// Default seam: run PowerShell and return stdout. Its error messages carry only an exit code —
-// never the key or a password. stdout (the base64 AES key) is returned to the caller and MUST NOT
-// be logged by it.
+// Its errors carry only an exit code. stdout is the AES key: the caller must not log it.
 function defaultRunPowerShell(script) {
   const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 20 });
   if (r.error) throw r.error;
@@ -94,10 +72,8 @@ function defaultRunPowerShell(script) {
   return r.stdout;
 }
 
-// Default seam: copy the locked Login Data to a temp file and read its `logins` rows.
-// node:sqlite is experimental in this Node (v24) — it emits an ExperimentalWarning but needs no
-// flag; imported lazily so merely loading this module (e.g. under the test runner) never touches
-// it, and so a live /login is the only thing that triggers the warning.
+// Copy the locked Login Data and read `logins`. node:sqlite is imported lazily, as it warns that
+// it is experimental.
 async function defaultReadLogins(loginDataPath) {
   const { DatabaseSync } = await import('node:sqlite');
   const dir = mkdtempSync(join(tmpdir(), 'egpt-cred-'));
@@ -113,18 +89,13 @@ async function defaultReadLogins(loginDataPath) {
 }
 
 /**
- * Read the brain Chrome profile's saved { username, password } for `domain`, or null when there is
- * no saved login for that domain (by registrable domain) or the decrypt fails. NEVER throws: any
- * seam error collapses to null (login.mjs maps null → the 'no-credential' outcome). The returned
- * password is the plaintext — the caller types it and nulls it; it is never logged or posted here.
+ * The saved { username, password } for `domain` (by registrable domain), or null if there is none
+ * or decryption fails; never throws. The password is plaintext: the caller types it and nulls it.
  *
  * @param {object} o
- * @param {string} o.profilePath  the Chrome user-data-dir (the brain profile root)
- * @param {string} o.domain       the site to sign in to (host or URL)
- * @param {object} [seams]
- * @param {function} [seams.readFile]      (path) => utf8 string; default node:fs readFileSync
- * @param {function} [seams.runPowerShell] (script) => stdout string; default spawnSync powershell
- * @param {function} [seams.readLogins]    (loginDataPath) => Promise<rows>; default node:sqlite
+ * @param {string} o.profilePath  the Chrome user-data-dir
+ * @param {string} o.domain       host or URL
+ * @param {object} [seams]  readFile, runPowerShell, readLogins (test seams)
  * @returns {Promise<{username:string,password:string}|null>}
  */
 export async function readChromeCredential({ profilePath, domain } = {}, {
@@ -137,7 +108,7 @@ export async function readChromeCredential({ profilePath, domain } = {}, {
     const target = registrableDomain(domain);
     if (!target) return null;
 
-    // 1. the encrypted master-key blob from Local State (strip the "DPAPI" ascii prefix).
+    // 1. The encrypted master key from Local State.
     let localState;
     try { localState = JSON.parse(readFile(join(profilePath, 'Local State'))); } catch { return null; }
     const encKeyB64 = localState?.os_crypt?.encrypted_key;
@@ -145,14 +116,14 @@ export async function readChromeCredential({ profilePath, domain } = {}, {
     let keyBlob = Buffer.from(String(encKeyB64), 'base64');
     if (keyBlob.length >= 5 && keyBlob.subarray(0, 5).toString('latin1') === 'DPAPI') keyBlob = keyBlob.subarray(5);
 
-    // 2. DPAPI-unprotect it → the 32-byte AES-256-GCM key.
+    // 2. DPAPI-unprotect it.
     const aesKey = Buffer.from(String(runPowerShell(dpapiUnprotectScript(keyBlob.toString('base64')))).trim(), 'base64');
     if (aesKey.length !== 32) return null;
 
-    // 3. the saved logins.
+    // 3. The saved logins.
     const rows = await readLogins(join(profilePath, 'Default', 'Login Data'));
 
-    // 4. the first row whose origin shares the target's registrable domain, decrypted.
+    // 4. The first row of the same registrable domain that decrypts.
     for (const row of rows || []) {
       if (registrableDomain(row?.origin_url) !== target) continue;
       const password = decryptPassword(row?.password_value, aesKey);

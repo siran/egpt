@@ -1,23 +1,13 @@
-// synthesis-pipeline.mjs — declarative TTS fallback chain (mirrors
-// transcription-pipeline.mjs's shape, drastically simpler: only ONE engine type
-// exists today).
-//
-// A profile is { fallback_order: [<name>...], <name>: { type, ...cfg } }. For each
-// reply we walk fallback_order and return the first engine that yields audio. Engine
-// types:
-//   piper-server-remote — POST to an endpoint (HMAC token). connect_timeout_ms fails
-//                          fast on a dead worker; cooldown_ms is a circuit-breaker so
-//                          a down remote is SKIPPED (not re-timed-out) every reply
-//                          until the cooldown elapses.
-//
-// (An obvious future slot: a resident local piper process, mirroring transcription's
-// whisper-server-local — not implemented here.)
+// TTS fallback chain, shaped like transcription-pipeline.mjs: a profile is
+// { fallback_order, <name>: { type, ...cfg } }; the first engine that yields audio wins. The one
+// type, piper-server-remote: HMAC POST; connect_timeout_ms fails fast on a dead worker,
+// cooldown_ms skips it afterwards.
 
 export function buildSynthesisPipeline({
   profile,
   synthesizeViaEndpoint,          // (text, voice, {endpoint, keyB64, timeoutMs}, log) -> Buffer (throws on fail)
-  token = () => null,             // the HMAC key for an engine whose config names none ($EGPT_HOME/secrets/synthesizer.token)
-  reachable,                      // async (url, timeoutMs) -> bool — quick liveness probe (omit to skip probing)
+  token = () => null,             // HMAC key for an engine whose config has none
+  reachable,                      // async (url, timeoutMs) -> bool; omit to skip probing
   now = () => Date.now(),
   onLog = () => {},
 } = {}) {
@@ -28,7 +18,7 @@ export function buildSynthesisPipeline({
 
   async function tryRemote(eng, text, voice, log) {
     const downUntil = breaker.get(eng.name);
-    if (downUntil && downUntil > now()) return null;            // in cooldown — skip fast
+    if (downUntil && downUntil > now()) return null;            // cooldown
     if (reachable && !(await reachable(eng.endpoint, eng.connect_timeout_ms ?? 3000))) {
       breaker.set(eng.name, now() + (eng.cooldown_ms ?? 30_000));
       onLog(`pipeline: remote "${eng.name}" unreachable — cooldown ${eng.cooldown_ms ?? 30_000}ms`);
@@ -37,7 +27,7 @@ export function buildSynthesisPipeline({
     try {
       const audio = await synthesizeViaEndpoint(
         text, voice, { endpoint: eng.endpoint, keyB64: eng.token ?? token(), timeoutMs: eng.timeout_ms ?? 20_000 }, log);
-      breaker.delete(eng.name);                                 // healthy again
+      breaker.delete(eng.name);
       return audio || null;
     } catch (e) {
       breaker.set(eng.name, now() + (eng.cooldown_ms ?? 30_000));
@@ -53,7 +43,7 @@ export function buildSynthesisPipeline({
       else { onLog(`pipeline: "${eng.name}" has unknown type "${eng.type}" — skipping`); continue; }
       if (audio) return audio;
     }
-    return null;                                                 // every engine declined
+    return null;
   }
 
   return { synthesize };

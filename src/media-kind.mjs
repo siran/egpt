@@ -1,5 +1,4 @@
-// media-kind.mjs — infer a WhatsApp attachment kind + mimetype from a file's
-// extension/mimetype, for outbound bridge.sendMedia. Unknowns → document.
+// Attachment kind and mimetype from mimetype or extension; unknown → document.
 
 export const MIME_BY_EXT = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
@@ -12,19 +11,16 @@ export const MIME_BY_EXT = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
 
-// The line the bridge announces a saved attachment with — `(<kind> <file>) [saved: media/…]` —
-// so the bridge and the stats collector read one shape. Group 1 = the kind.
+// The line announcing a saved attachment: "(<kind> <file>) [saved: media/…]". Group 1 = kind.
 export const MEDIA_LINE = /^\((image|video|audio|document)(?: [^)]*)?\) \[saved: /;
 
-// A text with the announced-media tail (withMediaLines appends it AFTER the caption, with a
-// video's frames/transcription lines) cut off: what the sender actually wrote.
+// Cuts that announced tail off, leaving what the sender wrote.
 const MEDIA_TAIL = new RegExp(`(^|\\n)${MEDIA_LINE.source.slice(1)}[\\s\\S]*$`);
 export function stripMediaTail(text) {
   return typeof text === 'string' ? text.replace(MEDIA_TAIL, '') : text;
 }
 
-// 'image' | 'video' | 'audio' | 'document' — prefer the mimetype, fall back to
-// the extension, else 'document'.
+// Prefers the mimetype, then the extension.
 export function mediaKind(mime, ext) {
   const m = String(mime ?? '');
   if (m.startsWith('image/')) return 'image';

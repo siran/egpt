@@ -1,24 +1,13 @@
-// src/tools/screen-tunnel.mjs — THE LINK to a group's screen (plans/2611022204-BROWSER-SCREENS.md decisions 5-6): a
-// Cloudflare quick tunnel (no account, a random *.trycloudflare.com) to the group's noVNC, one per group. Asking again
-// while it is open returns the same link; each OPENING writes fresh view and control passwords (browser-screens.mjs
-// `passwords`), so an old link is dead even if the same URL ever came back. The shell prototype, verified with a real
-// noVNC tab 11-02, is ~/.egpt/bin/vnc-link on nu.
-//
-// No time limit while watched (operator #112: "can vnc close on browser/tab close? do we even need a time limit?"):
-// the tunnel closes GRACE after the last viewer of that screen leaves, or IDLE if nobody ever connected. A viewer is
-// an established session on the screen's x11vnc port (browser-screens.mjs `viewers`). Nothing else closes it but
-// /browser stop and /browser close, and the idle timer (commands.mjs, chrome.idle_minutes: no browser use for N minutes
-// closes it even while watched, unless that launch said `keep`).
-//
-// cloudflared runs detached with its pid in state/browser-screens/<group>/tunnel.pid, so a spine restart leaves the
-// link up; the next spine adopts it and watches it again (IDLE starts over). The binary lives in ~/.egpt/bin
-// (the data volume), fetched on first use: a PINNED release (CLOUDFLARED_VERSION), linux-amd64 or windows-amd64,
-// whose SHA-256 is checked before anything is written (a mismatch installs nothing).
-//
-// Not only screens: the group is just a key; `screens` says which local port it tunnels (portsOf(key).webPort) and when
-// it is watched (viewers(key)); passwords are optional. The secrets page (http-secrets.mjs) is the second user: its
-// key is 'secrets', its port a listener that serves nothing but /secret/…, its viewers the live sessions, and
-// `stateDir` keeps its pid and log apart from the screens'.
+// The link to a group's screen: a Cloudflare quick tunnel to its noVNC, one per group. Asking
+// again while open returns the same link; each opening writes fresh view and control passwords
+// (browser-screens.mjs `passwords`), so an old link is dead.
+// It closes GRACE after the last viewer (an established x11vnc session) leaves, or IDLE if none
+// ever came; otherwise only /browser stop, /browser close or the idle timer (commands.mjs) close
+// it. cloudflared runs detached with its pid in state/browser-screens/<group>/tunnel.pid, so a
+// restarted spine adopts it. The binary is a pinned release in ~/.egpt/bin, SHA-256 checked before
+// it is written.
+// The group is just a key: the secrets page (http-secrets.mjs) uses it too, with no passwords and
+// its own stateDir.
 import { spawn as nodeSpawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, closeSync, rmSync, readdirSync, chmodSync } from 'node:fs';
@@ -28,7 +17,7 @@ export const GRACE_MS = 120_000;
 export const IDLE_MS = 600_000;
 const POLL_MS = 5_000;
 const URL_WAIT_MS = 30_000;
-// Pinned (was releases/latest, unchecked). Bump the version and both hashes together, from the release notes' SHA256 list.
+// Bump the version and both hashes together, from the release notes' SHA256 list.
 export const CLOUDFLARED_VERSION = '2026.11.2';
 export const CLOUDFLARED_ASSETS = {
   'linux-x64': { file: 'cloudflared-linux-amd64', sha256: '56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf', exe: 'cloudflared' },
@@ -37,11 +26,11 @@ export const CLOUDFLARED_ASSETS = {
 const TUNNEL_URL = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const REGISTERED = /Registered tunnel connection/;
 
-// The one-tap link: noVNC connects at once, scaled to the viewer's window, view-only or not, the password filled in.
+// The one-tap link: noVNC connects at once, scaled, with the password filled in.
 export const linkOf = (url, password, viewOnly) => `${url}/vnc.html?autoconnect=1&resize=scale&view_only=${viewOnly ? 1 : 0}&password=${encodeURIComponent(password)}`;
 
 const readOr = (p, fallback) => { try { return readFileSync(p, 'utf8'); } catch { return fallback; } };
-// Linux: /proc. Windows has none: the image name tasklist reports for that pid ([] when there is no such process).
+// Linux: /proc. Windows: only the image name, from tasklist ([] if no such process).
 export const procArgv = (pid) => {
   if (process.platform !== 'win32') return readOr(`/proc/${pid}/cmdline`, '').split('\0').filter(Boolean);
   try { return [/^"([^"]*)"/.exec(execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true }))?.[1]].filter(Boolean); } catch { return []; }
@@ -67,7 +56,7 @@ export function createScreenTunnel({
   const pidOf = (group) => Number(readOr(fileOf(group, 'tunnel.pid'), '')) || null;
   const alive = (group) => { const pid = pidOf(group); return !!pid && argvOf(pid).some((a) => basename(a).startsWith('cloudflared')); };
   const urlOf = (group) => TUNNEL_URL.exec(readOr(fileOf(group, 'tunnel.log'), ''))?.[0] ?? null;
-  const watchers = new Map();   // group → interval
+  const watchers = new Map();  // group -> interval
   const opening = new Map();    // group → in-flight open
 
   function close(group, why = 'stopped') {
@@ -81,7 +70,7 @@ export function createScreenTunnel({
     return !!pid;
   }
 
-  // GRACE after the last viewer leaves, IDLE if none ever came; gone on its own → stop watching.
+  // Close GRACE after the last viewer leaves, IDLE if none came; stop watching a tunnel that died.
   function watch(group) {
     stopEvery(watchers.get(group));
     let seen = false, quiet = 0;
@@ -126,9 +115,8 @@ export function createScreenTunnel({
       child.unref?.();
     } finally { closeSync(fd); }
     writeFileSync(fileOf(group, 'tunnel.pid'), String(child.pid));
-    // The URL is printed before Cloudflare's edge serves it; the link works once a connection is registered. The
-    // plan's "vnc.html = 200" check is not used: on nu the VPC resolver caches the fresh name as NXDOMAIN when asked
-    // that early, so the node itself cannot load the page for minutes while a phone can (measured 11-03).
+    // The URL is printed before the edge serves it, so wait for a registered connection. Do not
+    // probe the page: a resolver may cache the fresh name as NXDOMAIN for minutes.
     const ready = () => REGISTERED.test(readOr(fileOf(group, 'tunnel.log'), '')) && urlOf(group);
     for (let t = 0; !ready(); t += 500) {
       if (t >= urlWaitMs) { close(group, 'no URL'); throw new Error(`cloudflared gave no tunnel URL in ${urlWaitMs / 1000}s`); }
@@ -140,11 +128,11 @@ export function createScreenTunnel({
     return { url, ...pw, reused: false };
   }
 
-  // A spine restart: the links still up are watched again.
+  // Watch links still up from before a restart.
   try { for (const g of readdirSync(root)) if (alive(g)) watch(g); } catch {}
 
   return {
-    // The group's link → { url, control, view, reused }: the open one, else a new tunnel with fresh passwords.
+    // -> { url, control, view, reused }: the open link, else a new tunnel with fresh passwords.
     open(group) {
       if (alive(group) && urlOf(group)) return Promise.resolve({ url: urlOf(group), ...screens.passwords?.(group), reused: true });
       if (!opening.has(group)) opening.set(group, start(group).finally(() => opening.delete(group)));

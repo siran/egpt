@@ -1,13 +1,7 @@
-// app-phone.mjs — the phone as a limb, phase 1 (app API v1.1), held for app.mjs and the being link.
-// The mirror: what an operator device POSTs to /app/phone/notifications, checked and cut to one line each (mirrorItemsOf);
-// each one not seen before (its key and ts) kept here, the last MIRROR_MAX, and handed back for app.mjs to enter in
-// app:phone. Requests: a being's ask goes to the operator device whose /app/events?phone=1 opened last (connect), as
-// {phone_request: {id, cap, args}}; held for that device and sent again on each new stream of it, until its POST
-// /app/phone/results answers (result) or PHONE_REQUEST_MS passes. A screen picture (data.image.data, base64) passes through here
-// in memory only: no audit line, log line or transcript has it, and the being's client turns it into a temp file (ask-spine.mjs). `notifications` is answered from the mirror.
-// Each ask, refused or answered, is one audit line (who, cap, when, ok; never its data) in auditPath. A control cap (PHONE_CONTROL_CAPS:
-// set, ring, open, alarm, screen, act) needs the being in limbs.app.phone.control as well, and its audit line adds the action's name
-// (set wifi, act tap), never an argument's value or typed text. The node knows no more of the caps than their names: the app validates.
+// app-phone.mjs — the phone as a limb: its mirrored notifications, and a being's requests to it, held until answered
+// or PHONE_REQUEST_MS passes. A screen picture stays in memory: no audit line, log or transcript has it.
+// Every ask is audited, never its data; a control cap also needs limbs.app.phone.control, and its line never has an
+// argument's value or typed text. The node knows only the caps' names: the app validates.
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -20,7 +14,7 @@ export const MIRROR_MAX = 200;
 export const MIRROR_BATCH_MAX = 100;
 export const NOTIFICATIONS_N = 20;
 export const ARGS_MAX = 4096;
-// A phone result's body limit: room for one JPEG of the screen (screen {image: true}). The phone is told it (max_result) and keeps under it.
+// Body limit of a phone result: room for one JPEG of the screen. The phone is told it (max_result).
 export const PHONE_RESULT_BYTES = 700 * 1024;
 const SEEN_MAX = 2000;
 const FUTURE_MS = 5 * 60_000;
@@ -28,14 +22,13 @@ const ERROR_MAX = 500;
 const MAX = { key: 256, app: 128, app_label: 80, title: 200, text: 2000, category: 40 };
 
 const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-// One line (no control, separator or invisible character), at most n characters, … when cut.
+// Also strips control and invisible characters.
 const clip = (v, n) => {
   const s = [...stripInvisible(String(v ?? '')).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim()];
   return s.length > n ? `${s.slice(0, n - 1).join('')}…` : s.join('');
 };
 
-// A POST body: { items: [{key, app, app_label, title, text, ts, category}] }, those with no title or text dropped;
-// or { status, error }. ts: epoch ms, now when absent or ahead of now.
+// ts: epoch ms, now when absent or in the future.
 export function mirrorItemsOf(body, now) {
   if (!Array.isArray(body)) return { status: 400, error: 'a JSON array of notifications' };
   if (body.length > MIRROR_BATCH_MAX) return { status: 413, error: `at most ${MIRROR_BATCH_MAX} notifications a request` };
@@ -57,7 +50,7 @@ export function mirrorItemsOf(body, now) {
   return { items };
 }
 
-// The action's name for the audit: a word or two out of args, only lowercase letters and _, else '?'; never a value or text.
+// Only letters and _, so no value or typed text reaches the audit.
 const word = (v) => (typeof v === 'string' && /^[a-z_]{1,32}$/.test(v) ? v : '?');
 export function actionOf(cap, args) {
   const a = isMap(args) ? args : {};
@@ -67,13 +60,11 @@ export function actionOf(cap, args) {
   return cap;
 }
 
-// allowed(being): may that being ask (limbs.app.phone.beings). allowedControl(being): may it use a control cap (limbs.app.phone.control).
-// requestMs: a request's life.
-export function createAppPhone({ auditPath = null, allowed = () => false, allowedControl = () => false, now = () => Date.now(), log = () => {}, requestMs = PHONE_REQUEST_MS, timers = { set: setTimeout, clear: clearTimeout } } = {}) {   // timers: seam for the request's life
-  const recent = [];          // the mirror, oldest first
-  const seen = new Set();     // `<key> <ts>` of what was mirrored, oldest first
-  const conns = [];           // { device, push }: the open ?phone=1 streams, newest last
-  const pending = new Map();  // id → { request, device, done }
+export function createAppPhone({ auditPath = null, allowed = () => false, allowedControl = () => false, now = () => Date.now(), log = () => {}, requestMs = PHONE_REQUEST_MS, timers = { set: setTimeout, clear: clearTimeout } } = {}) {
+  const recent = [];          // oldest first
+  const seen = new Set();
+  const conns = [];           // newest last
+  const pending = new Map();
   let writing = Promise.resolve();
   const audit = (line) => {
     if (!auditPath) return;
@@ -82,7 +73,6 @@ export function createAppPhone({ auditPath = null, allowed = () => false, allowe
       .catch((e) => log(`audit not written — ${e?.message ?? e}`));
   };
 
-  // The items not mirrored before, now kept.
   function mirror(items) {
     const fresh = items.filter((n) => {
       const k = `${n.key} ${n.ts}`;
@@ -96,7 +86,7 @@ export function createAppPhone({ auditPath = null, allowed = () => false, allowe
     return fresh;
   }
 
-  // A device's ?phone=1 stream: push(request) writes to it. Its waiting requests go to it at once. → close().
+  // Waiting requests are sent at once; returns close().
   function connect(device, push) {
     const c = { device, push };
     conns.push(c);
@@ -104,7 +94,6 @@ export function createAppPhone({ auditPath = null, allowed = () => false, allowe
     return () => { const i = conns.indexOf(c); if (i >= 0) conns.splice(i, 1); };
   }
 
-  // { ok: true, data } or { ok: false, reason, detail }.
   async function ask({ being, cap, args = {} }) {
     const started = now();
     const action = PHONE_CONTROL_CAPS.includes(cap) ? actionOf(cap, args) : null;
@@ -135,7 +124,7 @@ export function createAppPhone({ auditPath = null, allowed = () => false, allowe
     return end(r, { device: to.device, id });
   }
 
-  // A POST /app/phone/results of `device`: true when it answers a request of that device still waiting.
+  // false: no such request of this device waiting.
   function result(device, { id, ok, data, error }) {
     const p = pending.get(id);
     if (!p || p.device !== device) return false;

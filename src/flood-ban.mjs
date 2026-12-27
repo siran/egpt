@@ -1,13 +1,6 @@
-// flood-ban.mjs — auto-mute a sender who dumps a BURST OF MEDIA into one chat (the
-// "whatsapp virus": GIFs/stickers/images that pollute E's accumulated context and bloat
-// the chat's media/ folder). A single sender posting >= `count` media attachments inside
-// `windowMs`, in one (surface, chatId), is BANNED for `cooldownMs`. The bridge consults
-// this BEFORE it saves or dispatches: while banned, EVERY message of that sender in that
-// chat — media AND plain text — is dropped before persistMedia + onIncoming, so nothing of
-// theirs reaches disk or the spine. The ban lifts LAZILY on the next observe/isBanned past
-// the cooldown (no timer). In-memory per (surface, chatId, senderId): a restart re-arms
-// detection, exactly like stop-guard.mjs. `neverBan` (match senderId OR display name) is
-// exempt. Modeled on src/stop-guard.mjs — injected `now`, directly unit-testable.
+// Auto-mutes a sender who posts a burst of media into one chat. The bridge asks before it saves
+// or dispatches: while banned, all of that sender's messages there, text included, are dropped.
+// Bans lift lazily (no timer). `neverBan` matches sender id or display name.
 
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -16,10 +9,9 @@ const SEP = '\u0000';
 const KEY = (surface, chatId, senderId) => `${surface}${SEP}${chatId}${SEP}${senderId}`;
 const lc = (x) => String(x ?? '').toLowerCase();
 
-// NEW-CHAT BURST (operator 2026-11-05: a linked Telegram imported years of chats at once). More than
-// NEW_CHAT_BURST chats the node has never seen, first seen within NEW_CHAT_WINDOW_MS on one connection,
-// hold every chat first seen in that window as backlog — and every later one — until a window passes
-// with no new chat. Lifts lazily, like a ban.
+// New-chat burst (a freshly linked network imports its chats at once): more than NEW_CHAT_BURST
+// unseen chats within NEW_CHAT_WINDOW_MS on one connection holds them, and later ones, as
+// backlog until a window passes with no new chat.
 export const FOREVER = Number.MAX_SAFE_INTEGER;   // a ban's `until` when it lasts until /unban
 export const NEW_CHAT_BURST = 10;
 export const NEW_CHAT_WINDOW_MS = 5 * 60_000;
@@ -27,7 +19,7 @@ export const NEW_CHAT_WINDOW_MS = 5 * 60_000;
 export function createFloodBan({
   count = 5, windowMs = 20_000, cooldownMs = 600_000,
   neverBan = [], now = () => Date.now(), onLog = () => {},
-  file = null,   // state file (bans.json): the bans survive a restart; the media-count windows do not
+  file = null,   // bans survive a restart here; the media-count windows do not
 } = {}) {
   const hits = new Map();   // key -> [t,...] recent MEDIA timestamps (the sliding window)
   const bans = new Map();   // key -> { until, senderName, chatName }
@@ -56,7 +48,7 @@ export function createFloodBan({
 
   const isNever = (senderId, senderName) => never.has(lc(senderId)) || never.has(lc(senderName));
 
-  // Lazily expire a stale ban, emitting the lift notice once. Returns whether still banned.
+  // Expires a stale ban. Returns whether still banned.
   function live(key) {
     const b = bans.get(key);
     if (!b) return false;
@@ -72,8 +64,7 @@ export function createFloodBan({
   return {
     isBanned(surface, chatId, senderId) { return live(KEY(surface, chatId, senderId)); },
 
-    // Record one inbound message; transition into banned when media crosses `count` in
-    // `windowMs`. Only MEDIA advances the window; a non-media turn is a no-op on the count.
+    // Records one inbound message; only media advances the window.
     observe(surface, chatId, senderId, { isMedia = false, senderName = '', chatName = '' } = {}) {
       const key = KEY(surface, chatId, senderId);
       if (live(key)) return { banned: true, justBanned: false };
@@ -94,9 +85,9 @@ export function createFloodBan({
       return { banned: false, justBanned: false };
     },
 
-    // Is this chat held as backlog? `isNew`: the node has never seen it (the caller's conversations.yaml read).
-    // `notice`: the start line, on the one call that starts a burst (boot posts it to the admin chat).
-    // `since`: when this connection first saw the chat, for as long as the window remembers it; a message older than that was said before we entered.
+    // Is this chat held as backlog? `isNew`: the node has never seen it. `notice` is set on the
+    // one call that starts a burst. `since`: when this connection first saw the chat, while
+    // remembered; older messages predate us.
     observeChat(connection, chatId, { isNew = false, chatName = '' } = {}) {
       const t = now();
       let notice = null;
@@ -121,10 +112,9 @@ export function createFloodBan({
       return { held: !!b.held?.has(chatId), notice, since: b.firsts.get(chatId) ?? null };
     },
 
-    // A ban decided by a caller rather than the media counter (commands.mjs: the /agents flood).
-    // Same mute, cooldown, never_ban, /bans and /unban. Returns whether the sender is banned now.
-    // `by`: 'flood' (the counter, /agents) | 'being' (the /ban limb) | 'operator' (/ban). `minutes`: this ban's length instead of the cooldown (the /ban limb);
-    // `forever`: until /unban (stored as a far-off time, so a restart keeps it).
+    // A ban decided by the caller; same mute, never_ban, /bans and /unban. Returns whether the
+    // sender is banned now. by: 'flood' | 'being' | 'operator'. `minutes` overrides the cooldown;
+    // `forever` lasts until /unban.
     ban(surface, chatId, senderId, { reason = 'flood', senderName = '', chatName = '', minutes = null, by = 'flood', forever = false } = {}) {
       if (isNever(senderId, senderName)) return false;
       const key = KEY(surface, chatId, senderId);
@@ -137,8 +127,7 @@ export function createFloodBan({
       return true;
     },
 
-    // Clear active ban(s) in a (surface, chatId); optional name filter matches senderId OR
-    // display name (case-insensitive). Returns how many were cleared.
+    // Clears bans in a chat, optionally one sender (id or name). Returns how many.
     unban(surface, chatId, senderName) {
       const want = senderName != null && String(senderName).trim() !== '' ? lc(senderName) : null;
       let n = 0;
@@ -152,7 +141,7 @@ export function createFloodBan({
       return n;
     },
 
-    // Active bans (for /bans), stale ones expired first.
+    // Active bans.
     list() {
       const out = [];
       for (const key of [...bans.keys()]) {

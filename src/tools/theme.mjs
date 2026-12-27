@@ -1,10 +1,5 @@
-// tools/theme.mjs — terminal color theme loader
-//
-// Themes live in <egpt-root>/themes/<name>.json (shipped) or
-// ~/.egpt/themes/<name>.json (user override, takes priority).
-//
-// Activate via "theme": "<name>" in ~/.egpt/config.json.
-// Unknown keys are ignored; missing keys fall back to DEFAULTS.
+// Terminal color themes: themes/<name>.json, overridden by ~/.egpt/themes/<name>.json, chosen by
+// "theme" in ~/.egpt/config.json. Missing keys fall back to DEFAULTS.
 
 import { readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -35,13 +30,8 @@ export const DEFAULTS = {
   hint:            'blueBright',      // subtle hints (input bar, /continue)
   error:           'red',
 
-  // /recap + welcome-back palette. Per-section color is applied to
-  // both the section header (📌 Pinned, 👥 Groups…) and to that
-  // section's chat-label column in each row — visual continuity that
-  // makes "which conversation am I looking at" pre-attentive. The
-  // four column colors apply per row regardless of section, so the
-  // timestamp/id/author columns stay calm while the chat + body
-  // carry the section accent.
+  // /recap and welcome-back: a section's color covers its header and chat column; the other
+  // columns keep fixed colors.
   recapHeader:        'cyanBright',     // "welcome back —" + "recap — last N msgs…" titles
   recapHint:          'blueBright',     // (DMs hidden) · reply with @<id> · 📎 files · 💥 reactions
   recapTimestamp:     'gray',           // HH:MM column
@@ -52,21 +42,14 @@ export const DEFAULTS = {
   recapColorGroup:    'greenBright',    // chat column + section header for Groups section
   recapColorStatus:   'magentaBright',  // chat column + section header for Status feed section
   recapColorDm:       'cyan',           // chat column + section header for DMs section
-  // Section emojis — tailored per theme so each palette has a small
-  // personality marker beyond the colors alone. 📌 stays for Pinned
-  // across themes (the affordance is semantic).
+  // Section emojis, per theme.
   recapEmojiPinned:   '📌',
   recapEmojiGroup:    '👥',
   recapEmojiStatus:   '📡',
   recapEmojiDm:       '💬',
 
-  // Generic list-rendering palette. Used by commands that opt into
-  // _themed: true on sysOut — the renderer classifies each line by
-  // pattern (header, section, item, sub, hint, etc.) and colors it
-  // from these keys. Reusing the recap keys would be tempting but
-  // breaks the semantic split: /recap has its own typed-row pipeline,
-  // while /channels, /sessions, /rooms, etc. emit plain text and rely
-  // on the classifier.
+  // Generic list rendering, for commands with _themed on sysOut: lines are classified by pattern.
+  // Separate from the recap keys, which have their own typed rows.
   listHeader:   'cyanBright',    // top header line ("chats (top 10…):")
   listSection:  'magentaBright', // ── divider headings ──
   listItem:     'white',         // primary list rows

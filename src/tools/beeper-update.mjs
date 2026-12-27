@@ -1,12 +1,9 @@
-// beeper-update.mjs — keeping Beeper Desktop current: detection, the log_to_group notice, and
-// `/update beeper`. The install itself is platform-specific: beeper-update.ps1 beside this file on
-// Windows; on Linux (the docker node) the feed's AppImage unpacked onto the volume (runLinux); on a
-// Mac the feed's zip swapped in for the app bundle (runMac).
-//
-// config: beeper.auto_update.<windows|linux|mac>.method = auto | manual | none (config-schema.mjs).
-// A controlled Beeper restart, the spine stays up (operator 2026-10-19): drain like /restart without
-// exiting → every bridge enters its "Beeper restarting for update" state (calls wait, no redial, no
-// ear verdict) → the install tool runs → the state clears (redial now, held calls go) → ONE line.
+// Keeping Beeper Desktop current: detection, the log_to_group notice and `/update beeper`. The
+// install is per platform: beeper-update.ps1 (Windows), runLinux (the feed's AppImage unpacked
+// onto the volume) and runMac (the feed's zip swapped in for the app bundle).
+// Config: beeper.auto_update.<windows|linux|mac>.method = auto | manual | none.
+// An update restarts only Beeper; the spine stays up: drain as /restart does, bridges hold in the
+// "restarting for update" state, the tool runs, the state clears, one line is posted.
 import { readFile, writeFile, mkdir, rename, rm, readdir, mkdtemp, chmod, access } from 'node:fs/promises';
 import { openSync, closeSync, mkdirSync, createReadStream, createWriteStream, constants as fsConstants } from 'node:fs';
 import { join, basename, dirname, posix } from 'node:path';
@@ -67,7 +64,7 @@ export function stateOf(d) {
   return 'up-to-date';
 }
 
-// ── detection: structured facts only, no elevation, changes nothing ──────────────────────────────
+// Detection reads structured facts only: no elevation, changes nothing.
 async function getJson(fetchImpl, url, { token = null, timeoutMs = 750 } = {}) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeoutMs);
@@ -127,8 +124,8 @@ async function sha512Of(path) {
   return h.digest('base64');
 }
 
-// The feed's installer into dir, verified → { ok, path } | { ok: false, error }. Never Beeper's own
-// pending folder: its updater empties that (kg 2026-10-30). onStart(mb): the download begins.
+// The feed's installer downloaded into dir and verified -> { ok, path } | { ok: false, error }.
+// Never into Beeper's own pending folder, which its updater empties. onStart(mb): download begins.
 export async function fetchInstaller({ url, sha512 }, { dir, fetchImpl = fetch, onStart = () => {} } = {}) {
   if (!url || !sha512) return { ok: false, error: 'the update feed names no installer url and sha512' };
   const path = join(dir, basename(decodeURIComponent(new URL(url).pathname)));
@@ -155,7 +152,6 @@ export async function detect(cfg, { fetchImpl = fetch, installedVersion = readIn
   return { installed, pending, running, latest };
 }
 
-// ── the lines ──────────────────────────────────────────────────────────────────────────────────
 const runningText = (d) => (d.running ?? []).map((r) => `${r.name ?? 'other'} ${r.version ?? '?'}${r.port ? ` :${r.port}` : ' no port'}`).join(', ');
 const oldestRunning = (d) => (d.running ?? []).map((r) => r.version).filter(Boolean).sort(cmpVersion)[0] ?? d.installed;
 
@@ -187,8 +183,7 @@ export function refusalText(r) {
 export const downloadLine = (node, from, to, mb) => `⬇ ${node} · Beeper ${from} → ${to}: downloading the installer${mb ? ` (${mb} MB)` : ''} first`;
 export const startLine = (node, from, to, marker) => `🔄 ${node} · Beeper ${from} → ${to} · restarting for update… ${marker}`;
 
-// The ONE line that replaces the start line: "🔄 kg · Beeper a → b · restarted in 72 s · primary ✓ · secondary ✓".
-// resultDetails: what follows "🔄 node · Beeper from → to", each part with its own " · ".
+// What follows "🔄 node · Beeper from → to" in the one line that replaces the start line.
 export function resultDetails({ result: r = {} }) {
   const took = r.restartSec != null ? `restarted in ${r.restartSec} s` : null;
   const conns = (r.connections ?? []).map((c) => `${c.name} ${c.status === 'ok' ? '✓' : `✗ ${c.status}`}`);
@@ -196,7 +191,6 @@ export function resultDetails({ result: r = {} }) {
 }
 export const resultLine = (node, { from, to, result }) => `🔄 ${node} · Beeper ${from} → ${to}${resultDetails({ result })}`;
 
-// ── the .ps1 ─────────────────────────────────────────────────────────────────────────────────
 const installerArgs = (installer, sha512) => (installer ? ['-Installer', installer, '-Sha512', sha512] : []);
 const toolArgv = (repoRoot, home, extra) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(repoRoot, 'src', 'tools', 'beeper-update.ps1'), '-NoElevate', '-EgptHome', home, ...extra];
 export const lastJson = (text) => {
@@ -244,10 +238,9 @@ export function runTool({ repoRoot, home = EGPT_HOME, restartOnly = false, close
   });
 }
 
-// ── Linux: the AppImage unpacked onto the volume ─────────────────────────────────────────────────
-// The image ships Beeper in /opt/beeper (read-only). docker/entrypoint.sh's beeper_bin launches the
-// newest $EGPT_HOME/beeper/<version>/beepertexts instead when it is newer than the image's, on every
-// keep_running relaunch. So an update = the feed's AppImage unpacked there, then the Beeper main processes killed.
+// Linux: the image's Beeper (/opt/beeper) is read-only, so docker/entrypoint.sh's beeper_bin runs
+// the newest $EGPT_HOME/beeper/<version>/beepertexts when newer. An update unpacks the feed's
+// AppImage there and kills the Beeper main processes, which keep_running relaunches.
 export const ENTRYPOINT_MARKER = 'beeper_bin()';   // in the entrypoint that launches from the volume
 const ENTRYPOINT = '/usr/local/bin/egpt-entrypoint';
 const IMAGE_DIR = '/opt/beeper';
@@ -346,11 +339,9 @@ export async function runLinux({
   } catch (e) { return { ok: false, step, error: e?.message ?? String(e) }; }
 }
 
-// ── Mac: the feed's zip swapped in for the app bundle ──────────────────────────────────────────────
-// Beeper Desktop.app in /Applications or ~/Applications. An update = the zip unpacked (ditto) into a hidden
-// folder beside the app, the Beeper main processes quit, the bundle swapped in by rename, the same mains opened
-// again. macOS 13+ guards app bundles (App Management): the dry run writes one probe file into the bundle and
-// removes it, so a node without that permission is refused before anything quits.
+// Mac: the zip is unpacked (ditto) into a hidden folder beside Beeper Desktop.app, the mains are
+// quit, the bundle is swapped by rename and reopened. macOS 13+ guards app bundles, so the dry
+// run writes a probe file into the bundle and a node without permission is refused before quitting.
 const APP_NAME = 'Beeper Desktop.app';
 const STAGE_PREFIX = '.beeper-update-';            // an unpack in progress, beside the app
 const QUIT_CAP_MS = 60_000;                        // longest the mains have to quit before SIGKILL
@@ -474,7 +465,6 @@ export async function runMac({
   }
 }
 
-// ── the service ──────────────────────────────────────────────────────────────────────────────
 export function createBeeperUpdate({
   getConfig = () => ({}),
   platform = process.platform,

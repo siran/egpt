@@ -1,6 +1,5 @@
-// The browser screen's page (served by browser-screen.mjs; __PREFIX__ is /screen/<token>). One WebSocket: JSON text
-// both ways, and a binary jpeg right after each {t:'frame'}. A tap or a drag is sent as a FRACTION of the picture
-// (the PC turns it into the tab's CSS pixels), so the size of the picture on this phone does not matter.
+// The browser screen's page (__PREFIX__ is /screen/<token>). A tap or drag is sent as a fraction of
+// the picture, so its size on the phone does not matter.
 (() => {
   const PREFIX = '__PREFIX__';
   const $ = (id) => document.getElementById(id);

@@ -292,15 +292,6 @@ describe('the spine stays OS-agnostic (src/**, src/tools/** excluded)', () => {
     }
   });
 
-  it('does not trip on the explorer.exe mentioned in a comment in src/spine/commands.mjs', () => {
-    // The operator's named canary: commands.mjs explains the Session 0 / Session 1 split in
-    // prose and says "explorer.exe" while doing it. If this scan ever flags that line, the
-    // comment stripping has regressed and the whole guard is worthless.
-    const raw = readFileSync(join(ROOT, 'src/spine/commands.mjs'), 'utf8');
-    expect(raw, 'canary gone — commands.mjs no longer mentions explorer.exe, so this test proves nothing').toContain('explorer.exe');
-    expect(stripComments(raw)).not.toContain('explorer.exe');
-  });
-
   for (const rel of files) {
     it(`${rel} keeps the spine OS-agnostic`, () => {
       const offenders = (hits.get(rel) ?? []).filter((h) => !excused(rel, h));

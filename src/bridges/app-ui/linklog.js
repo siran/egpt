@@ -1,5 +1,5 @@
-// linklog.js — links are daily notes, links-YYYY-MM-DD: the phone app's format, ported from egpt-android links/*.kt
-// (LinkCleaner, LinksLog, LinkGroup, LinkDisplay, LinkNoteEdit). The phone reads the same notes: change both or neither.
+// linklog.js — links are daily notes, links-YYYY-MM-DD, in the phone app's format (egpt-android links/*.kt). The phone
+// reads the same notes: change both or neither.
 const PREFIX = 'links-';
 const LINE_RE = /^- (\d{2}):(\d{2}) (\S+?)(?: \(via (.*)\))?\s*$/;
 const DETAIL_RE = /^ {2,}- ([A-Za-z][\w-]*):[ \t]*(.*?)\s*$/;
@@ -12,7 +12,6 @@ const pad = (n) => String(n).padStart(2, '0');
 export const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const lines = (s) => String(s).split(/\r\n|\n|\r/);
 
-// ---- LinkCleaner ----
 const URL_RE = /https?:\/\/[^\s<>"']+/gi;
 const BARE_RE = /(?<![\w/.@:%#=&?-])(?:www\.[\w-]+\.|youtu\.be\/)[^\s<>"']+/gi;
 const ALWAYS = new Set(['fbclid', 'gclid', 'dclid', 'msclkid', 'igsh', 'igshid', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi', 'yclid', 'ref_src']);
@@ -32,7 +31,6 @@ function trimEnd(u) {
 export const urls = (text) => [...String(text).matchAll(URL_RE)].map((m) => trimEnd(m[0])).filter((u) => u.length > 8);
 export const addSchemes = (text) => String(text).replace(BARE_RE, (u) => `https://${u}`);
 export const cleanText = (text) => String(text).replace(URL_RE, (raw) => { const u = trimEnd(raw); return clean(u) + raw.slice(u.length); });
-// ShareText.prepare
 export function prepare(text) {
   const cleaned = cleanText(addSchemes(text));
   return { text: cleaned, urls: urls(cleaned) };
@@ -59,7 +57,7 @@ function param(query, ...names) {
   }
   return null;
 }
-// The target of a redirect wrapper, or null. t.co is not unwrapped: that needs the network.
+// The target of a redirect wrapper, or null. t.co is left: unwrapping it needs the network.
 function unwrap(url) {
   const p = split(url);
   if (!p) return null;
@@ -95,9 +93,8 @@ export function clean(url) {
   return strip(cur);
 }
 
-// ---- LinksLog ----
 export const noteId = (day) => `${PREFIX}${day}`;
-// Also of a conflict copy, links-2026-12-17-conflict-…
+// Also of a conflict copy (links-2026-12-17-conflict-…).
 export function dayOfId(id) {
   const m = /^links-(\d{4})-(\d{2})-(\d{2})/.exec(String(id));
   if (!m) return null;
@@ -106,7 +103,6 @@ export function dayOfId(id) {
 }
 export const isLinksNote = (id) => dayOfId(id) != null;
 
-// time: 'HH:mm'
 const head = (time, url) => `- ${time} ${url.replace(BREAKS, '')}`;
 const isHead = (line, h) => line === h || line.startsWith(`${h} (via `);
 export function append(existing, day, time, url, source = null) {
@@ -114,7 +110,7 @@ export function append(existing, day, time, url, source = null) {
   const src = source?.replace(BREAKS, ' ').trim();
   return `${base.replace(/\n+$/, '')}\n${head(time, url)}${src ? ` (via ${src})` : ''}\n`;
 }
-// One already written for the same minute is not added again.
+// A link already written for the same minute is not added again.
 export function appendAll(existing, day, time, list, source = null) {
   let body = existing;
   for (const u of new Set(list)) if (!(body != null && lines(body).some((l) => isHead(l, head(time, u))))) body = append(body, day, time, u, source);
@@ -123,7 +119,7 @@ export function appendAll(existing, day, time, list, source = null) {
 const escapeNote = (n) => n.trim().replace(/\\/g, '\\\\').replace(ONE_BREAK, '\\n');
 const unescapeNote = (v) => v.replace(/\\([n\\])/g, (_, c) => (c === 'n' ? '\n' : '\\'));
 
-// The note under the link written at `time` for `url`: set, replaced, or (blank) removed.
+// Sets or replaces the note under the link written at `time` for `url`; blank removes it.
 export function setNote(existing, time, url, note) {
   if (existing == null) return '';
   const h = head(time, url), all = existing.split('\n');
@@ -147,7 +143,7 @@ function mark(value) {
   if (!rest.trim() || !m || !dayOfId(noteId(m[1])) || +m[2].slice(0, 2) > 23 || +m[2].slice(3) > 59) return null;
   return { at: at(m[1], m[2]), rest: rest.trim() };
 }
-// Entries of one links note: { url, ts, time, source, title, note, sent, got }.
+// → [{ url, ts, time, source, title, note, sent, got }].
 export function parse(id, body) {
   const day = dayOfId(id);
   if (!day) return [];
@@ -179,14 +175,13 @@ export function parse(id, body) {
 }
 
 const hasDetails = (e) => e.title != null || e.note != null || e.sent.length > 0 || e.got.length > 0;
-// Every links note's entries ([{ id, body }]), newest first, one per (url, time); a copy with details wins.
+// Newest first, one per (url, time); a copy with details wins.
 export function allEntries(notes) {
   const all = notes.flatMap((n) => parse(n.id, n.body)).sort((a, b) => hasDetails(b) - hasDetails(a));
   const seen = new Set();
   return all.filter((e) => { const k = `${e.url}\n${e.ts}`; return !seen.has(k) && seen.add(k); }).sort((a, b) => b.ts - a.ts);
 }
 
-// ---- LinkGroup ----
 const distinct = (list, key = (x) => x) => [...new Map(list.map((x) => [key(x), x])).values()];
 export function groupLinks(entries) {
   const by = new Map();
@@ -199,12 +194,11 @@ export function groupLinks(entries) {
   }).sort((a, b) => b.ts - a.ts);
 }
 
-// ---- LinkDisplay ----
 export function network(n) {
   const x = n.trim().split('.')[0];
   return { whatsapp: 'WhatsApp', telegram: 'Telegram', signal: 'Signal' }[x.toLowerCase()] ?? x.charAt(0).toUpperCase() + x.slice(1);
 }
-// The last field is the network, the ones before it names.
+// The last field is the network, the ones before it are names.
 function fields(rest) {
   const parts = rest.split(SEP).map((p) => p.trim()).filter(Boolean);
   return parts.length >= 2 ? [parts.slice(0, -1), parts.at(-1)] : [parts, null];
@@ -234,7 +228,7 @@ export const fold = (s) => String(s).normalize('NFD').replace(/\p{Mn}+/gu, '').t
 export const hasWords = (hay, query) => fold(query).split(' ').filter(Boolean).every((w) => fold(hay).includes(w));
 export const matches = (g, query) => hasWords([...g.titles, g.url, ...g.notes, ...[...g.sent, ...g.got].map((m) => fields(m.rest)[0].join(SEP))].join('\n'), query);
 
-// ---- LinkNoteEdit: the newest entry with a note, else the newest; every note holding that line. ----
+// The newest entry with a note, else the newest.
 export function noteTarget(notes, cleanUrl) {
   const found = notes.filter((n) => isLinksNote(n.id)).flatMap((n) => parse(n.id, n.body).filter((e) => clean(e.url) === cleanUrl).map((e) => ({ id: n.id, e })));
   if (!found.length) return null;

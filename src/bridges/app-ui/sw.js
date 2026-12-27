@@ -1,15 +1,11 @@
-// sw.js — the web UI's offline copy. The page's files are served from the phone's copy at once, one version's set at a time
-// (cache egpt-shell-<X-Egpt-Ui>, used only when complete); the node is asked behind it. A version it serves that differs is
-// downloaded whole into its own set, and the next opening of the page takes it. The last answer of every GET under /app/ is
-// kept too: network first, it only stands in for a failed (or slow) one, and carries the time it was fetched in
-// X-Egpt-Cached-At (offline.js shows it). Not kept: event streams, files, searches, anything but GET. A conversation's
-// picture, asked under its version key, is kept for good and served from the copy (cache egpt-pics, bounded).
+// sw.js — the web UI's offline copy. Pages come from the phone's copy, one version's set at a time, used only when
+// complete; a newer version is taken at the next opening. GETs under /app/ are network first, the copy standing in.
 const VERSION = 'v1';
-const CACHE = `egpt-ui-${VERSION}`;   // the answers
+const CACHE = `egpt-ui-${VERSION}`;
 const SHELL = 'egpt-shell';   // { use: the set pages are served from, latest: the version the node last said }
 const SLOW_MS = 6000, NAV_MS = 2000, TAP_MS = 10_000, RETRY_MS = 30_000;
 const FILE_MS = 60_000;   // one file of a set: generous, or a slow link would never complete one
-const KEEP = 300;   // of each: chats' messages, and every other read
+const KEEP = 300;
 const PICS = 'egpt-pics', PICS_KEEP = 500;
 const AT = 'x-egpt-cached-at';
 
@@ -21,7 +17,7 @@ const kept = (url) => {
   if (/^\/app\/notes\/[^/]+\/files\//.test(u.pathname)) return null;
   if (/\/events$/.test(u.pathname) || u.pathname.startsWith('/app/files/') || u.pathname === '/app/folder/file') return null;
   if (u.pathname === '/app/search') return null;   // offline, the page searches the messages it has
-  if (u.pathname === '/app/people') return null;   // the contacts are not kept
+  if (u.pathname === '/app/people') return null;
   if (u.pathname === '/app/config') return null;   // settings are never shown stale
   if (Number(u.searchParams.get('since') ?? 0) > 0) return null;   // catch-ups: nothing to show offline
   return 'data';
@@ -47,7 +43,6 @@ async function note(version) {
   s.latest = version;
   await write();
 }
-// Pages are served from `name` from now on; the other sets go.
 async function use(name) {
   (await read()).use = name;
   await write();
@@ -59,8 +54,7 @@ async function file(path) {
   if (!r.ok) throw new Error(`${at(path)}: HTTP ${r.status}`);
   return r;
 }
-// The node's page as one set: index.html, then every module it imports, found in the source, each of the same version.
-// Marked complete last; { answered: the node gave index.html, done: the set's name }. One download at a time.
+// index.html and every module it imports, found in the source, marked complete last.
 let building = null, failed = 0;
 function build() {
   if (building) return building;
@@ -96,14 +90,13 @@ self.addEventListener('install', (e) => { e.waitUntil(build().done.then(use).the
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     await Promise.all((await caches.keys()).filter((k) => k.startsWith('egpt-ui-') && k !== CACHE).map((k) => caches.delete(k)));
-    const cache = await caches.open(CACHE);   // an older worker kept the page's files among the answers
+    const cache = await caches.open(CACHE);   // older workers kept the page's files among the answers
     for (const k of await cache.keys()) if (new URL(k.url).pathname.startsWith('/app/ui/')) await cache.delete(k);
     await self.clients.claim();
   })());
 });
 
-// The page being opened: the set of the node's latest version. Not downloaded yet: downloaded now, if the node answers in
-// NAV_MS and the files arrive in TAP_MS (else it goes on behind); else the set in use, whole. With no set, the node's page.
+// Downloads the latest set if the node answers within NAV_MS and files arrive within TAP_MS, else serves the set in use.
 async function openPage(e) {
   const s = await read();
   let name = s.latest ? setOf(s.latest) : s.use;
@@ -127,7 +120,6 @@ async function openPage(e) {
   return (await caches.open(name)).match(at('./'));
 }
 
-// A file of the page on screen: from the same set as its index.html.
 async function pageFile(req) {
   const { use: name } = await read();
   return (name && await (await caches.open(name)).match(req.url)) || fetch(req);
@@ -135,7 +127,7 @@ async function pageFile(req) {
 
 const isMessages = (url) => new URL(url).pathname.endsWith('/messages');
 
-// r: a clone taken before the page got the answer (a body the page has read cannot be cloned).
+// r: cloned before the page got the answer (a body already read cannot be cloned).
 async function store(req, r) {
   const cache = await caches.open(CACHE);
   const headers = new Headers(r.headers);
@@ -168,7 +160,7 @@ async function answer(e) {
   return had;
 }
 
-// A picture: its copy, else the node's, kept in place of the older one (the conversation's, or that person's in it). A failure is the image's alone.
+// A failure is the image's alone.
 async function picture(req) {
   const cache = await caches.open(PICS);
   const had = await cache.match(req.url);

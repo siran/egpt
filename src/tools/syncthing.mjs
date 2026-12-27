@@ -1,16 +1,12 @@
-// src/tools/syncthing.mjs — config `sync`: the Syncthing the spine installs, configures and keeps running while sync is on
-// (room-core syncModeOf). Its file watcher is the change detection; the other sync.nodes get the change.
-//   - a pinned official release (SYNCTHING_ASSETS: SHA-256 from the release's sha256sum.txt.asc) into EGPT_HOME/bin;
-//   - home EGPT_HOME/state/syncthing; REST on GUI_ADDRESS only, its key in state/syncthing/apikey (never config or logs);
-//   - its first serve already runs OPTIONS and the GUI login (firstConfigOf, then `syncthing generate`): no window of defaults;
-//   - configured over REST on every start: OPTIONS, the peers, the folder FOLDER_ID at the conversations root, and, with
-//     `knowledge`, the folder KNOWLEDGE_FOLDER_ID at the knowledge root (src/spine/knowledge.mjs: handoffs and memory, per node);
-//   - with `secrets`, the folder SECRETS_FOLDER_ID at EGPT_HOME/secrets (src/secrets.mjs: a folder per node_name, each node writes only its own);
-//     peers are sync.nodes and nobody else (devices are replaced, never an introducer or auto-accept); without it, a folder left by an earlier start is removed;
-//   - with `notes`, the folder NOTES_FOLDER_ID at EGPT_HOME/notes (src/bridges/app-notes.mjs), two-way: the operator's notes, whose
-//     store takes a replica in by its rev and turns a Syncthing conflict file into a conflict copy;
-//   - the root's .stignore written from sync.chats (stignoreOf): <surface>/<folder>, <surface> (its every chat) or all;
-//   - restarted with backoff while the spine runs, stopped with it; its pid in state/syncthing/syncthing.pid.
+// Config `sync`: the Syncthing the spine installs, configures (over REST, on every start) and
+// keeps running while sync is on; its file watcher is the change detection.
+//   - a pinned release, checked by SHA-256, into EGPT_HOME/bin; home EGPT_HOME/state/syncthing;
+//   - REST on GUI_ADDRESS only, its key in state/syncthing/apikey (never in config or logs);
+//   - options and GUI login are written before the first serve, so there is no window of defaults;
+//   - folders: conversations, and optionally knowledge, secrets (a folder per node_name, each
+//     node writes only its own) and notes (two-way; app-notes.mjs resolves conflicts). A folder
+//     switched off is removed. Peers are sync.nodes only: no introducer or auto-accept;
+//   - the root .stignore is written from sync.chats; restarted with backoff, stopped with the spine.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync, rmSync, openSync, writeSync, ftruncateSync, closeSync } from 'node:fs';
@@ -38,8 +34,8 @@ export const OPTIONS = {
   urAccepted: -1, crashReportingEnabled: false,
 };
 export const CONFIG_VERSION = 52;   // SYNCTHING_VERSION's config.xml version (lib/config CurrentVersion)
-// Per chat, fixed names the code reads as this node's own: not shared in place, so they cannot clobber or double-act. The
-// knowledge folder (spine/knowledge.mjs) publishes each as a node-named copy (pi-sessions, a pi being's session store, is not published).
+// Per-chat names that are this node's own, so not shared in place; the knowledge folder
+// publishes node-named copies (not pi-sessions).
 export const NODE_ONLY = ['local', '.tools', 'outbox', 'directives', '.ssh', '.credentials', 'pi-sessions'];
 export const CHAT_RE = /^[^/\\]+(\/[^/\\]+)?$/;   // <surface>/<folder> or <surface>
 export const MIN_DISK_FREE = { value: 5, unit: 'GB' };   // both folders stop pulling below this, so a first sync cannot fill the disk
@@ -59,12 +55,11 @@ function rewriteFile(path, text) {
   try { writeSync(fd, bytes, 0, bytes.length, 0); ftruncateSync(fd, bytes.length); } finally { closeSync(fd); }
 }
 
-// sync.chats → .stignore: first match wins, so the per-chat dirs go first, then each shared chat or surface, then everything else.
-// `addressed` (sync.addressed): outbox/<node>/ for each node syncs, the files of the root outbox/ still do not.
-// `nodes` (sync.nodes names): only a node-suffixed beat travels; a plain heartbeats/<name>.yaml stays where it was written until it is marked.
-// `content` (sync.content): all (default); text: no chat's media/; transcripts: only each shared chat's transcript.*.md (the beat,
-// outbox and node lines are dropped). There each chat dir is un-ignored by a `!` after its other children are ignored: without it
-// Syncthing leaves the parent dirs ignored and the db holds the files orphaned (first match wins; `!` includes: docs.syncthing.net/users/ignoring.html).
+// sync.chats -> .stignore: first match wins, so per-chat node dirs come first, then each shared
+// chat or surface, then everything else. `addressed`: outbox/<node>/ syncs, the root outbox/
+// files do not. `nodes`: only a node-suffixed heartbeat travels. `content`: all (default);
+// text (no media/); transcripts (only transcript.*.md, each chat dir un-ignored with `!` after
+// its other children, else Syncthing keeps the parents ignored and orphans the files).
 export const SYNC_CONTENTS = ['all', 'text', 'transcripts'];
 export function stignoreOf(chats, addressed = [], nodes = [], content = 'all') {
   const shared = sharedChats(chats), esc = (c) => c.replace(/[\\*?[\]{}]/g, '\\$&');

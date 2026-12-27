@@ -1,7 +1,7 @@
-// http-secrets-crypto.mjs — the secrets page's lock, run IN THE BROWSER (the password never leaves it).
-// The server serves this very file to the page (http-secrets.mjs) and stores only what encrypt returns:
+// The secrets page's lock, run in the browser: the password never leaves it. The server serves this
+// file to the page and stores only what encrypt returns:
 //   enc:v1:<b64 salt>:<b64 iv>:<b64 ciphertext>
-// PBKDF2-SHA256 (600000 iterations, random 16-byte salt) → AES-256-GCM (random 12-byte iv).
+// PBKDF2-SHA256 (600000 iterations, 16-byte salt) → AES-256-GCM (12-byte iv).
 const PREFIX = 'enc:v1:', ITERATIONS = 600_000;
 const subtle = () => globalThis.crypto.subtle;
 const b64 = (bytes) => {   // in chunks: spreading 64 KB of arguments overflows JavaScriptCore's limit

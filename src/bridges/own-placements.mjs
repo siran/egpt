@@ -8,8 +8,7 @@ const CAP = 500;
 const keyOf = (chatId, msgId, emoji, remove) =>
   [shortChatId(chatId), String(msgId), String(emoji).replace(/\uFE0F/g, ''), remove ? 'remove' : 'add'].join('\u0000');
 
-// ttlMs and cap are a number or a function returning one (read on each note, so a config edit applies live); a value that is not
-// a positive number falls back to the default.
+// ttlMs and cap: a number, or a function read on each note; a non-positive value falls back to the default.
 const positive = (v, fallback) => { const n = Number(typeof v === 'function' ? v() : v); return Number.isFinite(n) && n > 0 ? n : fallback; };
 
 export function createOwnPlacements({ now = Date.now, ttlMs = TTL_MS, cap = CAP } = {}) {

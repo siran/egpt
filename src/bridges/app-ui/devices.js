@@ -1,4 +1,4 @@
-// devices.js — the phones paired with this node (GET /app/devices, an operator device's): name, role, when last used; Revoke (DELETE /app/devices/<name>).
+// devices.js — the phones paired with this node.
 import { api } from './api.js';
 import { h, header, whenShort, showError, refreshing } from './dom.js';
 import { t } from './i18n.js';

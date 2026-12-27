@@ -1,30 +1,16 @@
-// src/swallow.mjs — the "nothing is ever truly silent" sink.
-//
-// For catch sites that are best-effort BY DESIGN (cleanup unlinks,
-// optional reads, fire-and-forget pokes) where surfacing every failure
-// to the operator would train them to ignore errors — but where a bare
-// `catch {}` has already hidden real bugs twice (config load 2026-05-22,
-// config overlay 2026-05-27). Instead of dropping the error, write one
-// rate-limited line per tag to ~/.egpt/config/logs/swallowed.log so the next
-// post-mortem has a trail:
+// Sink for best-effort catch sites, so a dropped error still leaves a trail in
+// ~/.egpt/config/logs/swallowed.log:
 //
 //   try { unlinkSync(p); } catch (e) { swallow('boot.migrate', e); }
+//   catch (e) { swallow('history.load', e, { expect: ['ENOENT'] }); }   // expected codes: not logged
 //
-// `expect` lists error codes that are NORMAL control flow for the site
-// (e.g. ENOENT on an optional file) — those are not logged at all:
-//
-//   catch (e) { swallow('history.load', e, { expect: ['ENOENT'] }); }
-//
-// Never throws. Rate limit: per tag, at most one line per 5s window;
-// repeats inside the window are counted and reported on the tag's next
-// written line as "(+N suppressed)".
+// Never throws. At most one line per tag per 5s; the next line reports how many were suppressed.
 
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-// EGPT_HOME env override exists for tests (the rest of the app anchors
-// to homedir()/.egpt directly); in production it's unset.
+// EGPT_HOME overrides the home dir.
 const _logPath = () => join(process.env.EGPT_HOME || join(homedir(), '.egpt'), 'config', 'logs', 'swallowed.log');
 
 const WINDOW_MS = 5_000;
@@ -47,10 +33,9 @@ export function swallow(tag, e, { expect = [] } = {}) {
     const msg = e?.message ?? String(e);
     const code = e?.code ? ` [${e.code}]` : '';
     appendFileSync(path, `${new Date().toISOString()} [${process.pid}] ${tag}: ${msg}${code}${carried}\n`, { mode: 0o600 });
-  } catch { /* the sink itself is best-effort — never recurse, never throw */ }
+  } catch { /* never recurse, never throw */ }
 }
 
-// Test hook: clear the per-tag rate-limit state.
 export function _resetSwallowForTest() {
   _seen.clear();
   _dirReady = false;

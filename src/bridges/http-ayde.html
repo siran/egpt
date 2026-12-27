@@ -174,7 +174,7 @@
   const $ = (id) => document.getElementById(id);
   const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
   const link = (text, href, cls) => { const a = el('a', text, cls); a.href = href; return a; };
-  // Dates in the node's zone (home says which), the browser's locale, never seconds: 09:54 · Yesterday 14:07 · Oct 26 · Oct 26, 2025.
+  // Dates in the node's zone, the browser's locale, no seconds.
   let zone, clock, monthDay, fullDay, exact, dayKey, skew = 0;
   function setZone(z) {
     zone = z;
@@ -198,8 +198,7 @@
   const hashOf = (...parts) => `#/${parts.filter((p) => p !== '').map((p) => String(p).split('/').map(encodeURIComponent).join('/')).join('/')}`;
   let me = null;             // home: { user, level, zone, menu, chatboxes }
   let timer = null;          // the open page's refresh
-  // A path above the user's level answers 401 in that level's realm: the browser asks for that login.
-  // 403: a login above public_max_level, from the internet.
+  // Above the user's level: a 401 in that level's realm makes the browser ask; 403: above public_max_level.
   async function request(sub, params, init) {
     const r = await fetch(`${sub}?${new URLSearchParams(params)}`, { cache: 'no-store', ...init });
     if (r.status === 401 || r.status === 403 || r.status === 429) { const b = await r.json().catch(() => ({})); fail(b.message || 'Not allowed.'); throw new Error(String(r.status)); }
@@ -220,7 +219,6 @@
   };
 
   const LABEL = { chatboxes: 'Chatboxes', conversations: 'Conversations', heartbeats: 'Heartbeats', scripts: 'Scripts', desktop: 'Desktop', credentials: 'Credentials', files: 'Files' };
-  // ── the menu, by what the user's level reaches (the server decides: home.menu) ──
   function drawMenu(route) {
     const nav = $('menu');
     nav.replaceChildren(link('Home', '#/', route[0] === '' ? 'on' : ''));
@@ -233,7 +231,6 @@
     }
   }
 
-  // ── home ──
   const MORE = {
     conversations: 'Team groups and topics (Telegram) and the rest', heartbeats: 'What fires on a schedule, and when it last did',
     scripts: 'The *.x.md scripts of each conversation (read-only)', desktop: 'Each conversation\'s desktop/ folder',
@@ -261,8 +258,7 @@
     tick();
   }
 
-  // ── a workspace: the list of chats | the room | what surrounds it ──
-  // spec: { base: its hash, title, rows(): [{key, path, title, subtitle, userType, last, active, count, more, snippet}], tabs: Active/Past, say: a composer for active chats }
+  // The workspace: chats | room | surroundings. spec: { base, title, rows(), tabs, say }.
   let ws = null;
   const rowText = (r) => [r.title, r.subtitle, r.userType, r.snippet].filter(Boolean).join(' ').toLowerCase();
   async function openWorkspace(spec, key) {
@@ -376,7 +372,7 @@
     } finally { $('say-go').disabled = false; }
   }
 
-  // The side panel: the card, then the conversation's folders; each tab loads when opened.
+  // The side panel: the card, then the conversation's folders, loaded when opened.
   const PANEL = [['card', 'Card'], ['desktop', 'Desktop'], ['files', 'Files'], ['heartbeats', 'Heartbeats'], ['outbox', 'Outbox'], ['credentials', 'Credentials']];
   let nav = [];   // the panel's back stack: a function per screen
   function panel(row, room) {
@@ -456,7 +452,6 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
 
-  // ── an area across the conversations: heartbeats, scripts, desktop, credentials ──
   const AREA = { heartbeats: ['Heartbeats', 'heartbeats/*.yaml of each conversation: when it fires, what it runs, when it last did.'], scripts: ['Scripts', 'scripts/*.x.md of each conversation, read-only.'],
     desktop: ['Desktop', 'The desktop/ folder of each conversation.'], credentials: ['Credentials', '.credentials/ of each conversation: devs and above. Opening a file is logged.'] };
   async function areaPage(kind) {
@@ -492,7 +487,6 @@
     }
   }
 
-  // ── Files: the folder browser, as it was ──
   let list = null;           // the scope listing: { level, sections, entries }
   let names = new Map();     // a conversation's folder → its name in the list
   let top = '';
@@ -627,14 +621,13 @@
     else if (path) await open(path);
   }
 
-  // ── Conversations: the Telegram groups and the rest, as a workspace too ──
   const conversations = async () => {
     await scopeList();
     return list.entries.filter((e) => e.kind !== 'chatbox').map((e) => ({ key: e.path, path: e.path, title: nameOf(e), subtitle: e.kind === 'telegram' ? 'Telegram' : '', last: e.last, active: false, count: null, snippet: null }));
   };
   const days = (ms) => { const d = Math.round(ms / 86400000); return d >= 1 ? `${d} day${d === 1 ? '' : 's'}` : `${Math.round(ms / 3600000)} h`; };
 
-  // ── the router: #/ · #/chatbox/<client>[/<key>] · #/conversations[/<path>] · #/<area> · #/files[/<path>] · #/file/<path> ──
+  // --- router: #/ · #/chatbox/<client>[/<key>] · #/conversations[/<path>] · #/<area> · #/files[/<path>] · #/file/<path>
   async function route() {
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
     const [a = '', b, ...rest] = parts;

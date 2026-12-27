@@ -1,40 +1,27 @@
-// http-secrets.mjs — the operator's secrets page (/<handle> secret): the node's and the team's secrets (secrets.mjs, the
-// secrets/managed/ folder), edited from a browser. It is reached one of three ways, all serving the same routes under
-// <base>secret/<session token>/ (operator 2026-12-15: "No necesitamos cf. Una página local https que guarde el secreto."):
-//   - limbs.app.public_url (first choice): the app limb's own server (behind its HTTPS front door) serves it at /secret/<token>/…,
-//     ahead of and apart from the device auth (the app's /app/* routes still need a device). No tunnel, no DNS wait.
-//   - THE TUNNEL (the last resort, discouraged, a node with no public HTTPS): a random *.lhr.life link, localhost.run over the system ssh
-//     (ssh-tunnel.mjs; it terminates TLS, so it sees what is typed, unlike the node's own HTTPS). ssh is
-//     pointed at THE DOOR (createSecretsDoor), a loopback listener that serves nothing but /secret/…: not the http limb,
-//     not ayde, not the chatbox. The tunnel opens with the first session and closes when the last one ends or expires.
-//   - limbs.http.public_url (second): the http limb mounts the same page at <ayde.path>/secret/…, behind the site's own proxy.
-// Auth is the session token, NOT ayde's Basic login (operator 2026-12-15: "don't be paranoid, nothing to confirm, show the form"):
-// the 32-byte token in the link is the secret, and the first browser to press Open owns the session:
-//   <token>/claim         POST, once: the first browser to press Open gets the owner cookie (secret_session, HttpOnly, Secure,
-//                         SameSite=Strict, Path=<prefix>, a hash of it kept here) and the form opens at once; until then <token>[/]
-//                         shows only an Open button (link-preview bots GET it), every other route is 404
-//   <token>[/]            owner: the page (http-secrets.html; ?name=<secret> opens on that one); any other browser: 404
-//   /<handle> secret confirm <code>   no longer needed (the chat says so); kept so the old habit does not error
-//   <token>/page.js       its script;  <token>/crypto.js  http-secrets-crypto.mjs: what locks a value in the browser
-//   <token>/api/list      {who, expires, secrets: [{name, locked, created_by, created_at, changed_by, changed_at}]}
-//   <token>/api/secret?name=<name>   {secret: {name, value (as stored), locked, …meta}, history: [{stamp, kind, fingerprint, …}]}
-//   <token>/api/save      POST {name, value[, from]}: stores the value as sent (the browser sends an enc:v1: string when a password
-//                         was typed; the password never reaches here); the old one is kept as metadata only (secrets.mjs); from ≠ name renames first
-//   <token>/api/purge     POST {name}: forgets that secret's history;  <token>/api/end  POST: ends the session (closes the link)
-// SCOPE (operator 2026-12-08: "the group sees its own secrets, a locked one inside it needs its password"): a session manages ONE
-// scope, fixed when /secret opens it from the chat it was typed in and whether its asker is the operator, never from anything the
-// browser sends: that GROUP's secrets (<the group's conversation folder>/secrets/: a topic, /split or /join room uses its group's;
-// the folder is looked up from the session's chat on each request, so a rename of the folder carries them) or, only for the operator
-// who asked with `secret node`, the node's (secrets/managed/). Every route below reads and writes in that scope and nowhere else.
-// A session (createSecretSessions): 32 random bytes, base64url, in memory, 15 minutes from /secret. Unknown or expired → 404,
-// nothing revealed; wrong-token hits are logged and rate-limited. Every save, rename, purge is audited (audit(), never the value).
+// http-secrets.mjs — the secrets page (/<handle> secret): the node's or a group's secrets (secrets.mjs),
+// edited from a browser. Served under <base>secret/<token>/ by one of, in order: the app limb
+// (limbs.app.public_url); the http limb (limbs.http.public_url, at <ayde.path>/secret/…); else a tunnel
+// to a loopback door serving only /secret/… (it terminates TLS, so it sees what is typed).
+// Auth is the 32-byte token alone, not ayde's login; the first browser to press Open owns the session.
+//   <token>[/]              unclaimed: an Open button only (link-preview bots GET it); owner: the page
+//   <token>/claim           POST, once: sets the owner cookie; any other browser gets 404
+//   <token>/page.js, crypto.js
+//   <token>/api/list        {who, expires, secrets}
+//   <token>/api/secret?name=<name>   {secret, history}
+//   <token>/api/save        POST {name, value[, from]}: stored as sent (a password-locked value is
+//                           encrypted in the browser); from ≠ name renames first
+//   <token>/api/purge       POST {name}: forgets its history;  <token>/api/end  POST: ends the session
+// Scope: one per session, fixed at /secret from the chat and the asker, never from the browser: that
+// group's <conversation folder>/secrets/, or (operator only, `secret node`) secrets/managed/.
+// Sessions are in memory, 15 minutes. Unknown or expired: 404, rate-limited. Changes are audited, never
+// with the value.
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { chatSecretsDir, getSecret, listSecrets, saveSecret, secretHistory, purgeHistory, MAX_SECRET_BYTES } from '../secrets.mjs';
 
 export const SECRET_SESSION_MS = 15 * 60_000;
-export const SECRET_KEY = 'secrets';        // the tunnel's key (its entry under state/secret-link)
+export const SECRET_KEY = 'secrets';  // the tunnel's key (state/secret-link)
 const MISS_LIMIT = 20, MISS_WINDOW_MS = 60_000;
 const file = (name) => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 const COOKIE = 'secret_session';
@@ -45,12 +32,12 @@ const CLAIM_PAGE = (action) => `<!doctype html><html lang="en"><meta charset="ut
 const PAGE = file('http-secrets.html'), SCRIPT = file('http-secrets.js'), CRYPTO = file('http-secrets-crypto.mjs');
 
 /**
- * The sessions of the secrets page. A session: { who, operator, chatId, scope, expires, claim?, confirmed }. confirmed: its browser claimed it (activate()).
- * scope: { surface, chatId, title } (that chat's group's secrets) or null (the node's: only open({ node: true, isOperator: true }) makes one).
- * onOpened(session): a session's browser claimed it. onEnd(session, remaining): it ended or expired; remaining = sessions left.
+ * The sessions of the secrets page: { who, operator, chatId, scope, expires, claim?, confirmed }.
+ * scope: { surface, chatId, title } (that chat's group) or null (the node's). onOpened(session): a
+ * browser claimed it. onEnd(session, remaining): ended or expired.
  */
 export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SESSION_MS, timer = setTimeout, untimer = clearTimeout, onOpened = () => {}, onEnd = () => {} } = {}) {
-  const live = new Map();   // token → session
+  const live = new Map();  // token → session
   const end = (token) => {
     const s = live.get(token);
     if (!s) return false;
@@ -60,9 +47,7 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
   };
   const sweep = () => { const n = now(); for (const [t, s] of [...live]) if (s.expires <= n) end(t); };
   return {
-    // → { token, expires (ms) }. who: its name in the page and the audit; operator + chatId: who asked, and where.
-    // surface, title: where the chat is and what it is called. isOperator: the asker is the node's operator; node: asks for the node
-    // scope, refused otherwise.
+    // → { token, expires (ms) }. node: the node scope, refused unless isOperator.
     open({ who, operator, chatId, surface = 'whatsapp', title = null, isOperator = false, node = false }) {
       if (node && !isOperator) throw new Error("the node's secrets are for the operator only");
       const token = randomBytes(32).toString('base64url'), expires = now() + ttlMs;
@@ -71,7 +56,7 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
       live.set(token, s);
       return { token, expires };
     },
-    // → the session or null; compared in constant time against every live token
+    // The session or null; compared in constant time against every live token.
     check(token) {
       sweep();
       const given = Buffer.from(String(token ?? ''));
@@ -82,7 +67,7 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
       }
       return hit;
     },
-    // The browser claimed the session: the page is open. Once.
+    // A browser claimed the session. Once.
     activate(token) {
       const s = live.get(token);
       if (!s || s.confirmed) return false;
@@ -95,8 +80,7 @@ export function createSecretSessions({ now = () => Date.now(), ttlMs = SECRET_SE
   };
 }
 
-// serve(req, res, url, sub): sub = the path parts after <base>secret/ ([token, …rest]). base: '/ayde/', or '/' at the door.
-// chatFolder({ surface, chatId }) → the group's conversation folder (absolute) or null: boot's lookup, the one a thread's working folder uses.
+// sub: the path parts after <base>secret/ ([token, …rest]). chatFolder: the group's conversation folder or null.
 export function createSecretsPage({ home, sessions, chatFolder = async () => null, base, json, readBody, audit = () => {}, now = () => Date.now(), log = () => {} }) {
   const headers = (type, csp = "default-src 'none'") => ({
     'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp,
@@ -105,7 +89,7 @@ export function createSecretsPage({ home, sessions, chatFolder = async () => nul
   const fail = (res, status, error, extra = {}) => json(res, status, { error }, { ...headers('application/json; charset=utf-8'), ...extra });
   const send = (res, body) => json(res, 200, body, headers('application/json; charset=utf-8'));
   const auditSafe = (a) => { try { audit(a); } catch (e) { log(`secret audit failed — ${e?.message ?? e}`); } };
-  let misses = [];   // when each wrong-token hit happened, within MISS_WINDOW_MS
+  let misses = [];  // recent wrong-token hits
 
   return async function serve(req, res, url, [token, ...rest]) {
     const session = sessions.check(token);
@@ -119,7 +103,7 @@ export function createSecretsPage({ home, sessions, chatFolder = async () => nul
     }
     const route = rest.join('/');
     const prefix = `${base}secret/${token}`;
-    if (!session.claim) {   // not claimed: the Open button (a GET changes nothing) or the claim itself, nothing else
+    if (!session.claim) {  // unclaimed: only the Open button or the claim
       if (route === '' && req.method === 'GET') return text(res, 'text/html; charset=utf-8', CLAIM_PAGE(`${prefix}/claim${url.search.replace(/[^?&=\w.%-]/g, '')}`), "default-src 'none'; form-action 'self'");
       if (route !== 'claim' || req.method !== 'POST') return fail(res, 404, 'not found');
       const cookie = randomBytes(32).toString('base64url');
@@ -131,7 +115,7 @@ export function createSecretsPage({ home, sessions, chatFolder = async () => nul
       return res.end();
     }
     const given = /(?:^|;\s*)secret_session=([^;]*)/.exec(req.headers.cookie ?? '')?.[1];
-    if (!given || !timingSafeEqual(sha(given), session.claim)) return fail(res, 404, 'not found');   // claimed by another browser, or a second claim
+    if (!given || !timingSafeEqual(sha(given), session.claim)) return fail(res, 404, 'not found');  // claimed by another browser
     const method = (m) => (req.method === m ? true : (json(res, 405, { error: 'method not allowed' }, { ...headers('application/json; charset=utf-8'), Allow: m }), false));
     if (route === '' || route === 'page.js' || route === 'crypto.js') {
       if (!method('GET')) return;
@@ -141,8 +125,7 @@ export function createSecretsPage({ home, sessions, chatFolder = async () => nul
       return text(res, 'text/html; charset=utf-8', PAGE.replaceAll('__PREFIX__', prefix).replaceAll('__NONCE__', nonce),
         `default-src 'none'; script-src 'self'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
     }
-    // The scope of this session, decided here from the session alone (never a request field): null = the node's, { dir } = its group's
-    // folder (looked up now). A group whose folder is unknown gets nothing: never a fall back to another scope.
+    // Scope comes from the session only; a group with no known folder gets nothing, never another scope.
     let scope = null;
     if (session.scope && route.startsWith('api/') && route !== 'api/end') {
       let dir = null;
@@ -199,9 +182,8 @@ export function createSecretsPage({ home, sessions, chatFolder = async () => nul
 }
 
 /**
- * THE DOOR: the one local listener the tunnel is pointed at. 127.0.0.1, an ephemeral port, started with the first
- * session and stopped with the last. It serves <page>'s routes under /secret/<token>/… and answers 404 to every other path,
- * so what the public tunnel URL reaches is the secrets page and nothing else on this node.
+ * The door the tunnel points at: a loopback listener on an ephemeral port serving only /secret/…, so
+ * the public URL reaches nothing else on this node.
  */
 export function createSecretsDoor({ page, json, host = '127.0.0.1' }) {
   let server = null, port = null;
@@ -225,14 +207,11 @@ export function createSecretsDoor({ page, json, host = '127.0.0.1' }) {
 }
 
 /**
- * What /<handle> secret calls: open(…) → { url, expires, via }. With an appUrl (limbs.app.public_url) the link is <appUrl>/secret/<token>, served by the app limb. Else with a publicUrl (limbs.http.public_url) it is
- * the site's own, <publicUrl>/<path>/secret/<token>, served by the http limb; without, a tunnel to the door. Wire
- * createSecretSessions' onEnd to `ended`: the last session closes the tunnel and the door.
+ * open(…) → { url, expires, via }: <appUrl>/secret/<token>, else <publicUrl>/<path>/secret/<token>,
+ * else a tunnel to the door. Wire onEnd to `ended`: the last session closes the tunnel and door.
  */
 export function createSecretLink({ sessions, door, tunnel, httpLimb = () => false, appLimb = () => false }) {
   return {
-    // publicUrl, path: limbs.http.public_url and ayde.path, read by the caller from the live config.
-    // appUrl: limbs.app.public_url, preferred (the app limb serves /secret/<token>); then publicUrl; else the tunnel. `via` says which.
     async open({ who, operator, chatId, surface, title = null, isOperator = false, node = false, name, publicUrl = '', path = 'ayde', appUrl = '' }) {
       const { token, expires } = sessions.open({ who, operator, chatId, surface, title, isOperator, node });
       const q = name ? `?name=${encodeURIComponent(name)}` : '';
@@ -256,6 +235,6 @@ export function createSecretLink({ sessions, door, tunnel, httpLimb = () => fals
   };
 }
 
-// The tunnel's `screens` (screen-tunnel.mjs) for the key SECRET_KEY: the port it serves is the door's, and "viewers" are the
-// live sessions, so a tunnel left behind by a restart (no sessions) closes by itself after the tunnel's GRACE/IDLE.
+// The tunnel's `screens` for SECRET_KEY: viewers are the live sessions, so a tunnel left by a restart
+// closes itself.
 export const secretScreens = ({ door, sessions }) => ({ portsOf: () => (door.port ? { webPort: door.port } : null), viewers: () => sessions.count() });

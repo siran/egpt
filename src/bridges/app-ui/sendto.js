@@ -1,5 +1,4 @@
-// sendto.js — "Send to…": pick a chat, and the text goes into its composer's draft (egpt-draft:<chat id>), to read and send there.
-// "Forward to…" (forward()): tick one or several, then Send; a read-only chat is not offered.
+// sendto.js — "Send to…" (into a chat's composer draft) and "Forward to…".
 import { api } from './api.js';
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
@@ -16,7 +15,6 @@ export function addToDraft(chatId, text) {
   localStorage.setItem(key, v ? `${v}\n\n${text}` : text);
 }
 
-// "3 messages to 2 chats"; chats: a number, or the one chat's name.
 export const forwardLine = (messages, chats) => t('{messages} to {chats}', {
   messages: messages === 1 ? t('1 message') : t('{n} messages', { n: messages }),
   chats: typeof chats === 'string' ? chats : chats === 1 ? t('1 chat') : t('{n} chats', { n: chats }),
@@ -24,7 +22,7 @@ export const forwardLine = (messages, chats) => t('{messages} to {chats}', {
 
 export function sendTo() {
   let items = null, text = '', gone = false, busy = false, fwd = null;
-  const ticked = new Map();   // a row's key → the row
+  const ticked = new Map();
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search chats'), 'aria-label': t('Search chats'), oninput: () => draw() });
   const list = h('div', { class: 'scroll list' });
   const title = h('h1', {}, t('Send to…'));
@@ -86,7 +84,7 @@ export function sendTo() {
     draw();
     search.focus();
     try {
-      // A guest has no list of conversations: its own chats are what it can forward to.
+      // A guest has no conversation list: only its own chats.
       const [chats, convs] = await Promise.all([api('chats'), api('conversations').catch((e) => { if (mode && e.status === 403) return []; throw e; })]);
       if (gone) return;
       const closed = new Set(chats.filter((c) => c.read_only).flatMap((c) => [c.id, c.conversation]));
@@ -95,8 +93,7 @@ export function sendTo() {
     } catch (e) { if (!gone) showError(e); }
   }
   const open = (what) => { text = what; return show(null); };
-  // count: the messages that go; left: why each other does not; onSend(rows).
+  // left: why each other message does not go.
   const forward = (mode) => show(mode);
-  // back(): true when it was open (Android's Back, a desktop's Escape).
   return { el, open, forward, back: () => (el.hidden ? false : (close(), true)), dispose() { gone = true; } };
 }

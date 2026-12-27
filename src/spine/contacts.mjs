@@ -1,14 +1,5 @@
-// contacts.mjs — the ONE shared contact-resolver service (§2c). Three services
-// used to each carry a private `resolveSlug` that called ensureContact ONLY when
-// the contact was missing, so for a KNOWN chat the pushedName refresh /
-// conversation_path backfill / RENAME tracking never re-armed — a renamed group
-// kept its stale slug forever, and none of the three moved the on-disk folder if a
-// rename HAD fired (transcript.md + media/ orphaned in the old dir). This service
-// centralizes that resolution and carries the v1-parity rename side-effect the old
-// dispatcher owned (dispatch.mjs: fs.rename oldDir→newDir + a renames.log line).
-//
-// Effectful deps (conv-state load/write, fs) are injected so it's testable
-// in-memory; the pure slug/rename helpers are imported directly.
+// contacts.mjs — the one contact resolver: chat → slug, self-healing on every sighting (name refresh, path backfill, rename),
+// and moving the chat's folder when its slug changes. Effectful deps are injected.
 import { slugDir, ensureContact, renameLogLine, mutateState, aliasTargetOf, aliasTranscriptKeyOf, forkKeyOf, getContact, reslug, chatFirstSeen, accumChatsOf, threadFolders, renameSlugDir, findChatFolder, fixedSlugFor, patchContact, FOLDER_MOVES_DIR, folderMoveId, residentsOf, chatIdsOf, otherChatIn } from '../conversations-state.mjs';
 import { Room } from '../room-core.mjs';
 import { renameRoomRow } from '../rooms-file.mjs';
@@ -18,9 +9,9 @@ import { appendFile as fsAppendFile, writeFile as fsWriteFile, mkdir as fsMkdir 
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 
-// A folder rename that failed (EBUSY: a CLI holds the folder as its cwd) is not tried again for this long, per chat.
+// A failed folder rename (EBUSY: a CLI holds it as cwd) is not retried for this long, per chat.
 export const RENAME_RETRY_MS = 5 * 60_000;
-// After an adoption by chat id, a title rename back to the old folder waits this long (this node's title may be stale).
+// After an adoption by chat id, a rename back to the old folder waits this long: this node's title may be stale.
 export const ADOPT_HOLD_MS = 30 * 60_000;
 
 // jsonlStoreRoot / claudeProjectsRoot: the CLI roots a renamed folder's memory follows in (tests point them at a fixture).
@@ -33,17 +24,14 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
   }
   const appendFile = io.appendFile ?? fsAppendFile;
   const renameRow = io.renameRoomRow ?? renameRoomRow;
-  // A chat that moved to a new id (boot moveChat): its old id resolves to where it went. In memory
-  // (moves are rare): a restart forgets it, and the limb re-learns it from the next refused send.
+  // A chat that moved to a new id: old → new. In memory; after a restart the limb re-learns it from the next refused send.
   const movedTo = new Map();
   const current = (surface, chatId) => movedTo.get(`${surface}\0${chatId}`) ?? chatId;
-  // When a chat was first seen (ms), for ensureContact's 60 s merge of a second id of the same chat:
-  // this process's record of the chats it registered (a new chat's stats write can trail its second
-  // id), else, when ensureContact asks, the holder's stats first_seen, which survives a restart.
+  // First-seen times (ms), for ensureContact's 60 s merge of a second id of one chat: ours, else the stats' first_seen.
   const firstSeen = new Map();
   const statsFirstSeen = io.statsFirstSeen ?? ((surface, id, name) => chatFirstSeen(surface, id, { name, io }));
   const ctxOf = (surface, chatName, seed, chatId, ownChat = false) => ({ pushedName: chatName, ownChat, slugHint: chatName, seed, uniqueTitle: uniqueTitleOf(surface, chatId), firstSeenOf: (id) => firstSeen.get(`${surface}\0${id}`), folderHeld: (slug, ids) => folderHeld(surface, chatId, slug, ids) });
-  // `${surface}\0${chat id}\0${slug}` → until: that folder held another chat's transcript; not read again till then.
+  // `${surface}\0${chat id}\0${slug}` → until: that folder held another chat's transcript; not re-read till then.
   const heldFolders = new Map();
   const folderHeld = (surface, chatId, slug, ids) => {
     const key = `${surface}\0${chatId}\0${slug}`;
@@ -52,10 +40,10 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     heldFolders.set(key, now() + renameRetryMs);
     return true;
   };
-  // `${surface}\0${primary jid}` → { to, until }: its folder rename to `to` failed; until then the folder is kept, untried.
+  // `${surface}\0${primary jid}` → { to, until }: that rename failed; the folder is kept, untried, till then.
   const renameHeld = new Map();
   const heldAt = (surface, jid, to) => { const h = renameHeld.get(`${surface}\0${jid}`); return !!h && h.to === to && now() < h.until; };
-  // `${surface}\0${primary jid}` → { from, to, until }: its folder was adopted by chat id; a rename to → from waits till `until`.
+  // `${surface}\0${primary jid}` → { from, to, until }: adopted by chat id; a rename back to `from` waits.
   const adoptedFrom = new Map();
   const heldBack = (surface, ens) => {
     const a = adoptedFrom.get(`${surface}\0${ens.jid}`);
@@ -64,15 +52,15 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     return true;
   };
   const held = (surface, ens) => heldAt(surface, ens.jid, ens.renamedTo) || heldBack(surface, ens);
-  // The rename not taken: the entry and its forks stay on the old folder. { next, changed } against `state`.
+  // The rename not taken: the entry and its forks stay on the old folder.
   const keepFolder = (state, ens, surface, chatId) => {
     const next = reslug(ens.state, surface, ens.jid, ens.renamedTo, ens.renamedFrom);
     return { next, changed: JSON.stringify(getContact(next, surface, chatId)?.entry) !== JSON.stringify(getContact(state, surface, chatId)?.entry) };
   };
-  // `${surface}\0${primary jid}` → until: the chat's folder was looked for by chat id and not found; not looked for again till then.
+  // `${surface}\0${primary jid}` → until: folder looked for by chat id and not found.
   const lookMiss = new Map();
   const fold = (s) => (process.platform === 'linux' ? s : s.toLowerCase());
-  // `${surface}\0${chat}\0${other}`: two chats found in one folder, said once.
+  // Two chats found in one folder, reported once.
   const mixedSaid = new Set();
   const sayMixed = (surface, slug, chatId, ids) => {
     const other = otherChatIn(slugDir(surface, slug), ids), key = other && `${surface}\0${[chatId, other].sort().join('\0')}`;
@@ -81,7 +69,8 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     onLog(`two chats in one folder "${surface}/${slug}": ${chatId} and ${other}; nothing moved`);
     onMixedFolder({ surface, slug, chatId, other });
   };
-  // The registry's folder lacks the chat's live transcript: the folder that has it, by chat id (never one the registry gives a chat), else null.
+  // When the registry's folder lacks the chat's live transcript: the folder holding it, found by chat id (never one the registry
+  // gives a chat), else null.
   async function foundAt(state, surface, jid, slug) {
     if (!slug || fixedSlugFor(surface, jid) || (io.existsSync ?? existsSync)(Room.forChat(surface, slug).transcriptPath)) return null;
     const key = `${surface}\0${jid}`;
@@ -91,18 +80,18 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     if (!at) lookMiss.set(key, now() + renameRetryMs);
     return at;
   }
-  // The chat moves to the folder found: its name stands in for a title that would name the old folder straight back.
+  // Moves the chat to the found folder; its name replaces the title, which would name the old folder straight back.
   const adopt = (ens, surface, to) => {
     let state = reslug(ens.state, surface, ens.jid, ens.renamedTo ?? ens.slug, to);
     if (!ens.renamedTo) state = patchContact(state, surface, ens.jid, { pushedName: to });
     return { ...ens, state, slug: to, changed: true, renamedFrom: ens.renamedFrom ?? ens.slug, renamedTo: to };
   };
-  // The old folder whose leftovers still wait to merge into the chat's (`leftovers_from`), set or cleared (null).
+  // `leftovers_from` = the old folder whose leftovers still wait to merge; null clears it.
   const withLeftovers = (state, surface, jid, from) => {
     const { leftovers_from: _, ...e } = state.contacts[surface][jid];
     return { ...state, contacts: { ...state.contacts, [surface]: { ...state.contacts[surface], [jid]: from ? { ...e, leftovers_from: from } : e } } };
   };
-  // The entries of `surface` a move changed, as they were and are.
+  // The entries a move changed, before and after.
   const entriesChanged = (a, b, surface) => {
     const out = { before: {}, after: {} };
     const [x, y] = [a.contacts?.[surface] ?? {}, b.contacts?.[surface] ?? {}];
@@ -113,8 +102,8 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     }
     return out;
   };
-  // The chat's warm sessions whose cwd is its folder (a fork's too): [being, ev] pairs; null when one is busy. Not a being
-  // pinned elsewhere. A warm key is being:engine:surface:slug[:fork] (brainpool keepsWarm reads it the same way).
+  // The chat's warm sessions whose cwd is its folder, as [being, ev] pairs; null when one is busy. A warm key is
+  // being:engine:surface:slug[:fork].
   function warmIn(state, surface, ids, slug) {
     const out = [];
     for (const being of new Set([...ids].flatMap((x) => residentsOf(state.contacts?.[surface]?.[x] ?? {})))) {
@@ -136,19 +125,14 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
   }
 
   /**
-   * Resolve (and self-heal) the slug for a chat. ALWAYS calls ensureContact —
-   * for new AND known contacts — which is what re-arms the pushedName refresh,
-   * the conversation_path backfill, and the name-tracking rename. ensureContact
-   * only reports `changed` when a field actually differs, so a steady-state
-   * re-sight (same title, nothing to backfill) does no write.
-   * `seed` is what a BRAND-NEW entry is created with (ensureContact ignores it otherwise).
-   * @returns {Promise<string|null>} the slug, or null when unresolvable (caller treats null as skip)
+   * Resolve and self-heal a chat's slug. ensureContact runs for known contacts too; it reports `changed` only when a field
+   * differs, so a steady re-sighting writes nothing. `seed` is for a new entry only.
+   * @returns {Promise<string|null>} null when unresolvable
    */
-  // A unique_title chatbox's title another chat already holds is refused, not suffixed (the template must name a unique claim).
+  // A unique_title chatbox title another chat holds is refused, not suffixed.
   const refusal = (ens) => onLog(`chatbox: chat_title "${ens.refused.title}" is already ${ens.refused.holder}'s folder — the template must name a unique claim (e.g. {username}); ${ens.slug ? 'this chat keeps its folder' : 'this visitor is refused'}`);
   async function resolve(surface, chatId, { chatName, seed, ownChat } = {}) {
-      // A known chat with nothing to change is a READ: answered without the node-wide lock. So is one whose only
-      // change is a folder rename held back (renameHeld).
+      // Nothing to change (or only a held-back rename) is a read: answered without the node-wide lock.
       if (chatId) {
         try {
           const st = await loadState();
@@ -161,13 +145,11 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           if (seen.renamedTo && held(surface, seen) && !keepFolder(st, seen, surface, current(surface, chatId)).changed) return seen.renamedFrom;
         } catch { /* the locked path below reports it */ }
       }
-      // Serialize the whole load→mutate→write against the shared registry so two
-      // DIFFERENT conversations' first-seen registrations (now concurrent, per the
-      // per-conversation turn FIFO) can't interleave and lose one contact.
+      // The whole load→mutate→write is serialized, or two chats registering at once could lose one.
       return mutateState(writeState, async () => {
       try {
         if (!chatId) return null;
-        chatId = current(surface, chatId);   // again under the lock: a move may have landed meanwhile
+        chatId = current(surface, chatId);  // a move may have landed meanwhile
         const state = await loadState();
         let ens = ensureContact(state, surface, chatId, ctxOf(surface, chatName, seed, chatId, ownChat));
         if (ens.needsFirstSeen) {
@@ -176,21 +158,13 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           if (ms != null) { firstSeen.set(`${surface}\0${holder}`, ms); ens = ensureContact(state, surface, chatId, ctxOf(surface, chatName, seed, chatId, ownChat)); }
         }
 
-        // Rename: the chat's TITLE changed (a group renamed, or a placeholder
-        // learning its real name, or a legacy -yymmddhhmm slug dropping its stamp)
-        // → ensureContact already recomputed the slug. The thread is NOT reset (operator
-        // ruling 2026-07-26: a rename is the SAME conversation under a new name) —
-        // the nested per-being threadId carries over untouched. The pushedName-only
-        // rename logic lives entirely in ensureContact; here we only do the
-        // filesystem half the old dispatcher did: move the slug dir so
-        // transcript.md + media/ follow the name, then record the rename inside the
-        // NEW folder's own history.
+        // Rename: the title changed. It is the same conversation, so the thread is not reset; here the folder follows the new
+        // slug and the rename is recorded in it.
         if (ens.refused) refusal(ens);
-        // The registry's folder lacks the chat's transcript and another folder has it (renamed underneath, e.g. by sync):
-        // that folder is the chat's, adopted through the rename below, so everything that follows a rename follows it.
+        // A folder renamed underneath (e.g. by sync) is adopted through the rename below.
         const byId = ens.isNew ? null : await foundAt(state, surface, ens.jid, ens.renamedFrom ?? ens.slug);
         if (byId && byId !== ens.renamedTo) ens = adopt(ens, surface, byId);
-        // the old folder's leftovers, left behind when the found folder was adopted while the old one was held: merged now
+        // Leftovers that waited on the old folder are merged now.
         if (!ens.renamedTo && ens.entry?.leftovers_from) ens = { ...ens, renamedFrom: ens.entry.leftovers_from, renamedTo: ens.slug, leftovers: true };
         let { state: next, changed, slug } = ens;
         let journal = null;
@@ -198,15 +172,14 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           const newDir = slugDir(surface, ens.renamedTo);
           const id = folderMoveId(now(), surface, ens.jid);
           const ids = chatIdsOf(state, surface, ens.jid);
-          // onto a folder whose transcript is another chat's: a name collision, not a move
+          // Onto a folder holding another chat's transcript is a name collision, not a move.
           const refuse = ({ own, others }) => {
             const other = [own, ...others].find((x) => x && !ids.has(x) && (x === own || getContact(state, surface, x)));
             return other ? `"${ens.renamedTo}" holds another chat's transcript (${other})` : null;
           };
           const reason = byId || ens.leftovers ? 'found by chat id' : 'name changed';
           let failed = held(surface, ens) ? { code: 'HELD' } : null, files = null, memory = [], deferred = false;
-          // a warm CLI holds the folder as its cwd: released (its exit awaited) first, its next turn spawns in the new folder and
-          // resumes by id; never mid-turn — then the move is held like any busy folder
+          // A warm CLI holds the folder as cwd: released first (never mid-turn, then the move is held like any busy folder).
           const here = !failed && warm ? warmIn(state, surface, ids, ens.renamedFrom) : [];
           if (!here) failed = { code: 'EBUSY', message: 'a turn is running in the folder' };
           for (const [being, ev] of here ?? []) {
@@ -216,17 +189,15 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           if (!failed) {
             renameHeld.delete(`${surface}\0${ens.jid}`);
             onLog(`re-slugged "${ens.renamedFrom}" → "${ens.renamedTo}" (${reason}${files.kind === 'merge' ? ', merged into the existing folder' : ''})`);
-            // Append via the io seam to
-            // stay in-memory-testable (operator: renames logged in the conv folder).
+            // Through the io seam.
             if (files.kind !== 'none') {
               try { await appendFile(Room.forChat(surface, ens.renamedTo).renamesLogPath, renameLogLine(ens.renamedFrom, ens.renamedTo, reason), 'utf8'); }
               catch (e) { onLog(`renames.log "${ens.renamedTo}": ${e?.message ?? e}`); }
             }
             if (ens.leftovers) { next = withLeftovers(next, surface, ens.jid, null); changed = true; }
           } else {
-            // Found by chat id: the registry takes the found folder now, so every writer writes there; only the old folder's
-            // leftovers wait (leftovers_from). Otherwise the entry and its forks stay on the old folder. Either way a sighting
-            // after renameRetryMs retries.
+            // Found by chat id: the registry takes the found folder now, and only the old folder's leftovers wait. Otherwise
+            // entry and forks stay on the old folder. A sighting after renameRetryMs retries.
             deferred = !!ens.leftovers || (!!byId && failed.code !== 'ECHAT' && failed.code !== 'HELD');
             if (failed.code !== 'HELD') {
               renameHeld.set(`${surface}\0${ens.jid}`, { to: ens.renamedTo, until: now() + renameRetryMs });
@@ -237,11 +208,11 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
           }
           if (byId && slug === ens.renamedTo) adoptedFrom.set(`${surface}\0${ens.jid}`, { from: ens.renamedFrom, to: slug, until: now() + ADOPT_HOLD_MS });
           if (failed?.code !== 'HELD') sayMixed(surface, slug, ens.jid, ids);
-          // Its config/rooms.yaml row (members, radio, heartbeats, …) and its beats' ledger and pause rows are keyed by the slug too.
+          // The rooms.yaml row and the beats' ledger and pause rows are keyed by slug too.
           const [from, to] = [ens.renamedFrom, ens.renamedTo].map((s) => Room.forChat(surface, s).ns());
           let row = null, beats = null;
           if (slug === ens.renamedTo && !(failed && ens.leftovers)) {
-            // Claude Code keys auto-memory by cwd: the memory of every thread that ran in the folder follows it.
+            // Claude Code keys auto-memory by cwd, so the threads' memory follows.
             const threadIds = threadFolders(state).filter((t) => t.surface === surface && t.slug === ens.renamedFrom).map((t) => t.threadId);
             memory = await followMemory({ fromCwd: slugDir(surface, ens.renamedFrom), toCwd: newDir, threadIds, jsonlStoreRoot, claudeProjectsRoot, io, onLog });
             try { row = await renameRow(from, to); if (row) onLog(`rooms.yaml row "${from}" → "${to}"${row.before?.to ? ' (merged)' : ''}`); }
@@ -273,19 +244,9 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
   }
 
   /**
-   * WHERE a chat's transcript is filed — BOTH the shared folder AND the per-surface FILE, the ONE
-   * helper the write path (src/spine/transcript.mjs) and the read paths (boot.readTranscript for
-   * mode:accum + the voice-note reuse, commands.mjs /send + /read quoted-lookup) all go through, so
-   * a side-room's log can never land in one file on write and be read back from another.
-   *
-   * The FOLDER is canonical/shared, exactly as resolve() follows the `aliasOf` today — a `/join`
-   * side-room shares the original's slug, folder, media and being thread. ONLY the transcript
-   * FILENAME is per-surface: transcript.md for the original chat (not an alias), transcript-<key>.md
-   * for a side-room, where <key> is the side-room's STORED key — its sanitized title, which /join
-   * wrote onto the alias entry at creation (aliasTranscriptKeyOf). It is read off state keyed by
-   * chatId, so it is identical at every write and read site and never depends on a live ev.chatName;
-   * a side-room made before the key was stored falls back to its short chatId. aliasTargetOf is the
-   * RAW read of the alias map — what distinguishes "this chatId IS a side-room" from "the primary".
+   * Where a chat's transcript is filed. The one helper for every write and read path, so a side room's log is never written to
+   * one file and read from another. The folder is the original's (a /join room shares folder, media and thread); only the
+   * filename differs, keyed by the alias entry's stored key, so it never depends on a live chat name.
    * @returns {Promise<{slug:string, room:Room, path:string}|null>} null when unresolvable
    */
   async function transcriptTarget(surface, chatId, { chatName, seed } = {}) {
@@ -294,33 +255,28 @@ export function createContacts({ loadState, writeState, io = {}, onLog = () => {
     const room = Room.forChat(surface, slug);
     return { slug, room, path: room.transcriptPathFor(transcriptKeyOf(await loadState(), surface, chatId)) };
   }
-  // …its path as state has it now, never resolved: a read (no write, no folder rename) for a reader that polls (an app door).
+  // The same path from state alone: no write, no rename. For pollers.
   async function transcriptPathOf(surface, chatId, loaded = null) {
     const state = loaded ?? await loadState();
     const slug = getContact(state, surface, current(surface, chatId))?.slug;
     return slug ? Room.forChat(surface, slug).transcriptPathFor(transcriptKeyOf(state, surface, chatId)) : null;
   }
-  // …and the folder it files into, registered or not: a read too. A mouth's copy of a chat the ear is in asks this, and
-  // registering that second id would make the ear's chat its alias (ensureContact's same-title merge).
+  // The folder, registered or not: a read. Registering a mouth's copy of a chat would make the ear's chat its alias.
   async function folderOf(surface, chatId, { chatName } = {}) {
     if (!chatId) return null;
     const ens = ensureContact(await loadState(), surface, current(surface, chatId), ctxOf(surface, chatName, undefined, chatId));
     const slug = ens.renamedTo && held(surface, ens) ? ens.renamedFrom : ens.slug;
     return slug ? slugDir(surface, slug) : null;
   }
-  // aliasTargetOf non-null ⇒ a side-room ⇒ transcript-<key>.md, key = its stored title (else the
-  // short chatId); a /split fork ⇒ its own key; a primary/standalone chat ⇒ null ⇒ transcript.md.
+  // A side room: its stored key, else the short chat id. A /split fork: its own key. Else null → transcript.md.
   const transcriptKeyOf = (state, surface, chatId) => (aliasTargetOf(state, surface, chatId)
     ? (aliasTranscriptKeyOf(state, surface, chatId) ?? shortChatId(chatId))
     : forkKeyOf(state, surface, chatId));
 
   /**
-   * THE FILES ONE ACCUM READS for a chat (operator 2026-11-20): its own transcriptTarget first, then the
-   * transcript of every other chat that is one conversation with it — a chat and its SI+ side group
-   * (conversations-state.accumChatsOf; a /join room and a /split are not). A chat with no such sibling:
-   * null, its transcriptTarget alone is the accum. The siblings share the folder, so their files are named
-   * from state alone: only the chat itself is resolved, with the name it arrived under — a sibling is never
-   * resolved by another group's title, which would re-slug the chat.
+   * The files one accum reads: the chat's own, then those of the chats that are one conversation with it (a chat and its side
+   * group; not /join or /split). null when there are no siblings. Only the chat itself is resolved: resolving a sibling under
+   * another group's title would re-slug the chat.
    * @returns {Promise<Array<{chatId:string, slug:string, room:Room, path:string}>|null>}
    */
   async function accumTargets(surface, chatId, { chatName, seed } = {}) {

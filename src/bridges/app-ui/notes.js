@@ -1,6 +1,5 @@
-// notes.js — #/notes: the operator's notes, pinned first then newest, searched; #/note/<id>: one note, read (markdown and its
-// pictures) or edited. Saved as typed with base_rev; a note changed elsewhere meanwhile keeps both: the node makes a copy of
-// what was typed and the editor goes on in that copy. What the node has not taken is a draft in localStorage (egpt-mynote:<id>).
+// notes.js — #/notes and #/note/<id>. A note changed elsewhere while edited keeps both versions; unsaved text is a
+// draft in localStorage.
 import { api, MAX_FILE_BYTES } from './api.js';
 import { h, header, whenShort, showError, size, tabbed } from './dom.js';
 import { t, locale } from './i18n.js';
@@ -16,7 +15,7 @@ const DRAFT = 'egpt-mynote:';
 export const noteHref = (id) => `#/note/${encodeURIComponent(id)}`;
 export const noteHtml = (body) => renderMarkdown(body, { files: noteFile });
 
-// A tap on a file of a rendered note: a picture in the viewer, over host(); any other downloads. (A new window of the desktop app is the browser, with no session.)
+// The desktop app's new window is the browser, with no session, so files open or download from here.
 export function fileTaps(host) {
   let viewer = null;
   const onclick = (e) => {
@@ -34,8 +33,8 @@ export function fileTaps(host) {
 const readDraft = (id) => { try { const d = JSON.parse(localStorage.getItem(DRAFT + id)); return typeof d?.text === 'string' ? d : null; } catch { return null; } };
 const writeDraft = (id, d) => { try { if (d) localStorage.setItem(DRAFT + id, JSON.stringify(d)); else localStorage.removeItem(DRAFT + id); } catch (e) { showError(e); } };
 const draftIds = () => { try { return Object.keys(localStorage).filter((k) => k.startsWith(DRAFT)).map((k) => k.slice(DRAFT.length)); } catch { return []; } };
-const fresh = new Set();   // ids made here: known to be new with no answer from the node
-const saving = new Map();   // id → the save in flight: a view opened meanwhile reads the draft after it
+const fresh = new Set();
+const saving = new Map();   // a view opened during a save reads the draft after it
 const newBody = (id) => (diaryDay(id) ? `# ${diaryDay(id)}\n` : '');
 
 const gone403 = (box) => () => box.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.')));
@@ -58,7 +57,6 @@ export function notesView() {
   function draw() {
     if (!notes.loaded()) return;
     const all = notes.list(), ids = new Set(all.map((n) => n.id)), pins = notes.pins(), q = search.value;
-    // Typed but never taken by the node: listed too.
     const unsaved = draftIds().filter((id) => !ids.has(id) && !isPinsNote(id) && !notes.get(id)).map((id) => ({ id, body: readDraft(id)?.text ?? '' }));
     const shown = [...unsaved, ...all].filter((n) => hasWords(readDraft(n.id)?.text ?? n.body, q));
     list.replaceChildren(...[q ? null : diary(), ...shown.map((n) => row(n, pins)),
@@ -115,7 +113,7 @@ export function noteView(id) {
     if (m === 'edit') area.focus();
     else save();
   }
-  // Another version from the node: taken only while nothing typed is unsaved; the cursor stays with the text around it.
+  // Another version from the node is taken only when nothing typed is unsaved; the cursor stays with its text.
   function follow(n) {
     if (!n || busy || saving.has(noteId) || n.rev === rev || dirty()) return;
     rev = n.rev;
@@ -150,7 +148,6 @@ export function noteView(id) {
     saving.set(at, p);
     return p;
   }
-  // The text was kept as a copy: the editor goes on in it, and the other version is one tap away.
   function moveTo(copy, from) {
     noteId = copy;
     if (gone) return;
@@ -202,14 +199,13 @@ export function noteView(id) {
     } catch (e) { showError(e); }
   }
 
-  // Once the note, or its absence, is known: the draft, else the node's text.
   function begin() {
     const n = notes.get(noteId), d = readDraft(noteId);
     if (n && !n.deleted) { rev = n.rev; base = n.body; } else { rev = n?.rev ?? 0; }
     area.value = base;
     if (d && !(n && d.text === n.body)) {
       area.value = d.text;
-      // What the node holds is what was last sent: typed on since, not a change from elsewhere.
+      // The node holds what was last sent: typing since is not a change from elsewhere.
       if (!(n && d.sent === n.body)) { base = d.base ?? base; rev = d.rev ?? rev; }
       mode = 'edit';
     } else {
@@ -228,7 +224,7 @@ export function noteView(id) {
     if (gone) return;
     stop = notes.watch(() => {
       if (gone) return;
-      // The saved copy may lack the note: a new one is only known to be new from the node.
+      // The saved copy may lack the note: only the node can say it is new.
       if (!ready) { if (notes.get(noteId) || notes.synced()) begin(); return; }
       follow(notes.get(noteId));
       draw();

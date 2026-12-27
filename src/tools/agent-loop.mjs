@@ -1,10 +1,6 @@
-// src/tools/agent-loop.mjs — the ReAct loop that makes a local model agentic.
-// Calls the model with the ALLOWED tool schemas; when it returns tool_calls,
-// executes each through the permission-gated registry, feeds the results back
-// as `tool` messages, and loops until the model returns a plain text reply or
-// the iteration cap is hit. The cap + the per-tool gate (deny/ask, in
-// runAgentTool) are the runaway/safety bounds — the model is never trusted to
-// stop itself.
+// The ReAct loop for a local model: call it with the allowed tool schemas, run each tool call
+// through the permission-gated registry, feed results back, until a plain reply or the iteration
+// cap. The cap and the gate are the safety bounds.
 import { chatWithTools } from '../../config/brains/llama.mjs';
 import { agentToolSchemas, runAgentTool } from './agent-tools.mjs';
 
@@ -20,9 +16,8 @@ export async function runAgentLoop({
   let lastText = '';
   for (let i = 0; i < maxIters; i++) {
     const { content, toolCalls } = await chatWithTools({ messages, tools }, { url, model, onLog });
-    if (!toolCalls.length) return content || lastText;      // plain reply → done
+    if (!toolCalls.length) return content || lastText;
     lastText = content || lastText;
-    // Record the assistant's tool-call turn, then append each result.
     messages.push({ role: 'assistant', content: content || null, tool_calls: toolCalls });
     for (const tc of toolCalls) {
       const name = tc?.function?.name;

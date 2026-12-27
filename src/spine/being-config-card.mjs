@@ -1,22 +1,8 @@
-// being-config-card.mjs — a room's `./directives/config.readonly.yaml` (sync on: config.readonly.<node>.yaml) (operator 2026-09-24): how
-// the beings in this room are configured, so a being can READ its own setup.
-//
-// WHY A RENDERED FILE AND NOT A GRANT ON config/: that folder holds the node's secrets — the
-// Beeper tokens (which can send as the operator in every chat), shell/worker/voice tokens, the
-// radio relay password, the sandbox OAuth token — plus dozens of .bak copies of them and logs of
-// every chat. A being needs none of that to know how IT runs.
-//
-// WHAT IT HOLDS: one block per being that takes turns here, keyed by the being's key, stating
-// what the turn actually runs with and, in a trailing comment, where each value came from. It is
-// built FIELD BY FIELD from values brainpool already resolved; nothing here spreads a config
-// object, so a node-level key can never reach the file (tests/being-config-card.test.mjs holds
-// that). Resolution stays where it lives — resolveConv, resolveSandboxedRung, resolveMode,
-// resolveBeingDef, resolveOutboxTarget — this module only LABELS and writes.
-//
-// WHEN: brainpool's turn() renders its own being's block at the START of every turn (so a fresh
-// thread's first turn already sees it), and the file is written ONLY when the text changes: a new
-// thread changes the thread line, a config edit changes a value. Another being's block is carried
-// over untouched. Best-effort: an error is logged and the turn goes on.
+// being-config-card.mjs — a room's ./directives/config.readonly.yaml (with sync on: config.readonly.<node>.yaml):
+// how the beings here are configured, so a being can read its own setup.
+// A rendered file, never a grant on config/: that folder holds the node's secrets and every chat's logs. Built field
+// by field from values brainpool already resolved; never spread a config object in, or a node-level key could leak.
+// brainpool's turn() renders its being's block at the start of every turn; other beings' blocks are carried over.
 import { readFile as fsReadFile, writeFile as fsWriteFile, rename as fsRename, mkdir as fsMkdir } from 'node:fs/promises';
 import * as YAML from 'yaml';
 import { wakeTokens } from './router.mjs';
@@ -42,7 +28,7 @@ const FROM = {
   platform: 'platform default',
 };
 
-// One YAML value on one line: a scalar as YAML would write it, a list or map in flow style.
+// One value on one line; lists and maps in flow style.
 const flow = (v) => YAML.stringify(v, { collectionStyle: 'flow', lineWidth: 0 }).trimEnd();
 const COMMENT_AT = 36;
 const line = (indent, key, value, from) => {
@@ -50,8 +36,7 @@ const line = (indent, key, value, from) => {
   return from ? `${text.padEnd(COMMENT_AT - 1)} # ${from}` : text;
 };
 
-// `allowed_paths` as the card shows it: each root with its tools, or "all tools" when the entry
-// names none (brainpool's allowedPathsFor then grants full access to it).
+// Each root with its tools; "all tools" when the entry names none (brainpool grants full access to it).
 function pathsOf(allowedPaths) {
   const map = (allowedPaths && typeof allowedPaths === 'object' && !Array.isArray(allowedPaths)) ? allowedPaths : {};
   return Object.entries(map).map(([root, v]) => {
@@ -107,9 +92,8 @@ export function renderConfigBlock({
 }
 
 /**
- * The whole file with `being`'s block replaced (or added), every other block kept verbatim.
- * An existing file that does not parse, or whose text does not split into one block per
- * top-level key, is started afresh — the next turn of each other being writes its block back.
+ * The whole file with `being`'s block replaced or added, the others kept verbatim. A file that does not parse into
+ * one block per top-level key is started afresh.
  * @returns {string}
  */
 export function mergeConfigCard(existing, being, block) {
@@ -133,8 +117,8 @@ export function mergeConfigCard(existing, being, block) {
 }
 
 /**
- * Write `being`'s block into the room's configCardPath (directives/config.readonly[.<node>].yaml) when it changed. Temp file
- * + rename (a direct write when the injected io has no rename, as the test fakes do). Never throws.
+ * Write `being`'s block into room.configCardPath when it changed, by temp + rename (direct write if the injected io
+ * has no rename). Never throws.
  * @returns {Promise<boolean>} whether the file was written
  */
 export async function writeConfigCard(room, being, block, { io = {}, onLog = () => {} } = {}) {

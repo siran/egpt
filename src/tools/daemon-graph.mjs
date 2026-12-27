@@ -1,8 +1,6 @@
-// daemon-graph.mjs — which files of the checkout the DAEMON process loads, found from the code, not a list:
-// the relative import graph from egpt-daemon.mjs (static `import … from './x.mjs'`, `import './x.mjs'`, and
-// a dynamic import of a literal path), plus the setup/ scripts those files name (`'beeper-window.ps1'`), plus
-// whether any of them imports a non-relative package (then package.json / package-lock.json count).
-// egpt-update.mjs asks it which upstream changes need `/upgrade full` (the daemon renewed) rather than a spine-only one.
+// Which files of the checkout the daemon process loads, from the relative import graph of
+// egpt-daemon.mjs, the setup/ scripts those files name, and whether any imports a package.
+// egpt-update.mjs uses it to decide between `/upgrade full` and a spine-only upgrade.
 import { readFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 

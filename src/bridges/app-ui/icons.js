@@ -4,9 +4,8 @@
 // Lucide is licensed under the ISC License (the Feather-derived icons also under MIT). The full license text, with its
 // copyright lines, is in icons.LICENSE beside this file; it must stay with this module.
 //
-// icon(name, { label }) → an <svg class="ico"> (24 viewBox, stroke currentColor, width 2, round caps); its size and colour
-// come from CSS (1.15em, the text's colour). aria-hidden unless a label is given (then role="img" and aria-label).
-// data-icon carries the name (for CSS and tests). (class "ico", not "icon": .icon is already the page's round icon BUTTON.)
+// icon(name, { label }) → an <svg class="ico">, sized and coloured by CSS; aria-hidden unless a label is given.
+// data-icon carries the name. The class is "ico" because .icon is the page's round icon button.
 
 const SVG = 'http://www.w3.org/2000/svg';
 

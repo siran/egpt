@@ -1,44 +1,38 @@
 # beeper-update.ps1 - install Beeper's downloaded update for every Beeper on this machine.
 #
-# Beeper is a PER-USER install (%LOCALAPPDATA%\Programs\BeeperTexts) shared by the Beeper app
-# and any eGPT Beeper service. electron-updater installs only on "Relaunch to update"; a plain
-# quit does not, and any running Beeper.exe blocks it. NSSM restarts a killed service Desktop,
-# so a service is STOPPED, never killed.
+# Beeper is a per-user install shared by the app and any eGPT Beeper service. electron-updater
+# installs only on "Relaunch to update" and any running Beeper.exe blocks it. NSSM restarts a
+# killed service Desktop, so a service is stopped, never killed.
 #
 # Two flows, by what is running:
-#   app       no Beeper service running (the baseline): close the app, install, relaunch it,
-#             check each token. No administrator needed.
-#   services  close the app, stop each running service, install, start the services ONE AT A
-#             TIME - each token must answer before the next starts (started together they race
-#             for ports and one got none, 2026-10-15) - one restart of a service with no port,
-#             then the app LAST. Stopping a service needs the right to: grant it once with
+#   app       no service running: close the app, install, relaunch, check each token. No admin.
+#   services  close the app, stop the services, install, start them one at a time (each token must
+#             answer first: started together they race for ports), restart once a service with
+#             no port, then the app last. Stopping a service needs the right to: grant it with
 #             setup\grant-beeper-service-control.cmd, or let this script ask for administrator.
-# The relaunch is setup\beeper-window's: while the Session 1 egpt daemon holds state\s1.claim, that
-# daemon's next pass opens the window on its profile (one owner); with none, beeper-window opens it.
-# The update lock (Get-BeeperUpdateLockPath) keeps the daemon's pass from reopening Beeper from
-# closing the app until the relaunch.
-# The app goes FIRST (Close-BeeperApp): WM_CLOSE (hidden window included); it hides instead of
-# quitting unless its "Quit Beeper when closing the main window" is on, so then its process tree
-# is ended. Only an app still running after that stops the run: nothing stopped or installed.
-# Refused before anything is touched: a sha512 mismatch, nothing newer, an installer that needs
-# admin rights, a missing permission. The installer runs as THIS user, never as SYSTEM.
-# The last stdout line is ONE JSON object (eGPT reads it).
+# setup\beeper-window relaunches the app (the Session 1 daemon does it while it holds
+# state\s1.claim); the update lock keeps that daemon from reopening Beeper meanwhile.
+# The app goes first: WM_CLOSE, then its process tree is ended, since it hides instead of quitting
+# unless "Quit Beeper when closing the main window" is on. If it still runs, nothing is touched.
+# Refused before anything is touched: sha512 mismatch, nothing newer, an installer needing admin
+# rights, a missing permission. The installer runs as this user, never as SYSTEM.
+# The last stdout line is one JSON object (eGPT reads it).
 #
 #   beeper-update.cmd                 install the downloaded update
-#   beeper-update.cmd -DryRun         print the plan and stop; touches nothing (-WhatIf works too)
-#   beeper-update.cmd -RestartOnly    no install: restart everything in order (a Beeper older
-#                                     than the installed one is still running)
-#   beeper-update.cmd -Force          reinstall even if the version is not newer
-#   beeper-update.cmd -NoRelaunchGui  leave the Beeper app closed
-#   -NoElevate                        never ask for UAC (eGPT runs it this way)
-#   -CloseAppOnly [-WaitSec n]        only close the open app (WM_CLOSE, n s, default 30; still there:
-#                                     its process tree ended); {quit:true} or the close-app refusal
-#   -RelaunchApp                      relaunch the app even though it is not running now (eGPT closed it first)
-#   -Installer <exe> -Sha512 <b64>    install this file (eGPT's own download), not the pending folder's
-#   -StateFile <json>                 plan from a recorded state, not this machine (tests); implies -DryRun
+#   beeper-update.cmd -DryRun         print the plan and stop (-WhatIf too)
+#   beeper-update.cmd -RestartOnly    no install, restart everything in order (a Beeper older than
+#                                     the installed one is still running)
+#   beeper-update.cmd -Force          reinstall even if not newer
+#   beeper-update.cmd -NoRelaunchGui  leave the app closed
+#   -NoElevate                        never ask for UAC
+#   -CloseAppOnly [-WaitSec n]        only close the app (default 30 s, then its tree is ended);
+#                                     {quit:true} or the close-app refusal
+#   -RelaunchApp                      relaunch the app even though it is not running now
+#   -Installer <exe> -Sha512 <b64>    install this file, not the pending folder's
+#   -StateFile <json>                 plan from a recorded state (tests); implies -DryRun
 #
-# ASCII ONLY, deliberately: PowerShell 5.1 decodes a BOM-less UTF-8 script as ANSI, so a single
-# em-dash in a comment is a parse error.
+# ASCII only: PowerShell 5.1 reads a BOM-less script as ANSI, so one non-ASCII character can be a
+# parse error.
 [CmdletBinding()]
 param(
   [Alias('WhatIf')][switch] $DryRun,

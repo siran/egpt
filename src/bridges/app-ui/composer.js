@@ -1,10 +1,9 @@
-// composer.js — a view's composer: a textarea that grows, Send (pressing it keeps the keyboard up; with a mouse Enter, or Ctrl+Enter, as Settings says),
-// and its draft in localStorage under `key`: any sent text the node has not taken yet, then the box's.
+// composer.js — a view's composer; its draft in localStorage keeps sent text the node has not taken.
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 
-// What sends where there is a mouse: 'enter' (Shift+Enter: a new line) or 'ctrl' (Ctrl or ⌘ with Enter; Enter alone: a new line).
+// What sends with a mouse: 'enter' (Shift+Enter: newline) or 'ctrl' (Ctrl/⌘+Enter).
 const SEND_KEY = 'egpt-send-key';
 export const withKeys = () => !!globalThis.matchMedia?.('(pointer: fine)').matches;
 export function sendKey() { try { return localStorage.getItem(SEND_KEY) === 'ctrl' ? 'ctrl' : 'enter'; } catch { return 'enter'; } }
@@ -35,7 +34,7 @@ export function composer({ key, label, onSend, above = null, lead = null }) {
   return {
     el,
     input,
-    // The box's text, emptied; it stays in the draft until settled(text).
+    // Empties the box; the text stays in the draft until settled(text).
     take() {
       const text = input.value;
       if (text.trim()) unsent.push(text);
@@ -45,7 +44,6 @@ export function composer({ key, label, onSend, above = null, lead = null }) {
       return text;
     },
     settled(text) { const i = unsent.indexOf(text); if (i >= 0) { unsent.splice(i, 1); save(); } },
-    // A block at the end, a blank line before it; saved at once, the caret after it.
     add(block) {
       const v = input.value.replace(/\s+$/, '');
       input.value = `${v ? `${v}\n\n` : ''}${block}`;

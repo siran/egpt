@@ -1,6 +1,5 @@
-// photo.js — how a photo from the gallery or the camera is sent: the app's Settings, Photos (egptNative.photoQuality():
-// 'standard' | 'hd' | 'original'); without it (a browser, the desktop) the Status page's choice, else 'hd'. Standard and HD are recompressed here, the EXIF
-// (location included, as far as the phone gave it) carried over; original goes untouched, as a document.
+// photo.js — how a photo is sent: standard and hd are recompressed here with the EXIF (location too) carried over;
+// original goes untouched, as a document.
 export const PRESETS = { standard: { long: 1600, quality: 0.8 }, hd: { long: 4096, quality: 0.9 } };
 
 const KEY = 'egpt-photo-quality';
@@ -20,23 +19,21 @@ export function setPhotoQuality(v) {
 export const isPhoto = (mime) => /^image\/(jpeg|png|webp|heic|heif|avif)$/.test(mime ?? '');
 export const shrinkable = (mime) => mime === 'image/jpeg' || mime === 'image/webp';   // a PNG keeps its transparency and sharp text
 
-// How a picked or shared file goes at `quality`; asFile (the File picker): as it is.
+// asFile (the File picker): as it is.
 export const howToSend = (type, quality, asFile = false) =>
   (asFile ? {} : quality === 'original' ? { document: isPhoto(type) } : { photo: shrinkable(type) ? quality : null });
 
-// The size that brings the long side to `long`; null: already within it.
 export function fit(width, height, long) {
   const k = long / Math.max(width, height);
   return k >= 1 ? null : [Math.max(1, Math.round(width * k)), Math.max(1, Math.round(height * k))];
 }
 
-// A WebP that may become a JPEG: neither animated nor with transparency.
+// A WebP that may become a JPEG: not animated, no transparency.
 export function stillOpaqueWebp(head) {
   const tag = String.fromCharCode(...head.subarray(12, 16));
   return tag === 'VP8 ' || (tag === 'VP8X' && !(head[20] & 0x12));
 }
 
-// A JPEG's EXIF segment (marker and length included), or null.
 export function exifOf(b) {
   if (b[0] !== 0xff || b[1] !== 0xd8) return null;
   for (let i = 2; i + 4 <= b.length && b[i] === 0xff && b[i + 1] !== 0xda;) {
@@ -48,7 +45,7 @@ export function exifOf(b) {
   return null;
 }
 
-// The segment for pixels already turned upright: Orientation 1, and no link to the old thumbnail. null: not readable.
+// For pixels already turned upright: Orientation 1, no link to the old thumbnail. null: not readable.
 export function uprightExif(segment) {
   const out = segment.slice(), tiff = 10;
   try {
@@ -71,7 +68,7 @@ export function withExif(jpeg, segment) {
   return out;
 }
 
-// The photo within the preset's size, as a JPEG; the file itself when it is within it already or cannot be decoded.
+// The file itself if already within the size or not decodable.
 export async function shrink(file, { long, quality }) {
   let bitmap = null;
   try {

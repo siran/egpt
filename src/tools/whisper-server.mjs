@@ -1,18 +1,7 @@
-// whisper-server.mjs — resident whisper.cpp server: load the model ONCE.
-//
-// The per-note whisper-cli path (transcribe.mjs) reloads the GGUF on every
-// call — ~10s+ fixed overhead with large-v3 (operator-measured on the GPU
-// worker, 2026-06-10). whisper.cpp ships `whisper-server.exe`, an HTTP
-// server that loads the model at startup and keeps it resident, exposing
-// an OpenAI-shaped POST /inference (multipart: file + response_format).
-// This module owns that server's lifecycle (spawn, readiness wait, crash
-// respawn with backoff) and a transcribe-over-HTTP function — mirroring
-// the resident llama-server pattern egpt already uses for @l.
-//
-// Used by the transcriptor WORKER (src/tools/transcriptor.mjs wiring in
-// egpt-spine.mjs) so the GPU box answers in ~encode+decode time, not +model-
-// load. The main spine's LOCAL fallback stays whisper-cli (rare path; no
-// reason to hold a resident model there).
+// Resident whisper.cpp server: whisper-server keeps the model loaded and serves POST /inference,
+// instead of whisper-cli reloading it per note (transcribe.mjs). This module owns its lifecycle
+// (spawn or adopt, readiness, respawn with backoff) and the transcribe-over-HTTP call. Used by
+// the transcriptor worker; the spine's local fallback stays whisper-cli.
 import { spawn, execFile } from 'node:child_process';
 import { readFile, unlink } from 'node:fs/promises';
 import { convertToWav16k, wavDurationSec, audioCtxFor } from './transcribe.mjs';
@@ -22,19 +11,13 @@ import { reapPort, portHolders, processService } from './reap-port.mjs';
 const READY_POLL_MS = 500;
 const WHISPER_CPP_DEFAULT_PORT = 8080;   // whisper.cpp's server listens here when given no --port
 
-// ── WHO MAY BE KILLED ON THE WHISPER PORT (dolly, 2026-09-16) ─────────────────────────────────
-// dolly runs whisper-server as the WhisperServer service (nssm, Auto, LocalSystem), outside the
-// eGPT profile, deliberately — the same way it runs its other model servers. The boot-time
-// stray reap targeted that process on every boot, and only failed to kill it because a
-// session-1 spine lacks the right to. A whisper-server is a STRAY — killable — only when it is a
-// whisper-server image AND a service is known NOT to own it. A service's server, a holder whose
-// owner could not be read, and anything that is not a whisper-server are left alone.
+// A whisper-server holding the port is a stray, and killable, only when it is a whisper-server
+// image AND known not to be owned by a service. Anything else, or an unreadable owner, is left.
 export function isStrayWhisperServer({ name = null, service } = {}) {
   return /^whisper-server(\.exe)?$/i.test(String(name ?? '')) && service === false;
 }
 
-// The reapPort options every whisper-port reap passes (boot's stray reap, and the reap before a
-// spawn below): the guard, the owner facts it needs, and a refusal that says why.
+// reapPort options for every whisper-port reap.
 export const STRAY_WHISPER_REAP = Object.freeze({
   mine: isStrayWhisperServer,
   mineLabel: 'a stray whisper-server that no service owns',
@@ -46,12 +29,9 @@ export const STRAY_WHISPER_REAP = Object.freeze({
   },
 });
 
-// Which Windows service runs whisper-server on `port` — { name, commandLine } or null — read
-// from the service registry (ImagePath, plus nssm's Parameters\Application/AppParameters), so
-// it answers even while that service's server is between lives and nothing listens: nssm
-// restarts it after an exit and large-v3 loads for seconds before whisper-server binds.
-// Measured ~0.3s for the scan on dolly, plus PowerShell's start. Asked only when nothing
-// answers on the port, before a spawn. Other platforms: null (not implemented).
+// The Windows service that runs whisper-server on `port` ({ name, commandLine } or null), read
+// from the service registry (ImagePath, and nssm's parameters) so it answers even while the
+// service is restarting or loading and nothing listens. Other platforms: null.
 const SERVICES_SCRIPT = [
   "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Services' -ErrorAction SilentlyContinue | ForEach-Object {",
   "try { $k = $_; $l = [string]$k.GetValue('ImagePath'); $pk = $k.OpenSubKey('Parameters');",
@@ -68,8 +48,8 @@ export function whisperServiceFor(port) {
   });
 }
 
-// Pure: the scan's "<service>\t<command line>" lines → the service whose whisper-server
-// listens on `port` (its --port, else whisper.cpp's default), or null.
+// The scan's "<service>\t<command line>" lines -> the service serving `port` (--port, else the
+// default), or null.
 export function parseWhisperServices(text, port) {
   for (const line of String(text ?? '').split(/\r?\n/)) {
     const tab = line.indexOf('\t');
@@ -83,46 +63,25 @@ export function parseWhisperServices(text, port) {
   return null;
 }
 
-// THE RESIDENT REGISTRY: every server this process started or adopted, until stop(). The
-// transcription pipeline's cli rung asks it before loading a model of its own
-// (src/transcription-pipeline.mjs): two large-v3 models in one 15.9 GB box is what ran dolly out
-// of memory on 2026-09-15. Returns { url, adopted } of one that is serving now, or null.
+// Every server this process started or adopted, until stop(). The cli rung asks before loading a
+// model of its own: two large-v3 models do not fit in memory. { url, adopted } or null.
 const residents = new Set();
 export function residentWhisperServer() {
   for (const r of residents) if (r.isAlive()) return { url: r.url, adopted: r.isAdopted() };
   return null;
 }
 
-// Spawn + supervise a resident whisper-server. Returns { url, stop,
-// isAlive }. Respawns on crash with backoff; stop() is idempotent.
+// Spawn and supervise a resident whisper-server -> { url, stop, isAlive }. Respawns with backoff;
+// stop() is idempotent.
 //
-// ADOPTION (operator 2026-09-02: "if installed, spine can monitor whisper.
-// whisper is not sine qua non"). If something is ALREADY serving on the port,
-// this does not reap it and does not spawn — it ADOPTS it: monitors it by the
-// same readiness probe, and never kills what it did not start. That is what
-// lets whisper-server run as an ordinary Windows service, in Session 0, with a
-// lifetime independent of the spine's — so a forced restart with nobody logged
-// in leaves transcription up.
+// If something already answers on the port it is ADOPTED: monitored, never reaped or killed, so
+// whisper-server can run as a Windows service without two supervisors fighting over the port.
+// A dead adopted server is not replaced: isAlive goes false and whisper-cli takes over. When
+// nothing answers, the service registry is asked first (whisperServiceFor): a service's server
+// that is restarting or loading is waited for, never spawned beside.
 //
-// It was NOT possible before, and the failure was not subtle: reapPort below
-// KILLS whatever holds the port and takes it, while a service is configured to
-// restart on exit. Two supervisors, one port, flapping forever (measured on
-// dolly, 2026-09-02). The probe-before-reap is the whole fix.
-//
-// An adopted server that DIES is not replaced here — isAlive goes false and the
-// transcription chain falls through to whisper-cli, its always-available floor.
-// That is the "not sine qua non" half: the spine reports the truth about a
-// server it does not own rather than fighting the service manager for it.
-//
-// A SERVICE BETWEEN LIVES IS STILL A SERVICE (dolly, 2026-09-16). The probe alone cannot see a
-// service's server that is restarting or still loading its model, and treated that as "nobody"
-// — reap and spawn a second model. When nothing answers, the service registry is asked first
-// (whisperServiceFor); a service that runs whisper-server on this port is WAITED FOR and
-// adopted, never spawned beside.
-//
-// adoptOnly: watch the port without ever spawning (no command or model needed) — boot uses it
-// on a node that configures no resident server, so a service's server there still reaches the
-// resident registry the cli rung asks. Returns at once; the monitor adopts when one answers.
+// adoptOnly: never spawn (no command or model needed); returns at once and the monitor adopts
+// when one answers, so it still reaches the resident registry.
 export async function startWhisperServer({
   command,                 // path to whisper-server(.exe)
   model,                   // GGUF model path (-m)
@@ -130,18 +89,16 @@ export async function startWhisperServer({
   port = 8089,
   language,                // optional ISO 639-1 default (-l); per-request can override
   extraArgs = [],
-  antiRepetition = true,   // -mc 0 -sns at launch (the server owns the loop, op 2026-06-16)
+  antiRepetition = true,  // -mc 0 -sns at launch
   readyTimeoutMs = 120_000,
   onLog = () => {},
   adoptOnly = false,
-  // INJECTION SEAMS (default to the real thing) — the adoption path has to be
-  // provable without a whisper binary on the box running the tests.
+  // Injection seams for tests.
   spawn: spawnFn = spawn,
   setPriority,
   reap: reapFn = reapPort,
   serviceFor: serviceForFn = whisperServiceFor,
-  // How often an ADOPTED server is re-probed. Only used when adopted: a server we
-  // spawned reports liveness from its own process handle, which needs no polling.
+  // Probe interval for an adopted server; a spawned one is watched by its process handle.
   adoptedProbeMs = 15_000,
 } = {}) {
   if (!adoptOnly && !command) throw new Error('startWhisperServer: command (whisper-server path) required');
@@ -149,23 +106,18 @@ export async function startWhisperServer({
   const url = `http://${host}:${port}`;
 
   let proc = null, stopped = false, backoff = 1000, ready = false, stableTimer = null;
-  // adopted: this server was already running when we arrived. We monitor it; we never own it.
+  // adopted: already running; monitored, never owned.
   let adopted = false, adoptedTimer = null;
 
   const spawnOnce = () => {
     if (stopped) return;
     const args = ['-m', model, '--host', host, '--port', String(port)];
     if (language) args.push('-l', String(language));
-    // Anti-repetition at the resident server (the LIVE path, op 2026-06-16): same
-    // flags as the whisper-cli builder — -mc 0 (no cross-segment context) + -sns
-    // (suppress non-speech tokens). Verified on the build's cli; if the server
-    // rejected one it would fail readiness and the spine falls back to local
-    // whisper (slower, not broken). extraArgs after, so config can override.
+    // -mc 0 -sns against repetition, as in the whisper-cli builder; extraArgs come after so
+    // config can override.
     if (antiRepetition) args.push('-mc', '0', '-sns');
     args.push(...extraArgs.map(String));
-    // Free the port first: a prior whisper-server orphaned by a soft restart
-    // (Windows doesn't kill the child with the parent) would still hold it and
-    // block this bind. GUARDED: only a stray whisper-server no service owns. See reap-port.mjs.
+    // Free the port: a soft restart on Windows orphans the child, which keeps it. Guarded.
     reapFn(port, onLog, STRAY_WHISPER_REAP);
     onLog(`whisper-server: spawning ${command} ${args.join(' ')}`);
     proc = spawnFn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -182,7 +134,7 @@ export async function startWhisperServer({
       backoff = Math.min(backoff * 2, 30_000);
     });
     proc.on('error', (e) => onLog(`whisper-server: spawn error — ${e?.message ?? e}`));
-    // Reset backoff after a stable minute (a fast crash-loop keeps the cap).
+    // Reset backoff after a stable minute.
     stableTimer = setTimeout(() => { if (proc && !stopped) backoff = 1000; }, 60_000);
   };
 
@@ -196,8 +148,7 @@ export async function startWhisperServer({
   const adopt = (line) => {
     adopted = true;
     onLog(line);
-    // Monitor: keep `ready` honest so isAlive stops lying the moment it goes away.
-    // unref so this timer never holds the process open.
+    // Keep `ready` honest; unref so the timer does not hold the process open.
     adoptedTimer = setInterval(async () => {
       if (stopped) return;
       const up = await pingReady();
@@ -207,8 +158,7 @@ export async function startWhisperServer({
     adoptedTimer.unref?.();
   };
 
-  // PROBE FIRST. An answer here means a whisper-server is already serving this port —
-  // a service, or a previous spine's resident server — so adopt it rather than reap it.
+  // Probe first: anything already serving the port is adopted, not reaped.
   if (await pingReady()) {
     ready = true;
     adopt(`whisper-server: ADOPTED the server already serving ${url} — monitoring it, not supervising it`);
@@ -244,17 +194,16 @@ export async function startWhisperServer({
       }
       return true;
     },
-    // An adopted server has no `proc` of ours — its liveness is the probe's verdict.
+    // An adopted server has no `proc`; its probe decides.
     isAlive: () => ready && (adopted || !!proc),
-    // True when this server belongs to someone else (a service, another spine).
+    // True when the server belongs to someone else.
     isAdopted: () => adopted,
     stop: () => {
       stopped = true;
       residents.delete(handle);
       if (stableTimer) { clearTimeout(stableTimer); stableTimer = null; }
       if (adoptedTimer) { clearInterval(adoptedTimer); adoptedTimer = null; }
-      // NEVER kill an adopted server: we did not start it, and on a service-managed
-      // box killing it here is exactly the flap this module now avoids.
+      // Never kill an adopted server: its service would fight us for the port.
       if (!adopted) { try { proc?.kill(); } catch { /* already gone */ } }
       proc = null;
     },
@@ -263,8 +212,8 @@ export async function startWhisperServer({
   return handle;
 }
 
-// One decode at a time on one server. A fresh note goes before the next piece of a long recording; recordings already
-// started resume oldest first. take() -> { ready, between, release }.
+// One decode at a time per server. A fresh note goes before the next piece of a long recording;
+// started recordings resume oldest first. take() -> { ready, between, release }.
 export function createTurns() {
   let busy = false, seq = 0;
   const fresh = [], resumed = [];
@@ -289,9 +238,9 @@ export function createTurns() {
   };
 }
 
-// ── LONG RECORDINGS ARE DECODED IN PIECES ────────────────────────────────────
-// Up to PIECE_MAX_SEC is one request. Longer is cut at the quietest 0.3s between PIECE_MIN_SEC and PIECE_MAX_SEC, so
-// a waiting note is at most one piece away (~15s on the GPU). No piece is shorter than PIECE_TAIL_SEC.
+// Up to PIECE_MAX_SEC is one request. Longer audio is cut at the quietest 0.3s between
+// PIECE_MIN_SEC and PIECE_MAX_SEC, so a waiting note is at most one piece away. No piece is
+// shorter than PIECE_TAIL_SEC.
 export const PIECE_MAX_SEC = 60;
 const PIECE_MIN_SEC = 40;
 const PIECE_TAIL_SEC = 10;
@@ -349,10 +298,9 @@ export function splitWav(bytes) {
   return pieces;
 }
 
-// ── A GIVEN-UP DECODE IS NEVER OVERLAPPED ────────────────────────────────────
-// Aborting the request does not surely stop the server's decode (only newer builds notice the closed connection).
-// /inference holds one lock, so a request with no file is answered only once the server is free. One that is not
-// answered either is stuck: restart it, when it is ours to restart.
+// A given-up decode is never overlapped: aborting the request may not stop the server's decode.
+// /inference holds one lock, so a request with no file is answered only once it is free; if that
+// is not answered either, restart the server, when it is ours.
 async function settle(url, ms, restart, log) {
   const probe = new FormData();
   probe.append('probe', '1');
@@ -394,22 +342,20 @@ async function infer(wav, { url, language, audio_ctx, timeoutMs, restart, detect
   try { return JSON.parse(body); } catch { return {}; }
 }
 
-// Transcribe one audio file via a running whisper-server's /inference.
-// Converts to 16kHz WAV first (whisper's required input), POSTs multipart,
-// returns the transcript text (or null on empty). Throws on transport/HTTP
-// error so the caller can fall back. `timeoutMs` is the floor of a request's limit (2s more per second of audio);
-// `between` is awaited between the pieces of a long recording.
+// Transcribe a file through a running server: 16kHz WAV, multipart POST -> text, or null if
+// empty. Throws on transport or HTTP errors so the caller can fall back. timeoutMs is the floor
+// of a request's limit (2s more per second of audio); `between` is awaited between the pieces of
+// a long recording.
 export async function transcribeViaWhisperServer(audioPath, { url, ffmpeg = 'ffmpeg', language, audio_ctx, timeoutMs = 120_000, convert = convertToWav16k, restart, between }, log = () => {}, meta = null) {
   const t0 = Date.now();
   let wav;
   try {
     wav = await convert(audioPath, ffmpeg);
     const bytes = await readFile(wav);
-    const durationSec = wavDurationSec(bytes.length);   // duration from the WAV we just made (#3)
+    const durationSec = wavDurationSec(bytes.length);
     if (meta) meta.durationSec = durationSec;
     const pieces = splitWav(bytes);
-    // With no language set, the first piece that has text names it for the rest: a whole-file request also detects
-    // it once, from the start.
+    // With no language set, the first piece with text names it for the rest.
     let lang = language, detect = pieces.length > 1 && (!language || language === 'auto');
     const texts = [];
     for (const [i, piece] of pieces.entries()) {
@@ -428,10 +374,8 @@ export async function transcribeViaWhisperServer(audioPath, { url, ffmpeg = 'ffm
   }
 }
 
-// Adapter: a (audioPath, cfg, log) => text function — the shape
-// startTranscriptorServer's `transcribe` option expects — bound to a
-// running server. Errors return null so the worker reports a 422 (and the
-// main spine falls back to its local whisper), never a 500 storm.
+// The `transcribe` shape startTranscriptorServer expects, bound to a running server. Errors
+// return null, so the worker answers 422 and the spine falls back to local whisper.
 export function makeWhisperServerTranscriber({ url, ffmpeg, language, audio_ctx, timeoutMs, convert, restart }) {
   return async function transcribe(audioPath, cfg = {}, log = () => {}, meta = null, between) {
     try {

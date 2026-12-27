@@ -1,9 +1,7 @@
-// src/cli-host.mjs — the daemon HOLDS every being's `claude` process and its stdio, so a spine restart
-// (/upgrade, /restart, a config restart, a crash) never ends a session or its background agents
-// (operator 2026-10-16: "when egpt is back, it keeps talking with the threads as if nothing had
-// changed"). Same shape as chrome-host.mjs: the daemon end holds processes and buffers their output;
-// what to spawn, write and kill is decided by the spine (warm-cli-session through the warm pool) and
-// arrives over the IPC slot of the spine's spawn. This file reloads only when the daemon does.
+// cli-host.mjs — the daemon holds every being's `claude` process and its stdio, so a spine restart never
+// ends a session or its background agents. The daemon end holds processes and buffers their output; the
+// spine (through the warm pool) decides what to spawn, write and kill, over the IPC slot of its spawn.
+// This file reloads only when the daemon does.
 //
 // spine → daemon: cli:hello · cli:spawn{hid, key, meta, bin, args, cwd, env} · cli:in{hid, data}
 //                 · cli:end{hid} · cli:kill{hid} · cli:list{id} · cli:adopt{id, hid}
@@ -31,7 +29,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
   const tell = (m) => { if (spine?.connected) spine.send(m); };
   const owned = (rec) => rec.owner !== null && rec.owner === spine && spine.connected;
 
-  // What the CLI's events say, delivered or not: whether a turn is open, task start times, the thread.
+  // Tracked from every event, delivered or not: whether a turn is open, task start times, the thread.
   function track(rec, ev) {
     if (typeof ev?.session_id === 'string' && !rec.sessionId) rec.sessionId = ev.session_id;
     if (ev?.type === 'result' && ev.origin?.kind !== 'task-notification') rec.open = false;
@@ -39,7 +37,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
       for (const t of Array.isArray(ev.tasks) ? ev.tasks : []) if (!rec.since.has(t.task_id)) rec.since.set(t.task_id, Date.now());
     }
   }
-  // …and what a spine has been handed: the state an adopter starts from, before the buffer.
+  // …and from what a spine has been handed: the state an adopter starts from, before the buffer.
   function delivered(rec, ev) {
     if (ev?.type === 'system' && ev.subtype === 'init' && typeof ev.model === 'string') rec.model = ev.model;
     if (ev?.type === 'system' && ev.subtype === 'background_tasks_changed') rec.tasks = Array.isArray(ev.tasks) ? ev.tasks : [];
@@ -113,7 +111,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
     try { rec.child.stdin.write(data); } catch { /* exiting — its close says so */ }
   }
 
-  // The new spine takes a held session: what it was handed before the buffer, then the buffer itself.
+  // The new spine takes a held session: its state first, then the buffer.
   function adopt(id, hid) {
     const rec = procs.get(hid);
     if (!rec) return tell({ t: 'cli:reply', id, error: `no held session ${hid}` });
@@ -139,7 +137,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
     if (!rec) return;
     if (m.t === 'cli:in') write(rec, m.data);
     else if (m.t === 'cli:end') { try { rec.child.stdin.end(); } catch { /* already closing */ } }
-    // Ended by its spine: never offered for adoption again, whenever its process is seen to go.
+    // killed by its spine: never offered for adoption again
     else if (m.t === 'cli:kill') { rec.ending = true; try { rec.child.kill(); } catch { /* already gone */ } }
   }
 
@@ -160,7 +158,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
   }
 
   return {
-    // Each spine the daemon spawns, in turn. Its sessions stay up, held and buffered, until the next adopts them.
+    // Call for each spine the daemon spawns. Sessions stay up, held and buffered, until the next adopts them.
     attach(child) {
       dropped();
       spine = child;
@@ -173,15 +171,13 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
         helloTimer?.unref?.();
       }
     },
-    // A spine leaving with 44 (/rewind): nothing will adopt these, so they end, as they did when the
-    // spine held them.
+    // A spine exiting 44 (/rewind): nothing will adopt these, so they end.
     endAll,
     get size() { return procs.size; },
   };
 }
 
-// A child_process look-alike for warm-cli-session / sandbox-cli-session: stdout and stderr hold what
-// arrives before anyone listens, so an adopted session's replay is never lost.
+// A child_process look-alike; its streams hold what arrives before anyone listens, so a replay is not lost.
 function heldStream() {
   const s = new EventEmitter();
   const held = [];

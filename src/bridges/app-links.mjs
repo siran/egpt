@@ -1,28 +1,22 @@
-// app-links.mjs — details under the links the phone logs (notes links-YYYY-MM-DD, app-notes.mjs), on a node with
-// limbs.app.links.details. Under each link line, indented lines the app ignores:
-//   - 23:22 https://youtube.com/watch?v=abc (via YouTube)
-//     - title: Name of the video · Channel
-//     - sent: 2026-12-19 23:25 · Dando · whatsapp          (the operator's own line: the person, or the group)
-//     - got: 2026-12-18 10:02 · Ana · HFM · telegram       (someone else's: sender · group (none in a 1:1) · network)
-// Messages come from the spine's `ingested` observer (spine.mjs), notes through the app limb's { list, edit, onChange }. Every
-// pass is idempotent: it adds what is missing and writes nothing when nothing is, so a note read twice, or by two passes, gets
-// no line twice. The title is the page's own text, fetched once and once more later, only from public addresses.
+// app-links.mjs — indented details under the links of the links-YYYY-MM-DD notes (title, sent:, got:), when
+// limbs.app.links.details is on:
+//     - got: 2026-12-18 10:02 · Ana · HFM · telegram       (sender · group, none in a 1:1 · network)
+// Every pass is idempotent: it only adds what is missing. A title is text from outside, fetched only from public addresses.
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { isIP, BlockList } from 'node:net';
 
 export const NOTE_RE = /^links-(\d{4}-\d{2}-\d{2})$/;
-const LINK_RE = /^- (\d{2}):(\d{2}) (\S+?)(?: \(via (.*)\))?\s*$/;   // the app's own
+const LINK_RE = /^- (\d{2}):(\d{2}) (\S+?)(?: \(via (.*)\))?\s*$/;
 const DETAIL_RE = /^[ \t]+- (title|sent|got): (.*?)\s*$/;
 const INDENTED_RE = /^[ \t]+\S/;
 const DAY_MS = 86_400_000;
 const WINDOW_DAYS = 30, MAX_SIGHTINGS = 300, MAX_LINES = 10, MAX_TITLE = 150;
 const UA = 'Mozilla/5.0 (compatible; link-preview)';
 
-// ── the same link ──
 const DROP = /^(utm_.*|fbclid|gclid|igsh|igshid|si|ref_src|ref_url|mc_cid|mc_eid|yclid|msclkid|_hsenc|_hsmi)$/i;
-// A link as one comparable key, or null: no scheme, fragment, www., trailing slash or tracking parameters; YouTube by its video id.
+// A comparable key, or null: tracking parameters and www. don't count; YouTube by video id.
 export function normalizeLink(raw) {
   let u;
   try { u = new URL(String(raw)); } catch { return null; }
@@ -35,7 +29,6 @@ export function normalizeLink(raw) {
   return `${host}${u.port ? `:${u.port}` : ''}${u.pathname.replace(/\/+$/, '')}${q ? `?${q}` : ''}`;
 }
 
-// The links in a message's text, as written.
 export function linksIn(text) {
   return (String(text ?? '').match(/https?:\/\/[^\s<>"]+/gi) ?? []).map((u) => {
     u = u.replace(/[.,;:!?'"»\]]+$/, '');
@@ -43,7 +36,6 @@ export function linksIn(text) {
   });
 }
 
-// ── one line of text ──
 const CTRL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+/g;
 const oneLine = (s, max = 60) => {
   const t = [...String(s ?? '').replace(CTRL, ' ').replace(/\s+/g, ' ').trim()];
@@ -58,7 +50,6 @@ const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
   return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : ' ';
 });
 
-// The page's own title: og:title, else <title>; one line, MAX_TITLE long at most; null when it has none.
 export function titleOfPage(html) {
   const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)].map((m) => [m[1].toLowerCase(), m[2] ?? m[3] ?? m[4]]));
   let t = null;
@@ -70,16 +61,13 @@ export function titleOfPage(html) {
   return t == null ? null : oneLine(decode(t), MAX_TITLE) || null;
 }
 
-// ── fetching a page: text from outside ──
 const blocked = new BlockList();
 for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24],
   ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]]) blocked.addSubnet(a, n, 'ipv4');
 for (const [a, n] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32], ['64:ff9b::', 96], ['2002::', 16]]) blocked.addSubnet(a, n, 'ipv6');
-// Whether a page may be fetched from this address: not loopback, private, link-local (the cloud metadata address included), nor reserved.
 export const isPublicIp = (ip) => { const f = isIP(ip); return f !== 0 && !blocked.check(ip, f === 4 ? 'ipv4' : 'ipv6'); };
 
-// GET `u` from the address already checked (the connection is pinned to it, so a second DNS answer cannot change it); no cookies;
-// { status, location, type, text }, the body cut at maxBytes.
+// The connection is pinned to the checked address, so a second DNS answer cannot change it.
 function nodeRequest(u, { address, family, maxBytes, timeoutMs, accept }) {
   return new Promise((resolve, reject) => {
     const req = (u.protocol === 'https:' ? https : http).request(u, {
@@ -99,7 +87,7 @@ function nodeRequest(u, { address, family, maxBytes, timeoutMs, accept }) {
   });
 }
 
-// get(url, accept): the page at a public http(s) address, redirects (few) followed and each one checked again, after DNS resolution; throws otherwise.
+// Every redirect is checked again after DNS resolution; throws on a non-public address.
 export function createPageGetter({ lookup = (h) => dns.lookup(h, { all: true }), request = nodeRequest, maxRedirects = 3, maxBytes = 256 * 1024, timeoutMs = 8000 } = {}) {
   return async (url, accept = '*/*') => {
     let u = new URL(url);
@@ -121,7 +109,7 @@ export function createPageGetter({ lookup = (h) => dns.lookup(h, { all: true }),
   };
 }
 
-// getTitle(url, key): "Name of the video · Channel" from YouTube's oEmbed, else the page's own title; throws when there is none.
+// YouTube's oEmbed, else the page's title; throws when there is none.
 export function createTitleGetter({ get = createPageGetter() } = {}) {
   return async (url, key) => {
     if (key.startsWith('yt:')) {
@@ -139,16 +127,13 @@ export function createTitleGetter({ get = createPageGetter() } = {}) {
   };
 }
 
-// ── the note ──
-// The end of the lines under a link line: the indented ones that follow it.
 const blockEnd = (lines, i) => { let j = i + 1; while (j < lines.length && INDENTED_RE.test(lines[j])) j++; return j; };
-// One line per (kind, chat, day): the key of a sent: / got: line as written (a got: has its chat third, or the sender second in a 1:1).
+// A got: line has its chat third, or the sender second in a 1:1.
 const keyOf = (kind, rest) => {
   const p = rest.split(' · ');
   return `${kind}|${kind === 'got' && p.length >= 4 ? p[2] : p[1]}|${p[0].slice(0, 10)}`;
 };
 
-// The links of a note: [{ key, url, hasTitle }].
 export function linksOf(body) {
   const lines = String(body).split('\n'), out = [];
   lines.forEach((l, i) => {
@@ -158,8 +143,7 @@ export function linksOf(body) {
   return out;
 }
 
-// The body with what wants(key) → { title, lines: [{ key, text }] } holds and the note lacks, under each link line. Every other
-// byte stays; a title already there stays; a (kind, chat, day) already there is not added again; MAX_LINES sent/got at most.
+// Every other byte of the body stays.
 export function addDetails(body, wants) {
   const lines = String(body).split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -177,7 +161,6 @@ export function addDetails(body, wants) {
   return lines.join('\n');
 }
 
-// ── the sightings ──
 function stamp(ts, timeZone) {
   const f = (tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(ts);
   let p;
@@ -192,16 +175,14 @@ const lineOf = (s, timeZone) => {
     : { key: `got|${s.chat ?? s.sender}|${date}`, text: `got: ${date} ${time} · ${s.sender} · ${s.chat ? `${s.chat} · ` : ''}${s.network}` };
 };
 
-// The feature. observe(ev, { human }) is the spine's `ingested`; start() listens to the notes.
-//   notes: the app limb's { list, edit, onChange }.   getTitle(url, key): see createTitleGetter.
-//   timer(fn, ms): setTimeout; the batch (one write for additions close together) and the one later retry run on it.
+// observe(ev, { human }) is the spine's `ingested`. timer: runs the write batch and the one later retry.
 export function createAppLinks({ notes, getTitle = createTitleGetter(), now = Date.now, timeZone = null, log = () => {}, batchMs = 1500, retryMs = 10 * 60_000,
   timer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; } }) {
-  const sightings = [];          // the last MAX_SIGHTINGS links heard in messages, newest last: what a link new to the node looks back at
-  const index = new Map();       // note id → its body as last read
-  const dirty = new Set();       // note ids to look at again
-  const titles = new Map();      // key → title
-  const tries = new Map();       // key → { n, at }: a title looked for n times (twice at most), last at `at`
+  const sightings = [];          // newest last: what a link new to the node looks back at
+  const index = new Map();
+  const dirty = new Set();
+  const titles = new Map();
+  const tries = new Map();       // key → { n, at }: a title is tried twice at most
   let cursor = 0, batch = null, retry = null, running = Promise.resolve(), stopListening = null;
 
   const inWindow = (id) => id.slice(6) >= new Date(now() - WINDOW_DAYS * DAY_MS).toISOString().slice(0, 10);
@@ -212,7 +193,7 @@ export function createAppLinks({ notes, getTitle = createTitleGetter(), now = Da
     if (!keys.size) return;
     const network = name(ev.raw?.network ?? ev.surface), group = ev.raw?.chatType === 'group', ts = ev.ts ?? now();
     for (const key of keys) {
-      sightings.push(ev.isSender === true || ev.authorized === true   // his own account, or his id where a bot hears him (Telegram)
+      sightings.push(ev.isSender === true || ev.authorized === true   // the operator's own account, or their id where a bot hears them (Telegram)
         ? { key, ts, kind: 'sent', label: name(ev.chatName ?? ev.chatId), network }
         : { key, ts, kind: 'got', sender: name(ev.senderName ?? ev.senderId), chat: group ? name(ev.chatName ?? ev.chatId) : null, network });
       for (const [id, body] of index) if (linksOf(body).some((l) => l.key === key)) dirty.add(id);
@@ -222,7 +203,6 @@ export function createAppLinks({ notes, getTitle = createTitleGetter(), now = Da
   }
 
   function schedule() { if (!batch) batch = timer(() => { batch = null; run(); }, batchMs); }
-  // A pass: the notes read, the titles looked for, the additions written; resolves when it is done.
   function run() {
     running = running.then(pass).catch((e) => log(`${e?.message ?? e}`));
     return running;

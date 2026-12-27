@@ -1,11 +1,7 @@
-// lag-probe.mjs — is the spine's one event loop keeping up? (operator 2026-10-18, after 10-15:
-// 2+ min behind for every chat, unnoticed until "E isn't answering").
-//
-// Every every_ms: the loop delay (perf_hooks histogram) and the fast pump's oldest wait. Over
-// threshold_ms → ONE line to the logging group with what the process can see without a debug port.
-// Re-posted at most every 10 min while it lasts; one "recovered" line after a clean minute.
-// A one-line baseline goes to the node log every 5 min.
-// A gap the node slept through (wall clock ≫ monotonic, or a Windows standby in the System log) → one 💤 line.
+// lag-probe.mjs — is the spine's event loop keeping up? Every every_ms it reads the loop delay and the fast pump's oldest wait.
+// Over threshold_ms: one line to the logging group with what the process can see without a debug port, repeated at most every
+// 10 min, then one "recovered" line after a clean minute. A baseline goes to the node log every 5 min. A gap the node slept
+// through (wall clock ≫ monotonic, or a Windows standby in the System log) is one 💤 line instead.
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { cpus as osCpus, freemem, totalmem } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -24,7 +20,7 @@ const mb = (b) => `${Math.round(b / 2 ** 20)}MB`;
 const gb = (b) => (b / 2 ** 30).toFixed(1);
 const short = (s) => { s = String(s ?? ''); return s.length > 24 ? `${s.slice(0, 23)}…` : s; };
 
-// Two windows (per sample, per summary). The histogram records timer intervals: minus resolution = delay.
+// Two windows (per sample, per summary). The histogram records timer intervals: minus `resolution` = delay.
 export function createLoopDelay({ resolution = 20 } = {}) {
   const hs = [monitorEventLoopDelay({ resolution }), monitorEventLoopDelay({ resolution })];
   for (const h of hs) h.enable();
@@ -33,7 +29,7 @@ export function createLoopDelay({ resolution = 20 } = {}) {
   return { sample: () => read(hs[0]), summary: () => read(hs[1]), stop: () => { for (const h of hs) h.disable(); } };
 }
 
-// typeperf: % of one core per process. PDH sees every account's processes (Get-Process does not, unelevated).
+// typeperf: % of one core per process. PDH sees every account's processes; Get-Process does not, unelevated.
 export function parseTypeperf(out) {
   const rows = String(out ?? '').split(/\r?\n/).filter((l) => l.startsWith('"'));
   if (rows.length < 2) return [];
@@ -43,7 +39,7 @@ export function parseTypeperf(out) {
     .map((h, i) => ({ name: /\\Process\((.*)\)\\/.exec(h)?.[1] ?? h, pct: Number(vals[i]) }))
     .filter((p) => Number.isFinite(p.pct) && !['_Total', 'Idle', 'typeperf'].includes(p.name));
 }
-// ps pcpu: a decaying average on macOS, the lifetime average on Linux.
+// ps pcpu: a decaying average on macOS, a lifetime average on Linux.
 export function parsePs(out) {
   return String(out ?? '').split('\n').map((l) => /^\s*([\d.]+)\s+(.+?)\s*$/.exec(l)).filter(Boolean)
     .map((m) => ({ name: m[2].split('/').pop(), pct: Number(m[1]) }));
@@ -57,7 +53,7 @@ export async function topProcesses({ platform = process.platform, exec = run } =
     : parsePs(await exec('ps', ['-Ao', 'pcpu=,comm=']));
   return all.sort((a, b) => b.pct - a.pct).slice(0, 3);
 }
-// Windows keeps the loop's clock running through standby: did the System log record one in [from, to]?
+// Windows keeps the monotonic clock running through standby, so the System log is asked whether one happened in [from, to].
 export async function sleptBetween(from, to, { platform = process.platform, exec = run } = {}) {
   if (platform !== 'win32') return false;
   const at = (ms) => new Date(ms).toISOString();
@@ -65,8 +61,8 @@ export async function sleptBetween(from, to, { platform = process.platform, exec
   return /^Event\[/m.test(await exec('wevtutil', ['qe', 'System', `/q:${q}`, '/c:1', '/f:text']));
 }
 
-// THE INTAKE CAP (spine.mjs lanes): how many chats' fast phases run at once, from the last sample.
-// A quarter of it when memory runs low or the machine or the loop is busy, one past the edge.
+// The intake cap (spine.mjs lanes): how many chats' fast phases run at once. A quarter when memory is low or the machine or
+// loop is busy, one past the edge.
 export const INTAKE_LANES = 8;
 export function intakeCap(load) {
   if (!load) return INTAKE_LANES;
@@ -78,12 +74,12 @@ export function intakeCap(load) {
 }
 
 export function createLagProbe({
-  config = () => null,          // () => config.lag_probe, read every sample
-  report = null,                // (text) => Promise — the logging group
+  config = () => null,  // read every sample
+  report = null,  // (text) => Promise: the logging group
   note = () => {},              // the node log
   backlog = () => ({}),         // () => ({ fast: { queueDepth, oldestMs }, turns: [[convKey, n]] })
   now = () => Date.now(),
-  mono = () => performance.now(),   // stands still while Linux/macOS sleep
+  mono = () => performance.now(),  // stands still while Linux/macOS sleep
   loop: loopIn = null,          // { sample, summary, stop }; createLoopDelay() at start
   cpuUsage = () => process.cpuUsage(),
   elu = (a, b) => performance.eventLoopUtilization(a, b),
@@ -96,7 +92,7 @@ export function createLagProbe({
 } = {}) {
   const knob = (k) => { const v = config()?.[k]; return v > 0 ? v : LAG_DEFAULTS[k]; };
 
-  // A cumulative counter read over the sample window and the summary window.
+  // A cumulative counter read over the sample and summary windows.
   function windows(read, diff) {
     let s = null, m = null;
     return {
@@ -113,10 +109,10 @@ export function createLagProbe({
     return { b, t, cores: cs.length };
   }, (n, o) => ({ pct: ((n.b - o.b) / Math.max(1, n.t - o.t)) * 100, cores: n.cores }));
 
-  // --- spine steps: timed in place, the slowest kept per summary window (this one + the last) ---
+  // Spine steps, timed in place; the slowest kept for this summary window and the last.
   const open = new Set();
   let slow = [], slowPrev = [];
-  const names = new Map();      // chatId -> chatName, to name a turn key's chat
+  const names = new Map();  // chatId → chatName
   const chatOf = (ev) => short(ev?.chatName || ev?.chatId || '-');
   function record(s) {
     if (slow.length >= SLOWEST && s.ms <= slow[SLOWEST - 1].ms) return;
@@ -134,7 +130,6 @@ export function createLagProbe({
   }
   const slowest = () => [...slow, ...slowPrev].sort((a, b) => b.ms - a.ms).slice(0, SLOWEST).map((s) => ({ name: s.name, chat: chatOf(s.ev), ms: s.ms }));
 
-  // --- the line ---
   function post(line) {
     note(line);
     if (report) Promise.resolve().then(() => report(line)).catch((e) => note(`lag probe: logging group refused the line — ${e?.message ?? e}`));
@@ -163,7 +158,6 @@ export function createLagProbe({
     post(`${head} — ${parts.join(' · ')}`);
   }
 
-  // --- the sample ---
   let lagging = null;           // { since, postedAt, worst, clearSince }
   let fastMax = 0, summaryAt = 0, timer = null, loop = null, last = null, prev = null, ruling = Promise.resolve();
   function sample() {
@@ -180,7 +174,7 @@ export function createLagProbe({
     ruling = ruling.then(() => judge(t, lag, l, sys, gap)).catch((e) => note(`lag probe: ${e?.message ?? e}`));
     if (t - summaryAt >= SUMMARY_MS) summarize(t);
   }
-  // In sample order: a sample waits behind the previous one's sleep check.
+  // A sample waits behind the previous one's sleep check, so they are judged in order.
   async function judge(t, lag, l, sys, gap) {
     const fire = (head) => alert(head, l, sys).catch((e) => note(`lag probe: ${e?.message ?? e}`));
     if (lag >= knob('threshold_ms')) {
@@ -239,6 +233,6 @@ export function createLagProbe({
     loop?.stop?.();
     loop = null;
   }
-  // The last sample's load ({ cpu, busy, free, total }), null before the first: intakeCap's input.
+  // load(): { cpu, busy, free, total } of the last sample, null before it: intakeCap's input.
   return { start, stop, time, slowest, load: () => last };
 }

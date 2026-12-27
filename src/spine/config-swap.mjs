@@ -1,8 +1,5 @@
-// config-swap.mjs — which config.yaml keys need a spine restart (step B, 2026-10-16).
-//
-// boot.mjs swaps a changed config.yaml in (getConfig() returns the new one) unless the change
-// touches a key below: those are bound ONCE at boot — a dialled bridge, a bound port, a resolved
-// service profile — and nothing re-reads them. A key boot starts binding once belongs here.
+// config-swap.mjs — which config.yaml keys need a spine restart. boot swaps a changed config in live unless it touches
+// a key below: those are bound once at boot and never re-read. A key boot starts binding once belongs here.
 import { isDeepStrictEqual } from 'node:util';
 import { LEGACY_BLOCKS } from '../loop-guard.mjs';
 import { chatboxNames } from '../bridges/http.mjs';
@@ -22,7 +19,7 @@ export const RESTART_KEYS = [
   'default_time_zone',                                                    // resolved once for identity, transcript, spine, commands
   'sync',                                                                 // room file names (room-core setRoomNode), reconciled at start on a change
   'warm.max', 'warm.idle_ttl_ms', 'warm.idle_ttl_by_class',               // the warm pool's own limits
-  'loop_guard', ...Object.values(LEGACY_BLOCKS), 'turn_timeout_ms',      // both loop-guard halves (+ pre-0044 keys), the per-turn backstop
+  'loop_guard', ...Object.values(LEGACY_BLOCKS), 'turn_timeout_ms',      // both loop-guard halves, the per-turn backstop
 ];
 
 const isMap = (v) => v != null && typeof v === 'object' && !Array.isArray(v);

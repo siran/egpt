@@ -1,9 +1,9 @@
-// transcribe-requests.mjs — one node asks another to transcribe a note, through the knowledge folder Syncthing shares:
+// transcribe-requests.mjs — one node asks another to transcribe a note, through the shared knowledge folder:
 //   knowledge/_transcribe/<to>/<from>.<sha256>.req.json   { sha, size, ext, until, audio: base64 }
 //   knowledge/_transcribe/<to>/<from>.<sha256>.ans.json   { transcript, durationSec } | { error }
 // `_` cannot start a node name. The request carries its audio, so there is one file to arrive and no path to follow.
-// The asker (the `synced` rung with ask: true, late-transcripts) writes a request and removes both files; the named node
-// (answer_with in its profile) only writes the answer. Temp names are KNOWLEDGE_IGNORE's, then renamed.
+// The asker writes a request and removes both files; the named node (answer_with in its profile) only writes the
+// answer. Temp names are ones KNOWLEDGE_IGNORE skips.
 import { mkdir, readdir, readFile, writeFile, rename, rm, lstat, access } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { sha256Hex } from '../tools/decode-once.mjs';
@@ -49,8 +49,7 @@ export function createTranscribeRequests({ root, node, now = Date.now }) {
   };
 }
 
-// The named node's side: a poll of its own request dir, oldest request first, one short and one long at a time (the
-// whisper queue behind `transcribe` decodes one piece at a time).
+// The named node's side: polls its own request dir, oldest first, one short and one long request at a time.
 export function createTranscribeAnswerer({
   root, node,
   transcribe,            // async (audioPath, meta) -> transcript | null: this node's own chain, its answer_with rungs

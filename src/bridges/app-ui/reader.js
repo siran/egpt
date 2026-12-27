@@ -1,7 +1,4 @@
-// reader.js — a chat's file read in the app (#/view/<chat id>/<file id>): markdown as an article, text in a <pre>, HTML
-// in a frame sandboxed with nothing allowed (no script, no same-origin), from GET /app/files/<id>?view=1. Under it, notes:
-// each a message to the same chat, its first line "📄 <file> › <section>"; a passage selected in the text can be quoted.
-// reader(): the same for a file of a conversation's folder (folder.js), an image shown as it is.
+// reader.js — a file read in the app, with notes to the chat. HTML is shown in a frame sandboxed with nothing allowed.
 import { api, request, sendText, newId, chatPath, openInApp, BASE } from './api.js';
 import { h, header, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
@@ -15,7 +12,7 @@ const SENT_MS = 3000;
 const TEXT_EXTS = 'txt text log csv tsv json jsonl ndjson yaml yml toml ini conf cfg xml srt vtt diff patch'.split(' ');
 const BY_EXT = { md: 'md', markdown: 'md', html: 'html', htm: 'html', ...Object.fromEntries(TEXT_EXTS.map((e) => [e, 'text'])) };
 
-// 'md' | 'text' | 'html' for a file the reader shows, else null: by its extension, else its type.
+// 'md' | 'text' | 'html', else null.
 export function readable(f) {
   const ext = /\.([a-z0-9]+)$/i.exec(String(f?.name ?? ''))?.[1].toLowerCase();
   if (Object.hasOwn(BY_EXT, ext ?? '')) return BY_EXT[ext];
@@ -27,21 +24,19 @@ export function readable(f) {
 
 export const readerHref = (chatId, fileId) => `#/view/${encodeURIComponent(chatId)}/${encodeURIComponent(fileId)}`;
 
-// A file tapped in a chat: the reader has it at once; after a reload it is looked up in the chat's messages.
 const known = new Map();
 export const remember = (f) => { known.set(f.id, f); };
 
-// UTF-8 (its BOM dropped), UTF-16 by its BOM; bytes that are not UTF-8 are read as Windows-1252.
+// UTF-8 (BOM dropped), UTF-16 by its BOM, else read as Windows-1252.
 export function decodeText(bytes) {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return new TextDecoder('windows-1252').decode(bytes); }
 }
 
-// A passage as a markdown quote, blank lines inside it one.
-export { asQuote };   // re-exported for existing importers; the one definition is quote.js
+export { asQuote };
 
-// The heading a node is under: an article's blocks are flat, so the last heading at or before the block holding it.
+// An article's blocks are flat: a node's heading is the last one at or before its block.
 function headingOf(article, node) {
   let b = node;
   while (b && b.parentNode !== article) b = b.parentNode;
@@ -62,8 +57,8 @@ export function readerView(chatId, fileId) {
   });
 }
 
-// src: { chatId: where its notes go, where: their drafts' key, back, file: its { id, name, size, mime } if known, else
-// lookup() → it or null; path: its bytes under /app/, missing: said when there is no such file, named?: f → its 📄 name }.
+// src: { chatId: where notes go, where: their drafts' key, back, file: if known, else lookup(); path: its bytes under
+// /app/; missing: said when there is none; named?: f → its 📄 name }.
 export function reader({ chatId, where, back, file, lookup, path, missing, named = (x) => x.name }) {
   let f = file, gone = false, failed = false, pre = null, content = null, queue = Promise.resolve();
   const url = BASE + path;
@@ -73,7 +68,6 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
   const wrap = h('button', { type: 'button', class: 'btn', onclick: () => { wrap.textContent = pre.classList.toggle('nowrap') ? t('Wrap') : t('No wrap'); } }, t('No wrap'));
   dl.hidden = !f;
   wrap.hidden = true;
-  // A window of its own (the app's, beside the chat in split screen); a browser's new tab. An app without it: none.
   const app = window.egptNative;
   const ownWindow = !app || typeof app.openWindow === 'function'
     ? h('button', { type: 'button', class: 'icon', 'aria-label': t('Open in new window'), title: t('Open in new window'), onclick: () => (app ? app.openWindow(location.href) : window.open(location.href, '_blank', 'noopener')) }, icon('external-link'))
@@ -84,7 +78,6 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
     onQuote: (text, { at }) => { box.add(`${asQuote(text)}\n\n`); setSection(at); },
   });
 
-  // The note's first line names the file, and the section of the last passage quoted (× drops it), kept with the draft.
   const refText = h('span', { class: 'grow' });
   const drop = h('button', { type: 'button', class: 'x', 'aria-label': t('Without the section'), onclick: () => setSection(null) }, icon('x'));
   const notes = h('div', { class: 'notes' });
@@ -138,7 +131,7 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
     } catch (e) { if (!gone) { failed = true; showError(e); say(e.message); } }
   }
   load();
-  const onBack = () => { if (failed) load(); };   // what was read stays as it is
+  const onBack = () => { if (failed) load(); };   // what was read stays
   window.addEventListener('egpt-back', onBack);
 
   function send() {
@@ -149,7 +142,6 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
     deliver({ note, at, text: `${head}\n${note}`, id: newId() });
   }
 
-  // Sent in order: sending…, then "sent ✓" a moment; refused, the node's answer, Retry (the same client id) or Edit.
   function deliver(p) {
     const status = h('span', {}, t('sending…'));
     const acts = h('span', { class: 'acts' });

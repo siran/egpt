@@ -1,22 +1,11 @@
-// config-shape.mjs — the SHAPE of a config file: which keys exist, not what
-// they hold.
-//
-// Node configs legitimately DIFFER in values — dolly runs a 3B and reve a 26B,
-// dj-son's heartbeat lives only on dolly — so comparing values would be noise.
-// What must not drift is the shape: a key one node has and the other does not
-// is either a half-finished change or a config the other node silently ignores.
-//
-// Values never leave the node. config.yaml holds beeper_token and
-// relay_password; emitting key paths only means a drift report can be pasted
-// anywhere without leaking them.
+// The shape of a config file: which keys exist, not their values. Nodes differ in values by
+// design; a key one node has and another lacks is a half-finished change. Only key paths leave
+// the node, so a drift report leaks no tokens or passwords.
 import * as YAML from 'yaml';
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/**
- * Dotted key paths, sorted. Arrays collapse to `[]` — a roster with three
- * members and one with five are the same SHAPE, and their length is a value.
- */
+/** Sorted dotted key paths; arrays collapse to `[]`, since length is a value. */
 export function shapeOf(text, { maxDepth = 12 } = {}) {
   let doc;
   try { doc = YAML.parse(String(text ?? '')); } catch { return []; }
@@ -48,12 +37,7 @@ export function diffShapes(a, b) {
   };
 }
 
-/**
- * Some keys are per-conversation/per-room identity and are EXPECTED to differ —
- * a chat id exists on one node and not the other because the nodes are in
- * different chats. Those are dropped before diffing so the report shows real
- * drift instead of the roster.
- */
+/** Per-conversation and per-room identity keys, expected to differ, dropped before diffing. */
 export const PER_NODE_PREFIXES = [
   'contacts.',          // conversations.yaml: one entry per chat
   'rooms.',             // rooms.yaml: one row per room

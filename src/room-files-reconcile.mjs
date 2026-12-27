@@ -1,9 +1,8 @@
-// room-files-reconcile.mjs — the room files follow the sync switch (operator 2026-12-13). At spine start, before any
-// room I/O, when the configured mode differs from the one recorded in state/room-files-mode.json (or there is no
-// record), THIS node's files in every conversations/<surface>/<slug>/, rooms/<slug>/ and agents/<name>/ folder get the
-// names room-core gives them in that mode, and the record is written:
+// Room file names follow the sync switch. At spine start, before any room I/O, when the mode differs from the one in
+// state/room-files-mode.json (or there is none), THIS node's files in every room folder are renamed, then the mode
+// recorded:
 //
-//   sync off (legacy)                      sync on
+//   sync off                               sync on
 //   transcript.md                          transcript.<node>.md
 //   transcript-<key>.md                    transcript-<key>.<node>.md
 //   transcripts/<thread>[--<key>].md       transcripts/transcript[-<key>].<node>.<yymmddhhmm>.md
@@ -13,16 +12,14 @@
 //   media/index.md                         media/index.<node>.md
 //   heartbeats/<name>.command.sh           heartbeats/<name>.<node>.command.sh
 //   heartbeats/<name>.yaml                 heartbeats/<name>.<node>.yaml   (on: only after a recorded off; off: only when no
-//                                                                           plain one exists). With sync on the spine also marks
-//                                                                           a plain beat at each read, and 0060 did the existing ones
+//                                                                           plain one exists)
 //   transcripts/<thread>.cli/              local/cli-stores/<thread>/
 //   directives/.bak/                       local/directives.bak/
 //
 // Off renames back only files carrying this node's name; on never touches a name ending in another known node's.
-// Nothing is overwritten. When the new name is taken (the window: legacy code wrote it again), the file being renamed is
-// the older one: a live transcript is filed as an archive, an index or log merges into the other (older lines first,
-// no duplicates), a generated file (config card, beat command) is dropped. Archives and stores take the next -N.
-// The mode unchanged, nothing is renamed: what does not fit the mode is only logged. Was migrations 0057/0058.
+// Nothing is overwritten. When the new name is taken, the file being renamed is the older one: a live transcript
+// becomes an archive, an index or log is merged in (older lines first, no duplicates), a generated file is dropped.
+// Archives and stores take the next -N. With the mode unchanged nothing is renamed; misfits are only logged.
 import { readdirSync, renameSync, statSync, existsSync, mkdirSync, rmdirSync, readFileSync, writeFileSync, copyFileSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { nodeFile, transcriptFile, transcriptArchiveStem, yymmddhhmm, splitNodeSuffix, mediaIndexFile, cliStoreName, isSyncArtifact } from './room-core.mjs';
@@ -41,13 +38,12 @@ function threadIdOf(file) {
   finally { closeSync(fd); }
 }
 
-// The folders a node's rooms live in.
 export function roomFolders(egptHome) {
   const kids = (p) => subdirs(p).map((n) => join(p, n));
   return [...kids(join(egptHome, 'conversations')).flatMap(kids), ...kids(join(egptHome, 'rooms')), ...kids(join(egptHome, 'agents'))];
 }
 
-// The mode this node's room files were last reconciled to: { mode: 'sync' | 'legacy', at } or null.
+// { mode: 'sync' | 'legacy', at } as last reconciled, or null.
 export const modeRecordPath = (egptHome) => join(egptHome, 'state', 'room-files-mode.json');
 export function readModeRecord(egptHome) {
   try { const r = JSON.parse(readFileSync(modeRecordPath(egptHome), 'utf8')); return r?.mode === 'sync' || r?.mode === 'legacy' ? r : null; } catch { return null; }
@@ -67,7 +63,7 @@ export function planRoomFiles({ egptHome, node, sync, known = new Set(), timeZon
     claimed.add(join(toDir, to));
     moves.push({ kind, how: 'rename', from, to: join(toDir, to) });
   };
-  // A live file, renamed in place; when the name is taken it is the older one: `collide` decides.
+  // Renames in place; a taken name means this file is the older one: `collide` decides.
   const live = (kind, dir, f, name, collide) => {
     const from = join(dir, f), to = join(dir, name);
     if (!taken(to)) { claimed.add(to); moves.push({ kind, how: 'rename', from, to }); return; }
@@ -75,21 +71,21 @@ export function planRoomFiles({ egptHome, node, sync, known = new Set(), timeZon
   };
   const merge = (kind) => (from, to) => moves.push({ kind, how: 'merge', from, to });
   const drop = (kind) => (from, to) => { notes.push(`${from}: ${basename(to)} exists - dropped (generated)`); moves.push({ kind, how: 'drop', from, to }); };
-  // A live transcript whose name is taken is filed as an archive of the mode it leaves.
+  // A live transcript whose name is taken becomes an archive in the naming of the mode being left.
   const archive = (d, key) => (from) => {
     const at = statSync(from).mtimeMs, id = sanitizeSlug(threadIdOf(from) ?? '');
     const stem = sync ? transcriptArchiveStem(key, at, { node, timeZone })
       : id ? transcriptArchiveStem(key, at, { node: null, threadId: id }) : `${node}-window-${yymmddhhmm(at, timeZone)}${key ? `--${sanitizeSlug(key)}` : ''}`;
     rename('transcript archived', from, join(d, 'transcripts'), `${stem}.md`);
   };
-  // A folder's files into another that may exist already (a backup folder): whole, else file by file.
+  // Moves a folder whole, or file by file into one that exists.
   const folder = (kind, from, toDir) => {
     if (!taken(toDir)) { claimed.add(toDir); moves.push({ kind, how: 'rename', from, to: toDir }); return; }
     for (const f of files(from)) rename(kind, join(from, f), toDir, f);
   };
   const named = (base, ext) => nodeFile(base, ext, node);
   const legacy = (base, ext) => nodeFile(base, ext, null);
-  const own = `.${node}`;   // sync off: the files carrying this node's name
+  const own = `.${node}`;   // sync off: names carrying this node
   const ownSide = new RegExp(`^transcript-(.+)${esc(own)}\\.md$`), ownBeat = new RegExp(`^(.+)${esc(own)}\\.command\\.sh$`);
   const ownArchive = new RegExp(`^transcript(?:-(.+))?${esc(own)}\\.(\\d{10})(?:-\\d+)?\\.md$`);
   const ownYaml = new RegExp(`^(.+)${esc(own)}\\.yaml(\\.pausado)?$`);
@@ -132,7 +128,7 @@ export function planRoomFiles({ egptHome, node, sync, known = new Set(), timeZon
         if (side) live('transcript', d, f, transcriptFile(side[1], null), archive(d, side[1]));
         for (const base of ['renames', 'admin-access']) if (f === named(base, 'log')) live(legacy(base, 'log'), d, f, legacy(base, 'log'), merge(legacy(base, 'log')));
       }
-      // A side room's archive often has no front matter: it takes the thread of the main archive rolled with it (same stamp).
+      // A side room's archive often has no front matter: it takes the thread of the main archive with the same stamp.
       const found = files(archives).map((f) => [f, ownArchive.exec(f)]).filter(([, m]) => m).map(([f, m]) => ({ f, key: m[1] ?? null, stamp: m[2], id: threadIdOf(join(archives, f)) }));
       const byStamp = new Map(found.filter((a) => !a.key && a.id).map((a) => [a.stamp, a.id]));
       for (const { f, key, stamp, id: tid } of found) {
@@ -160,9 +156,9 @@ export function planRoomFiles({ egptHome, node, sync, known = new Set(), timeZon
 }
 
 /**
- * Sync on: a plain <name>.yaml[.pausado] in a heartbeats/ folder is this node's own beat - renamed <name>.<node>.yaml.
- * Never overwrites; a plain beat beside its node-named twin is left and noted (the twin wins here, the plain one still
- * runs on every node without one). A name already ending in a known node, and sync artifacts, are skipped.
+ * Sync on: a plain <name>.yaml[.pausado] in heartbeats/ is this node's own beat, to be renamed <name>.<node>.yaml.
+ * Never overwrites: a plain beat beside its node-named twin is left and noted. Names ending in a known node and
+ * sync artifacts are skipped.
  * → { moves: [{ from, to }], notes }
  */
 export function planBeatMarks(hb, node, known = new Set()) {
@@ -177,7 +173,7 @@ export function planBeatMarks(hb, node, known = new Set()) {
   return { moves, notes };
 }
 
-/** planBeatMarks, carried out. Never throws. → how many were renamed. */
+/** Carries out planBeatMarks. Never throws; returns the number renamed. */
 export function markPlainBeats(hb, node, known, log = () => {}) {
   let n = 0;
   try {
@@ -191,7 +187,7 @@ export function markPlainBeats(hb, node, known, log = () => {}) {
   return n;
 }
 
-// ── the cards (was 0058): the node's pointers card and super identity name the transcript of its mode ──
+// The node's pointers card and super identity name the transcript of the current mode.
 export const TRANSCRIPT = { on: './transcript.{{node_name}}.md', off: './transcript.md' };
 export const LOCAL = ['./local/', 'node-only and rebuildable things go here'];
 export const BEAT_OFF = 'my schedule — one <name>.yaml per beat, three kinds:';
@@ -200,7 +196,7 @@ export const BEAT_ON_OLD = ['my schedule — one <name>.{{node_name}}.yaml per b
 const SUPER = { on: 'transcript.{{node_name}}.md,', off: 'transcript.md,' };
 const POINTER = /^(\s+)(\.\/\S+)(\s+)(\S.*)$/;
 
-// One card's lines brought to `sync`'s wording, in place; → what changed. Only the exact wording is edited.
+// Brings one card's lines to `sync`'s wording, in place, editing only the exact wording; returns what changed.
 export function pointersCard(lines, sync) {
   const done = [];
   const pointers = () => lines.map((l, i) => ({ i, m: POINTER.exec(l) })).filter(({ m }) => m);
@@ -265,7 +261,7 @@ function cards({ egptHome, sync, stamp, log }) {
   }
 }
 
-// `from`'s lines, then `to`'s, each once, into `to`; `from` goes.
+// Merges `from`'s lines, then `to`'s, each once, into `to`, and removes `from`.
 function mergeInto(from, to) {
   const lines = (p) => readFileSync(p, 'utf8').split(/\r?\n/).filter(Boolean);
   writeFileSync(`${to}.merge`, `${[...new Set([...lines(from), ...lines(to)])].join('\n')}\n`, 'utf8');
@@ -274,14 +270,13 @@ function mergeInto(from, to) {
 }
 
 /**
- * Bring this node's room files and cards to `sync`'s names when the mode changed since the last record (or there is
- * none), then record it; the mode unchanged, only log what does not fit it. Never throws.
- * → { moved, failed, left }.
+ * Renames this node's room files and edits its cards when the mode changed since the last record, then records it;
+ * unchanged, only logs what does not fit. Never throws. → { moved, failed, left }
  */
 export function reconcileRoomFiles({ egptHome, node, sync, known = new Set(), timeZone = null, now = Date.now, log = () => {} }) {
   const mode = sync ? 'sync' : 'legacy', label = sync ? 'sync on' : 'sync off';
   const last = readModeRecord(egptHome);
-  // Plain beats are this node's own only when it leaves a recorded legacy mode; its node-named ones whenever it turns off.
+  // Plain beats are this node's own only when leaving a recorded legacy mode; turning off, its node-named ones.
   const beats = sync ? last?.mode === 'legacy' : last?.mode !== 'legacy';
   let plan;
   try { plan = planRoomFiles({ egptHome, node, sync, known, timeZone, beats }); }

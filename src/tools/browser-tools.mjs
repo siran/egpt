@@ -1,17 +1,9 @@
-// tools/browser-tools.mjs — CDP control library for operator brains
+// CDP control library for operator scripts, driving the Chrome eGPT manages. In a being's
+// session ($EGPT_CDP) it reaches the chat's group Chrome through the spine; elsewhere Chrome must
+// run with --remote-debugging-port=9221 (or set $EGPT_CDP_HOST).
 //
-// Import this from an operator script to drive the live Chrome session
-// that egpt manages. In a being's session ($EGPT_CDP set) it reaches the chat's
-// group Chrome through the spine (cdp.mjs cdpWire); elsewhere Chrome must be running
-// with --remote-debugging-port=9221 (cdp.mjs's default — or $EGPT_CDP_HOST must be set).
+// waitForHuman(message) pauses until the operator types /continue: CAPTCHAs, logins, 2FA.
 //
-// Pause / resume mechanism:
-//   await browser.waitForHuman('message')
-//     — writes ~/.egpt/browser-pause.txt; egpt shows a banner
-//     — resumes when the user types /continue (which creates browser-continue.txt)
-//     — use for: CAPTCHAs, login pages, 2FA, reCAPTCHA / Cloudflare challenges
-//
-// Quick-start example:
 //   import * as browser from '/abs/path/to/egpt/tools/browser-tools.mjs';
 //   const id = await browser.openTab('https://amazon.com/s?k=bongo+drums');
 //   await browser.waitForLoad(id);
@@ -29,7 +21,7 @@ import { EGPT_HOME } from '../egpt-home.mjs';   // profile-aware: EGPT_HOME sele
 
 export { openTab, closeTab, cdpHost, EGPT_HOME };
 
-// Low-level: open a short-lived WebSocket to a tab and call one CDP method.
+// Call one CDP method on a tab over a short-lived WebSocket.
 async function cdpCall(targetId, method, params = {}) {
   const tab = await findTab(targetId);
   if (!tab) throw new Error(`Tab ${(targetId ?? '?').slice(0, 8)}… not found`);
@@ -58,7 +50,7 @@ async function cdpCall(targetId, method, params = {}) {
   });
 }
 
-// Evaluate a JS expression in the page and return its primitive value.
+// Evaluate a JS expression in the page and return its value.
 async function cdpEval(targetId, expression, { awaitPromise = false } = {}) {
   const r = await cdpCall(targetId, 'Runtime.evaluate', {
     expression, returnByValue: true, awaitPromise,
@@ -67,7 +59,6 @@ async function cdpEval(targetId, expression, { awaitPromise = false } = {}) {
   return r?.result?.value;
 }
 
-/** Navigate the tab to a URL. */
 export async function navigate(targetId, url) {
   await cdpCall(targetId, 'Page.navigate', { url });
 }
@@ -85,11 +76,7 @@ export async function waitForLoad(targetId, timeoutMs = 20000) {
   throw new Error(`waitForLoad: timed out after ${timeoutMs}ms`);
 }
 
-/**
- * Extract text from the page.
- * Without a selector, prefers semantic content areas (main, article, etc.)
- * and falls back to body.
- */
+/** Page text: the selector's, else the main content areas, else the body. */
 export async function getText(targetId, selector = null) {
   const expr = selector
     ? `document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`
@@ -97,17 +84,15 @@ export async function getText(targetId, selector = null) {
   return cdpEval(targetId, expr);
 }
 
-/** Get the current URL of the tab. */
 export async function getUrl(targetId) {
   return cdpEval(targetId, `location.href`);
 }
 
-/** Get the document title. */
 export async function getTitle(targetId) {
   return cdpEval(targetId, `document.title`);
 }
 
-/** Run an arbitrary JS expression in the page and return its primitive value. */
+/** Run a JS expression in the page and return its value. */
 export async function evaluate(targetId, expression) {
   return cdpEval(targetId, expression);
 }
@@ -143,8 +128,7 @@ export async function clickText(targetId, pattern, { first = false } = {}) {
   await dispatchClick(targetId, p.x, p.y);
 }
 
-// One keystroke's pause (ms): 25–110, mostly near the fast end; +60–150 after a space or
-// punctuation; about 1 in 25 keys also +200–500, a short think.
+// Pause per keystroke: 25-110 ms, +60-150 after a space or punctuation, occasionally +200-500.
 export function keyDelay(ch, rand = Math.random) {
   let ms = 25 + 85 * rand() ** 2;
   if (/[\s\p{P}]/u.test(ch)) ms += 60 + 90 * rand();
@@ -169,7 +153,6 @@ export async function scroll(targetId, x = 0, y = 500) {
   await cdpEval(targetId, `window.scrollBy(${x}, ${y})`);
 }
 
-/** Wait until a CSS selector matches at least one element. */
 export async function waitForElement(targetId, selector, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -183,13 +166,8 @@ export async function waitForElement(targetId, selector, timeoutMs = 10000) {
 }
 
 /**
- * Pause the operator and ask the user to act in the browser.
- *
- * Writes ~/.egpt/browser-pause.txt — egpt detects this and shows a banner.
- * Blocks until the user types /continue in egpt (which creates browser-continue.txt).
- *
- * Use this for: CAPTCHAs, Cloudflare challenges, login screens, 2FA prompts,
- * reCAPTCHA iframes, or any time a human click is required.
+ * Pause for a human: writes browser-pause.txt (egpt shows a banner) and blocks until /continue
+ * creates browser-continue.txt.
  */
 export async function waitForHuman(message = 'please act in the browser, then type /continue in egpt') {
   const pauseFile    = join(EGPT_HOME, 'browser-pause.txt');
@@ -226,7 +204,7 @@ export async function cli([part, cmd, a1, a2] = []) {
   }
 }
 
-// Run as a script: compared through realpathSync.native, as ask-spine.mjs does, so ~/src's junction still counts.
+// Run as a script: realpathSync.native so a junction to the checkout still counts.
 const real = p => { const r = realpathSync.native(p); return process.platform === 'win32' ? r.toLowerCase() : r; };
 let invokedDirectly = false;
 try { invokedDirectly = !!process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url)); } catch {}

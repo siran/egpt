@@ -1,27 +1,19 @@
-// http-ayde.mjs — /ayde: the Contoso team's read-only browser of EGPT_HOME, by level (limbs.http.ayde).
-// http.mjs checks the login (HTTP Basic against secrets/ayde.users: checkUser) and, on a public request
-// (one through the site's proxy), refuses a user above limbs.http.ayde.public_max_level; under <ayde path>/:
-//   (none)                          the page (http-ayde.html)
-//   tree[?p=<path>]                 {user, level, path, entries: [{name, dir, size, mtime, level, link?}], truncated}; one folder
-//   tree (no p)                     root: EGPT_HOME; below root the scope's conversations, as tree?scope=1
-//   tree?scope=1                    {user, level, path: '', scope: true, sections: [{id, kind, label}], entries: [{name, path, chats,
-//                                   section, label, kind, title, card, preview, last, …}]}: the scope's conversations, any level
-//   file?p=<path>[&download=1]      {path, size, text, truncated} | {path, size, binary} | the bytes
-//   home                            {user, level, zone, now, menu: [{id}], chatboxes: [{client, label, active, today, total, last}]}: the dashboard;
-//                                   the menu holds only what the user's level reaches (levelOf, on the same paths as the pages below)
-//   chatbox?c=<client>              {client, label, idleMs, now, chats: [{key, path, title, subtitle, userType, last, active, count, more, snippet, from}]}
-//                                   a chatbox's chats, newest first; active: its last line is within the client's idle window (session_days)
-//   room?p=<conversation folder>    {path, title, subtitle, section, transcript, messages: [{who, side, date, time, text}], partial}: this node's transcript (transcript.md; sync on: transcript.<node>.md) as a conversation
-//   area?k=heartbeats|scripts|desktop|credentials   {kind, groups: [{title, path, rows: [{name, path, dir, size, mtime, info, ran}]}]}: that folder
-//                                   in each scoped conversation (heartbeats/*.yaml, scripts/*.x.md, desktop/, .credentials/); opening a row is tree/file
-//   logout[?n=]                     401 + SIGNED_OUT, no challenge (http.mjs, before the lockout); its script overwrites each cached login (Firefox) and reloads to drop them (Chrome)
-//   logout?realm=<level>            with the reserved logout user: 401 in that realm so the browser replaces the credential it cached there
-// Paths are relative to EGPT_HOME and resolve (realpath) inside it. levelOf, on the asked path and on the
-// real one, decides who reads it; above the user's level: refuse(level), a 401 in that level's realm.
-// The scope (limbs.http.ayde.scope): chat ids; their folders by conversations.yaml (registry()) are all that
-// team, devs and admin read, everything else is root's. In them a .secrets segment and the top secrets/ folder (the group's secrets page) are root's, another dot
-// segment devs'. Each tree, view, download and room is a line in the log, and in the conversation's
-// admin-access.log (sync on: admin-access.<node>.log) when inside one; each chatbox and area list is a line in the log.
+// http-ayde.mjs — /ayde: the team's read-only browser of EGPT_HOME, by level (limbs.http.ayde).
+// http.mjs checks the login (HTTP Basic against secrets/ayde.users) and refuses a public (proxied)
+// request above public_max_level. Under <ayde path>/:
+//   (none)                        the page (http-ayde.html)
+//   tree[?p=<path>]               one folder; without p, root sees EGPT_HOME, others the scope
+//   tree?scope=1                  the scope's conversations, in sections
+//   file?p=<path>[&download=1]    a file's text, a binary notice, or the bytes
+//   home                          the dashboard: menu (only what the level reaches) and chatboxes
+//   chatbox?c=<client>            its chats, newest first
+//   room?p=<folder>               this node's transcript as a conversation
+//   area?k=heartbeats|scripts|desktop|credentials|outbox   that folder in each scoped conversation
+//   logout[?n=]                   401 plus SIGNED_OUT; logout?realm=<level> (reserved user): overwrite a cached login
+// Paths are relative to EGPT_HOME and must resolve (realpath) inside it. levelOf, on the asked and
+// the real path, decides who reads; above the user's level: a 401 in that level's realm.
+// The scope (limbs.http.ayde.scope) is chat ids: team, devs and admin read their folders, root
+// everything. Views, downloads and lists are logged; inside a conversation also in admin-access.log.
 import { readFileSync, createReadStream, constants } from 'node:fs';
 import { readdir, readFile, realpath, stat, lstat, open } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
@@ -37,11 +29,8 @@ import { stripInvisible } from '../invisible.mjs';
 import { transcriptFile, splitNodeSuffix, roomNode, nodeFile } from '../room-core.mjs';
 
 const PAGE = readFileSync(new URL('./http-ayde.html', import.meta.url), 'utf8');
-// A signed out login means answering 401 — the browser holds the credential and only a refusal makes it
-// let go — but a bare 401 lands on the browser's own error page. So the refusal carries this page, and a
-// script overwrites each realm's cached credential with the reserved 'logout' user (granted nothing) so
-// the next visit is challenged again. Firefox keeps a credential until all its windows close; when the
-// overwrite does not take (a follow-up still carries the real user) the page says so instead.
+// The sign-out page: the browser keeps a Basic login until a 401 refuses it, and a bare 401 shows
+// its error page. A script overwrites each realm's cached login with the reserved 'logout' user.
 const SIGNED_OUT = `<!doctype html>
 <html lang="en">
 <head>
@@ -107,17 +96,17 @@ const SIGNED_OUT = `<!doctype html>
 const TEXT_MAX = 256 * 1024;
 const LIST_MAX = 2000;
 const HEAD_MAX = 64 * 1024, HISTORY_MAX = 1024 * 1024, PREVIEW_MAX = 80;
-const SESSION_RE = /^http:([a-z0-9][a-z0-9_-]*)-([0-9a-f]{16})$/;   // a chatbox conversation: client, key (a session's sid, or with conversation_by: identity the identity's)
+const SESSION_RE = /^http:([a-z0-9][a-z0-9_-]*)-([0-9a-f]{16})$/;  // a chatbox conversation: client, key
 const VISITOR_RE = /^visitor@\[[^\]]*\]\.\S+\s+\(\d{1,2}:\d{2}\)(?:\s+#[^\s:]+)?: ?(.*)$/;
 const HEAD_RE = /^(?:\[\s*)?@?[^@\n]+@\[[^\]]*\]\.\S+\s+\(\d{1,2}:\d{2}\)/;
 const TELEGRAM_LABEL = 'Team groups (Telegram)', OTHER_LABEL = 'Other';
-// The username the logout page sends to overwrite a cached login; never a real user (ayde-user.mjs refuses it).
+// Logout sends this to overwrite a cached login; never a real user.
 export const RESERVED_USER = 'logout';
 const CARD_KEYS = ['abrin', 'user_type', 'short_name', 'username', 'user_id', 'title', 'subtitle'];
 const TRANSCRIPT_MAX = 1024 * 1024, TRANSCRIPT_CACHE = 200, ROOM_MAX = 500, BEAT_MAX = 32 * 1024;
-// A transcript line: <who>@[<chat>].<node> (HH:MM)[ #<id>]: <text>. A stage direction opens with "[", a day boundary is "[ 2026-09-01 ]".
+// A transcript line: <who>@[<chat>].<node> (HH:MM)[ #<id>]: <text>.
 const ENTRY_RE = /^([^@\n]+)@\[[^\]]*\]\.\S+\s+\((\d{1,2}):(\d{2})\)(?:\s+#[^\s:]+)?: ?(.*)$/;
-// What each area page lists: the folder in a scoped conversation, and which of its entries.
+// Each area page: the folder in a scoped conversation, and which entries.
 const AREAS = {
   heartbeats: { sub: 'heartbeats', match: /\.ya?ml(\.pausado)?$/ },
   scripts: { sub: 'scripts', match: /\.x\.md$/ },
@@ -125,7 +114,7 @@ const AREAS = {
   credentials: { sub: '.credentials', match: null },
   outbox: { sub: 'outbox', match: null },
 };
-// A support line's speaker in the transcript is SUPPORT + the ayde user (http.mjs).
+// A support line's speaker in the transcript is SUPPORT + the ayde user.
 export const SUPPORT = 'support:';
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, '?');
 const oneLine = (s) => stripInvisible(String(s)).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -133,22 +122,22 @@ const clip = (s) => { const cs = [...oneLine(s)]; return cs.length > PREVIEW_MAX
 const inside = (dir, p) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
 const rfc5987 = (s) => encodeURIComponent(s).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 
-// Lowest first; each level reads all the lower ones read.
+// Lowest first; each level reads what the lower ones do.
 export const LEVELS = Object.freeze(['team', 'devs', 'admin', 'root']);
 const rank = (level) => LEVELS.indexOf(level);
-// Who reads a path (its parts under EGPT_HOME), given the scope's folders (each its parts).
+// Who reads a path (parts under EGPT_HOME), given the scope's folders.
 export function levelOf(parts, homes) {
   const home = homes.find((h) => h.length && h.every((x, i) => parts[i] === x));
   if (!home) return 'root';
   const sub = parts.slice(home.length);
-  if (sub.includes('.secrets')) return 'root';   // credentials
-  if (sub[0] === 'secrets') return 'root';       // the group's secrets (http-secrets.mjs): the page serves them, no file route
+  if (sub.includes('.secrets')) return 'root';  // credentials
+  if (sub[0] === 'secrets') return 'root';  // group secrets: the secrets page serves them, no file route
   return sub.some((p) => p.startsWith('.')) ? 'devs' : 'team';
 }
-// A scope entry covers its chat id and that chat's sub-chats (<id>/<n>: Telegram topics); one ending in "-" every id it starts.
+// An entry covers its chat id and sub-chats (<id>/<n>, Telegram topics); one ending in "-", any id it starts.
 const covers = (entry, id) => (entry.endsWith('-') ? id.startsWith(entry) : id === entry || id.startsWith(`${entry}/`));
 
-// The users: secrets/ayde.users, one line each: <user>:<level>:N=<n>,r=<r>,p=<p>:<salt base64>:<scrypt hash base64>.
+// secrets/ayde.users, a line each: <user>:<level>:N=<n>,r=<r>,p=<p>:<salt b64>:<scrypt hash b64>.
 export const AYDE_USERS_FILE = 'ayde.users';
 export const USER_RE = /^[A-Za-z0-9._@-]{1,64}$/;
 const SCRYPT = { N: 16384, r: 8, p: 1 };
@@ -168,14 +157,14 @@ export async function checkUser(text, user, password) {
   return ok && got && timingSafeEqual(got, want) ? m[2] : null;
 }
 
-// clients: [{ name, label, idleMs }], the chatboxes in order (http.mjs chatboxesOf); timeZone: the zone of the dashboard's clock and "today"; say({ client, key, user, text }) → the line on the chat's live session (http.mjs), or null; messagesDir: the chatbox's session histories (<sid>.json).
+// clients: the chatboxes in order; say(): a support line into a live session; messagesDir: session histories.
 export function createBrowser({ root, json, log = () => {}, now = () => Date.now(), scope = null, registry = async () => null, clients = [], messagesDir = null, timeZone = null, say = null }) {
   const zone = (() => { try { return new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone; } catch { return 'UTC'; } })();
   const dayOf = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const ids = Array.isArray(scope) ? scope.filter((e) => typeof e === 'string' && e.trim()).map((e) => e.trim()) : [];
   if (!ids.length) log('ayde: limbs.http.ayde.scope is empty — below root, nobody sees a conversation');
-  // The scope's folders, [{ parts, chats, title }] by path: the folder of each registry chat an entry covers.
-  // title: its chat's name in the registry (never a /split fork's), else the folder's without its -<datestamp>.
+  // [{ parts, chats, title }] per registry folder the scope covers. title: the chat's registry name
+  // (never a /split fork's), else the folder's without its datestamp.
   async function scoped() {
     const state = await registry();
     const byPath = new Map();
@@ -184,7 +173,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
         const hit = ids.some((e) => covers(e, id)) && getContact(state, surface, id);
         if (!hit?.slug) continue;
         let parts;
-        try { parts = relative(EGPT_HOME, slugDir(surface, hit.slug)).split(sep); } catch { continue; }   // a surface unsafe as a path
+        try { parts = relative(EGPT_HOME, slugDir(surface, hit.slug)).split(sep); } catch { continue; }  // a surface unsafe as a path
         const path = parts.join('/');
         const f = byPath.get(path) ?? { parts, chats: [], names: [] };
         f.chats.push(id);
@@ -201,15 +190,14 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     const parts = String(p).split('/').filter(Boolean);
     return parts.some((x) => x === '.' || x === '..' || /[\\\0:]/.test(x)) ? null : parts;
   };
-  // { base, real, parts }: the path with its links followed, inside EGPT_HOME, parts relative to it; else null.
+  // Links followed, or null when outside EGPT_HOME.
   async function resolve(parts) {
     const base = await realpath(root).catch(() => null);
     const real = base && await realpath(join(base, ...parts)).catch(() => null);
     return real && inside(base, real) ? { base, real, parts: relative(base, real).split(sep).filter(Boolean) } : null;
   }
 
-  // Inside a conversation (conversations/<surface>/<name>/): also its admin-access log (room-core nodeFile), O_NOFOLLOW so a
-  // planted link never redirects the append.
+  // Inside a conversation also append to its admin-access log; O_NOFOLLOW so a planted link cannot redirect it.
   async function audit(who, hit, verb, dir) {
     const line = clean(`${who.user} (${who.level}) ${verb} ${hit.parts.join('/')}${dir ? '/' : ''}`);
     log(`ayde: ${line}`);
@@ -226,7 +214,6 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
       return Object.fromEntries(CARD_KEYS.filter((k) => u?.[k] != null).map((k) => [k, String(u[k])]));
     } catch { return null; }
   };
-  // The last line said: this node's transcript's time, else the folder's.
   const lastOf = async (dir) => (await lstat(join(dir, transcriptFile())).catch(() => lstat(dir))).mtimeMs;
 
   async function headOf(file, n) {
@@ -236,8 +223,8 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
       return buf.subarray(0, (await fh.read(buf, 0, n, 0)).bytesRead).toString('utf8');
     } finally { await fh.close(); }
   }
-  // An anonymous session's first visitor line: its history (<messagesDir>/<sid>.json, never through a
-  // link), else its transcript (this node's) where a team user may read it (inside the scope). Never logged.
+  // An anonymous session's first visitor line: from its history, else its transcript if inside the
+  // scope. Never through a link, never logged.
   async function firstSaid(parts, sid, homes) {
     const file = messagesDir && join(messagesDir, `${sid}.json`);
     const st = file && await lstat(file).catch(() => null);
@@ -258,8 +245,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     return said.join(' ');
   }
 
-  // The scope's conversations as the page lists them: a section per chatbox client (chatboxesOf's
-  // order, its label), then the Telegram groups and topics, then any other chat. Entries by path.
+  // The scope's conversations: a section per chatbox client, then Telegram, then other chats.
   async function conversations(folders) {
     const homes = folders.map((f) => f.parts);
     const entries = [];
@@ -278,7 +264,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
         entries.push({ ...e, kind, section: kind, title, card: null, preview: null });
       }
     }
-    // A client is in the scope when an entry covers any of its session ids, even before its first session.
+    // A client is in scope even before its first session.
     const reaches = (name) => ids.some((x) => { const p = `http:${name}-`; return x.endsWith('-') ? p.startsWith(x) || x.startsWith(p) : x.startsWith(p); });
     const sections = clients.filter((c) => reaches(c.name)).map((c) => ({ id: `chatbox:${c.name}`, kind: 'chatbox', label: c.label || c.name }));
     for (const e of entries) {
@@ -290,7 +276,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     return { sections, entries };
   }
 
-  // One folder; a dot entry is invisible to team.
+  // One folder; team does not see dot entries.
   async function list(hit, who, homes) {
     const entries = [];
     for (const name of (await readdir(hit.real)).sort()) {
@@ -304,10 +290,9 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     return { entries, truncated: entries.length >= LIST_MAX };
   }
 
-  // ── the dashboard: home, a chatbox's chats, a room, the areas, a support line ──
-  // A transcript as a conversation: [{ who, date, time, text }], oldest first, and whether the file was longer
-  // than TRANSCRIPT_MAX (then it is its tail). A stage direction, a day boundary and a being's raw byte train
-  // ("(streaming) …") are not lines; a day boundary dates the lines after it.
+  // --- dashboard ---
+  // Transcript → [{ who, date, time, text }], oldest first. Stage directions, day boundaries and
+  // "(streaming)" byte trains are not lines; a boundary dates what follows.
   function parseTranscript(text) {
     const lines = [];
     let cur = null, date = null;
@@ -320,8 +305,8 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     }
     return lines.filter((l) => !l.text.startsWith('(streaming)')).map((l) => ({ ...l, text: l.text.replace(/^\/reply\s+#\S+\s+/, '').trim() })).filter((l) => l.text);
   }
-  const transcripts = new Map();   // real path → { stamp, lines, partial }: parsed again only when the file changed
-  // A conversation's transcript (this node's), parsed, when its path (links followed) is a regular file the level may read; else null.
+  const transcripts = new Map();  // real path → { stamp, lines, partial }, reparsed only when the file changed
+  // Parsed (the tail if over TRANSCRIPT_MAX), if the level may read the real file, else null.
   async function transcriptOf(parts, homes, level) {
     const hit = await resolve([...parts, transcriptFile()]);
     if (!hit || rank(levelOf(hit.parts, homes)) > rank(level)) return null;
@@ -347,7 +332,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
   const isVisitor = (who) => who === 'visitor';
   const dayKey = (ms) => dayOf.format(ms);
 
-  // One chat of a chatbox, as its list shows it. Its last line is the newest of its transcript (what a team user reads).
+  // One chat as a chatbox list shows it.
   async function chatRow(e, idleMs, homes) {
     const t = await transcriptOf(e.path.split('/'), homes, 'team');
     const last = t?.lines.at(-1);
@@ -364,7 +349,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     for (const e of entries.filter((x) => x.section === section)) rows.push(await chatRow(e, idleMs, homes));
     return rows.sort((a, b) => b.last - a.last);
   };
-  // What a folder of a scoped conversation is for, by the pages: the path a page needs, and so the level. No scope: root's.
+  // The level a page needs: that of the path it reads; no scope: root.
   const needOf = (sub, homes) => (homes.length ? levelOf([...homes[0], sub], homes) : 'root');
 
   async function home(who, folders, homes) {
@@ -382,14 +367,13 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
         last: newest ? { at: newest.last, title: newest.title, text: newest.snippet, from: newest.from } : null,
       });
     }
-    // The pages by what each needs (the page words them): the folder's path decides, as for tree and file.
+    // As for tree and file, the folder's path decides.
     const needs = { chatboxes: 'team', conversations: 'team', heartbeats: needOf('heartbeats', homes), scripts: needOf('scripts', homes), desktop: needOf('desktop', homes), credentials: needOf('.credentials', homes), files: 'team' };
     const menu = Object.entries(needs).filter(([, need]) => rank(need) <= rank(who.level)).map(([id]) => ({ id }));
     return { user: who.user, level: who.level, zone, now: now(), menu, chatboxes };
   }
 
-  // A heartbeat file as one line: when it fires, who or what it runs, the last day or instant it fired (the node's daily
-  // ledger, state/heartbeats-daily.json, by "<surface>/<slug>:<name>": only these rows of it leave).
+  // A heartbeat file as one line. Only this beat's rows of the daily ledger leave the node.
   function beatInfo(text, last, paused) {
     let b;
     try { b = parseYaml(text); } catch { return 'unreadable'; }
@@ -398,7 +382,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     const does = b.agent ? `agent ${b.agent}` : b.script_path ? 'script' : b.command ? 'command' : null;
     return [when, does, last && `last fired ${last}`, paused && 'paused'].filter(Boolean).map((x) => oneLine(x)).join(' · ');
   }
-  // The area folder of each scoped conversation (or of one: only), with its rows. A folder the level may not read is not listed.
+  // The area folder of each scoped conversation (or of `only`); a folder the level may not read is not listed.
   async function area(kind, who, folders, homes, only) {
     const titles = new Map((await conversations(folders)).entries.map((e) => [e.path, e.title]));
     const { sub, match } = AREAS[kind];
@@ -424,7 +408,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     return { kind, groups: groups.sort((a, b) => Math.max(...b.rows.map((r) => r.mtime)) - Math.max(...a.rows.map((r) => r.mtime))) };
   }
 
-  // The new calls. Each is a line in the log; a room is also a view of transcript.md, so also in the conversation's admin-access.log.
+  // Each call is logged; a room also in the conversation's admin-access.log.
   async function dashboard(call, q, res, who, folders, homes, denied) {
     const said = (what) => log(`ayde: ${clean(`${who.user} (${who.level}) ${what}`)}`);
     if (call === 'home') { said('opened the dashboard'); return json(res, 200, await home(who, folders, homes)); }
@@ -445,7 +429,6 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
       said(`listed ${kind}`);
       return json(res, 200, await area(kind, who, folders, homes, q.has('p') ? partsOf(q.get('p'))?.join('/') : null));
     }
-    // room: the conversation at <p>, its transcript.md at the user's level (never through a link out of the scope)
     const parts = partsOf(q.get('p') ?? '');
     const t = parts?.length && await transcriptOf(parts, homes, who.level);
     if (!t) return json(res, 404, { error: 'not found' });
@@ -461,8 +444,8 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
       last: entry?.last ?? null, messages, partial: t.partial || t.lines.length > ROOM_MAX,
     });
   }
-  // A support person's line (POST say {client, key, text}): into the chat's live session, through the limb (say). Refused
-  // as a write is: the chat's folder must be one the user reads (scope, level), and a browser must have sent it itself.
+  // A support line into a live session. Refused like a write: the chat's folder must be readable at
+  // this level, and the request same-origin.
   async function support(req, res, body, who, folders, homes, denied) {
     if (!say) return json(res, 404, { error: 'not found' });
     if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? '')) || (req.headers['sec-fetch-site'] ?? 'same-origin') !== 'same-origin') return json(res, 403, { error: 'forbidden' });
@@ -489,14 +472,12 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     res.end(text.replace('<script>', `<script nonce="${nonce}">`).replace('<style>', `<style nonce="${nonce}">`));
   }
   const page = (res) => html(res, 200, PAGE);
-  // The signed-out page. user: the name the request carried, unchecked (no scrypt here, so no lockout to
-  // keep). The reserved logout user is the overwrite's own probe, not a person: no "signed out" line for it.
+  // user is unchecked. The reserved logout user is the overwrite probe: no log line.
   function signOut(res, user) {
     if (user && user !== RESERVED_USER) log(`ayde: ${clean(user)} signed out`);
     return html(res, 401, SIGNED_OUT);
   }
-  // The credential-overwrite request (reserved logout user, a realm): 401 in that realm so the browser
-  // replaces the credential it cached there. Never a login, never counted, grants nothing.
+  // 401 in that realm so the browser replaces its cached credential. Grants nothing.
   function overwrite(res, realm) {
     res.writeHead(401, {
       'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
@@ -505,8 +486,7 @@ export function createBrowser({ root, json, log = () => {}, now = () => Date.now
     res.end('signed out\n');
   }
 
-  // who: { user, level } or null (no valid login: the team realm, whatever the path); refuse(level) answers
-  // 401 in that level's realm.
+  // who: { user, level } or null (no valid login: the team realm).
   async function serve(call, req, res, url, who, refuse, body = null) {
     const q = url.searchParams;
     const asked = (call === 'tree' || call === 'file' || call === 'room') && q.has('p') ? partsOf(q.get('p')) : null;

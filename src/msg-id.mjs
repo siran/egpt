@@ -1,11 +1,7 @@
-// The id a being sees for a message: `#mmdd-hhmmss`, from the message's OWN timestamp in the
-// node's default_time_zone (UTC when unset). Same for the ear's and the mouth's copy, because the
-// origin timestamp is the field both accounts read identically. Platform ids (Beeper's numeric
-// sort ids, Telegram's message_id, the app's ids) stay what every platform call uses; this map is
-// the one place a display id is turned back into one.
-//
-// Per chat: display id <-> platform id, persisted as JSONL so a restart keeps both the mapping and
-// the collision suffixes (two messages in one second: `#1214-141835`, `…b`, `…c`).
+// The id a being sees for a message: `#mmdd-hhmmss` from the message's own timestamp in
+// default_time_zone (UTC when unset), so both accounts' copies get the same one. Platform calls
+// keep platform ids; this map turns a display id back into one. Kept per chat as JSONL, so a
+// restart preserves the mapping and the same-second suffixes (…b, …c).
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -81,13 +77,12 @@ export function createMsgIdMap({ file = null, timeZone = null, onLog = () => {} 
       persist(c, p, d);
       return d;
     },
-    // The display id of a known message, else null (a message from before this map existed).
+    // Null for a message from before this map existed.
     displayOf(chatId, platformId) {
       if (chatId == null || platformId == null) return null;
       return chats.get(String(chatId))?.byPlatform.get(String(platformId)) ?? null;
     },
-    // What a being typed -> the platform id. A display id maps through the chat's table (null when
-    // unknown); anything else is a legacy numeric id and passes through untouched.
+    // What a being typed → platform id. Null for an unknown display id; any other id passes through.
     resolve(chatId, id) {
       const t = String(id ?? '').trim().replace(/^#/, '');
       if (!t) return null;

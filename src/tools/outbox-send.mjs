@@ -1,23 +1,9 @@
-// tools/outbox-send.mjs — drop an event into the egpt outbox for the
-// daemon to pick up and dispatch. Used by sibling subprocesses
-// (cross-resume nudges, helper scripts) that need the daemon's
-// baileys/telegram bridges without owning their own client.
+// Drop an event into the egpt outbox for the daemon to dispatch, for sibling subprocesses without
+// their own client. The daemon watches it (with a sweep, as Windows fs.watch misses renames),
+// dispatches by type and unlinks. bus-send.mjs is the CDP alternative.
 //
-// The daemon watches ~/.egpt/outbox/ via fs.watch + a periodic sweep
-// (Windows fs.watch misses some renames under load). Each event lands
-// as a single JSON file written atomically (write-temp + rename) so
-// the watcher never sees a partial read. The daemon dispatches by
-// event type (e.g. wa-send → baileys), then unlinks the file.
-//
-// This is one of egpt's send transports, each fit-for-purpose:
-//   - tools/bus-send.mjs    → bus tab via CDP (extension↔daemon, Chrome-up)
-//   - tools/outbox-send.mjs → ~/.egpt/outbox/  (sibling subprocess → daemon, headless)
-//
-// JS API:
 //   import { outboxSend, waSend } from './tools/outbox-send.mjs';
 //   await waSend({ jid: '34...@lid', body: 'hi' });
-//
-// CLI smoke test:
 //   node tools/outbox-send.mjs --wa-to-self "jay-via-outbox 👋"
 
 import { promises as fs } from 'node:fs';
@@ -35,12 +21,9 @@ async function readEgptConfig() {
 }
 
 /**
- * Drop a JSON event into the outbox. Atomic: writes to a temp dotfile
- * first, then renames into place — the daemon's watcher only sees the
- * final filename on rename, never a half-written file.
- *
- * @param {object} event - at minimum { type }; consumer-specific fields beyond that
- * @param {object} opts  - { from = 'sibling-subproc' }
+ * Drop a JSON event into the outbox, written to a temp dotfile then renamed, so the watcher never
+ * sees a partial file.
+ * @param {object} event at minimum { type }
  * @returns {Promise<{filename: string, posted: object}>}
  */
 export async function outboxSend(event, { from = DEFAULT_FROM } = {}) {
@@ -60,13 +43,13 @@ export async function outboxSend(event, { from = DEFAULT_FROM } = {}) {
   return { filename: finalName, posted: payload };
 }
 
-/** Convenience: send WA text to a JID via the daemon's baileys bridge. */
+/** Send WA text to a JID via the daemon. */
 export async function waSend({ jid, body, from = DEFAULT_FROM }) {
   if (!jid || !body) throw new Error('waSend: jid and body required');
   return outboxSend({ type: 'wa-send', jid, body }, { from });
 }
 
-// ---------------- CLI ----------------
+// CLI
 const _invokedDirectly = process.argv[1] &&
   fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
 

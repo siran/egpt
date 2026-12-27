@@ -1,7 +1,4 @@
-// folder.js — a conversation's folder (GET /app/folder, an operator device's). #/folder/<conversation>/<path>: a directory
-// under the conversation's name (<node>.<chat>.<being>), directories first; a directory opens in place, a file the reader
-// reads in it (#/file/<conversation>/<path>), an image in the viewer, any other through the app. pathLinks: in a being's
-// message, a path of its chat's folder that is there (the node says: folder/resolve) is a link to it.
+// folder.js — a conversation's folder, and the paths in a being's message that link into it.
 import { api, BASE, folderPath, folderFilePath, openInApp } from './api.js';
 import { h, header, size, whenShort, showError } from './dom.js';
 import { renderMarkdown, escapeHtml } from './markdown.js';
@@ -12,15 +9,15 @@ import { icon } from './icons.js';
 
 const SORT_KEY = 'egpt-folder-sort';
 const LIST_MS = 10_000;
-const ASK_MAX = 40;   // paths asked of the node for one message
+const ASK_MAX = 40;
 export const folderHref = (conv, path = '') => `#/folder/${encodeURIComponent(conv)}${path ? `/${encodeURIComponent(path)}` : ''}`;
 export const fileHref = (conv, path) => `#/file/${encodeURIComponent(conv)}/${encodeURIComponent(path)}`;
 const isImage = (e) => /^image\//.test(e.mime ?? '');
 const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
 const split = (path) => { const at = path.lastIndexOf('/'); return [at < 0 ? '' : path.slice(0, at), path.slice(at + 1)]; };
 
-// The paths of a conversation's folder as a message spells them: names joined by '/', the last with an extension (and
-// maybe :line[:col]), or a trailing '/'; or an absolute one (C:\..., /c/..., ~/..., /home/...). Never a piece of a URL.
+// Paths as a message spells them: '/'-joined names, the last with an extension (maybe :line[:col]) or a trailing '/';
+// or absolute (C:\..., /c/..., ~/..., /home/...). Never a piece of a URL.
 const SEG = '[\\p{L}\\p{N}_][\\p{L}\\p{N}_.-]*';
 const NOT_AFTER = '(?<![\\p{L}\\p{N}_./\\\\:~-])';
 const REL = `(?:\\./)?(?<rel>(?:${SEG}/)+(?:${SEG}\\.[\\p{L}\\p{N}]{1,8}(?![\\p{L}\\p{N}_/-])(?::\\d+(?::\\d+)?(?!\\d))?|(?![\\p{L}\\p{N}_-])(?!\\.[\\p{L}\\p{N}_-])))`;
@@ -29,15 +26,13 @@ const PATHS = new RegExp(`${NOT_AFTER}(?:${ABS}|${REL})`, 'gu');
 const TRAIL = /[.,;:!?)\]}]+$/;
 const SPAN_MAX = 260;
 const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-// A whole inline code span that may be a path (spaces and all) or a file name: one with a '/' or '\', or an extension.
+// A whole code span may be a path with spaces.
 const spanPath = (s) => {
   const c = unescape(s).trim();
   return c && c.length <= SPAN_MAX && !/^[a-z][a-z0-9+.-]*:\/\//i.test(c) && (/[/\\]/.test(c) || /\.[\p{L}\p{N}]{1,8}(?::\d+(?::\d+)?)?$/u.test(c)) ? c : null;
 };
 const anchor = (inner, candidate, href) => `<a class="path" href="${escapeHtml(href)}" data-path="${escapeHtml(candidate)}" draggable="false">${inner}</a>`;
 
-// Rendered HTML with each path hrefOf(candidate) knows a link, outside the links it has; a path in a code span links in it,
-// a whole code span that is one links whole.
 export function linkPaths(html, hrefOf) {
   const parts = html.split(/(<[^>]*>)/);
   let inLink = 0, inPre = 0;
@@ -58,17 +53,15 @@ export function linkPaths(html, hrefOf) {
     });
   }).join('');
 }
-// The paths linkPaths would ask hrefOf about, in order.
 export function candidatesIn(html) {
   const out = new Set();
   linkPaths(html, (c) => { out.add(c); return null; });
   return [...out];
 }
 
-// A chat's folder paths in its messages: the node says which are there (POST folder/resolve, one request per message, its
-// misses asked again after a while: a file may be written since); one found is a link.
+// One resolve request per message; misses are asked again after a while, as a file may be written since.
 export function pathLinks(chatId) {
-  const seen = new Map();   // a candidate → { at, hit (the node's: conversation, path, type, id, name, mime, size), wait }
+  const seen = new Map();   // candidate → { at, hit, wait }
   const stale = (e) => !e || (!e.hit && Date.now() - e.at >= LIST_MS);
   return {
     html: (text) => linkPaths(renderMarkdown(text), (c) => {
@@ -76,7 +69,7 @@ export function pathLinks(chatId) {
       return hit && (hit.type === 'dir' ? folderHref : fileHref)(hit.conversation, hit.path);
     }),
     hit: (candidate) => seen.get(candidate)?.hit ?? null,
-    // Its paths not known yet, asked: true once one more is a link.
+    // True once one more is a link.
     look: async (text) => {
       const cs = candidatesIn(renderMarkdown(text)).slice(0, ASK_MAX);
       const asking = cs.filter((c) => stale(seen.get(c)));
@@ -106,7 +99,6 @@ export function folderView(conv, path = '') {
   const back = path ? folderHref(conv, split(path)[0]) : `#/chat/${encodeURIComponent(conv)}`;
   const el = h('section', { class: 'view' }, header(titleEl, { back, actions: [sort] }), crumbs, h('div', { class: 'scroll' }, list));
 
-  // The conversation's name, then each directory down to this one.
   function drawCrumbs(title) {
     const names = path ? path.split('/') : [];
     if (!path) nameEl.textContent = title;
@@ -124,7 +116,6 @@ export function folderView(conv, path = '') {
     if (readable(e)) return h('a', { class: 'row', href: fileHref(conv, inDir(path, e.name)) }, ...kids);
     return h('a', { class: 'row', href: fileOf(e), download: e.name, onclick: (ev) => openInApp(ev, e) }, ...kids);
   }
-  // This directory's images, from the one tapped, each with Download.
   function viewImages(e) {
     if (viewer) return;
     const pics = entries.filter((x) => x.type === 'file' && isImage(x));
@@ -148,7 +139,7 @@ export function folderView(conv, path = '') {
   return { el, back: () => { if (!viewer) return false; viewer.back(); return true; }, dispose() { gone = true; viewer?.dispose(); window.removeEventListener('egpt-back', load); } };
 }
 
-// A file of a conversation's folder in the reader: its directory's listing names it; notes on it go to that chat.
+// Notes on the file go to that chat.
 export function folderFileView(conv, path) {
   const [dir, name] = split(path);
   return reader({

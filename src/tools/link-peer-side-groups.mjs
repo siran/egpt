@@ -1,13 +1,12 @@
-// link-peer-side-groups.mjs — a peer node's side groups, linked on this node as if it had seen each
-// one's opener: the opener is replayed through this node's own commands.linkSideGroup (operator
-// 2026-11-02: NU adopting kg's). Nodes on the same Beeper accounts share chat ids; Rodz's room for each
-// group is the peer's stored mouth_chat (same account, same id).
+// Link a peer node's side groups here, as if this node had seen each opener: the opener is
+// replayed through commands.linkSideGroup. Nodes on one Beeper account share chat ids, and the
+// mouth room of each group is the peer's stored mouth_chat.
 //
 //   node src/tools/link-peer-side-groups.mjs <copy of the peer's conversations.yaml> [--peer kg]           # dry run
 //   node src/tools/link-peer-side-groups.mjs <copy of the peer's conversations.yaml> [--peer kg] --apply   # write
 //
-// Kinds: automatic and join (an alias of the chat), split (its own conversation; this node's residents'
-// threads in the parent are copied, as a live opener does). --apply refuses while this node's spine runs.
+// Kinds: automatic and join (an alias of the chat), split (its own conversation; residents' threads
+// in the parent are copied). --apply refuses while this node's spine runs.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';

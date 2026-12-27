@@ -1,26 +1,19 @@
-// src/tools/ssh-tunnel.mjs — the LAST-RESORT link of the secrets page (http-secrets.mjs) for a node with no HTTPS of its own:
-// localhost.run over the system OpenSSH client (operator 2026-12-15: "en lugar de CF usa el otro"):
-//     ssh -R 80:127.0.0.1:<door port> nokey@localhost.run
-// No account, no new binary; it prints an https://<random>.lhr.life URL whose wildcard DNS resolves at once (a Cloudflare quick
-// tunnel's name took minutes). localhost.run terminates TLS, so it sees the plaintext of unlocked values, as Cloudflare did:
-// that is why limbs.app.public_url / limbs.http.public_url come first and this is the fallback.
-//
-// Host key: never disabled. A known_hosts of our own (<home>/state/<stateDir>/known_hosts, rewritten on every start) holds the
-// pinned key, StrictHostKeyChecking=yes, no global file: a changed key fails closed with a log line, and no tunnel.
-// No private key is offered (IdentityFile=none, IdentitiesOnly), no agent, no X11, BatchMode (never asks).
-//
-// Same shape as screen-tunnel.mjs createScreenTunnel (open(key) → { url }, close(key), isOpen(key)) and the same lifecycle: the
-// `screens` of http-secrets.mjs secretScreens say the port and the viewers; GRACE after the last viewer leaves, IDLE if none
-// came; ssh runs detached with its pid in state/<stateDir>/<key>/tunnel.pid, so a restart adopts it. The browser screens (#45)
-// keep their Cloudflare tunnel; this is the secrets page's provider alone.
+// The secrets page's last-resort link for a node with no HTTPS of its own: localhost.run over the
+// system OpenSSH client (`ssh -R 80:127.0.0.1:<port> nokey@localhost.run`), no account or binary.
+// localhost.run terminates TLS and sees unlocked values, so limbs.app / limbs.http public_url
+// come first.
+// The host key is pinned in our own known_hosts with StrictHostKeyChecking=yes, so a changed key
+// fails closed. No key, agent or X11 is offered, and ssh never prompts.
+// Same interface and lifecycle as screen-tunnel.mjs (open, close, isOpen; GRACE/IDLE; detached,
+// adopted after a restart).
 import { spawn as nodeSpawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, rmSync, readdirSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { procArgv } from './screen-tunnel.mjs';
 
 export const SSH_HOST = 'localhost.run';
-// localhost.run's ED25519 host key, fetched with `ssh-keyscan localhost.run` on 2026-12-15 (SHA256:pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM).
-// If localhost.run rotates it, the tunnel fails closed ("host key changed") until this line is updated here.
+// localhost.run's ED25519 host key (SHA256:pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM). If they
+// rotate it the tunnel fails closed until this line is updated.
 export const SSH_HOST_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILVqOuSMnyeGDVO1lG6EaG5In/dXABCchhmHKkuRU2s9';
 export const SSH_GRACE_MS = 120_000, SSH_IDLE_MS = 600_000;
 const POLL_MS = 5_000, URL_WAIT_MS = 30_000;
@@ -33,7 +26,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const urlFromOutput = (text) => LINK.exec(String(text).replace(ANSI, ''))?.[0].toLowerCase() ?? null;
 const opt = (v) => (/\s/.test(v) ? `"${v}"` : v);
 
-// The ssh arguments for forwarding the door's port; `knownHosts` the pinned file. Exported for the tests.
+// ssh args to forward the port; `knownHosts` is the pinned file. Exported for tests.
 export const sshArgs = ({ port, knownHosts }) => [
   '-T', '-n',
   '-R', `80:127.0.0.1:${port}`,
@@ -120,7 +113,7 @@ export function createSshTunnel({
     return { url, reused: false };
   }
 
-  // A spine restart: the links still up are watched again.
+  // Watch links still up from before a restart.
   try { for (const g of readdirSync(root)) if (alive(g)) watch(g); } catch {}
 
   return {
