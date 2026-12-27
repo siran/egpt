@@ -37,7 +37,7 @@
 //                                                    ({ who, mine?, text, kind? }: its newest line from a person or a being, app-door.mjs previewOf)
 //   GET  /app/search?q=<text>&limit=<n>[&in=<conversation>][&who=<name>|&mine=1]
 //                                                    → {results: [{conversation, chat, title, surface, who, mine?, ts, wid?, text, marks: [[from, to]], trunc?}], more, partial, scanned, total, facets}:
-//                                                    the messages of those conversations (the live transcript and its archives) with every word of q (or "the
+//                                                    the messages of those conversations, of the other doors and of the device's app chats (conversation: the chat's id) (the live transcript and its archives) with every word of q (or "the
 //                                                    phrase"; case and accents not counted), newest first, limit 20 (at most 100); partial: stopped at its time limit;
 //                                                    {cancelled: true} when a newer search of the device took its place; q under 3 characters 400; operator devices only, else 403
 //                                                    facets: {chats: [{conversation, title, surface}], people: [{who, mine?}]}, of every match seen, newest first, 12 each;
@@ -372,6 +372,7 @@ export async function startAppBridge({
   toOgg = null,               // async (input, output): any audio as Opus/ogg, for a voice note a door posts; null: posted as it came
   timeZone = null,            // the transcript's clock (default_time_zone): a door's lines' times
   folderOf = async () => null,   // (chatId) → its conversation folder (absolute), or null
+  ownTranscript = async () => null,   // (chatId) → the transcript of an app chat that is no door (its path), or null
   roomOf = async () => null,     // (chat) → { surface, slug, dir } of its being's room when the being is scoped (agent/<name>), else null; the folder view of that being's own chat (not a door) shows it
   conversationFolder = async () => null,   // (a conversation of /app/conversations) → { dir, title }, or null
   nodeWork = null,            // { list: async () → [item], onChange: (fn(item)) }: the node's background work (v0.7)
@@ -533,6 +534,21 @@ export async function startAppBridge({
   // GET /app/search: one at a time per device (a new one ends the last), ended too when the client leaves.
   const search = transcripts && createSearch({ transcripts, visible: mirror.visible });
   const searching = new Map();   // device → its AbortController
+  // Every chat of the list: /app/conversations, a door on none of them, and the app's own chats.
+  async function searched(who) {
+    const list = [...await conversations(null)], listed = new Set(list.map((c) => c.conversation));
+    for (const chat of chats.values()) {
+      const conversation = chat.door ? chat.conversation : chat.chatId;
+      if (!conversation || listed.has(conversation) || !sees(who, chat)) continue;
+      const transcript = chat.door ? chat.path : await ownTranscript(chat.chatId);
+      if (!transcript) continue;
+      listed.add(conversation);
+      list.push({ conversation, title: chat.door ? chat.title : cardFor(chat, null, who).title, surface: chat.door ? conversation.split('/')[0] : 'app', last_ts: chat.log.at(-1)?.ts ?? 0, transcript });
+    }
+    return list;
+  }
+  // An app chat's messages have no wid: a result there is found by its text.
+  const inApp = ({ wid, ...x }) => ({ ...x, chat: x.conversation });
   async function searchCall(res, device, url) {
     const q = url.searchParams.get('q') ?? '', asked = Number(url.searchParams.get('limit'));
     if (!parseQuery(q)) return json(res, 400, { error: `q: ${MIN_CHARS} characters at least` });
@@ -542,10 +558,10 @@ export async function startAppBridge({
     res.on('close', () => ctl.abort());
     try {
       const open = await openDoors();
-      const r = await search.run({ q, conversations: await conversations(null), limit: Number.isInteger(asked) && asked > 0 ? Math.min(asked, SEARCH_MAX) : SEARCH_PAGE, signal: ctl.signal,
+      const r = await search.run({ q, conversations: await searched(whoOf(device)), limit: Number.isInteger(asked) && asked > 0 ? Math.min(asked, SEARCH_MAX) : SEARCH_PAGE, signal: ctl.signal,
         within: url.searchParams.get('in'), who: url.searchParams.get('who'), mine: url.searchParams.get('mine') === '1' });
       if (r.cancelled) return res.writableEnded || res.destroyed ? null : json(res, 200, r);
-      return json(res, 200, { ...r, results: r.results.map((x) => ({ ...x, chat: open.get(x.conversation)?.chat.chatId ?? null })) });
+      return json(res, 200, { ...r, results: r.results.map((x) => (isAppChatId(x.conversation) ? inApp(x) : { ...x, chat: open.get(x.conversation)?.chat.chatId ?? null })) });
     } finally { if (searching.get(device) === ctl) searching.delete(device); }
   }
   const withIn = (ts) => (ts.length ? { in: ts } : {});

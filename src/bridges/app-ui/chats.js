@@ -262,9 +262,11 @@ export function chatsView() {
       if (!gone) location.assign(href);
     } catch (e) { showError(e); } finally { busy = false; }
   }
+  // As mergeRows keys it: an app chat of another node is that node's.
+  const rowKeyOf = (r) => (r.node && r.conversation?.startsWith('app:') ? `${r.node} ${r.conversation}` : r.conversation ?? r.chat);
   async function openHit(hit) {   // its chat (its door made when it has none) at that message
     if (busy) return;
-    const row = rows.find((i) => i.key === hit.conversation);
+    const row = rows.find((i) => i.key === rowKeyOf(hit));
     const there = row?.away ?? (hit.node && !row?.at?.some((a) => !a.node) ? hit : null);
     if (there) {   // an app with openHit opens it at that message
       const { node, chat, conversation } = there, n = window.egptNative;
@@ -283,7 +285,7 @@ export function chatsView() {
     const mine = s.status === 'busy', said = (t) => h('p', { class: 'muted pad' }, t);
     return [h('div', { class: 'group' }, t('Messages')),
       ...(s.local ? [said(t('Searched only what is saved on this phone.'))] : []),
-      ...s.results.map((r) => hitRow(r, openHit, !guest && archive.has(r.conversation ?? r.chat))),
+      ...s.results.map((r) => hitRow(r, openHit, !guest && archive.has(rowKeyOf(r)))),
       ...(s.quiet.length ? [said(t('No answer from {nodes}.', { nodes: s.quiet.join(', ') }))] : []),
       ...(s.more ? [h('button', { type: 'button', class: 'row more', disabled: mine, onclick: () => finder.more() }, t('More'))] : []),
       ...(mine || (s.waiting && !s.results.length) ? [said(t('Searching…'))] : s.error ? [said(t('Search failed: {error}', { error: s.error }))] : !s.results.length ? [said(t('No message matches.'))] : []),
