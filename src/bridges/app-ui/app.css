@@ -52,6 +52,11 @@
 :root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) {
   scrollbar-color: color-mix(in srgb, var(--muted) 55%, transparent) transparent;
 }
+/* the list's colour down to the strip; the browser's grey placeholder and a code box the bubble's own colour are lost on the browns */
+:root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) .view:is(.chats, .notesv, .linksv) { background: var(--panel); }
+:root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) ::placeholder { color: var(--muted); opacity: 1; }
+:root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) .msg.theirs .bubble :is(.md code, pre, th, .quoted, .filecard) { background: var(--bg); }
+:root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) .msg.theirs .md blockquote { border-color: var(--muted); }
 /* what is inside the solid own bubble takes its colours; a failed one turns into the error colours */
 :root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) .msg.mine:not(.failed) .bubble {
   --text: var(--mine-text); --muted: var(--mine-muted); --code: var(--mine-code); --panel: var(--mine-code); --border: var(--mine-muted);
