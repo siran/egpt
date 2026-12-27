@@ -1,9 +1,7 @@
-// late-transcripts.mjs — a node with a `synced` transcription rung (src/transcription-pipeline.mjs) records, later, the
-// text the other node wrote after the rung stopped waiting, or for a note this node only saved (backlog). By code alone:
-// each hour it takes the voice notes of the last WINDOW_DAYS its transcripts record without a text
-// (transcript-log untranscribedNotes), hashes each one's saved audio, finds that hash in the other node's transcripts of
-// the same chat, and hands the text to the spine as the note's outcome line, marked `absent`: recorded, and nothing
-// else (spine classify). Once a day, after a sweep, the ones still without a text are reported (boot: log_to_group).
+// late-transcripts.mjs — a node with a `synced` transcription rung records, later, the text another node wrote after
+// the rung stopped waiting, or for a note this node only saved (backlog). By code alone: hourly, it matches the hash
+// of each recent untranscribed note's saved audio against the other node's transcripts of the chat, and delivers the
+// text as the note's outcome, marked `absent` (recorded, nothing else). Once a day it reports the ones still without.
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { sha256Hex } from '../tools/decode-once.mjs';
@@ -68,7 +66,7 @@ export function createLateTranscripts({
 
   async function sweep() {
     const since = now() - WINDOW_DAYS * 86_400_000, left = [], seen = new Set();
-    // The shown id says a note's day (mmdd-…); a line's own day is worked back and wrong after a quiet gap (transcript-log).
+    // A display id (mmdd-…) says the note's day; a line's own day is worked back and wrong after a quiet gap.
     const days = new Set(Array.from({ length: WINDOW_DAYS + 1 }, (_, i) => stampOf(now() - i * 86_400_000, timeZone).slice(0, 4)));
     const recent = (n) => (isDisplayId(n.id) ? days.has(n.id.slice(0, 4)) : n.ts >= since);
     if (asked) for (const node of nodes) await asked.expire(node);

@@ -1,8 +1,8 @@
-// src/spine/addressed.mjs — sync.addressed: ingest items addressed to a node or to a handle, synced through the knowledge folder.
-//   knowledge/_ingest/<node>/   picked up by the node of that name
-//   knowledge/_ingest/@<handle>/ picked up by the node hosting that handle (the one the lowest node name, when several do)
-// `_` and `@` cannot start a cleaned node name, so neither collides with a node's own folder. Both go to the existing ingest reader
-// (spine/ingest.mjs createIngest, the same handler as state/ingest); a picked-up file is removed, and that removal syncs back.
+// addressed.mjs — sync.addressed: ingest items addressed to a node or a handle, synced through the knowledge folder.
+//   knowledge/_ingest/<node>/     picked up by that node
+//   knowledge/_ingest/@<handle>/  picked up by the node hosting the handle (the lowest node name when several do)
+// `_` and `@` cannot start a node name. Both go to the ingest reader (ingest.mjs); a picked-up file is removed, and the
+// removal syncs back.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as YAML from 'yaml';
@@ -21,8 +21,7 @@ export function handlesOf(cfg) {
 }
 
 /**
- * @param {object} o  root (the knowledge root); node; peers (the other sync.nodes names); getConfig(); now
- * → { nodeDir, handleDir(h), handles(), owns(h) }
+ * → { nodeDir, handleDir(h), handles(), peerHandles(), owns(h) }. peers: the other sync.nodes names.
  */
 export function createAddressed({ root, node, peers = [], getConfig, now = Date.now, read = readFile }) {
   const cache = new Map();   // peer -> { at, handles }
@@ -38,9 +37,9 @@ export function createAddressed({ root, node, peers = [], getConfig, now = Date.
     nodeDir: join(root, INGEST_DIR, node),
     handleDir: (h) => join(root, INGEST_DIR, `@${h}`),
     handles: () => [...handlesOf(getConfig())],
-    // Every peer's handles (their published config's agents' `handles:`, else their keys): all the names of theirs this reads. None synced: none.
+    // From each peer's published config.
     async peerHandles() { const all = new Set(); for (const p of peers) for (const h of await peerHandles(p)) all.add(h); return [...all]; },
-    // One node acts on a handle: this one, unless a peer with a lower name publishes a config that hosts it too.
+    // One node acts on a handle: a peer with a lower name that hosts it too wins.
     async owns(handle) {
       const h = String(handle).toLowerCase();
       if (!handlesOf(getConfig()).has(h)) return false;

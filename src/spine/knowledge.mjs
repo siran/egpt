@@ -1,12 +1,11 @@
-// src/spine/knowledge.mjs — sync.knowledge: what this node holds that a fixed name keeps out of in-place sync, published
-// one way as node-named copies in knowledge/<node>/, the tree Syncthing shares (everything syncs, marked with node_name).
+// knowledge.mjs — sync.knowledge: publishes what a fixed name keeps out of in-place sync, one way, as node-named copies in
+// knowledge/<node>/, the tree Syncthing shares.
 //   <node>/<surface>/<slug>/handoffs/          the room's handoffs (*.md)
 //   <node>/<surface>/<slug>/memory.<being>/    the being's Claude Code auto-memory (*.md)
-//   <node>/<surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's node-only dirs (.ssh, .credentials, .tools: dot dropped)
-//   <node>/node/{config,state}/                EGPT_HOME config/ and state/*.json (secrets/ is its own Syncthing folder, secrets.mjs)
-//   <node>/node/syncthing/                     this node's Syncthing identity and config (cert.pem, key.pem, config.xml without its GUI key/password)
-// A node writes only its own <node>/ and reads the others'. Never loaded by the node as its own. A pass on start and on a slow
-// interval, copying only files whose size or mtime changed; no watcher.
+//   <node>/<surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's node-only dirs (leading dot dropped)
+//   <node>/node/{config,state}/                EGPT_HOME config/ and state/*.json (secrets/ is its own Syncthing folder)
+//   <node>/node/syncthing/                     this node's Syncthing identity and config, GUI key and password removed
+// A node writes only its own <node>/ and never loads it as its own. A pass on start and on an interval; no watcher.
 import { readdir, stat, copyFile, rename, rm, rmdir, mkdir, utimes, writeFile, readFile, lstat } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { chmod as fsChmod } from 'node:fs/promises';
@@ -17,10 +16,10 @@ import { secretsDir, secretsNode } from '../secrets.mjs';
 
 export const KNOWLEDGE_FOLDER_ID = 'egpt-knowledge';
 export const PASS_MS = 15 * 60_000;
-const MAX_FILE = 1024 * 1024;      // a file over it is not copied (browser profiles, caches)
+const MAX_FILE = 1024 * 1024;  // bigger files are not copied (browser profiles, caches)
 const TMP = '.egpt-tmp-';
 
-// The knowledge root's .stignore: only the mirror's half-written temp files stay out; everything else syncs, node-named.
+// Only the mirror's half-written temp files stay out of the sync.
 export const KNOWLEDGE_IGNORE = [`${TMP}*`];
 export const knowledgeStignore = () => ['// egpt writes this file; edits are overwritten', ...KNOWLEDGE_IGNORE, ''].join('\n');
 
@@ -34,13 +33,13 @@ const mdOf = async (dir) => {
   return out;
 };
 
-// Syncthing's identity and config; its database (index-*) and the GUI's key and https cert stay out.
+// Syncthing's identity and config; its database and the GUI's key and https cert stay out.
 export const SYNCTHING_FILES = ['cert.pem', 'key.pem'];
 // A published config.xml never carries the GUI's REST key or password hash.
 export const redactGui = (xml) => xml.replace(/(<(apikey|password)>)[^<]*(<\/\2>)/g, '$1$3');
 
-// Each thread's Claude project dir (memory/ in it), by the thread id: a boxed being's CLI store
-// (~/.egpt-jsonl/<id>, which no lease scrubs), else the operator's ~/.claude/projects, in the dir holding that thread's session.
+// Each thread's Claude project dir, by thread id: a boxed being's CLI store (~/.egpt-jsonl/<id>), else the dir under
+// ~/.claude/projects holding that thread's session.
 async function projectsOf(threads, { storeRoot, claudeRoot }) {
   const out = new Map();
   const loose = [];
@@ -78,7 +77,7 @@ export async function sourcesOf(state, { storeRoot = null, claudeRoot = null, ro
   return out;
 }
 
-// Copy one file when its size or mtime differs from the copy's. → 1 if written.
+// Copies when size or mtime differs. → 1 if written.
 async function copyIf(from, to, s) {
   const d = await stat(to).catch(() => null);
   if (d && d.size === s.size && Math.abs(d.mtimeMs - s.mtimeMs) < 2) return 0;
@@ -90,8 +89,8 @@ async function copyIf(from, to, s) {
   return 1;
 }
 
-// Make `to` hold exactly `from`'s files (those `keep` admits, under maxFile bytes; subdirs when `deep`; never a link).
-// A file that cannot be read is skipped. → files written or removed.
+// Makes `to` hold exactly `from`'s admitted files under maxFile (subdirs when `deep`; never a link). An unreadable file is
+// skipped. → files written or removed.
 async function mirrorDir(from, to, { maxFile = MAX_FILE, keep = () => true, deep = false, top = true } = {}) {
   let changed = 0;
   const names = new Set();
@@ -114,9 +113,9 @@ async function mirrorDir(from, to, { maxFile = MAX_FILE, keep = () => true, deep
   return changed;
 }
 
-// Synced private keys: a key that arrives from Windows is not 0600, and ssh refuses it. Off Windows, every file in a
-// <node>/<surface>/<slug>/ssh/ or credentials/, or <node>/node/syncthing/, dir of another node becomes 0600 and the dirs 0700 (the folder ignores permissions, so this sticks).
-// `all` (the secrets folder, secrets.mjs): the root too, and every file of every folder, this node's included.
+// ssh refuses a key that is not 0600, and one synced from Windows is not. Off Windows, another node's ssh/, credentials/ and
+// syncthing/ files become 0600 and their dirs 0700 (the folder ignores permissions, so it sticks).
+// `all` (the secrets folder): the root and every file of every other folder too.
 export async function fixKeyModes(root, node, { chmod = fsChmod, platform = process.platform, all = false } = {}) {
   if (platform === 'win32') return 0;
   let n = 0;
@@ -136,7 +135,7 @@ export async function fixKeyModes(root, node, { chmod = fsChmod, platform = proc
   return n;
 }
 
-// Syncthing's cert.pem, key.pem and a redacted config.xml, into `to`. Nothing else in its home.
+// Nothing else from Syncthing's home.
 async function publishSyncthing(from, to, maxFile) {
   let changed = 0;
   for (const f of SYNCTHING_FILES) {
@@ -157,7 +156,7 @@ async function publishSyncthing(from, to, maxFile) {
   return changed;
 }
 
-// Session logs are not published (a node's earlier pass may have): remove any session.*.jsonl under its own <node>/ tree.
+// Session logs are not published: removes any session.*.jsonl under this node's own tree.
 async function dropSessions(own) {
   let n = 0;
   for (const surface of await dirsOf(own)) {
@@ -171,8 +170,8 @@ async function dropSessions(own) {
   return n;
 }
 
-// The copy of secrets/ an earlier pass published: a file goes only once the same bytes are in this node's folder (`now`, the
-// shared secrets folder); one that is not there (or changed since) stays. Never before the node has its folder.
+// Removes the copy of secrets/ under this node's tree, a file only once the same bytes are in this node's secrets folder
+// (`now`; null = no folder yet, nothing removed).
 const sha = async (p) => createHash('sha256').update(await readFile(p)).digest('hex');
 async function dropOldSecrets(old, now, rel = '') {
   if (!now) return 0;
@@ -186,7 +185,7 @@ async function dropOldSecrets(old, now, rel = '') {
   return n;
 }
 
-// A room's node-only dirs, by their fixed names: published here, node-named, never loaded back as the node's own.
+// A room's node-only dirs, published node-named.
 export const ROOM_DIRS = { '.ssh': 'ssh', local: 'local', '.tools': 'tools', outbox: 'outbox', directives: 'directives', '.credentials': 'credentials' };
 
 /**

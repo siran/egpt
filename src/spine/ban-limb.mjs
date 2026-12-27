@@ -1,7 +1,6 @@
-// ban-limb.mjs — /ban #<id> [minutes] [reason] (agents.<name>.actions: [ban]). Mutes the SENDER of line #<id> in the action's
-// chat through the one floodBan, so /bans, /unban and state/bans.json cover it. The id is looked up in a bounded memory of
-// recent lines (`note`, fed by every inbound event); a line older than that, or from before a restart, cannot be banned.
-// Never: an allowed user / the operator, a being or the mouth, this node's own accounts. One line to `say` per ban or refusal.
+// ban-limb.mjs — /ban #<id> [minutes] [reason] (agents.<name>.actions: [ban]): mutes the sender of that line through
+// floodBan, so /bans, /unban and state/bans.json cover it. Only lines in a bounded in-memory record of recent ones.
+// Never an allowed user, the operator, a being, the mouth or this node's own accounts.
 const SEP = '\u0000';
 const digits = (v) => String(v ?? '').replace(/\D/g, '');
 
@@ -15,7 +14,7 @@ export function createBanLimb({ floodBan, wasSentByUs = () => false, ownAccounts
       seen.set(k, { surface: ev.surface, senderId: ev.senderId, senderName: ev.senderName, chatName: ev.chatName, authorized: !!ev.authorized, isSender: !!ev.isSender, fromNode: ev.fromNode ?? null });
       if (seen.size > max) seen.delete(seen.keys().next().value);
     },
-    // The senders of the recent lines of `chats` whose name (as shown, any case) or id is `who`, one per (surface, chat, id).
+    // Senders of recent lines in `chats` whose shown name (any case) or id is `who`.
     find(chats, who) {
       const want = String(who ?? '').trim().toLowerCase(), out = new Map();
       for (const [k, r] of seen) {

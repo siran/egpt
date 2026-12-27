@@ -1,6 +1,5 @@
-// app-people.mjs — the app's New chat with a person (app.mjs: GET /app/people, POST /app/chats {contact}): the
-// operator's contacts on every network of the primary Beeper account, their 1:1 registered by its chat id; and the
-// account's chats of that title (groups, with a being or not), opened by theirs.
+// app-people.mjs — the app's New chat with a person (GET /app/people, POST /app/chats {contact}): the operator's
+// contacts on every network of the primary Beeper account, and the account's chats of that title.
 import { shortChatId } from '../bridges/chat-id.mjs';
 import { getContact } from '../conversations-state.mjs';
 import { surfaceOf } from './identity.mjs';
@@ -8,8 +7,8 @@ import { fold, parseQuery } from '../bridges/app-ui/match.js';
 
 export const PEOPLE_TIMEOUT_MS = 5000;
 const CHATS_MAX = 20;
-// The ref the page hands back: all of it, so a restart keeps it good.
-// `to`: a contact { id, phoneNumber, username, fullName }, or a chat of the account { chat, title }.
+// The ref the page hands back carries everything, so it survives a restart.
+// `to`: a contact { id, phoneNumber, username, fullName }, or a chat { chat, title }.
 const refOf = (account, to) => Buffer.from(JSON.stringify([account, to])).toString('base64url');
 const readRef = (ref) => { try { const [account, to] = JSON.parse(Buffer.from(String(ref), 'base64url')); return account && (to?.id || to?.chat) ? { account, to } : null; } catch { return null; } };
 
@@ -26,26 +25,26 @@ export function createAppPeople({
     return Promise.race([p, new Promise((_, no) => { timer = timers.set(() => no(new Error('timed out')), timeoutMs); })]).finally(() => timers.clear(timer));
   };
   const accounts = async () => (await within(bridge().listAccounts())).filter((a) => a?.accountID && reaches(surfaceOf(a.accountID)));
-  // Every chat of the account (the port keeps a walk 60 s). One walk at a time; past the time limit, the last one finished.
+  // One walk at a time; past the time limit, the last finished one.
   let walking = null, walked = [];
   const allChats = () => {
     walking ??= bridge().listChatsRaw({ full: true }).then((list) => (walked = list)).finally(() => { walking = null; });
     return within(walking).catch(() => walked);
   };
 
-  // Its chat's picture, and the conversation it is asked by (`of`).
+  // → { pic, of }: the chat's picture and the conversation it is asked by.
   const faceOf = (network, chat) => {
     const of = chat && `${network}/${shortChatId(chat.id)}`, { pic } = of ? picture(of) : {};
     return pic ? { pic, of } : {};
   };
 
-  // The chat id of the 1:1 the account already has with them, else null.
+  // The account's 1:1 with them, if any.
   const chatWith = (chats, account, u) => chats.find((c) => c.accountID === account && c.type === 'single'
     && (c.participants?.items ?? []).some((p) => !p.isSelf && (p.id === u.id || (!!u.phoneNumber && p.phoneNumber === u.phoneNumber))));
 
   return {
     // → { people: [{ contact, name, network, phone?, username?, kind?: 'group', conversation? }], unanswered: [network] }:
-    // the chats of that title, newest activity first, the archived after; then the contacts (hundreds, for two letters).
+    // chats of that title first (newest activity, archived last), then contacts.
     async search(q) {
       const found = [], unanswered = new Set();
       const reached = await accounts(), listing = allChats();
@@ -75,8 +74,8 @@ export function createAppPeople({
       return { people: [...byTitle, ...people], unanswered: [...unanswered] };
     },
 
-    // The contact's 1:1, started or reused (no message sent), or the chat the ref names, registered → its conversation;
-    // null: no such contact here.
+    // Starts or reuses the contact's 1:1 (sending nothing), or takes the chat the ref names, and registers it →
+    // its conversation; null: no such account here.
     async start(ref) {
       const at = readRef(ref);
       if (!at || !(await accounts()).some((a) => a.accountID === at.account)) return null;

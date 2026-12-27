@@ -1,7 +1,6 @@
-// closed-chats.mjs — config.yaml `closed_chats: { <surface>: { <chat id>: { message? } } }` (operator
-// 2026-10-25). No being answers there: closedChat is gating.resolveMode's top rung. The message, if
-// any, is said there once (announce) and again to an addressed human line at most once a day (remind).
-// Marker: that chat's own conversations.yaml entry, `closed: { notice: <message hash>, at: <last said> }`.
+// closed-chats.mjs — config.yaml `closed_chats: { <surface>: { <chat id>: { message? } } }`: no being answers there
+// (gating.resolveMode's top rung). The message is said once (announce), and again to an addressed human line at most
+// once a day (remind). Marker: the chat's conversations.yaml entry, `closed: { notice: <hash>, at: <last said> }`.
 import { createHash } from 'node:crypto';
 import { mutateState } from '../conversations-state.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
@@ -9,7 +8,7 @@ import { makeSerialByKey } from '../serial-by-key.mjs';
 export const REMIND_EVERY_MS = 24 * 3600_000;
 const isMap = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 
-// That chat's closed_chats entry ({} when it carries nothing), or null when the chat is open.
+// The chat's closed_chats entry ({} when empty), or null when the chat is open.
 export function closedChat(config, surface, chatId) {
   const chats = config?.closed_chats?.[surface];
   const id = String(chatId ?? '');
@@ -20,7 +19,7 @@ export function closedChat(config, surface, chatId) {
 const messageOf = (closed) => (typeof closed?.message === 'string' ? closed.message.trim() : '');
 const hashOf = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 
-// say(chatId, text) → delivered?  (boot: sayOnce, the node's one placement)
+// say(chatId, text) → delivered?
 export function createClosedChats({ getConfig, loadState, writeState, say, now = () => Date.now(), onLog = () => {} }) {
   const serial = makeSerialByKey();
   const ownEntry = (state, surface, chatId) => (isMap(state?.contacts?.[surface]?.[chatId]) ? state.contacts[surface][chatId] : null);
@@ -32,7 +31,7 @@ export function createClosedChats({ getConfig, loadState, writeState, say, now =
     await writeState({ ...state, contacts: { ...state.contacts, [surface]: { ...bucket, [chatId]: { ...own, closed: { ...own.closed, ...fields } } } } });
   });
 
-  // Once per chat and message, and only for a chat with an entry (where the marker lives).
+  // Needs a conversations.yaml entry: the marker lives there.
   const post = (surface, chatId, due) => serial(`${surface}/${chatId}`, async () => {
     const text = messageOf(closedChat(getConfig(), surface, chatId));
     if (!text) return;
@@ -45,7 +44,7 @@ export function createClosedChats({ getConfig, loadState, writeState, say, now =
     onLog(`${surface}/${chatId}: message posted (${fields.notice ? 'notice' : 'reminder'})`);
   });
 
-  // Boot and every live config swap: each closed chat whose message is not the one already noticed.
+  // Each closed chat whose current message has not been noticed.
   async function announce() {
     for (const [surface, chats] of Object.entries(getConfig()?.closed_chats ?? {})) {
       if (!isMap(chats)) continue;
@@ -53,7 +52,7 @@ export function createClosedChats({ getConfig, loadState, writeState, say, now =
     }
   }
 
-  // An addressed human line in a closed chat (spine classify): the message, unless said there within a day.
+  // For an addressed human line in a closed chat.
   const remind = (ev) => post(ev.surface, ev.chatId, (m) => (now() - Date.parse(m.at ?? '') < REMIND_EVERY_MS ? null : {}));
 
   return { announce, remind };

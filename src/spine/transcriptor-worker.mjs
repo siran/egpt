@@ -1,23 +1,6 @@
-// transcriptor-worker.mjs — the WORKER ROLE (operator 2026-06-10; ported to the v2 spine
-// 2026-07-10). Topology: ONE main spine owns all conversation context + every outbound send;
-// other machines (e.g. DOLLY, the GPU box) run the SAME egpt in a WORKER role. The first
-// worker role is `transcriptor`: it serves the signed POST /v1/transcribe endpoint
-// (src/tools/transcriptor.mjs) for the main spine's voice notes — main spine sends, workers
-// compute. This module owns the worker's lifecycle inside boot: config resolution, the
-// resident whisper-server spawn+supervise (src/tools/whisper-server.mjs), the :23390 HTTP
-// server, and teardown of BOTH.
-//
-// WHY THIS EXISTS: v1 started the worker from an egpt-spine.mjs startEffect (~4861); the v2
-// spine (boot.mjs) never did, so a node configured `transcriptor.enabled: true` (DOLLY) ran
-// NOTHING — nothing listening on :8089 (resident whisper-server) or :23390 (the endpoint), and
-// voice-note transcription silently failed. This restores it, DI-wired like the other services
-// so the process spawns are (a) ingest-gated in boot (real node only) and (b) seam-injectable
-// (tests never spawn a real whisper-server or bind a real port).
-//
-// FIRE-AND-FORGET: start() is faithful to v1's async IIFE — boot kicks it off WITHOUT awaiting,
-// because startWhisperServer waits for model readiness (up to 120s with large-v3) and the spine
-// must not block its tick (the alive heartbeat) on that. start() itself is awaitable so callers
-// (tests) can observe the resolved wiring deterministically.
+// transcriptor-worker.mjs — the `transcriptor` worker role: a node serving the signed POST /v1/transcribe endpoint
+// (tools/transcriptor.mjs) for another spine's voice notes. Owns the resident whisper-server, the :23390 HTTP server
+// and their teardown. boot does not await start(): model readiness can take 120 s and the spine's tick must not wait.
 
 import { networkInterfaces } from 'node:os';
 import { startWhisperServer as realStartWhisperServer, makeWhisperServerTranscriber as realMakeTranscriber } from '../tools/whisper-server.mjs';
@@ -26,15 +9,8 @@ import { listenRetrying } from './bind-retry.mjs';
 
 const WHISPER_DEFAULT_PORT = 8089;   // mirrors src/tools/whisper-server.mjs (port = 8089)
 
-// ── IS THIS NODE ITS OWN WORKER? ─────────────────────────────────────────────────────────────
-// True-ish when this node's ACTIVE transcription profile (transcription_service[use_config])
-// lists, IN fallback_order, a whisper-server-remote rung whose endpoint is THIS machine
-// (a loopback host, or one of this machine's interface addresses) on THIS node's transcriptor
-// port (transcriptor.port, default 23390). Returns { at, endpoint } for the first such rung,
-// else null. dolly: `do.worker` → http://127.0.0.1:23390 → its own worker. kg: `reve.worker` →
-// http://192.0.2.102:23390 (dolly's address) → not. The one definition of "a node that sends
-// voice notes to its own transcriptor endpoint", so the worker's warning below and anything that
-// decides whether a node should run the worker role cannot disagree.
+// Is this node its own worker? Returns { at, endpoint } for the first whisper-server-remote rung of the active
+// profile's fallback_order that points at this machine on the transcriptor port, else null.
 export function routesToOwnTranscriptor(cfg, { localAddresses = localAddressSet() } = {}) {
   const txSvc = cfg?.transcription_service;
   const name = txSvc?.use_config;
@@ -59,33 +35,26 @@ function localAddressSet() {
   return new Set(Object.values(networkInterfaces()).flat().map((i) => String(i?.address ?? '').toLowerCase()));
 }
 
-// ── config resolution (faithful to v1 txCli/txToken; CANONICAL first, legacy fallbacks the
-//    recent consolidation established). Pure + exported so the fallback ladder is test-locked. ──
+// Config resolution, canonical key first.
 
-// whisper-cli engine config AND the universal per-note fallback (v1 `txCli`). On the WORKER this
-// is its OWN whisper binary/model — on the GPU box it's what makes it fast. transcription.cli is
-// canonical; then the older transcription.whisper; then the legacy whatsapp.media.audio_transcribe.
+// The whisper-cli engine, also the per-note fallback.
 export function resolveAudioCfg(cfg) {
   return cfg?.transcription?.cli ?? cfg?.transcription?.whisper ?? cfg?.whatsapp?.media?.audio_transcribe ?? {};
 }
 
-// Auth key: the shared bus key the MAIN spine signs its POSTs with (v1 `txServerToken`). The
-// server block's token is canonical; then transcription.token; then the flat transcription_token.
+// The key the calling spine signs its POSTs with.
 export function resolveToken(cfg) {
   return cfg?.transcription?.server?.token ?? cfg?.transcription?.token ?? cfg?.transcription_token ?? null;
 }
 
-// Resident whisper.cpp server config: it belongs to the WORKER that owns it
-// (transcriptor.server, canonical); legacy fallback to the cli/audio_transcribe.server block
-// (v1: `EGPT_CONFIG.transcriptor?.server ?? audioCfg.server ?? {}`).
+// The resident whisper.cpp server.
 export function resolveServerCfg(cfg, audioCfg) {
   return cfg?.transcriptor?.server ?? audioCfg?.server ?? {};
 }
 
 export function createTranscriptorWorker({
   getConfig = () => ({}),
-  // process-boundary seams — default to the real spawners; tests inject fakes so no real
-  // whisper-server is spawned and no real port is bound.
+  // Seams: tests spawn no whisper-server and bind no port.
   startWhisperServer = realStartWhisperServer,
   makeWhisperServerTranscriber = realMakeTranscriber,
   startTranscriptorServer = realStartTranscriptorServer,
@@ -95,15 +64,13 @@ export function createTranscriptorWorker({
   onLog = () => {},
 } = {}) {
   let server = null, whisper = null, closed = false;
-  const stopping = new AbortController();   // stop() ends a pending bind retry (src/spine/bind-retry.mjs)
+  const stopping = new AbortController();   // ends a pending bind retry on stop()
 
   async function start() {
     const cfg = getConfig() ?? {};
     const tcfg = cfg.transcriptor;
     if (!tcfg?.enabled) {   // gate: not a transcriptor worker → nothing to run
-      // ...but a node that sends its own voice notes to its own transcriptor endpoint with the
-      // role off falls past that rung on every note, and on dolly (2026-09-15/16) nothing said
-      // so for a day. Say it once, at boot.
+      // A node routing its own notes to an endpoint nothing listens on fails that rung silently: say so.
       const own = routesToOwnTranscriptor(cfg);
       if (own) onLog(`!! transcriptor: ${own.at} sends this node's voice notes to ${own.endpoint}, this node's OWN transcriptor endpoint, but transcriptor.enabled is not true — nothing listens there, and every note falls past that rung. Enable the transcriptor worker role on this node, or point that rung at another node.`);
       return;
@@ -120,9 +87,7 @@ export function createTranscriptorWorker({
     try {
       let transcribe;   // undefined → startTranscriptorServer uses whisper-cli per-note
       if (scfg?.enabled) {
-        // Resident whisper-server (load the GGUF ONCE instead of per-note; ~10s+ saved per call
-        // with large-v3). whisper-server.mjs owns spawn + readiness wait + crash-respawn with
-        // backoff; the per-request transcribe POSTs to it. v1 defaults preserved.
+        // Resident server: the model loads once instead of per note.
         whisper = await startWhisperServer({
           command: scfg.command,
           model: scfg.model ?? audioCfg.model_path,
@@ -130,7 +95,7 @@ export function createTranscriptorWorker({
           port: Number(scfg.port) > 0 ? Number(scfg.port) : WHISPER_DEFAULT_PORT,
           language: scfg.language ?? audioCfg.language,
           extraArgs: Array.isArray(scfg.extra_args) ? scfg.extra_args : [],
-          antiRepetition: scfg.anti_repetition !== false,   // -mc 0 -sns (op 2026-06-16); set false to opt out
+          antiRepetition: scfg.anti_repetition !== false,   // false opts out of -mc 0 -sns
           onLog,
         });
         if (closed) { whisper.stop(); return; }   // stopped mid-start
@@ -149,9 +114,7 @@ export function createTranscriptorWorker({
     }
   }
 
-  // Teardown: stop BOTH the whisper-server (kills the resident child) and the transcriptor HTTP
-  // server (closes the listener). Idempotent; safe if start() is still in flight (the mid-start
-  // `closed` checks catch it). boot.stop() calls this.
+  // Idempotent, and safe while start() is in flight (its `closed` checks).
   function stop() {
     closed = true;
     stopping.abort();

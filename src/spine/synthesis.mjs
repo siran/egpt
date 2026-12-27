@@ -1,9 +1,5 @@
-// synthesis.mjs — the voice-reply TTS service. Wraps the kept
-// buildSynthesisPipeline with its real engine (piper-server-remote →
-// synthesizeViaEndpoint), resolving the active profile from config
-// voice_service[use_config] — mirrors transcription.mjs's profile resolution, but
-// this is NOT a per-chat resolver: no conv-state IO, no posts-back logic. The
-// profile's `voice` key is the ONE home for "which voice is egpt's own voice".
+// synthesis.mjs — the voice-reply TTS service: buildSynthesisPipeline with the profile
+// voice_service[use_config]. The profile's `voice` is egpt's own voice.
 import { buildSynthesisPipeline } from '../synthesis-pipeline.mjs';
 import { synthesizeViaEndpoint } from '../tools/synthesizer.mjs';
 import { readSecret, SYNTH_TOKEN_FILE } from '../secrets.mjs';

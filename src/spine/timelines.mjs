@@ -1,37 +1,20 @@
-// timelines.mjs — the operator's timelines (operator 2026-12-16: "everything I write, in any group, gets logged into my
-// timeline, and a model orchestrates my ideas and work").
+// timelines.mjs — the operator's timelines: lines a timeline's `who` writes, in any chat, are logged into day files.
 //
-// OFF BY DEFAULT. `timelines_enabled: true` (config; `/timelines on|off` for every node, `/<handle> timelines on|off` for one) turns
-// it on, and the default timeline then exists with no further config:
-//     name = the operator's name lowercased (limbs.app.operator_name, else `operator`) · who: [operator] · chats: all · nothing excluded
-// An explicit `timelines:` block overrides that entry (same name) or adds others:
+// Off unless `timelines_enabled: true` (`/timelines on|off`, or `/<handle> timelines on|off` for one node). On, a default timeline
+// exists, named after the operator (else `operator`): who [operator], all chats. A `timelines:` block overrides it or adds others:
 //   timelines:
 //     an: { who: [operator], chats: all, agent: e, group: "eGPT Timelines", configuration: opus-xhigh, names: [An] }
 //
-// WHERE IT LIVES (operator 2026-12-16: "timelines should be a conversation folder"). In the conversation folder of its `group`
-// chat: the conversation folder itself, the data files named timeline-<day>.<node>.md, timeline-map.<node>.md, timeline-cursor.<node>.json,
-// timeline-state.<node>.json — the prefix keeps them grouped and apart from the being's transcript*.md. The group's
-// name is resolved ONCE to a chat id (injected `locate`: the registry's resolveTarget, then the entry's Room), the id is stored
-// (chat.<node>.json beside the fallback, and in timeline-state.<node>.json), and every later use finds the folder by that id — a renamed group
-// breaks nothing. Until the group exists the folder is <home>/timelines/<name>/; when it appears the fallback's files are moved into
-// the group folder once, and the log says so. As a conversation folder it is covered by `sync.chats` like any other.
+// Files live in the conversation folder of the `group` chat, flat, prefixed timeline- and suffixed .<node>, apart from
+// transcript*.md. The group name is resolved once to a chat id, which is stored, so a rename breaks nothing. Until the group
+// exists they sit in <home>/timelines/<name>/ and are moved over once.
 //
-// CAPTURE (structural, no model). The spine's one ingestion point (spine.mjs handleFast, beside transcript.log) hands every
-// recorded line here, whatever its surface. A line whose sender a timeline's `who` names, in a chat its `chats` admits, is appended to
-// <group folder>/timeline-<YYYY-MM-DD>.<node>.md:  `HH:MM · <network>/<chat> · #<msg id> · <text>`. The operator is the existing
-// operator logic (router.isOwner, injected). A failing write is logged once and never reaches ingestion.
+// Capture runs on every recorded line, no model; a failing write is logged once and never reaches ingestion. Backfill adds
+// past transcript lines, one file at a time, and is resumable. Transcripts carry display names, not ids, so `operator` is
+// recognised there by the timeline's name, operator_name and `names`.
 //
-// BACKFILL. The first time a timeline is on, a background pass reads this node's transcripts (every conversation folder's
-// transcript*.md and transcripts/*.md) and adds each past line of `who` to the day file of its original date and time, skipping lines
-// already there. Transcripts carry display names, not ids, so `operator` is recognised by the timeline's name, operator_name and
-// `names`. GENTLE: one file at a time, a pause between files, never parallel. RESUMABLE: timeline-state.<node>.json keeps the files done.
-//
-// ORCHESTRATION is the being's, not the spine's (operator 2026-12-16: "the spine wakes what the heartbeat tells it"). `/timelines on`
-// seeds, in the group's conversation folder, a normal agent beat — heartbeats/timeline.<node>.yaml, every 3h, the timeline's agent
-// (else the group's default being) — and the textecutable scripts/timeline.<node>.x.md it follows: read the day files since the being's
-// own cursor (timeline-cursor.<node>.json), rewrite timeline-map.<node>.md, reply with a short digest (or …), which the heartbeat
-// path posts in the group. Each node seeds its own file, so each node orchestrates separately. Seeds are never overwritten; `off`
-// removes the beat only while it is still byte-for-byte what was seeded. `update` fires that beat now (the loader's runNow).
+// Orchestration is a being's heartbeat, not the spine's work: `/timelines on` seeds a beat and its textecutable per node in the
+// group folder. Seeds are never overwritten, and `off` removes a beat only while it is byte-for-byte as seeded.
 import { appendFile as fsAppend, mkdir as fsMkdir, readFile as fsRead, readdir as fsReaddir, writeFile as fsWrite, rename as fsRename, stat as fsStat, unlink as fsUnlink, rmdir as fsRmdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -48,12 +31,12 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const LINE_RE = /^[0-9]{2}:[0-9]{2} · /;
 const MAX_TEXT = 2000;
 const BACKFILL_PAUSE_MS = 40;
-export const TIMELINE_DIR = 'timeline';   // the retired subfolder, migrated away
-// Pre-flat names → timeline-*; null for anything that is not a timeline data file.
+export const TIMELINE_DIR = 'timeline';  // the subfolder whose files are migrated into the group folder
+// Older file names → timeline-*; null for anything that is not a timeline data file.
 const flatName = (f) => /^timeline-/.test(f) ? f : /^\d{4}-\d\d-\d\d\..+\.md$/.test(f) || /^(map|cursor|state)\./.test(f) ? `timeline-${f}` : null;
 const FOLDER_TTL_MS = 60_000;
 const BACKFILL_SKIP_DIRS = new Set(['_archive', 'archive', 'test']);
-// A being speaking through the operator's own account: a node signature (rendered 🏰<node>) or its stamp (`🐶 egpt: …`).
+// A being speaking through the operator's account: a node signature (🏰<node>) or its stamp (`🐶 egpt: …`).
 const NOT_THE_OPERATOR = /^\p{Extended_Pictographic}\uFE0F?\s+[^\s:]+(?:\s[^\s:]+)?:\s|🏰<[^>]*>\s*$/u;
 
 const strList = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
@@ -118,8 +101,7 @@ function dayKey(ts, timeZone) {
   return d.toISOString().slice(0, 10);
 }
 
-// The network a line came from, so the orchestrator can tell surfaces apart: the bridge's own network name
-// (whatsapp, telegram, instagram, app, http …), else the surface.
+// The bridge's network name, else the surface.
 const networkOf = (ev) => norm(ev.raw?.network ?? ev.surface) || 'unknown';
 
 function formatLine({ ts, network, chat, id, text, timeZone }) {
@@ -135,7 +117,7 @@ export function timelineLine(ev, timeZone) {
   return formatLine({ ts: ev.ts, network: networkOf(ev), chat: ev.chatName ?? ev.chatId, id: ev.displayId ?? ev.msgId, text, timeZone });
 }
 
-// A line's identity inside one day file: its time, id and text (the chat's display name may differ between a live event and a transcript).
+// A line's identity in a day file is time, id and text: the chat name may differ between a live event and a transcript.
 const lineKey = (line) => { const [hm, , id, ...text] = line.split(' · '); return `${hm}\0${id}\0${text.join(' · ')}`; };
 
 /**
@@ -171,7 +153,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   const pointerFile = (name) => join(fallbackDir(name), `chat.${node}.json`);
   const folders = new Map(), resolving = new Map();   // name → { at, path }
 
-  // The timeline's folder, at use time: by the stored chat id, else the group's name resolved once; the fallback until it exists.
+  // By the stored chat id, else by the group name; the fallback until the group exists.
   async function resolveFolder(name) {
     let path = fallbackDir(name);
     if (locate) {
@@ -196,8 +178,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     if (!resolving.has(name)) resolving.set(name, resolveFolder(name).finally(() => resolving.delete(name)));
     return resolving.get(name);
   }
-  // Timeline files from `from` (the fallback, or the retired timeline/ subfolder) into the group folder under their flat names, once:
-  // what is already there stays, the log says what moved, and an emptied timeline/ is removed.
+  // Moves timeline files to `target` under their flat names; a file already there is left in place.
   async function migrate(name, from, target, skip = null) {
     let names = [];
     try { names = (await readdir(from)).filter((f) => f !== skip); } catch { return; }
@@ -216,7 +197,6 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   }
   const stateFile = async (name) => join(await folder(name), `timeline-state.${node}.json`);
 
-  // ── capture ──
   const operatorNames = (t) => new Set([t.name, operatorNameOf(getConfig?.() ?? {}), ...t.names].map(norm));
   function matches(t, ev, human) {
     if (!human) return false;
@@ -251,7 +231,6 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   }
   const flush = () => chain;
 
-  // ── state ──
   async function stateOf(name) {
     if (states.has(name)) return states.get(name);
     let s = { backfill: null, beat: null };
@@ -272,8 +251,6 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     try { return String(await readFile(f, 'utf8')).split('\n').filter((l) => LINE_RE.test(l)).length; } catch { return 0; }
   }
 
-  // ── backfill ──
-  // Every transcript file of every conversation folder, in a fixed order.
   async function transcriptFiles() {
     const out = [];
     if (!conversationsDir) return out;
@@ -290,7 +267,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     return out;
   }
 
-  // One transcript's lines of `t`, appended to their original day files, minus what is already there. Returns the count added.
+  // Appends one transcript's lines of `t` to their day files, skipping lines already there. Returns the count added.
   async function backfillFile(t, f, mtimeMs) {
     const text = String(await readFile(f.abs, 'utf8'));
     const chat = parseFrontMatter(text).name ?? f.slug;
@@ -337,7 +314,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
       for (const f of await transcriptFiles()) {
         if (halt || !list().some((x) => x.name === t.name)) { await saveState(t.name, s).catch(() => {}); return { interrupted: true }; }
         let st; try { st = await stat(f.abs); } catch { continue; }
-        if (bf.files[f.rel] === st.size) continue;     // done before an interruption
+        if (bf.files[f.rel] === st.size) continue;  // done before an interruption
         try { bf.lines += await backfillFile(t, f, st.mtimeMs); }
         catch (e) { onLog(`timelines ${t.name}: backfill skipped ${f.rel} — ${e?.message ?? e}`); }
         bf.files[f.rel] = st.size;
@@ -355,7 +332,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
       return { error: String(e?.message ?? e) };
     } finally { backfilling.delete(t.name); }
   }
-  /** Start (or resume) every pending backfill, one timeline after the other. Not awaited by callers. */
+  /** Start or resume every pending backfill, one timeline after the other. */
   function startBackfills() {
     halt = false;
     return (async () => { for (const t of list()) await backfill(t); })().catch((e) => onLog(`timelines: backfill ${e?.message ?? e}`));
@@ -366,7 +343,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   const filtered = (name) => (name ? list().filter((t) => norm(t.name) === norm(name)) : list());
   const backfillNote = (s) => (s.backfill?.done ? `backfill done (${s.backfill.lines} lines)` : s.backfill ? `backfill running (${Object.keys(s.backfill.files).length} files so far)` : 'backfill pending');
 
-  /** This node's answer to /timelines [name]. null = nothing to say (a name this node lacks). */
+  /** This node's answer to /timelines [name]. null = nothing to say (no such timeline here). */
   async function describe({ name = null, always = false } = {}) {
     const { enabled, problems } = parsed();
     const ts = filtered(name);
@@ -381,7 +358,6 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     return `timelines · ${node}: on\n${rows.join('\n')}${tail}`;
   }
 
-  // ── the orchestration beat (the being's work, not the spine's) ──
   const sha = (text) => createHash('sha256').update(text).digest('hex');
   const exists = async (p) => { try { await stat(p); return true; } catch { return false; } };
   const fill = (text, t) => text.replaceAll('{agent}', t.agent ?? '').replaceAll('{node}', node).replaceAll('{name}', t.name).replaceAll('{group}', t.group);
@@ -392,7 +368,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
   }
   const beatPath = (at) => join(at.dir, 'heartbeats', `timeline.${node}.yaml`);
 
-  /** Seed the beat and its textecutable into the group's conversation folder, whichever is missing; never overwrites. Returns a line. */
+  /** Seed whichever of the beat and its textecutable is missing; never overwrites. Returns a line. */
   async function ensureBeat(t) {
     try {
       const at = await groupAt(t);
@@ -439,7 +415,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     } catch { return 'no beat'; }
   }
 
-  /** /timelines [name] update: fire the orchestration beat now. Returns the reply (null: this node has no such timeline). */
+  /** Fire the orchestration beat now. Returns the reply; null = no such timeline on this node. */
   async function update({ name = null, always = false } = {}) {
     if (!parsed().enabled) return name && !always ? null : `timelines · ${node}: off`;
     const ts = filtered(name);
@@ -457,7 +433,7 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     return `timelines · ${node}:\n${rows.join('\n')}`;
   }
 
-  /** After the toggle was written to config: on seeds the beats and starts the backfill, off removes the beats and halts it. Returns the reply. */
+  /** Run after the toggle is written to config. Returns the reply. */
   async function toggled(on) {
     if (!on) {
       stopBackfills();

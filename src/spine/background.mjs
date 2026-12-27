@@ -1,11 +1,10 @@
-// background.mjs — the background work this node is handling (operator 2026-10-18: "nodes can have
-// list of bg tasks being handled"), kept in EGPT_HOME/state/background.json so a restart can see it:
-//   · transcriptions: voice notes whose arrival line is recorded and whose outcome is not yet
-//     (spine ingestion point → noteVoice). A restart resumes each one, or closes it with a failure.
-//   · agents: the beings' background tasks, mirrored from the warm pool on the spine's tick. Never
-//     re-woken after a restart (cli-host keeps them alive); the list is reconciled with what it adopted.
-//   · finished: either kind once it ended, kept WORK_KEPT_MS for the operator's app (API v0.7, work()); onWork
-//     hears each task start and end.
+// background.mjs — the background work this node is handling, kept in EGPT_HOME/state/background.json so a restart
+// can see it:
+//   · transcriptions: voice notes whose arrival line is recorded and whose outcome is not yet (noteVoice). A restart
+//     resumes each one, or closes it with a failure.
+//   · agents: the beings' background tasks, mirrored from the warm pool on the spine's tick. Never re-woken after a
+//     restart (cli-host keeps them alive); reconciled with what it adopted.
+//   · finished: either kind, kept WORK_KEPT_MS for the operator's app (work()); onWork hears each start and end.
 // The file is rewritten whole, temp + rename.
 import { readFile as fsReadFile, writeFile as fsWriteFile, rename as fsRename, mkdir as fsMkdir } from 'node:fs/promises';
 import { existsSync as fsExistsSync } from 'node:fs';
@@ -54,14 +53,13 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     return chain;
   }
 
-  // work()'s item: { id, being, chat: { surface, id, title }, title, state, started_ts, minutes, kind, ended_ts? };
-  // chat.title null where the registry has no name for it.
+  // work()'s item; chat.title is null where the registry has no name for it.
   function view(x, t = now()) {
     const since = Date.parse(x.since), ended = x.ended ? Date.parse(x.ended) : null;
     return { id: createHash('sha256').update(x.key).digest('base64url').slice(0, 16), being: x.being, chat: { surface: x.surface, id: x.chatId, title: x.chatName }, title: x.title, state: x.state ?? 'running', started_ts: since, minutes: Math.floor(((ended ?? t) - since) / 60_000), kind: x.kind, ...(ended ? { ended_ts: ended } : {}) };
   }
   const tell = (x) => { try { onWork(view(x)); } catch (e) { onLog(`onWork threw — ${e?.message ?? e}`); } };
-  // A task that ended, as it ended: kept (dropping what is past WORK_KEPT_MS, and the oldest past FINISHED_MAX), and told.
+  // Kept up to WORK_KEPT_MS and FINISHED_MAX.
   function finish(x, state) {
     const t = now(), done = { ...x, state, ended: iso(t) };
     doc.finished = [...doc.finished.filter((f) => f.key !== x.key && t - Date.parse(f.ended) < WORK_KEPT_MS), done].slice(-FINISHED_MAX);
@@ -101,12 +99,10 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     persist();
   }
 
-  // After a restart: each note the last spine left pending ends as a live one would — through the same
-  // transcription service when this node can still decode it (else "(voice note not transcribed: restart)"),
-  // its audio saved first (saveAudio: the bridge's onMedia meta, caption = transcription), its outcome
-  // dispatched with the bridge's mention read (it was in flight, not old: backlog only if its arrival was),
-  // then the stale 🎧 taken off (unlisten, best-effort, never awaited) — only where one could be up (`listening`).
-  // roomDirOf: the chat's folder, for the `synced` rung (limb-intake.mjs hands a live note the same).
+  // After a restart, each pending note ends as a live one would: transcribed if this node can still decode it, else a
+  // failure line. Its audio is saved first (saveAudio), its outcome is dispatched with the mention read (backlog only
+  // if the arrival was), then a 🎧 left up is removed (`listening`; never awaited). roomDirOf gives the chat's folder,
+  // for the `synced` transcription rung.
   async function resume({ transcribe, audioCfg = {}, roomDirOf = null, wake = null, deliver, saveAudio = null, unlisten = null }) {
     const notes = previous;
     previous = [];
@@ -119,7 +115,7 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
         body = voiceFailedBody('restart');
       } else {
         const meta = {};
-        // A backlog note is never transcribed (operator 2026-11-05); an older spine may have left one here.
+        // A backlog note is never transcribed.
         const dir = n.from.backlog ? null : await Promise.resolve(roomDirOf?.(n.chatId, { chatName: n.chatName, network: n.from.network })).catch(() => null);
         const text = n.from.backlog ? null : await transcribeVoiceNote({ localPath: n.file, audioCfg: dir ? { ...audioCfg, synced_dir: dir, synced_chat: n.chatId } : audioCfg, transcribe, onLog: (m) => onLog(`${where}: ${m}`), meta });
         const audioHash = text ? await fsReadFile(n.file).then(sha256Hex, () => null) : null;
@@ -143,7 +139,7 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
   function agentsNow() {
     return liveAgents().map((t) => ({ being: t.being, surface: t.surface ?? null, chatId: t.chatId, taskId: t.taskId ?? null, ...(t.parentTaskId ? { parentTaskId: t.parentTaskId } : {}), ...(t.taskType ? { taskType: t.taskType } : {}), ...(t.ambient ? { ambient: true } : {}), description: t.description, since: iso(t.since) }));
   }
-  // Once cli-host has adopted what it held (or at start without it): the live list replaces the last spine's.
+  // Once cli-host has adopted what it held, the live list replaces the last spine's.
   function reconcile() {
     const live = agentsNow();
     const kept = new Set(live.map(taskKey));
@@ -156,7 +152,7 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     doc.agents = live;
     persist();
   }
-  // The spine's tick: a task new to the list is told, one gone from it ends as its CLI said (STATE; none known: ended).
+  // The spine's tick. A task gone from the list ends as its CLI said, else 'ended'.
   function sync() {
     if (!reconciled) return;
     const live = agentsNow(), was = new Map(doc.agents.map((a) => [taskKey(a), a]));
@@ -166,7 +162,7 @@ export function createBackgroundRegistry({ path, node = null, liveAgents = () =>
     persist();
   }
 
-  // Every task this node knows (API v0.7): running ones, newest first, then those finished in the last WORK_KEPT_MS, latest first.
+  // Running tasks newest first, then the finished ones, latest first.
   function work() {
     const t = now();
     const running = [...doc.transcriptions.map(noteWork), ...doc.agents.map(agentWork)].sort((a, b) => Date.parse(b.since) - Date.parse(a.since));

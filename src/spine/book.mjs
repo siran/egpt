@@ -1,16 +1,11 @@
-// book.mjs — the /book limb. Availability comes from the team calendar's SECRET iCal address
-// (book.ics_url). A free slot is booked by an iCalendar invitation (METHOD:REQUEST) to
-// book.calendar_email, sent over the /email SES path (src/spine/email.mjs `ses`); a taken one
-// returns the nearest free slots inside working hours.
+// book.mjs — the /book limb. Availability comes from the team calendar's secret iCal address (book.ics_url); a free slot is
+// booked by a METHOD:REQUEST invitation to book.calendar_email over email.mjs `ses`, a taken one returns the nearest free slots.
 //
-// THE SECRET BOUNDARY (as src/spine/login.mjs): ics_url is a local — fetched, never returned,
-// logged or posted. Outputs: 'booked' | 'busy' (+ slots) | 'not-configured' | 'failed'. The
-// attendee is book.calendar_email and the organizer email.from; the being supplies the time and
-// the title only.
+// ics_url is a secret: fetched, never returned, logged or posted. The being supplies only the time and the title; attendee and
+// organizer come from config.
 //
-// RRULE: FREQ=DAILY|WEEKLY with INTERVAL/BYDAY/UNTIL/COUNT/WKST is expanded; any other rule is
-// busy at its first instance only (logged). EXDATE / RECURRENCE-ID exceptions are not applied:
-// the original instance stays busy (conservative — never a double booking).
+// RRULE: FREQ=DAILY|WEEKLY with INTERVAL/BYDAY/UNTIL/COUNT/WKST is expanded; any other rule is busy at its first instance only.
+// EXDATE / RECURRENCE-ID are ignored, so the original instance stays busy (never a double booking).
 import { randomUUID } from 'node:crypto';
 import { oneLine, mimeMessage } from './email.mjs';
 
@@ -28,7 +23,7 @@ const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const ICS_DAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 const pad = (n) => String(n).padStart(2, '0');
 
-// ── wall clock <-> instant in an IANA zone ──
+// Wall clock <-> instant in an IANA zone.
 const fmts = new Map();
 function fmt(tz) {
   if (!fmts.has(tz)) fmts.set(tz, new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', weekday: 'short' }));
@@ -51,8 +46,7 @@ function addDays({ y, mo, d }, n) {
 const dayNo = ({ y, mo, d }) => Date.UTC(y, mo - 1, d) / DAY_MS;
 const local = (tz, ms) => { const p = partsIn(tz, ms); return `${p.y}-${pad(p.mo)}-${pad(p.d)} ${pad(p.h)}:${pad(p.mi)}`; };
 
-// ── iCalendar in ──
-// Content lines, unfolded (RFC 5545 3.1), as { name, params, value }.
+// RFC 5545 content lines, unfolded, as { name, params, value }.
 function contentLines(text) {
   return String(text ?? '').replace(/\r?\n[ \t]/g, '').split(/\r?\n/).map((line) => {
     let quoted = false, i = 0;
@@ -65,7 +59,7 @@ function contentLines(text) {
   }).filter(Boolean);
 }
 
-// Each VEVENT's own properties (first occurrence; a nested VALARM's are not its).
+// Each VEVENT's own properties, first occurrence; a nested VALARM's are not its.
 function vevents(text) {
   const out = [];
   let cur = null, nested = 0;
@@ -78,7 +72,7 @@ function vevents(text) {
   return out;
 }
 
-// DATE / DATE-TIME -> wall clock + zone. All-day and floating times read in the calendar zone.
+// DATE / DATE-TIME → wall clock + zone. All-day and floating times read in the calendar zone.
 function stamp(p, tz) {
   let m = /^(\d{4})(\d{2})(\d{2})$/.exec(p.value);
   if (m) return { y: +m[1], mo: +m[2], d: +m[3], h: 0, mi: 0, s: 0, tz, allDay: true };
@@ -110,7 +104,7 @@ function untilMs(v, tz) {
   if (!m) return Infinity;
   return m[7] ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : zoned(tz, +m[1], +m[2], +m[3], +m[4], +m[5], +m[6]);
 }
-// The local DAYS a simple rule occurs on in [from, horizon). Earlier ones are only counted (COUNT).
+// The local days a simple rule occurs on in [from, horizon); earlier ones only count toward COUNT.
 function* occurrences(w, r, from, horizon) {
   const until = r.UNTIL ? untilMs(r.UNTIL, w.tz) : Infinity;
   const first = addDays(w, 0);
@@ -132,10 +126,7 @@ function* occurrences(w, r, from, horizon) {
   }
 }
 
-/**
- * Busy intervals [{s, e}] (epoch ms) overlapping [from, to) in an iCalendar feed. Skips
- * STATUS:CANCELLED and TRANSP:TRANSPARENT. `tz` reads all-day and floating times.
- */
+/** Busy intervals [{s, e}] (epoch ms) overlapping [from, to); cancelled and transparent events are skipped. */
 export function busyFromIcs(text, { tz, from, to, onNote = () => {} }) {
   const busy = [];
   let exotic = 0;
@@ -158,10 +149,9 @@ export function busyFromIcs(text, { tz, from, to, onNote = () => {} }) {
   return busy;
 }
 
-// ── iCalendar + MIME out ──
 const icsText = (s) => String(s ?? '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
 const icsTime = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
-function fold(line) {   // RFC 5545 3.1: 75 octets, CRLF + space
+function fold(line) {  // RFC 5545: 75 octets, then CRLF + space
   const out = [];
   let cur = '', bytes = 0;
   for (const ch of line) {
@@ -182,7 +172,6 @@ export function invitation({ uid, stamp: at, start, end, title, description, org
     'SEQUENCE:0', 'STATUS:CONFIRMED', 'END:VEVENT', 'END:VCALENDAR',
   ].map(fold).join('\r\n') + '\r\n';
 }
-// ── config readers ──
 function workWindow(h) {
   const hm = (s) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(s ?? '').trim()); return m && +m[1] < 24 && +m[2] < 60 ? +m[1] * 60 + +m[2] : null; };
   const names = Array.isArray(h?.days) ? h.days : [];
@@ -201,8 +190,8 @@ function parseWhen(date, time) {
 
 /**
  * @param {object} o
- * @param {function} o.ses          src/spine/email.mjs `ses` — the ONE SendEmail path
- * @param {function} o.missingMail  src/spine/email.mjs `missing` — SES gaps by key name
+ * @param {function} o.ses          email.mjs `ses`
+ * @param {function} o.missingMail  email.mjs `missing`: SES gaps by key name
  * @param {function} [o.fetch]      reads the calendar feed
  */
 export function createBookLimb({ getConfig = () => ({}), fetch = (...a) => globalThis.fetch(...a), ses, missingMail = async () => [], now = () => Date.now(), log = () => {} } = {}) {

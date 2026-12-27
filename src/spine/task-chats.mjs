@@ -1,7 +1,5 @@
-// Which chat each background task was spawned in. A pinned being has ONE thread (one warm key) for every
-// chat, so "where the key last ran" is wherever the latest turn was, not where the task came from. The
-// chat is recorded when the task starts, kept in EGPT_HOME/state/task-chats.json across a restart, and a
-// task's report goes there. A task is anchored once: a later turn elsewhere never moves it.
+// Which chat each background task was spawned in, kept in EGPT_HOME/state/task-chats.json: a pinned being has one
+// warm key for every chat, so "where the key last ran" is not where the task came from. A task is anchored once.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -13,8 +11,7 @@ export function createTaskChats({ path, convOfKey, onLog = () => {} }) {
     catch (e) { onLog(`task-chats: could not write ${path} (${e?.message ?? e})`); }
   };
   return {
-    // Tasks just started on `key`: each goes to the chat the key is running for now; a sub-agent's own task
-    // (parentTaskId) goes where its parent was anchored.
+    // A sub-agent's task (parentTaskId) goes where its parent was anchored.
     started(key, tasks) {
       const here = convOfKey(key);
       const mine = rec[key] ??= {};
@@ -26,12 +23,11 @@ export function createTaskChats({ path, convOfKey, onLog = () => {} }) {
       }
       if (changed) save();
     },
-    // The chat for a report on these tasks: the first one recorded, else where the key last ran.
+    // The first anchored chat of these tasks, else where the key last ran.
     convFor(key, taskIds = []) {
       for (const id of taskIds) if (rec[key]?.[id]) return rec[key][id];
       return convOfKey(key);
     },
-    // Reported: forget them (and a key with none left).
     done(key, taskIds = []) {
       if (!rec[key]) return;
       let changed = false;

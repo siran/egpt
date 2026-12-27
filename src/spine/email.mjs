@@ -1,18 +1,14 @@
-// email.mjs — the ONE Amazon SES path (SES v2 SendEmail, SigV4 over node:crypto + fetch) and the
-// /email limb that rides it. /book's invitation rides the same `ses` (src/spine/book.mjs).
-//
-// THE SECRET BOUNDARY (same as src/spine/login.mjs):
-//   - the AWS keys are locals: they sign the request and are never returned, logged or posted;
-//   - every output is an outcome token: 'sent' | 'not-configured' | 'failed';
-//   - recipients, sender and subject prefix come from config only. The being supplies body text,
-//     which lands in a base64 MIME part, never in a header. The transcript is attached by the
-//     spine, never chosen by the being.
+// email.mjs — the Amazon SES path (SES v2 SendEmail, SigV4 over node:crypto + fetch) and the /email limb;
+// /book's invitation uses the same `ses`.
+// Secret boundary: the AWS keys only sign the request and are never returned, logged or posted; outputs are
+// 'sent' | 'not-configured' | 'failed'. Recipients, sender and subject prefix come from config only. The being
+// supplies body text, which goes in a base64 MIME part, never a header; the spine attaches the transcript.
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
 
 const TIMEOUT_MS = 20_000;
 const SES_PATH = '/v2/email/outbound-emails';
-const ATTACH_MAX = 1024 * 1024;   // transcript attachment cap; a longer one sends its tail
+const ATTACH_MAX = 1024 * 1024;   // bytes; a longer transcript sends its tail
 
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const hmac = (k, s) => createHmac('sha256', k).update(s).digest();
@@ -36,9 +32,8 @@ export const oneLine = (s, max = 200) => String(s ?? '').replace(/[\u0000-\u001f
 const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
 const b64Lines = (s) => b64(s).replace(/.{76}/g, '$&\r\n');
 /**
- * The ONE raw MIME builder (the /email body + transcript, /book's invitation). Every part is
- * base64; `from`/`to` come from config and the subject is an encoded word, so no caller text can
- * become a header. parts: [{ type, body, filename? }].
+ * The raw MIME builder. Every part is base64, `from`/`to` come from config and the subject is an encoded word, so no
+ * caller text can become a header. parts: [{ type, body, filename? }].
  */
 export function mimeMessage({ from, to, subject, date, kind = 'mixed', parts = [] }) {
   const boundary = `egpt-${randomUUID()}`;
@@ -65,7 +60,7 @@ function tail(text) {
   return cut.toString('utf8');
 }
 
-// readTranscript(ev) -> that conversation's transcript.md text, or null (boot: the ONE transcript reader).
+// readTranscript(ev) → that conversation's transcript.md text, or null.
 export function createEmail({ getConfig = () => ({}), fetch = (...a) => globalThis.fetch(...a), readFile = fsReadFile, readTranscript = async () => null, now = () => Date.now(), log = () => {} } = {}) {
   const cfg = () => getConfig()?.email || {};
 
@@ -80,15 +75,14 @@ export function createEmail({ getConfig = () => ({}), fetch = (...a) => globalTh
     return id && secret ? { id, secret } : null;
   }
 
-  // SES itself: the sender + keys. `gaps` names what is missing by key NAME only.
+  // `gaps` names what is missing, by key name only.
   async function ready(c) {
     const creds = await credentials(c);
     return { creds, gaps: [...(String(c.from ?? '').trim() ? [] : ['email.from']), ...(creds ? [] : ['email credentials'])] };
   }
 
   /**
-   * The ONE SendEmail: a raw MIME message (mimeMessage) to `to`, which the caller takes from
-   * config. Never throws.
+   * SendEmail of a raw MIME message to `to`, which the caller takes from config. Never throws.
    */
   async function ses({ to, raw, what = 'ses' } = {}) {
     const c = cfg();
@@ -116,8 +110,7 @@ export function createEmail({ getConfig = () => ({}), fetch = (...a) => globalTh
     }
   }
 
-  // The /email limb: the lead summary to the FIXED email.to list under the FIXED subject prefix,
-  // with this conversation's transcript attached by the spine.
+  // The /email limb: fixed email.to and subject prefix, this conversation's transcript attached.
   async function email(a, ev = {}, being = '') {
     const c = cfg();
     const where = ev?.chatName ?? ev?.chatId ?? '?';
