@@ -2,7 +2,7 @@
 //
 // link.send() (src/shell/spine-link.mjs) returns false in exactly two cases — the link to the
 // spine is not up and authenticated, or the WS write itself threw (caught there and only
-// reaching its own onLog sink, which egpt.mjs currently wires to a no-op) — collapsed to a
+// reaching its own onLog sink, egpt.mjs passes fail/error lines of it on) — collapsed to a
 // single boolean with no reason string reaching the caller. This module turns that boolean,
 // plus whether the link reported itself connected at send-time, into the verbose transcript
 // line the operator asked for instead of the send failure being dropped silently.

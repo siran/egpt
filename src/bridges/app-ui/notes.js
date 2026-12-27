@@ -7,7 +7,7 @@ import { t, locale } from './i18n.js';
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { notes, newNoteId, titleOf, isConflict, isPinsNote, diaryDay, noteFile } from './notes-store.js';
-import { hasWords, isoDay } from './linklog.js';
+import { hasWords } from './linklog.js';
 import { sendTo } from './sendto.js';
 import { imageViewer } from './viewer.js';
 

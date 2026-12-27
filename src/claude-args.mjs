@@ -1,10 +1,7 @@
-// claude-args.mjs — build the `claude` CLI argv for a confined, headless,
-// streaming turn. This is the CLI MIRROR of config/brains/claude-sdk.mjs
-// `buildSdkOptions`: the engine moves SDK→CLI (operator 2026-06-12, CLI is more
-// robust + has working --effort + native thinking stream), and EVERY hard-earned
-// confinement feature must survive the move — proven by tests/claude-args.test.mjs.
+// claude-args.mjs — build the `claude` CLI argv for a headless, streaming turn, with the being's confinement
+// (tests/claude-args.test.mjs).
 //
-// Mapping (SDK option → CLI flag), 1:1 with buildSdkOptions:
+// Mapping (brain option → CLI flag):
 //   addDirs (additionalDirectories) → --add-dir (repeatable)
 //   confineToDirs (sandbox)         → --setting-sources "" (no ~/.claude bypass
 //                                     inheritance — the Read-leak fix) +

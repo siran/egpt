@@ -1,22 +1,7 @@
-// spine.mjs — the true spine (rewrite). One legible loop with explicitly-wired
-// layers, replacing the ~7,000-line `startSpineRuntime()` god-closure.
-//
-//   > egpt is a simple loop that executes heartbeats and receives/sends
-//   > messages through a brain.
-//
-// The whole heart is below: boot wires PORTS (injected interfaces the loop
-// depends on) and SERVICES (domain logic), then the loop drains an inbound queue
-// and ticks on a timer. See SPINE-REWRITE-PLAN.md §2.
-//
-// The single discipline that prevents re-drift into a god-closure: every
-// dependency is INJECTED via createSpine({...}); the loop wires every
-// cross-service call. No service reaches into another through a shared closure.
-// That injection is also what makes the whole pipe unit-testable with a fake
-// Bridge + fake Brain — no network, no Claude process (tests/spine-pipe.test.mjs).
-//
-// Phase 1 scope (SPINE-REWRITE-PLAN.md §4, §6): the receive → gate → brain →
-// reply → send pipe, proven against fakes. Mesh forwarding, voice/media, and the
-// shell/slash console are layered in after v1, each behind its service seam.
+// spine.mjs — the spine's loop. boot.mjs builds the ports and services and injects them into createSpine, which takes
+// each inbound line (stop words, transcript, commands, mesh, gating and routing, each addressed being's turn, the reply)
+// and ticks the heartbeats on a timer. The loop makes every cross-service call; no service reaches into another, so
+// tests run it against a fake bridge and brain. The per-conversation turn queue and steering are in turns.mjs.
 import { writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

@@ -20,7 +20,7 @@
 // from. The train is its own `(streaming)` block; the settled reply still lands as its own
 // line below it, and nothing already written is ever removed, rewritten or de-duplicated.
 import { describe, it, expect } from 'vitest';
-import { streamIncrement, streamRetraction, streamRecord, liveFrameIncrement, liveFrameRecord, isLiveStreamFrame, editAction, LIVE_FRAME_MARK } from '../src/dispatch-line.mjs';
+import { streamIncrement, streamRetraction, streamRecord, liveFrameRecord, isLiveStreamFrame, editAction, LIVE_FRAME_MARK } from '../src/dispatch-line.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { createIdentity } from '../src/spine/identity.mjs';
 import { createGating } from '../src/spine/gating.mjs';
@@ -157,27 +157,26 @@ describe('streamRecord — the bytes one frame contributes', () => {
   it('a retraction record is not a message and not a frame — every reader keyed on shape ignores it', () => {
     const rec = streamRecord('abcd', 'abef');
     expect(isLiveStreamFrame(rec)).toBe(false);          // no `    + ` side, no ⏳
-    expect(liveFrameIncrement(rec)).toBe('');            // …so nothing is derived back out of it
   });
 });
 
-describe('liveFrameIncrement — derived from an edit stage-direction, `-` side never returned', () => {
+describe('liveFrameRecord on appends — derived from an edit stage-direction, `-` side never returned', () => {
   const frame = (o, n) => editAction({ targetId: '176209', oldText: o, newText: n });
 
   it('returns only the text the frame added', () => {
     const body = frame(`🤝 don Buen lugar random para ${LIVE_FRAME_MARK}`, `🤝 don Buen lugar random para verla — ¿la disfrutaste ${LIVE_FRAME_MARK}`);
-    expect(liveFrameIncrement(body)).toBe('verla — ¿la disfrutaste ');
+    expect(liveFrameRecord(body)).toBe('verla — ¿la disfrutaste ');
   });
 
   it('reads the signed shape too (the marker is not at the end of a real frame)', () => {
     const wrap = (core) => `🌉kg\n🤝 don\n${core} ${LIVE_FRAME_MARK}\n🌉`;
     const body = frame(wrap('Buen lugar random para'), wrap('Buen lugar random para verla'));
-    expect(liveFrameIncrement(body)).toBe('verla ');
+    expect(liveFrameRecord(body)).toBe('verla ');
   });
 
   it('a non-edit body yields nothing', () => {
-    expect(liveFrameIncrement('reacted 👍 to #7 "hola"')).toBe('');
-    expect(liveFrameIncrement(null)).toBe('');
+    expect(liveFrameRecord('reacted 👍 to #7 "hola"')).toBe('');
+    expect(liveFrameRecord(null)).toBe('');
   });
 
   // THE COST CHECK, over a whole wrapped stream: every character of the reply reaches the
@@ -194,7 +193,7 @@ describe('liveFrameIncrement — derived from an edit stage-direction, `-` side 
     for (let i = 1; i <= 10; i++) {
       const next = wrap(full.slice(0, Math.round((full.length * i) / 10)));
       const body = editAction({ targetId: '176209', oldText: prev, newText: next });
-      log += liveFrameIncrement(body);
+      log += liveFrameRecord(body).replace(/^\n    - [^\n]*\n/, '');   // the placeholder's retraction line aside
       snapshotBytes += body.length;                      // what the pre-372c17f record cost
       prev = next;
     }
@@ -208,10 +207,9 @@ describe('liveFrameIncrement — derived from an edit stage-direction, `-` side 
 describe('liveFrameRecord — the observing half of the retraction ruling', () => {
   const frame = (o, n) => editAction({ targetId: '176209', oldText: o, newText: n });
 
-  it('a pure-append frame is byte-identical to the increment alone — no extra bytes', () => {
+  it('a pure-append frame is the increment alone — no extra bytes', () => {
     const wrap = (core) => `🌉kg\n🤝 don\n${core} ${LIVE_FRAME_MARK}\n🌉`;
     const body = frame(wrap('Buen lugar random para'), wrap('Buen lugar random para verla'));
-    expect(liveFrameRecord(body)).toBe(liveFrameIncrement(body));
     expect(liveFrameRecord(body)).toBe('verla ');
   });
 

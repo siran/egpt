@@ -1,13 +1,6 @@
-// commands.mjs — the §2c command intercept: an operator's slash command (typed
-// in the Self DM, or from any authorized sender) is handled HERE, not routed to
-// the brain. v2's loop otherwise sends every inbound to E — so "/restart" went to
-// the persona instead of bouncing the node.
-//
-// v1 wires the LIFECYCLE commands (the operator's standing need: control the node
-// from Self) via the same exit-code path as ingest. The other ~50 slash/*.mjs
-// commands need a richer ctx (sessions, bridge, channels) and land as that ctx is
-// built (Phase 4c); until then they are RECOGNIZED (not leaked to E) and answered
-// with a short note.
+// commands.mjs — runs slash commands, so they are never sent to a being: node lifecycle (restart, upgrade), beings
+// (/agents), rooms and members, side groups (join, split, fork), browser and login, config and status. isCommand says
+// which lines are commands and who may run them; run does them. The command registry is src/interpreter.mjs.
 import { operatorHeadOf } from '../bridges/peer-relay.mjs';
 import { FOREVER } from '../flood-ban.mjs';
 import { lifecycleExit, lifecycleForce } from './ingest.mjs';
@@ -53,7 +46,7 @@ import { compactionTargets, dueForCompaction, windowForModel, compactionPolicy, 
 import { fill, logLine } from '../tools/template.mjs';
 import { SECRET_NAME_RE } from '../secrets.mjs';
 import { compactionRatio } from './compaction.mjs';
-import { NODE_FILE, REGISTRY_FILE, parseEntityConfig } from './config-resolver.mjs';
+import { NODE_FILE, REGISTRY_FILE } from './config-resolver.mjs';
 import { CONFIG_YAML_PATH, writeConfigKey, beeperBlockOf } from '../tools/config-io.mjs';
 import { isRestartKey } from './config-swap.mjs';
 import { resolveConfigKey } from '../../config/config-schema.mjs';
@@ -431,21 +424,6 @@ function phoneDigitsOf(v) {
   const s = String(v ?? '').trim();
   const d = s.replace(/\D/g, '');
   return (/^\+?[\d\s().-]+$/.test(s) && d.length >= 7) ? d : null;
-}
-
-// Resolve the SECONDARY account's (Rodz's) participant id for /fork, from config ALONE (operator
-// correction 2026-10-01: the two accounts are named by `config.beeper.primary.phone` and
-// `config.beeper.secondary.phone`, not the old peer_spine construct). Rodz is whichever of the two
-// is NOT this install's own number (selfIds). Fewer than two phones, or no unique partner after
-// exclusion => null => the caller STOPS rather than create a group with a wrong/missing member.
-// Pure + exported so the rule is unit-tested, and so boot can swap it.
-export function resolveSecondaryParticipantId(config, selfIds = []) {
-  const b = beeperBlockOf(config);
-  const phones = [...new Set([b?.primary?.phone, b?.secondary?.phone].map(phoneDigitsOf).filter(Boolean))];
-  if (phones.length < 2) return null;
-  const selfSet = new Set((Array.isArray(selfIds) ? selfIds : []).map(phoneDigitsOf).filter(Boolean));
-  const others = phones.filter((d) => !selfSet.has(d));
-  return others.length === 1 ? `+${others[0]}` : null;
 }
 
 export function createCommands({

@@ -26,8 +26,6 @@
 
 import { logLine } from '../tools/template.mjs';
 
-export const OUTCOMES = ['logged-in', 'needs-2fa', 'captcha-posted', 'failed', 'no-credential'];
-
 const DEFAULTS = {
   otp_sources: ['gmail', 'google_voice'],
   captcha_channel: 'admin_channel',   // a config KEY noticeToChannel resolves (default = the admin channel)

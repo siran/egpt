@@ -165,37 +165,6 @@ export async function setRoomConfigBlock(ns, key, value, { reg = registryOf(ns),
 }
 
 /**
- * Set a DOTTED key inside one room's row: setRoomConfigKey('room/dj-son',
- * 'radio_service.examplefm.enabled', false).
- *
- * `ns` is treated as ONE key, never split: a slug legitimately contains spaces
- * and can contain dots ("HFM - high frequency masturbation-2606300017"), so
- * splitting the whole path would shatter it into nested maps.
- */
-export async function setRoomConfigKey(ns, dottedKey, value, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile, ensureDir = mkdir } = {}) {
-  return serialized(path, async () => {
-    await ensureDir(dirname(path), { recursive: true });
-    let text = '';
-    try { text = await read(path, 'utf8'); } catch { /* new file */ }
-    const doc = YAML.parseDocument(text || `${reg.root}:\n`);
-    if (doc.get(reg.root) == null) doc.set(reg.root, doc.createNode({}));
-    doc.setIn([reg.root, String(ns), ...String(dottedKey).split('.')], value);
-    await write(path, String(doc), 'utf8');
-  });
-}
-
-/** Drop one room's whole row (used when a room is deleted). */
-export async function removeRoomRow(ns, { reg = registryOf(ns), path = registryPath(reg), read = readFile, write = writeFile } = {}) {
-  return serialized(path, async () => {
-    let text = '';
-    try { text = await read(path, 'utf8'); } catch { return; }
-    const doc = YAML.parseDocument(text || '');
-    doc.deleteIn([reg.root, String(ns)]);
-    await write(path, String(doc), 'utf8');
-  });
-}
-
-/**
  * Re-key one row in place (its folder was renamed), comments kept. Onto an existing row: a merge, the existing row's
  * blocks kept and the moved row's others added. → false when no row moved, else { before: { from, to }, after } (rows).
  */

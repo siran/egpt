@@ -1,4 +1,4 @@
-// identity-layers.test.mjs — the `/e` wizard's personality feed: listIdentityLayers()
+// identity-layers.test.mjs — the `/e` wizard's personality feed
 // enumerates the FLAT *.md files in the profile's config/agents/identities/ PLUS 'egpt' (the
 // shipped default, which lives in the room template — no profile file). A profile file
 // config/agents/identities/egpt.md OVERRIDES the shipped default for resolution. Runs against an
@@ -12,29 +12,21 @@ import { join } from 'node:path';
 const tmpHome = join(tmpdir(), `egpt-idlayers-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 process.env.EGPT_HOME = tmpHome;
 
-let listIdentityLayers, resolveIdentityFile, readIdentityFeed;
+let resolveIdentityFile, readIdentityFeed;
 
 beforeAll(async () => {
   // A profile identity file that OVERRIDES the shipped `egpt`, plus a profile-only layer.
   await mkdir(join(tmpHome, 'config', 'agents', 'identities'), { recursive: true });
   await writeFile(join(tmpHome, 'config', 'agents', 'identities', 'egpt.md'), '# profile egpt\n\nOverridden.\n', 'utf8');
   await writeFile(join(tmpHome, 'config', 'agents', 'identities', 'secretary.md'), '# I am a secretary\n\nProfile-only layer.\n', 'utf8');
-  ({ listIdentityLayers, resolveIdentityFile, readIdentityFeed } = await import('../src/conversations-state.mjs'));
+  ({ resolveIdentityFile, readIdentityFeed } = await import('../src/conversations-state.mjs'));
 });
 afterAll(async () => {
   delete process.env.EGPT_HOME;
   try { await rm(tmpHome, { recursive: true, force: true }); } catch {}
 });
 
-describe('listIdentityLayers + flat-file resolution', () => {
-  it('lists the profile *.md basenames plus egpt, deduped (egpt once) and sorted', () => {
-    const layers = listIdentityLayers();
-    expect(layers).toContain('egpt');          // shipped default (+ a profile override) → once
-    expect(layers.filter((n) => n === 'egpt')).toHaveLength(1);
-    expect(layers).toContain('secretary');     // profile-only
-    expect(layers).toEqual([...layers].sort()); // sorted
-  });
-
+describe('flat-file identity resolution', () => {
   it('the profile identity file WINS for resolution', async () => {
     expect(resolveIdentityFile('egpt')).toBe(join(tmpHome, 'config', 'agents', 'identities', 'egpt.md'));
     expect(await readIdentityFeed('egpt')).toMatch(/profile egpt/);   // not the shipped "I am eGPT"

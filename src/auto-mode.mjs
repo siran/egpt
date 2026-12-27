@@ -60,30 +60,6 @@ export const DEFAULT_AUTO_MODE = 'mention';
 
 export function isAutoMode(m) { return AUTO_MODES.includes(String(m)); }
 
-// PER-BEING per-chat mode (generalizes the E-only mode to EVERY being — E,
-// Wren, Don, L — across every surface). A being's mode in a chat decides whether
-// it RECEIVES that chat's messages and when it REPLIES, exactly like E's mode;
-// the emit gate (mayEmitChat) is unchanged — this only resolves WHICH mode
-// applies to WHICH being in WHICH chat. This is the missing piece that lets a
-// bot's presence in a group = enrollment, tuned per-sibling (operator 2026-06-14).
-//
-// Config (surface-agnostic): EGPT_CONFIG.auto_modes[<chatId>][<being>] = mode,
-// with a per-chat '*' wildcard for "all beings here". Backward-compatible: the
-// legacy whatsapp.auto_e_modes[<chatId>] is E's mode when no per-being entry
-// exists. Resolution order (first match wins):
-//   1. auto_modes[chat][being]        explicit per-being
-//   2. auto_modes[chat]['*']          per-chat "all" wildcard (the /e auto … all form)
-//   3. auto_eModes[chat]   (being==='e' only)  legacy E mode
-//   4. defaultMode                    caller's fallback (E: chat default; sibling: 'mention')
-export function resolveBeingMode({ autoModes = {}, autoEModes = {}, chatId, being, defaultMode = DEFAULT_AUTO_MODE } = {}) {
-  const b = String(being ?? '').toLowerCase();
-  const chat = (autoModes && typeof autoModes === 'object' ? autoModes[chatId] : null) ?? {};
-  if (isAutoMode(chat[b]))   return chat[b];
-  if (isAutoMode(chat['*'])) return chat['*'];
-  if (b === 'e' && autoEModes && isAutoMode(autoEModes[chatId])) return autoEModes[chatId];
-  return isAutoMode(defaultMode) ? defaultMode : DEFAULT_AUTO_MODE;
-}
-
 // Is the chat RECORDED? (everything except 'off'; 'mute' is recorded but never runs a turn)
 export function receives(mode) { return mode !== 'off'; }
 
@@ -153,18 +129,11 @@ const _escapeWake = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // character it escapes is a SyntaxCharacter, which is exactly the set `u` still permits as an
 // identity escape, so it needed no change.
 const _NOT_GLUED_BASE = '(?![\\p{L}\\p{N}_-])';
-// The SAME boundary, mirrored to the LEFT — derived FROM the base predicate (not a second one)
-// by flipping its lookahead into a lookbehind. mentionHitsAnywhere (below) needs a left-side
-// check too: unlike the `^`-anchored bare form or the `@`-led form above, it has no anchor
-// character to imply one, so without this a token GLUED inside a longer word (e.g. an alias
-// 'perro' inside 'carperro') would still match anywhere in the string.
-const _NOT_GLUED_BEFORE = _NOT_GLUED_BASE.replace('(?!', '(?<!');
 // FORWARD boundary only, one extra clause on top of the base: an apostrophe immediately
 // followed by a letter is a contraction/possessive SUFFIX (don't, don's, Al's), not a real
 // boundary — an apostrophe alone satisfies the base predicate (it's not a letter/digit), so
 // without this `don't` reads exactly like `don ` and wakes `don` (operator 2026-08-13: "don't
-// should not trigger don"). Forward-only, deliberately: this is a trailing-suffix rule, so it
-// has no left-side mirror — do not fold it into _NOT_GLUED_BEFORE.
+// should not trigger don"). Forward-only, deliberately: this is a trailing-suffix rule.
 const _NOT_GLUED = _NOT_GLUED_BASE + "(?!['’][\\p{L}])";
 // `addressWithoutAt` — THE SWITCH for the bare form (operator 2026-07-27: "this addressing
 // without the '@' must be an option, easy to turn on/off globally"). DEFAULT true: the live
@@ -192,23 +161,6 @@ export function mentionHits(text, tokens, { addressWithoutAt = true } = {}) {
   if (!t.includes('@')) return hits;
   const re = new RegExp(`(?:^|\\s)@(${alt})${_NOT_GLUED}`, 'giu');
   return hits.concat([...t.matchAll(re)].map((m) => ({ token: m[1].toLowerCase(), atStart: m.index === 0 })));
-}
-// THE SPOKEN counterpart to mentionHits — voice_handles' matcher (operator 2026-08-09, wake-on-
-// spoken-alias). A whisper transcript never carries '@', and a spoken alias can land ANYWHERE in
-// the sentence (there's no "start of message" for a wake word buried in prose) — so this is a
-// bare-token-anywhere scan, genuinely new: mentionHits' own header is emphatic that the bare form
-// is START ONLY and deliberately has no anywhere variant — THAT rule is unchanged and is about the
-// existing @handles matcher. This is a SEPARATE, opt-in, voice-only list run through a DIFFERENT
-// mode, reusing the same boundary (_NOT_GLUED / _NOT_GLUED_BEFORE) rather than inventing one.
-// Returns hits in text order, [{ token }] — no `atStart`, it has no meaning for an anywhere scan.
-export function mentionHitsAnywhere(text, tokens) {
-  const t = stripCode(String(text ?? ''));
-  const list = [...new Set((Array.isArray(tokens) ? tokens : []).map((w) => String(w).toLowerCase()).filter(Boolean))]
-    .sort((a, b) => b.length - a.length);
-  if (!list.length) return [];
-  const alt = list.map(_escapeWake).join('|');
-  const re = new RegExp(`${_NOT_GLUED_BEFORE}(${alt})${_NOT_GLUED}`, 'giu');
-  return [...t.matchAll(re)].map((m) => ({ token: m[1].toLowerCase() }));
 }
 // THE ADDRESS IS NOT CONTENT — the counterpart to the START form above (operator 2026-09-11,
 // measured live). He wrote `e e` in a group and the model was handed, verbatim:
@@ -409,23 +361,3 @@ export function isSilenceReply(reply) {
   return t === '' || isDeliberateSilence(t);
 }
 
-// THE single fan-out + record decision for a resident/persona reply. The reply
-// is ALWAYS written to the chat transcript (operator 2026-06-02: "don't drop
-// any message from E or from anyone"); this only decides whether it is ALSO
-// pushed to the surface, and — when it is not — the annotation the transcript
-// carries.
-//
-// Fan-out is decided by `mode` + the per-turn `replyAllowed` (which itself was
-// derived from the INCOMING message's mention status), NEVER from `reply` —
-// except the 'on'-mode silence cosmetic. Fails CLOSED for mention modes when
-// `replyAllowed` is absent, so any dispatch path that forgets to thread it
-// records-but-doesn't-send rather than leaking.
-//
-// Returns { sent, annotation }:
-//   sent=true  → push to surface; transcript records it plainly.
-//   sent=false → DO NOT push; transcript records `<reply> (annotation)`.
-export function fanOutDecision(mode, { replyAllowed = undefined, reply = '' } = {}) {
-  let sent = mayEmit(mode, { replyAllowed });
-  if (sent && (mode === 'on' || mode === 'auto') && isSilenceReply(reply)) sent = false;   // E opts out, still recorded
-  return { sent, annotation: sent ? null : `(not sent to group. auto: ${mode})` };
-}

@@ -1,7 +1,5 @@
-// Singleton guard for the daemon wrapper. A second egpt daemon started while
-// one is already running fights over the WhatsApp connection (baileys keeps
-// getting "replaced"), which kills the bridge — and /restart can't fix it
-// because it only respawns one of the two. See the duplicate-daemon incident.
+// Singleton guard for the daemon wrapper: a second egpt daemon on one profile would fight the first for its
+// limbs, and /restart would respawn only one of them.
 //
 // Identity and liveness are SEPARATE files now (operator 2026-07-02):
 //   • state/spine.pid  — the long-lived spine pid, written ONCE at boot.

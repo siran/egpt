@@ -1,28 +1,7 @@
-// src/identity.mjs — surface-agnostic identity + permission layer (Layer B).
-//
-// Proven from operator data (2026-06-02, baileys sender-key files + the
-// @lid name-debug log):
-//   - a user's WhatsApp lid is IDENTICAL across every group AND 1:1 (e.g. the
-//     operator's lid 10000000000012 appeared in 17 different groups);
-//   - lid ↔ phone is a 1:1 bijection (26/26, zero violations);
-//   - identity is `‹user›[:‹deviceId›]@‹server›`, sometimes with a group-
-//     participant `_N` suffix; the SAME human spans multiple deviceIds
-//     (the operator: devices 0, 36, 45 = primary + Beeper + web).
-//
-// Therefore the CANONICAL user key is the base number with server, deviceId and
-// the `_N` suffix stripped. It is stable across groups, 1:1, and devices.
-//
-//   - lid and phone are DIFFERENT canonical numbers for the same human, so the
-//     allowlist must carry whichever form(s) you have; we canonicalize BOTH
-//     sides and compare (the operator's config already lists phone + lid).
-//   - the deviceId ("from Beeper" vs "from this phone") is INFORMATIONAL ONLY —
-//     it must never gate a permission.
-//
-// Layering:
-//   Layer A (coarse, surface/room) — governs CHAT: is this surface a room
-//     member? handled by the room model, not here.
-//   Layer B (fine, this module) — governs COMMANDS: is the sender's canonical
-//     id in allowed_users?
+// identity.mjs — one canonical user key for any surface's sender id (canonicalUserId): the digits left once the scheme,
+// @server, :deviceId and _N suffix are dropped. A lid and a phone number stay two different keys.
+// deviceId, isAuthorizedUser and sameUser have no caller in the node; who may address or command it is decided in
+// src/spine/router.mjs and commands.mjs.
 
 /**
  * Canonicalize any surface identity to a stable, device- and group-independent

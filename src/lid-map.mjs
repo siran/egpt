@@ -1,24 +1,5 @@
-// src/lid-map.mjs — the learned LID↔PN resolver.
-//
-// WhatsApp gives the same human TWO numbers: a phone (PN, '<n>@s.whatsapp.net')
-// and a LID ('<m>@lid'). They are DIFFERENT digit strings but a proven 1:1
-// bijection (see identity.mjs). canonicalUserId() alone therefore CANNOT decide
-// that a lid and a phone are the same person — that needs the actual pairing.
-//
-// baileys 7 surfaces the pairing from several authoritative sources (NOT guesses):
-//   - sock.user                      → { id: <pn jid>, lid: <lid jid> }   (us)
-//   - per message key                → remoteJid/remoteJidAlt,
-//                                       participant/participantAlt/participantPn,
-//                                       senderLid   (the sender, both forms)
-//   - groupMetadata participants     → { id: <pn>, lid: <lid>, ... }
-//   - signalRepository.lidMapping    → getPNForLID / getLIDForPN (async store)
-//
-// This module accumulates those pairings into an in-memory bijection so any lid
-// can be normalized to its phone (for authorization against a phone allowlist,
-// and for self-DM delivery) and vice-versa. It is pure + synchronous; the bridge
-// owns persistence (load initial, save on change) and feeds it from the sources
-// above. Only WhatsApp-provided pairings are learned — never inferred — so a
-// normalization can never authorize a stranger.
+// lid-map.mjs — an in-memory lid <-> phone map, learned only from pairings WhatsApp itself provides.
+// Nothing imports it now: kept as reference for LID <-> phone resolution (ROADMAP).
 
 import { canonicalUserId } from './identity.mjs';
 

@@ -25,7 +25,7 @@ const TEST_HOME = vi.hoisted(() => {
   process.env.EGPT_HOME = dir;
   return dir;
 });
-import { createCommands, resolveSecondaryParticipantId, rewriteForkSessionJsonl, SPLIT_PLACEHOLDER_DEFAULT, GROUP_TITLE_DEFAULT, SPLIT_OPENER_DEFAULT, SEND_POST_BACK_FROM_DEFAULT, SIDE_GROUP_PREFIX } from '../src/spine/commands.mjs';
+import { createCommands, rewriteForkSessionJsonl, SPLIT_PLACEHOLDER_DEFAULT, GROUP_TITLE_DEFAULT, SPLIT_OPENER_DEFAULT, SEND_POST_BACK_FROM_DEFAULT, SIDE_GROUP_PREFIX } from '../src/spine/commands.mjs';
 import { resolveBeingDef, sandboxSharePathsFor } from '../src/spine/brainpool.mjs';
 import { ensureContact, recordThread, getContact, getBeing, slugDir, aliasContact, aliasTargetOf, patchContact, patchBeing, forkKeyOf, isForkEntry, readState as readConvState, writeState as writeConvState } from '../src/conversations-state.mjs';
 import { parseFrontMatter } from '../src/transcript-meta.mjs';
@@ -1002,26 +1002,6 @@ describe('rewriteForkSessionJsonl — sessionId + cwd rewrite, non-JSON verbatim
     expect(r2.sessionId).toBe('NEW');
     expect('cwd' in r2).toBe(false);
     expect(out[3]).toBe('');
-  });
-});
-
-// ── the Rodz resolution rule (pure) ─────────────────────────────────────────────────────────────────
-describe('resolveSecondaryParticipantId — the two config.beeper phones, non-self, exactly-one-or-null', () => {
-  it('returns the beeper phone that is NOT this install', () => {
-    expect(resolveSecondaryParticipantId(beeperCfg(AN, RODZ), [AN])).toBe(RODZ);
-    expect(resolveSecondaryParticipantId(beeperCfg(AN, RODZ), [RODZ])).toBe(AN);
-  });
-  it('fewer than two phones ⇒ null (refuse)', () => {
-    expect(resolveSecondaryParticipantId(beeperCfg(AN, undefined), [AN])).toBe(null);
-    expect(resolveSecondaryParticipantId(beeperCfg(AN, '@mouth-acct:beeper.com'), [AN])).toBe(null);
-    expect(resolveSecondaryParticipantId({}, [AN])).toBe(null);
-  });
-  it('no unique partner after excluding self ⇒ null', () => {
-    expect(resolveSecondaryParticipantId(beeperCfg(AN, RODZ), [])).toBe(null);
-    expect(resolveSecondaryParticipantId(beeperCfg(AN, AN), [])).toBe(null);
-  });
-  it('normalizes phone shapes (digits-only compare) when excluding self', () => {
-    expect(resolveSecondaryParticipantId(beeperCfg('+1 (555) 010-0001', RODZ), ['15550100001'])).toBe(RODZ);
   });
 });
 
