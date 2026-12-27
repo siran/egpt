@@ -861,7 +861,7 @@ describe('New chat with an empty box: previous searches and recent chats', () =>
     expect(p.first).toContain('Recent chats');
     expect(p.first).toContain('Group 9');
     expect(p.titles(p.body)).toEqual(['E', ...RECENT]);
-    expect(asked.sort()).toEqual(['/app/contacts', '/app/status']);
+    expect(asked.sort()).toEqual(['/app/contacts', '/app/pins', '/app/status']);
     expect(p.row('Maria').href).toBe('#/chat/app%3Adm.maria');
     await p.tap(p.row('Group 9'));
     expect(posts).toEqual([{ conversation: 'whatsapp/g9' }]);
