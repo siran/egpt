@@ -180,6 +180,7 @@ button { font: inherit; color: inherit; }
 .server-actions .row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .server .btn { min-height: 44px; min-width: 44px; justify-content: center; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips[hidden] { display: none; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--code); font-size: 0.85rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip.ok { background: var(--ok-bg); color: var(--ok); }
 .chip.bad { background: var(--bad-bg); color: var(--bad); }

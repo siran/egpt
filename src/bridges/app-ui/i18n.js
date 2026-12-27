@@ -337,6 +337,8 @@ export const ES = {
   'Nothing written for this day.': 'No hay nada escrito este día.',
   'Write a note': 'Escribe una nota',
   'No connection: this is the saved timeline.': 'Sin conexión: esta es la línea de tiempo guardada.',
+  "Filter by chat": "Filtrar por chat",
+  "Nothing from this chat on this day.": "Nada de este chat en este día.",
   'Nothing in this day\'s timeline.': 'Nada en la línea de tiempo de este día.',
   'Notes are not available here.': 'Aquí no hay notas.',
   'Search links': 'Buscar enlaces',
