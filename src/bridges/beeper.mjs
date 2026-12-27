@@ -733,6 +733,16 @@ export async function startBeeperBridge(opts = {}) {
     return t ? JSON.parse(t) : null;
   }
 
+  // The bytes of an asset this account's own payloads name (mxc://…, the app's pictures); null over `max`.
+  async function assetBytes(url, max) {
+    await beeperRestartOver();
+    const res = await fetch(`${baseUrl}/v1/assets/serve?url=${encodeURIComponent(url)}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw Object.assign(new Error(`GET /v1/assets/serve → ${res.status}`), { status: res.status });
+    if (Number(res.headers.get('content-length')) > max) return null;
+    const bytes = Buffer.from(await res.arrayBuffer());
+    return bytes.length <= max ? bytes : null;
+  }
+
   // OWNER's per-account display name (operator 2026-07-13): GET /v1/accounts returns
   // each Beeper account's SELF user (accounts[].user.fullName) — the one owner-name
   // source that's Beeper-sourced and IDENTICAL across co-account nodes (unlike the
@@ -2634,6 +2644,7 @@ export async function startBeeperBridge(opts = {}) {
     // crossAccountChatKey needs and the normalized surface above cannot give it. Same GETs, same
     // caches; see listChatsRaw / chatRaw for the cost bound.
     listChatsRaw,
+    assetBytes,
     chatRaw: (chatId) => chatRaw(chatId),
     // PHONE → BEEPER USER ID (operator 2026-10-03) — the /fork create needs Rodz's `@whatsapp_lid-…`
     // id, not his +phone (the API rejects the latter). Reads the SAME rosters chatRaw/listChatsRaw do.

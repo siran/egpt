@@ -25,6 +25,8 @@ import { roomSync } from '../room-core.mjs';
 import { LOG_MAX } from './limb-panel.mjs';
 import { stripMarkdown } from '../speech-clean.mjs';
 import { mediaKind } from '../media-kind.mjs';
+import { BEING_STAMP } from './persona-wrap.mjs';
+import { operatorHeadOf } from './peer-relay.mjs';
 
 const SEED_ENTRIES = LOG_MAX * 3;   // a being's line is there twice (its own and its post coming back), and streams, stage directions
 const PLACED_MAX = 1000;            // the holder's-account marks remembered per door, to know their echoes
@@ -52,7 +54,7 @@ export function previewOf({ who, mine = false, text = '', path = null, kind = nu
 // beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder;
 // mediaNames(chat): the names in its folder's media/; mediaIndex(chat): this node's media index there, '' when none;
 // platformIdOf(chat, id): the platform's id of a message shown by its display id (msg-id.mjs), or null.
-export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, fileAt, mediaNames = async () => [], mediaIndex = async () => '', platformIdOf = () => null, timeZone = null, now = () => Date.now() }) {
+export function createDoorMirror({ panels, beingOf, operator, botName = () => null, node, mimeOf, fileAt, mediaNames = async () => [], mediaIndex = async () => '', platformIdOf = () => null, timeZone = null, now = () => Date.now() }) {
   const keyOf = (label) => { const b = beingOf(label) ?? beingOf(label.toLowerCase()); return b && b.name === label ? b.key : null; };
   const isOperator = (name) => name.toLowerCase() === operator.toLowerCase();
   const unique = (chat, base) => { let id = base; for (let k = 2; chat.log.some((m) => m.id === id); k++) id = `${base}.${k}`; return id; };
@@ -176,6 +178,18 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
     return out;
   }
 
+  // Who really said a line posted through an account: { who, mine?, text } when its head says it surely, else null. A being's
+  // stamp, "<emoji> <name>: …", of a being here or on a line another node framed; the operator's head, "🤖 <name>: …", on a
+  // line of this node's Telegram bot.
+  function spoken(sender, text, framed) {
+    const t = stripInvisible(text).trim();
+    const words = sender === botName() ? operatorHeadOf({ operator_name: operator }, t) : null;
+    if (words != null) return { who: operator, mine: true, text: words };
+    const stamp = BEING_STAMP.exec(t)?.[0];
+    const [, emoji, name] = /^\s*(\S+)\s+(.+?)\s*[:：]\s*$/u.exec(stamp ?? '') ?? [];
+    const b = name && beingOf(name.toLowerCase());
+    return name && (framed || (b?.name === name && b.emoji === emoji)) ? { who: name, text: t.slice(stamp.length) } : null;
+  }
   // The newest line a person or a being said, the operator's too, as a list previews it (previewOf), or null.
   function lastLine(entries) {
     const lasted = new Map();   // a voice note's id → its seconds, as its transcription line says them
@@ -196,7 +210,8 @@ export function createDoorMirror({ panels, beingOf, operator, node, mimeOf, file
         if (voice) return previewOf({ ...who, kind: 'audio', seconds: Number(/(\d+)s/.exec(body.split('\n')[0])?.[1]) || lasted.get(e.id) });
         text = body.split('\n').filter((l) => { const f = !path && MEDIA_LINE.exec(l.trim()); if (f) path = f[3]; return !f; }).join('\n');
       }
-      const last = previewOf({ ...who, text, path });
+      const said = !keyOf(e.sender) && !who.mine ? spoken(e.sender, text, FRAME.test(e.body)) : null;
+      const last = previewOf({ ...who, text, path, ...said });
       if (last) return last;
     }
     return null;

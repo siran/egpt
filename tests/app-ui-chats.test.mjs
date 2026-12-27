@@ -108,6 +108,22 @@ async function show() {
 }
 
 describe('the chats list', () => {
+  it('a conversation\'s row shows its picture, a person or a group icon until it loads and with none; a being\'s own chat keeps the emoji', async () => {
+    convs[0] = { ...convs[0], pic: 'v1', group: true };
+    const { v, rows } = await show();
+    const avatar = (title, net) => rows().find((r) => r.find((k) => k.className === 'title').text() === title && r.find((k) => k.className === `net ${net}`)).find((k) => k.className.startsWith('avatar'));
+    const icons = (el) => el.all((e) => e['data-icon']).map((e) => e['data-icon']);
+    const fam = avatar('Familia', 'whatsapp'), img = fam.find((k) => k.tagName === 'img');
+    expect([img.src, img.loading, icons(fam)]).toEqual([`/app/avatar?conversation=${encodeURIComponent(WA)}&v=v1`, 'lazy', ['users']]);
+    img.dispatchEvent(new Event('load'));
+    expect(icons(fam)).toEqual([]);
+    img.dispatchEvent(new Event('error'));
+    expect([icons(fam), fam.find((k) => k.tagName === 'img')]).toEqual([['users'], null]);
+    expect([avatar('Alfa', 'whatsapp').text(), icons(avatar('Alfa', 'whatsapp'))]).toEqual(['', ['user']]);
+    expect(v.el.all((e) => e.className === 'avatar').map((e) => e.text())).toContain('🐶');
+    v.dispose();
+  });
+
   it('the second line is the last message, after who said it (not in a chat with that one alone), a file by its kind; none: blank', async () => {
     convs[0] = { ...convs[0], last: { who: 'Sam', text: 'see you at six' } };
     convs[1] = { ...convs[1], last: { who: 'An', mine: true, text: 'thanks!' } };

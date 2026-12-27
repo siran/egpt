@@ -2,19 +2,22 @@
 // (cache egpt-shell-<X-Egpt-Ui>, used only when complete); the node is asked behind it. A version it serves that differs is
 // downloaded whole into its own set, and the next opening of the page takes it. The last answer of every GET under /app/ is
 // kept too: network first, it only stands in for a failed (or slow) one, and carries the time it was fetched in
-// X-Egpt-Cached-At (offline.js shows it). Not kept: event streams, files, searches, anything but GET.
+// X-Egpt-Cached-At (offline.js shows it). Not kept: event streams, files, searches, anything but GET. A conversation's
+// picture, asked under its version key, is kept for good and served from the copy (cache egpt-pics, bounded).
 const VERSION = 'v1';
 const CACHE = `egpt-ui-${VERSION}`;   // the answers
 const SHELL = 'egpt-shell';   // { use: the set pages are served from, latest: the version the node last said }
 const SLOW_MS = 6000, NAV_MS = 2000, TAP_MS = 10_000, RETRY_MS = 30_000;
 const FILE_MS = 60_000;   // one file of a set: generous, or a slow link would never complete one
 const KEEP = 300;   // of each: chats' messages, and every other read
+const PICS = 'egpt-pics', PICS_KEEP = 500;
 const AT = 'x-egpt-cached-at';
 
 const kept = (url) => {
   const u = new URL(url);
   if (!u.pathname.startsWith('/app/') || u.pathname === '/app/ui/session') return null;
   if (u.pathname.startsWith('/app/ui/')) return 'shell';
+  if (u.pathname === '/app/avatar') return 'pic';
   if (/\/events$/.test(u.pathname) || u.pathname.startsWith('/app/files/') || u.pathname === '/app/folder/file') return null;
   if (u.pathname === '/app/search') return null;   // offline, the page searches the messages it has
   if (u.pathname === '/app/people') return null;   // the contacts are not kept
@@ -163,11 +166,28 @@ async function answer(e) {
   return had;
 }
 
+// A picture: its copy, else the node's, kept in place of the conversation's older one. A failure is the image's alone.
+async function picture(req) {
+  const cache = await caches.open(PICS);
+  const had = await cache.match(req.url);
+  if (had) return had;
+  const r = await fetch(req);
+  if (r.ok) {
+    const of = (url) => new URL(url).searchParams.get('conversation');
+    for (const k of await cache.keys()) if (of(k.url) === of(req.url)) await cache.delete(k);
+    await cache.put(req.url, r.clone());
+    const all = await cache.keys();
+    for (const k of all.slice(0, Math.max(0, all.length - PICS_KEEP))) await cache.delete(k);
+  }
+  return r;
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || req.headers.has('range') || new URL(req.url).origin !== self.location.origin) return;
   const kind = kept(req.url);
   if (kind === 'data') e.respondWith(answer(e));
+  else if (kind === 'pic') e.respondWith(picture(req));
   else if (kind === 'shell' && !/\/sw\.js$/.test(new URL(req.url).pathname)) {
     const page = req.mode === 'navigate' && /\/app\/ui\/(?:index\.html)?$/.test(new URL(req.url).pathname);
     if (page) e.respondWith(openPage(e));

@@ -18,6 +18,7 @@ export function createAppPeople({
   reaches,           // (surface) → can a door there post and hear
   loadState, resolve, // the registry's read, and contacts.resolve
   seed = () => null, // () → what a new conversation is seeded with
+  picture = () => ({}), // (conversation) → { pic?, group? } (app-pics.mjs info)
   timeoutMs = PEOPLE_TIMEOUT_MS, timers = { set: setTimeout, clear: clearTimeout }, log = () => {},
 }) {
   const within = (p) => {
@@ -30,6 +31,12 @@ export function createAppPeople({
   const allChats = () => {
     walking ??= bridge().listChatsRaw({ full: true }).then((list) => (walked = list)).finally(() => { walking = null; });
     return within(walking).catch(() => walked);
+  };
+
+  // Its chat's picture, and the conversation it is asked by (`of`).
+  const faceOf = (network, chat) => {
+    const of = chat && `${network}/${shortChatId(chat.id)}`, { pic } = of ? picture(of) : {};
+    return pic ? { pic, of } : {};
   };
 
   // The chat id of the 1:1 the account already has with them, else null.
@@ -58,12 +65,12 @@ export function createAppPeople({
         const network = surfaceOf(accountID), chat = chatWith(chats, accountID, u);
         if (chat) listed.add(chat.id);
         const { id, phoneNumber, username, fullName } = u;
-        return [{ contact: refOf(accountID, { id, phoneNumber, username, fullName }), name, network, ...(phoneNumber ? { phone: phoneNumber } : {}), ...(username ? { username } : {}), ...known(network, chat) }];
+        return [{ contact: refOf(accountID, { id, phoneNumber, username, fullName }), name, network, ...(phoneNumber ? { phone: phoneNumber } : {}), ...(username ? { username } : {}), ...known(network, chat), ...faceOf(network, chat) }];
       }));
       const newest = (a, b) => !!a.isArchived - !!b.isArchived || String(b.lastActivity ?? '').localeCompare(String(a.lastActivity ?? ''));
       const byTitle = titled.filter((c) => !listed.has(c.id)).sort(newest).slice(0, CHATS_MAX).map((c) => {
         const network = surfaceOf(c.accountID);
-        return { contact: refOf(c.accountID, { chat: shortChatId(c.id), title: c.title }), name: c.title, network, ...(c.type === 'group' ? { kind: 'group' } : {}), ...known(network, c) };
+        return { contact: refOf(c.accountID, { chat: shortChatId(c.id), title: c.title }), name: c.title, network, ...(c.type === 'group' ? { kind: 'group' } : {}), ...known(network, c), ...faceOf(network, c) };
       });
       return { people: [...byTitle, ...people], unanswered: [...unanswered] };
     },

@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { createAppPeople, PEOPLE_TIMEOUT_MS } from '../src/spine/app-people.mjs';
 import { emptyState, ensureContact } from '../src/conversations-state.mjs';
 
-function harness({ searchContacts, resolve, listChatsRaw, startChat } = {}) {
+function harness({ searchContacts, resolve, listChatsRaw, startChat, picture } = {}) {
   const armed = [];
   let state = emptyState();
   const port = {
@@ -13,7 +13,7 @@ function harness({ searchContacts, resolve, listChatsRaw, startChat } = {}) {
     startChat: startChat ?? (async () => ({ id: '!new:beeper.local', title: 'Test Person' })),
     listChatsRaw: listChatsRaw ?? (async () => []),
   };
-  const people = createAppPeople({ bridge: () => port, reaches: () => true, loadState: async () => state, resolve: resolve ?? (async () => 'x'),
+  const people = createAppPeople({ bridge: () => port, reaches: () => true, picture, loadState: async () => state, resolve: resolve ?? (async () => 'x'),
     timers: { set: (fn, ms) => { const t = { fn, ms }; armed.push(t); return t; }, clear: (t) => { const i = armed.indexOf(t); if (i >= 0) armed.splice(i, 1); } } });
   return { people, armed, state: () => state, set: (s) => { state = s; } };
 }
@@ -52,6 +52,13 @@ const group = (id, title, lastActivity, more = {}) => ({ id, title, type: 'group
 const nobody = async () => [];
 
 describe('chats of that title', () => {
+  it('a chat with a picture known says its version and the conversation it is asked by', async () => {
+    const h = harness({ searchContacts: nobody, listChatsRaw: async () => [group('!new', 'Peña', '2026-05-01'), group('!old', 'Peña vieja', '2026-01-01')],
+      picture: (c) => (c === 'whatsapp/!new' ? { pic: 'v1', group: true } : {}) });
+    const { people } = await h.people.search('pena');
+    expect(people.map((p) => [p.pic, p.of])).toEqual([['v1', 'whatsapp/!new'], [undefined, undefined]]);
+  });
+
   it('groups with no being too, words in any order, accents and case ignored: newest first, the archived after, 20 at most', async () => {
     const chats = [group('!old', 'Peña del Río', '2026-01-01'), group('!gone', 'Rio Peña viejo', '2026-09-01', { isArchived: true }),
       group('!new', 'RIO pena', '2026-05-01'), group('!other', 'Peña', '2026-06-01'), group('!far', 'Peña Rio', '2026-07-01', { accountID: 'signal' })];

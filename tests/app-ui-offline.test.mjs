@@ -889,3 +889,30 @@ describe('only the probe says the node is back', () => {
     expect(backs).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('sw.js, the pictures', () => {
+  const pic = (conversation, v) => `/app/avatar?conversation=${conversation}&v=${v}`;
+  const image = (body, status = 200) => new Response(body, { status });
+
+  it('served from the copy under its version, the node not asked again; a new version replaces the old; not among the answers', async () => {
+    const asked = [];
+    const w = worker(async (req) => { asked.push(new URL(req.url).search); return image(`pic ${new URL(req.url).searchParams.get('v')}`); });
+    expect(await w.get(pic('a', '1'))).toBe('pic 1');
+    expect(await w.get(pic('a', '1'))).toBe('pic 1');
+    expect(asked).toHaveLength(1);
+    expect(await w.get(pic('a', '2'))).toBe('pic 2');
+    await w.get(pic('b', '1'));
+    expect([...w.boxes.get('egpt-pics').keys()]).toEqual([`${ORIGIN}${pic('a', '2')}`, `${ORIGIN}${pic('b', '1')}`]);
+    expect(w.store.size).toBe(0);
+    await w.wait('activate');
+    expect(w.boxes.has('egpt-pics')).toBe(true);
+  });
+
+  it('a refused one is not kept; bounded', async () => {
+    const w = worker(async (req) => image('x', new URL(req.url).searchParams.get('conversation') === 'no' ? 404 : 200));
+    await w.ask(pic('no', '1'));
+    for (let i = 0; i <= 500; i++) await w.ask(pic(`c${i}`, '1'));
+    const kept = [...w.boxes.get('egpt-pics').keys()];
+    expect([kept.length, kept[0]]).toEqual([500, `${ORIGIN}${pic('c1', '1')}`]);
+  });
+});
