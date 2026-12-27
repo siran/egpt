@@ -1,6 +1,6 @@
 // status.js — the node's status (GET /app/status): node, version, head, uptime, health, beings, background work.
 import { api } from './api.js';
-import { h, header, hhmm, uptime, size, whenShort, showError, clearError, refreshing } from './dom.js';
+import { h, header, hhmm, uptime, size, whenShort, showError, clearError, refreshing, inAndroid } from './dom.js';
 import { t, lang, setLang, num } from './i18n.js';
 import { theme, setTheme, MODES, DEFAULT_ACCENT, DEFAULT_ACCENT2 } from './theme.js';
 import { photoQuality, setPhotoQuality } from './photo.js';
@@ -88,6 +88,8 @@ function draw(s, ui) {
     // a guest's status (v1.0) has no health or background work
     s.health && card(t('Health'), h('div', { class: 'chips' }, health.map(([k, v]) => h('span', { class: `chip ${v === 'ok' ? 'ok' : 'bad'}` }, `${k}: ${v}`)))),
     s.server && s.you?.role !== 'guest' && serverCard(s.server, ui),
+    // the Android app has its own way there, in Settings
+    s.you?.role === 'operator' && !inAndroid() && h('div', { class: 'card' }, h('a', { class: 'btn', href: '#/devices' }, t('Devices'))),
     card(t('Beings ({n})', { n: beings.length }), beings.map((b) => h('div', { class: 'row flat' },
       h('span', { class: 'avatar' }, b.emoji || '•'),
       h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))))),

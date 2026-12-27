@@ -298,6 +298,20 @@ describe('where they are', () => {
       expect(names).not.toContain('Links');
     }
   });
+  it('Status links the paired devices and offers the photo quality, except in the Android app', async () => {
+    const { statusView } = await import(`${UI}status.js`);
+    const shown = async () => {
+      const v = statusView();
+      await flush();
+      const out = { devices: !!v.el.find((e) => e.href === '#/devices'), quality: !!v.el.find((e) => e['data-quality'] === 'original') };
+      v.dispose();
+      return out;
+    };
+    expect(await shown()).toEqual({ devices: true, quality: true });
+    native = { download() {}, photoQuality: () => 'hd' };
+    expect(await shown()).toEqual({ devices: false, quality: false });
+  });
+
   it('a guest has neither, and the views say so', async () => {
     role = 'guest';
     const names = await menu();
