@@ -160,7 +160,7 @@ describe('sync: the knowledge folder', () => {
     await st.start();
     const put = w.calls.filter((c) => c.method === 'PUT' && c.path.startsWith('/rest/config/folders/'));
     expect(put.map((c) => c.path)).toEqual([`/rest/config/folders/${FOLDER_ID}`, `/rest/config/folders/${KNOWLEDGE_FOLDER_ID}`]);
-    expect(put[1].body).toMatchObject({ id: KNOWLEDGE_FOLDER_ID, path: knowledge, type: 'sendreceive', fsWatcherEnabled: true });
+    expect(put[1].body).toMatchObject({ id: KNOWLEDGE_FOLDER_ID, path: knowledge, type: 'sendreceive', fsWatcherEnabled: true, fsWatcherDelayS: 1 });
     expect(put[1].body.devices).toEqual(put[0].body.devices);
     expect(put.map((c) => c.body.minDiskFree)).toEqual([{ value: 5, unit: 'GB' }, { value: 5, unit: 'GB' }]);
     expect(readFileSync(join(knowledge, '.stignore'), 'utf8')).toBe(knowledgeStignore());

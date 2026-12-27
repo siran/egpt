@@ -22,6 +22,7 @@ export function createLateTranscripts({
   nodes,                          // the nodes whose transcriptions this one reads (its `synced` rungs' `from`)
   chats,                          // async () -> [{ surface, chatId, chatName, path }]: path = this node's live transcript of it
   transcriptsOf,                  // (dir, chatId, node) -> that node's transcripts of the chat (conversations-state createTranscriptsOf)
+  asked = null,                   // this node's requests (transcribe-requests) where a `synced` rung asks: a late answer counts too
   platformIdOf = () => null,      // (chatId, shown id) -> the platform id media/index names a file by
   pending = () => false,          // (chatId, shown id) -> its outcome is still coming
   deliver,                        // (body, from) -> the spine's handleInbound
@@ -48,13 +49,18 @@ export function createLateTranscripts({
     for (const node of nodes) for (const f of await transcriptsOf(dir, chatId, node)) theirs.push(await readFile(f, 'utf8').catch(() => ''));
     let left = 0;
     for (const n of notes) {
-      const hash = theirs.length ? await audioHash(dir, chatId, n) : null;
-      const hit = hash && theirs.map((t) => voiceTranscriptionForAudio(t, hash)).find(Boolean);
+      const hash = theirs.length || asked ? await audioHash(dir, chatId, n) : null;
+      let hit = hash && theirs.map((t) => voiceTranscriptionForAudio(t, hash)).find(Boolean);
+      for (const node of hash && asked && !hit ? nodes : []) {
+        const a = await asked.answer(node, hash);
+        if (a?.transcript) { hit = { text: a.transcript, durationSec: a.durationSec }; break; }
+      }
       if (!hit) { left++; continue; }
       await deliver(voiceTranscriptBody(hit.text, { durationSec: hit.durationSec, audioHash: hash }), {
         chatId, chatName, network: surface, senderName: n.sender, msgKey: platformIdOf(chatId, n.id) ?? n.id, displayId: n.id,
         voiceLine: 'outcome', isTranscriptFromVoice: true, absent: true,
       });
+      if (asked) for (const node of nodes) await asked.drop(node, hash);
       onLog(`#${n.id} in ${chatName}: late transcription recorded`);
     }
     return left;
@@ -65,6 +71,7 @@ export function createLateTranscripts({
     // The shown id says a note's day (mmdd-…); a line's own day is worked back and wrong after a quiet gap (transcript-log).
     const days = new Set(Array.from({ length: WINDOW_DAYS + 1 }, (_, i) => stampOf(now() - i * 86_400_000, timeZone).slice(0, 4)));
     const recent = (n) => (isDisplayId(n.id) ? days.has(n.id.slice(0, 4)) : n.ts >= since);
+    if (asked) for (const node of nodes) await asked.expire(node);
     for (const c of await chats()) {
       if (!c.path || seen.has(c.path)) continue;
       seen.add(c.path);

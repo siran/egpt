@@ -201,7 +201,8 @@ export function createSyncthing({
       devices: [me, ...peers.map((p) => p.deviceID)].map((deviceID) => ({ deviceID })), fsWatcherEnabled: true, versioning: { type: '' },
     });
     await folder(FOLDER_ID, 'eGPT conversations', root);
-    if (knowledge) await folder(KNOWLEDGE_FOLDER_ID, 'eGPT knowledge', knowledge, { ignorePerms: true });   // the spine sets key modes itself
+    // fsWatcherDelayS 1 (default 10 each way): transcription requests and answers travel here.
+    if (knowledge) await folder(KNOWLEDGE_FOLDER_ID, 'eGPT knowledge', knowledge, { ignorePerms: true, fsWatcherDelayS: 1 });   // the spine sets key modes itself
     if (secrets) await folder(SECRETS_FOLDER_ID, 'eGPT secrets', secrets, { ignorePerms: true });   // the spine sets modes itself
     else if (existsSync(configFile) && readFileSync(configFile, 'utf8').includes(`id="${SECRETS_FOLDER_ID}"`)) await rest('DELETE', `/rest/config/folders/${SECRETS_FOLDER_ID}`);
     if (notes) await folder(NOTES_FOLDER_ID, 'eGPT notes', notes, { ignorePerms: true });

@@ -1313,7 +1313,10 @@ differs machine-to-machine). Engine `type`s:
   `poll_ms` 2000), found by chat id when the folder has another name there. A text that
   arrives after the wait is recorded within the hour, for notes of the last 7 days: no
   being is woken and nothing is posted in the chat. Once a day, from 09:00, the notes
-  still without a text are listed in `log_to_group`.
+  still without a text are listed in `log_to_group`. With `ask: true` the node also asks
+  `from` for a note it never hears, through `knowledge/_transcribe/<from>/` (needs `sync`
+  knowledge; `keep_h` 168); that node answers only when its profile has
+  `answer_with: [<rung>]`.
 - `whisper-cli` — per-note binary; the always-available floor.
 
 A change of *winning* engine posts one `⚠️`/`✅` to the operator Self-DM

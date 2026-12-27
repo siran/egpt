@@ -44,6 +44,7 @@ import { createBeeperUpdate, holdLine } from '../tools/beeper-update.mjs';
 import { createEgptUpdate } from '../tools/egpt-update.mjs';
 import { createSandboxPinReleaser } from './sandbox-pins.mjs';
 import { createLateTranscripts } from './late-transcripts.mjs';
+import { createTranscribeAnswerer } from './transcribe-requests.mjs';
 import { htmlToMarkdown } from '../html-to-markdown.mjs';
 import { mergeAudit } from './audit-merge.mjs';
 import { createWarmPool } from '../warm-sessions.mjs';
@@ -2986,6 +2987,14 @@ ${more}`, 'utf8');
     ? createKnowledgeFn({ root: knowledgeRoot, egptHome: EGPT_HOME, node: syncNamesOf(cfg).node, loadState: _loadState, intervalMs: syncNum('knowledge_interval_min', 60_000), maxFile: syncNum('knowledge_max_file_mb', 1024 * 1024), log: (m) => log.line?.(`[knowledge] ${m}`) })
     : null;
   knowledgeMirror?.start().catch((e) => log.line?.(`[knowledge] not started: ${e?.message ?? e}`));
+  // Other nodes' transcription requests (the profile's answer_with), through the knowledge folder. Real node only.
+  const answerer = ingest && tx.answerWith.length ? createTranscribeAnswerer({
+    root: knowledgeRoot, node: syncNamesOf(cfg).node, workDir: join(EGPT_HOME, 'state', 'transcribe-requests'),
+    transcribe: (path, meta) => tx.transcribe(path, { ...tx.cliCfg, only_rungs: tx.answerWith }, (m) => log.line?.(`[transcribe] ${m}`), meta),
+    onLog: (m) => log.line?.(`[transcribe-requests] ${m}`),
+  }) : null;
+  if ((answerer || tx.asked) && !syncKnowledge) log.line?.('[transcribe-requests] sync.knowledge is off: requests and answers do not travel');
+  answerer?.start().catch((e) => log.line?.(`[transcribe-requests] not started: ${e?.message ?? e}`));
   // /<handle> secret: with limbs.app.public_url the app limb serves the page, else with limbs.http.public_url the http limb; else, the last resort, a localhost.run tunnel over ssh
   // (tools/ssh-tunnel.mjs, its own state dir) to THE DOOR, a loopback listener that serves nothing but /secret/…
   const secretDoor = createSecretsDoor({ page: secretPage, json: httpJson });
@@ -4829,7 +4838,7 @@ ${more}`, 'utf8');
   const sandboxPins = ingest ? createSandboxPinReleaser({ loadState: _loadState, evictWarm: (being, ev) => brain.evict(being, ev), onLog: (m) => log.line?.(`[sandbox-pins] ${m}`) }) : null;
   // Only where the transcription profile has a `synced` rung: the voice notes its wait missed, and the daily line about those left.
   const lateTranscripts = tx.syncedFrom.length ? createLateTranscripts({
-    nodes: tx.syncedFrom, transcriptsOf: tx.transcriptsOf, now, timeZone: transcriptTimeZone,
+    nodes: tx.syncedFrom, transcriptsOf: tx.transcriptsOf, asked: tx.asked, now, timeZone: transcriptTimeZone,
     statePath: join(EGPT_HOME, 'state', 'late-transcripts.json'),
     chats: async () => {
       const state = await _loadState();
@@ -5430,6 +5439,7 @@ ${more}`, 'utf8');
       frontDoor?.stop();
       syncthing?.stop();
       knowledgeMirror?.stop();
+      answerer?.stop();
       const bridgesStopped = spine.stop();
       return Promise.all([background?.flush(), statsSettled(), bridgesStopped]);   // the last state/background.json and state/stats writes: await them before removing the profile
     },
