@@ -3,7 +3,7 @@
 // network's icon, its last message under it. In an app linked to several nodes it is every node's, one list (nodes.js), on
 // one node's page. Searched, sorted (recent, A–Z, network) and pinned (localStorage and the node; the pinned stay on top in
 // the order the operator gave them, moved up and down in a reorder mode; a being too, from New chat, with no chat yet). The search and its chips are still there on return
-// (sessionStorage). On top: the search and ⋮ (Today, Notes, Links, Work, Pending, Saved, sort, reorder, Nodes); a + starts a chat. The
+// (sessionStorage). On top: the search and ⋮ (Today, Work, Pending, Saved, sort, reorder, Nodes); a + starts a chat. The
 // beings' own chats, every linked node's, are rows like any other (avatar the being's emoji; none until something was said
 // there); the node follows the name only when another node has a being of it, and a row of a node not answering is dimmed.
 // A chat with lines from others since it was last opened on this phone is marked: its title bold, a dot or the number
@@ -14,7 +14,7 @@
 // guest has no doors. An operator's picker also has the recent chats, and under the person search the ones that led to
 // opening someone (localStorage).
 import { api, BASE } from './api.js';
-import { h, header, whenShort, dayKey, showError, face, inAndroid } from './dom.js';
+import { h, header, whenShort, dayKey, showError, face, tabbed } from './dom.js';
 import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
@@ -270,7 +270,6 @@ export function chatsView() {
     top.open(null, [
       ...(guest ? [] : [
         entry(t('Today'), go('#/today')),
-        ...(inAndroid() ? [] : [entry(t('Notes'), go('#/notes')), entry(t('Links'), go('#/links'))]),
         entry(t('Work'), go('#/work'), work ? t('{n} running', { n: work }) : null),
         entry(t('Pending'), go('#/pending'), open ? String(open) : null),
         ...(kept ? [entry(t('Saved'), go('#/saved'), String(kept))] : []),
@@ -587,7 +586,9 @@ export function chatsView() {
     markOpen();
     if (id && kept && !kept.chats.some((c) => c.id === id)) later();
   }
-  return { el, back, select, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
+  const v = tabbed({ el, back, select, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
+  if (v.strip) seen.then(() => { v.strip.hidden = guest; });
+  return v;
 }
 
 const PEOPLE_PAUSE_MS = 400, FOUND_MAX = 8, RECENT_MAX = 10;

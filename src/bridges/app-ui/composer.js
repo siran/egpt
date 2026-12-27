@@ -1,8 +1,14 @@
-// composer.js — a view's composer: a textarea that grows, Send (pressing it keeps the keyboard up; Enter with a mouse),
+// composer.js — a view's composer: a textarea that grows, Send (pressing it keeps the keyboard up; with a mouse Enter, or Ctrl+Enter, as Settings says),
 // and its draft in localStorage under `key`: any sent text the node has not taken yet, then the box's.
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
+
+// What sends where there is a mouse: 'enter' (Shift+Enter: a new line) or 'ctrl' (Ctrl or ⌘ with Enter; Enter alone: a new line).
+const SEND_KEY = 'egpt-send-key';
+export const withKeys = () => !!globalThis.matchMedia?.('(pointer: fine)').matches;
+export function sendKey() { try { return localStorage.getItem(SEND_KEY) === 'ctrl' ? 'ctrl' : 'enter'; } catch { return 'enter'; } }
+export function setSendKey(v) { try { localStorage.setItem(SEND_KEY, v); } catch (e) { showError(e); } }
 
 export function composer({ key, label, onSend, above = null, lead = null }) {
   const input = h('textarea', { rows: 1, placeholder: label, 'aria-label': label });
@@ -23,7 +29,7 @@ export function composer({ key, label, onSend, above = null, lead = null }) {
   window.addEventListener('pagehide', save);
   input.addEventListener('input', () => { grow(); clearTimeout(saving); saving = setTimeout(save, 300); });
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); onSend(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && withKeys() && (e.ctrlKey || e.metaKey || sendKey() === 'enter')) { e.preventDefault(); onSend(); }
   });
 
   return {

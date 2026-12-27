@@ -150,14 +150,14 @@ describe('when the wide layout applies', () => {
 describe('two panes', () => {
   it('#/ is the list and "Choose a chat"; a chat opens on the right, its row marked and seen, the list the same one', async () => {
     await app();
-    expect(shown()).toEqual(['view chats', 'splitter', 'view choose']);
+    expect(shown()).toEqual(['view chats tabbed', 'splitter', 'view choose']);
     expect(right().text()).toBe('Choose a chat');
     const list = listEl();
     expect(row('E').classList.contains('new')).toBe(true);
     go('#/chat/app%3Aegpt');
     await flush();
     expect(listEl()).toBe(list);
-    expect(shown()).toEqual(['view chats', 'splitter', 'view chat']);
+    expect(shown()).toEqual(['view chats tabbed', 'splitter', 'view chat']);
     expect(openRows()).toEqual(['E']);
     expect(row('E').classList.contains('new')).toBe(false);
     expect(row('Sam').classList.contains('new')).toBe(true);
@@ -189,7 +189,7 @@ describe('two panes', () => {
     const list = view.kids[0];
     media.wide = true;
     await resize();
-    expect([view.kids[0] === list, shown()]).toEqual([true, ['view chats', 'splitter', 'view choose']]);
+    expect([view.kids[0] === list, shown()]).toEqual([true, ['view chats tabbed', 'splitter', 'view choose']]);
     media.wide = false;
     await resize();
     expect(view.kids).toEqual([list]);

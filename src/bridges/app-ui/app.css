@@ -491,6 +491,16 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .pin.on svg, .icon.on svg { fill: currentColor; }
 a.pin { text-decoration: none; }
 button.fab { border: 0; cursor: pointer; }
+/* the strip of pages (dom.js tabStrip); wide, under the list alone, whose own page needs no button */
+.tabstrip { flex: none; display: flex; align-items: stretch; margin-top: auto; border-top: 1px solid var(--border); background: var(--panel); padding-bottom: env(safe-area-inset-bottom); }
+.tabstrip[hidden] { display: none; }
+.tabstrip a { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 48px; color: var(--muted); font-size: 0.92rem; font-weight: 600; text-decoration: none; }
+.tabstrip .tset { flex: 0 0 56px; font-size: 1.1rem; }
+.tabstrip a:hover { background: var(--code); }
+.tabstrip a[aria-current] { color: var(--accent); }
+.view.tabbed > .fab { bottom: calc(64px + env(safe-area-inset-bottom)); }
+#view.wide > .view:not(.chats) > .tabstrip, #view.wide .tabstrip .tchats { display: none; }
+#view.wide > .view.tabbed:not(.chats) > .fab { bottom: 16px; }
 .notebody .doc .h { font-size: 1.3rem; }
 .view.note .notebody { display: flex; flex-direction: column; }
 .view.note .bar h1 { min-width: 3em; }

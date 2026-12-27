@@ -241,7 +241,7 @@ describe('Links', () => {
     const v = linksView();
     await until(() => titles(v).length);
     tap(v.el.find((e) => e.className === 'row'));
-    expect(v.el.all((e) => e.tagName === 'a' && e.href !== '#/')).toEqual([]);
+    expect(v.el.all((e) => e.tagName === 'a' && !e.href.startsWith('#/'))).toEqual([]);
     v.dispose();
   });
 
@@ -324,27 +324,37 @@ describe('the diary\'s timeline', () => {
 });
 
 describe('where they are', () => {
-  const menu = async () => {
+  const strip = (v) => { const el = v.el.find((e) => e.className === 'tabstrip'); return el && !el.hidden ? el.all((e) => e.tagName === 'a') : null; };
+  const names = async () => {
     const { chatsView } = await import(`${UI}chats.js`);
     const v = chatsView();
     await flush();
-    const names = openMenu(v).map((b) => b.kids[0].text());
+    const out = strip(v)?.map((a) => a['aria-label']) ?? null;
     v.dispose();
-    return names;
+    return out;
   };
-  it('a browser and the desktop app have Notes and Links in ⋮', async () => {
-    expect(await menu()).toEqual(expect.arrayContaining(['Notes', 'Links']));
+  it('a browser and the desktop app have a strip under the list: Chats, Notes, Links and the settings\' gear', async () => {
+    expect(await names()).toEqual(['Chats', 'Notes', 'Links', 'Settings']);
     native = { version: () => '1', download() {} };
     desktopMark = () => {};
-    expect(await menu()).toEqual(expect.arrayContaining(['Notes', 'Links']));
+    expect(await names()).toEqual(['Chats', 'Notes', 'Links', 'Settings']);
+  });
+  it('the strip marks the page it is on, one note too', async () => {
+    const { linksView } = await import(`${UI}links.js`);
+    loc.hash = '#/links';
+    const v = linksView(), on = () => strip(v).filter((a) => a['aria-current']).map((a) => a['aria-label']);
+    expect(on()).toEqual(['Links']);
+    for (const [hash, name] of [['#/note/x', 'Notes'], ['#/status', 'Settings'], ['#/chat/x', 'Chats']]) {
+      loc.hash = hash;
+      window.dispatchEvent(new Event('hashchange'));
+      expect(on()).toEqual([name]);
+    }
+    v.dispose();
   });
   it('the Android app, any version of it, has its own tabs: neither is there', async () => {
     for (const bridge of [{ download() {}, version: () => '0.1' }, { startCall() {}, theme: () => '' }]) {
       native = bridge;
-      const names = await menu();
-      expect(names).toContain('Today');
-      expect(names).not.toEqual(expect.arrayContaining(['Notes']));
-      expect(names).not.toContain('Links');
+      expect(await names()).toBe(null);
     }
   });
   it('Status links the paired devices and offers the photo quality, except in the Android app', async () => {
@@ -363,9 +373,7 @@ describe('where they are', () => {
 
   it('a guest has neither, and the views say so', async () => {
     role = 'guest';
-    const names = await menu();
-    expect(names).not.toContain('Notes');
-    expect(names).not.toContain('Links');
+    expect(await names()).toBe(null);
     const { notesView } = await import(`${UI}notes.js`);
     const v = notesView();
     await until(() => v.el.text().includes('Notes are not available here.'));
