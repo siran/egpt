@@ -3,6 +3,9 @@
 // (tg:…), the Bot API's. info() answers from an index kept on disk and filled by refresh(), which no list waits for; the
 // bytes are fetched when asked for and kept beside it. Nothing of a request becomes a path or a URL: it only looks the
 // index up.
+// A person in a conversation (a door's messages, by the name the transcript has): the id the chat's stats give that name
+// (members()), else the name itself, against the chat's participants, or the bot's profile photo of that id; a name that is
+// two people's has none.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -17,6 +20,7 @@ const PIC_FILES_MAX = 600;
 const AGAIN_MS = 5 * 60_000, FAILED_AGAIN_MS = 30_000, BOT_AGAIN_MS = 24 * 3600_000;
 const ACCOUNTS = ['primary', 'secondary'];
 const BOT = /^telegram\/(tg:.+)$/;
+const MEMBERS_MAX = 100;   // of a bot chat, asked for their photo
 
 // Where Beeper Desktop keeps its pictures: the default profile's media, and that of each profile setup/ makes under
 // EGPT_HOME/state (<name>-beeper, itself or its userdata).
@@ -43,12 +47,14 @@ const usable = (url) => typeof url === 'string' && (/^(file|mxc|localmxc):/.test
 export function createAppPics({
   dir,                       // the index and the bytes
   sources,                   // () → [{ account: 'primary'|'secondary', port }] (listChatsRaw, assetBytes)
-  telegram = () => null,     // () → the bot's port (chatPhoto, fileBytes), or null
+  telegram = () => null,     // () → the bot's port (chatPhoto, userPhoto, fileBytes), or null
+  members = async () => [],  // (conversation) → [[sender id, name]] of those who wrote there, from disk
   roots,                     // () → the folders a picture may be read from
   now = () => Date.now(), log = () => {},
 }) {
   const index = join(dir, 'index.json');
-  let chats = new Map(), bot = new Map();   // account → Map(conversation → [url|null, group]); conversation → { group, key?, fileId?, at }
+  let chats = new Map(), bot = new Map();   // account → Map(conversation → [url|null, group, [[id, name, url|null]]]); conversation or user:<id> → { group, key?, fileId?, at }
+  const known = new Map();   // conversation → { at, list: members() }
   try {
     const kept = JSON.parse(readFileSync(index, 'utf8'));
     chats = new Map(kept.chats.map(([account, list]) => [account, new Map(list)]));
@@ -74,6 +80,29 @@ export function createAppPics({
     return { ...(at ? { pic: at.version } : {}), ...(group ? { group: true } : {}) };
   };
 
+  // → { version, url | fileId, account? } of a person there, or null.
+  const findPerson = (conversation, name) => {
+    const ids = (known.get(conversation)?.list ?? []).filter(([, n]) => n === name).map(([id]) => String(id));
+    let at = null;
+    for (const account of ACCOUNTS) {
+      const got = (chats.get(account)?.get(conversation)?.[2] ?? []).filter(([id, n]) => (ids.length ? ids.includes(id) : n === name));
+      if (got.length > 1) return null;
+      const url = got[0]?.[2];
+      if (url && !at) at = { version: versionOf(url), url, account };
+    }
+    const b = !at && BOT.test(conversation) && ids.length === 1 ? bot.get(`user:${ids[0]}`) : null;
+    return b?.key ? { version: versionOf(b.key), fileId: b.fileId } : at;
+  };
+  const person = (conversation, name) => { const at = findPerson(conversation, name); return at ? { pic: at.version } : {}; };
+  // The conversation's members read again, at most every AGAIN_MS; then its pictures brought up to date, not waited for.
+  async function people(conversation) {
+    if (now() - (known.get(conversation)?.at ?? -Infinity) >= AGAIN_MS) {
+      const list = await members(conversation).catch((e) => { log(`pics: members not read — ${e?.code ?? 'error'}`); return []; });
+      known.set(conversation, { at: now(), list });
+    }
+    refresh([conversation]);
+  }
+
   const listeners = new Set();
   const signature = () => JSON.stringify([ACCOUNTS.map((a) => [...(chats.get(a) ?? [])]), [...bot].map(([k, b]) => [k, b.key, b.group])]);
   async function save() {
@@ -94,7 +123,8 @@ export function createAppPics({
         if (!list.length) { ok = false; continue; }   // what was known stays
         chats.set(account, new Map(list.filter((c) => c?.id && c.accountID).map((c) => {
           const url = pictureOf(c);
-          return [`${surfaceOf(c.accountID)}/${shortChatId(c.id)}`, [usable(url) ? url : null, c.type === 'group' ? 1 : 0]];
+          const others = (c.participants?.items ?? []).filter((p) => !p.isSelf && p.id).map((p) => [p.id, p.fullName ?? null, usable(p.imgURL) ? p.imgURL : null]);
+          return [`${surfaceOf(c.accountID)}/${shortChatId(c.id)}`, [usable(url) ? url : null, c.type === 'group' ? 1 : 0, others]];
         })));
       } catch (e) { ok = false; log(`pics: ${account}'s chats not listed — ${e?.status ?? e?.message ?? e}`); }
     }
@@ -108,10 +138,14 @@ export function createAppPics({
       if (now() >= next) { asked = true; next = now() + ((await walk()) ? AGAIN_MS : FAILED_AGAIN_MS); }
       for (const conversation of conversations) {
         const id = BOT.exec(conversation)?.[1], port = id && telegram();
-        if (!port || now() - (bot.get(conversation)?.at ?? -Infinity) < BOT_AGAIN_MS) continue;
-        const said = await port.chatPhoto(id);
-        asked = true;
-        bot.set(conversation, said ? { ...said, at: now() } : { ...bot.get(conversation), at: now() });
+        if (!port) continue;
+        const users = (known.get(conversation)?.list ?? []).map(([user]) => String(user)).filter((user) => /^\d+$/.test(user)).slice(0, MEMBERS_MAX);
+        for (const [key, ask] of [[conversation, () => port.chatPhoto(id)], ...users.map((user) => [`user:${user}`, () => port.userPhoto(user)])]) {
+          if (now() - (bot.get(key)?.at ?? -Infinity) < BOT_AGAIN_MS) continue;
+          const said = await ask();
+          asked = true;
+          bot.set(key, said ? { ...said, at: now() } : { ...bot.get(key), at: now() });
+        }
       }
       const changed = signature() !== was;
       if (asked) await save();
@@ -153,9 +187,11 @@ export function createAppPics({
     await trim();
     return bytes;
   }
-  // → { bytes, type, version } of the conversation's picture, or null.
-  async function read(conversation) {
-    const { at } = find(conversation);
+  // → { bytes, type, version } of the conversation's picture (with a name: that person's in it), or null.
+  async function read(conversation, name = null) {
+    // Only a conversation the index holds is looked up on disk.
+    if (name != null && !known.has(conversation) && (ACCOUNTS.some((a) => chats.get(a)?.has(conversation)) || bot.has(conversation))) await people(conversation);
+    const at = name == null ? find(conversation).at : findPerson(conversation, name);
     if (!at) return null;
     try {
       const bytes = await fetched(at);
@@ -164,5 +200,5 @@ export function createAppPics({
     } catch (e) { log(`pics: a picture was not read — ${e?.code ?? e?.status ?? 'error'}`); return null; }
   }
 
-  return { info, read, refresh, onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } };
+  return { info, person, people, read, refresh, onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } };
 }

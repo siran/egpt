@@ -1,9 +1,10 @@
 // uploads.js — what is being sent, kept for the page's life and not a view's: one queue per chat, in the order sent. A file
 // (and a line sent behind one) is also kept in IndexedDB until the node has it or it is discarded, and goes on at the next
 // opening under the same id. It waits while the node does not answer. A sent photo or video is shown from the phone's own copy.
+// A share from another app comes in here too: the app hands it over (window.egptShared).
 import { upload, sendText, ApiError, MAX_FILE_BYTES } from './api.js';
 import { queueSend, unqueue } from './offline.js';
-import { PRESETS, shrink } from './photo.js';
+import { PRESETS, shrink, photoQuality, howToSend } from './photo.js';
 import { size } from './dom.js';
 import { t } from './i18n.js';
 
@@ -11,7 +12,7 @@ const DB = 'egpt-uploads', STORE = 'sends';
 const KEEP_BYTES = 200 * 1024 * 1024, KEEP_MS = 7 * 864e5, LOCAL = 50;
 export const isMedia = (mime) => /^(image|video)\//.test(mime ?? '');
 
-// items: { chatId, id, n, file, text, …, state: 'ready' | 'going' | 'waiting' | 'held' (in the app's outbox) | 'failed' }
+// items: { chatId, id, n, file, text, …, state: 'taking' (a share not yet claimed) | 'ready' | 'going' | 'waiting' | 'held' (in the app's outbox) | 'failed' }
 const chats = new Map();     // chatId → { items, busy, watchers }
 const locals = new Map();    // `chatId message id` → { url, mime }: the phone's copy of what was sent
 const sentFiles = new Map(); // file id → { file, text, document }: what a failed save sends again
@@ -86,6 +87,7 @@ export function start() {
     }
   });
   restored = restore();
+  window.egptShared = take;
 }
 
 // ── sending ──
@@ -95,12 +97,16 @@ export function watch(chatId, fn) {
   watchers.add(fn);
   return () => watchers.delete(fn);
 }
+function enter(chatId, p, state) {
+  last = Math.max(last + 1, Date.now() * 1000);
+  const item = { ...p, chatId, n: last, state, url: p.url ?? (p.file && isMedia(p.file.type) ? URL.createObjectURL(p.file) : null) };
+  chatOf(chatId).items.push(item);
+  return item;
+}
 export function add(chatId, p) {
   start();
   const c = chatOf(chatId);
-  last = Math.max(last + 1, Date.now() * 1000);
-  const item = { ...p, chatId, n: last, state: 'ready', url: p.url ?? (p.file && isMedia(p.file.type) ? URL.createObjectURL(p.file) : null) };
-  c.items.push(item);
+  const item = enter(chatId, p, 'ready');
   if (!item.queued && (item.file || c.items.some((x) => x.file))) keep(item);
   emit(item);
   run(chatId);
@@ -123,6 +129,44 @@ export function discard(item) {
   emit(item, 'gone');
   run(item.chatId);
 }
+// ── a share from another app ──
+// The app's copy of a file, a chunk at a time (each chunk is read once).
+async function read({ key, name, type, size: length }) {
+  const parts = [];
+  for (let b; (b = window.egptNative.sharedChunk(key)); ) {
+    parts.push(Uint8Array.from(atob(b), (c) => c.charCodeAt(0)));
+    await new Promise((r) => setTimeout(r));   // the page paints between chunks
+  }
+  const file = new File(parts, name, { type });
+  if (file.size !== length) throw new Error(`${name}: ${file.size} of ${length} bytes`);
+  return file;
+}
+// The app keeps the share until the claim: everything is read and stored first, so a page that dies after it loses nothing.
+// Not claimed (unreadable, no room to store it, or the app took it back): dropped here, the app sends it under the same ids.
+async function take(chatId, { id, items }) {
+  const made = [];
+  try {
+    await restored;
+    const quality = photoQuality();
+    for (const { key, name, type, size: length, ...p } of items) {
+      const file = key ? await read({ key, name, type, size: length }) : null;
+      made.push(enter(chatId, { ...p, ...(file ? { file, ...howToSend(file.type, quality) } : {}) }, 'taking'));
+    }
+    for (const item of made) {
+      await keep(item);
+      if (!item.stored) throw new Error('not kept');
+    }
+    if (!window.egptNative.sharedClaim(id)) throw new Error('the app has it');
+  } catch (e) {
+    console.warn(`share left to the app: ${e?.message ?? e}`);
+    made.forEach(discard);
+    window.egptNative.sharedRefused(id);
+    return;
+  }
+  for (const item of made) { item.state = 'ready'; emit(item); }
+  run(chatId);
+}
+
 // The node's message for an upload still going (its stream can be ahead of the POST's answer): the item, once.
 export function claim(chatId, m) {
   const item = chatOf(chatId).items.find((x) => x.state === 'going' && x.file && !x.msgId && x.going?.name === m.file.name && x.going.size === m.file.size);

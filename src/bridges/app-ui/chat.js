@@ -10,7 +10,7 @@
 // the picker to choose it again.
 // Text selected in a bubble shows Quote (quote.js). A hold on a bubble selects natively; the menu (⋯ in its meta line, or a
 // hold that ends with nothing selected) offers the reactions, Reply, Quote message, Copy and Select text; held on a path of the folder, that file's menu first (folder.js). Reply shows a strip over the
-// composer; the next text goes with reply_to, and the bubble quotes its message in a small header. In a door they are made on
+// composer; the next text goes with reply_to, and the bubble quotes its message in a small header, a tap on it going there. In a door they are made on
 // its real chat: your reaction there is shown under your name (status.you), a message with no id in the chat yet says so.
 // A message's reactions (the emoji train, the steer ack, yours) are chips at its bubble's corner, redrawn as each edit comes;
 // a bubble held offers a quick row of reactions (👍 👎 ❓ ❤️ 😂 🙏 and any other), yours again takes it off.
@@ -28,7 +28,9 @@
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
 import { queueSend, queuedFor, unqueue, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
-import { h, header, hhmm, dayKey, dayLabel, size, showError, face } from './dom.js';
+import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop } from './dom.js';
+import { stampOf } from './chats.js';
+import { linkedNodes } from './nodes.js';
 import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
@@ -46,7 +48,7 @@ import { markSeen } from './unread.js';
 import { takeGoto, findHit, foundCard } from './find.js';
 import { press } from './press.js';
 import { saved, textOf } from './saved.js';
-import { photoQuality, isPhoto, shrinkable } from './photo.js';
+import { photoQuality, shrinkable, howToSend } from './photo.js';
 import * as uploads from './uploads.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
@@ -68,6 +70,7 @@ const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3
 export function chatView(chatId) {
   let chat = { id: chatId, emoji: '' };
   let me = null;   // the operator's name: what a reaction of yours in a door is shown under
+  let beings = [];   // this node's and every linked node's: a line one of them posted through an account shows its emoji
   // The viewer's own line: the operator's; a guest's (v1.0), whose chats are its own. In a DM, the side the other is not.
   const isGuest = (from) => String(from ?? '').startsWith('guest:');
   const mine = (m) => (chat.kind === 'dm' ? (isGuest(chat.person?.id) ? m.from === 'operator' : isGuest(m.from)) : m.from === 'operator' || isGuest(m.from));
@@ -122,9 +125,9 @@ export function chatView(chatId) {
   let replying = null;   // the message the next text answers
   const voice = voiceSupported() ? recorder({ onVoice: (file) => deliver({ file, text: '', id: newId(), voice: true }) }) : null;
   const replyStrip = h('div', { class: 'ref replystrip', hidden: true });
-  // A tap opens the gallery; a hold, the sheet with the camera and the files too.
+  // A tap opens the gallery; a hold, the sheet with the camera and the files too. A desktop's click: the file picker.
   const attachBtn = h('button', { type: 'button', class: 'icon', 'aria-label': t('Attach a file'), title: t('Attach a file'), 'aria-haspopup': 'true',
-    onclick: () => (attach.el.hidden ? gallery.click() : attach.close()) }, icon('paperclip'));
+    onclick: () => (attach.el.hidden ? (desktop() ? picker : gallery).click() : attach.close()) }, icon('paperclip'));
   const attachHold = press();
   attachHold.hold(attachBtn, { open: () => openAttach() });
   const attach = rowMenu({ cls: 'attachmenu', toggle: attachBtn, label: t('Attach a file') });
@@ -303,6 +306,42 @@ export function chatView(chatId) {
     playAfter((x) => x.id === id);
   };
 
+  // A tap on a quote: its message, scrolled to and marked. Not among these: what the node said of it, as a search result
+  // older than the list is shown; with nothing said of it, a line.
+  let marked = null, unmarking = null;
+  function jump(q) {
+    const at = shown.get(q.id) ?? (q.wid == null ? null : [...shown.values()].find((x) => x.m.wid === q.wid));
+    if (!at) {
+      if (!q.text) return showError(new Error(t('The quoted message is not in this chat.')));
+      found.replaceChildren(foundCard({ ts: q.ts, who: q.from, mine: mine(q), text: q.text, marks: [] }, () => { found.hidden = true; }));
+      found.hidden = false;
+      return;
+    }
+    const top = Math.max(0, topOf(at.el) - scroller.clientHeight / 3);
+    follow = null;
+    stick = scroller.scrollHeight - top - scroller.clientHeight < 80;
+    scroller.scrollTo({ top, behavior: 'smooth' });
+    clearTimeout(unmarking);
+    marked?.classList.remove('found');
+    marked = at.el;
+    void marked.offsetWidth;   // the mark's animation from its start again
+    marked.classList.add('found');
+    unmarking = setTimeout(() => marked.classList.remove('found'), 3000);
+  }
+
+  // Beside another's line: the emoji of the being that said it, else the person's picture, else their letter. A row keeps
+  // its element while that is the same, so a redraw loads nothing again.
+  const avatars = new WeakMap();   // row → [what it shows, element]
+  function avatarOf(row, m, person) {
+    const emoji = m.emoji ?? (person ? stampOf(m.text, beings)?.emoji : null);
+    const pic = emoji == null && person ? m.pic : null;
+    const letter = (emoji ?? (person ? person.slice(0, 1).toUpperCase() : chat.emoji)) || '•';
+    const key = JSON.stringify([letter, person, pic]);
+    let had = avatars.get(row);
+    if (had?.[0] !== key) avatars.set(row, had = [key, pic ? face({ of: chat.conversation, person, pic, letter }, h('span', { class: 'avatar face' })) : h('span', { class: 'avatar' }, letter)]);
+    return had[1];
+  }
+
   // A hold on a bubble is the WebView's: it selects the word. Only a hold that ends with nothing selected opens the menu
   // (the timer alone would race the native selection, and its menu covers the Quote button). The tap that ends it is not
   // a click on what is under it.
@@ -364,7 +403,7 @@ export function chatView(chatId) {
   scroller.addEventListener('scroll', stopPress);
   // A hold on a path: press.js opens this menu on the contextmenu the WebView sends for it.
   function holdable(bubble, m) {
-    hold(bubble, { native: (e) => !!linkOf(e.target, bubble), open: (e) => offer(m, bubble, linkOf(e.target, bubble)) });
+    hold(bubble, { native: (e) => !!linkOf(e.target, bubble) || !!e.target?.closest?.('.quoted'), open: (e) => offer(m, bubble, linkOf(e.target, bubble)) });
   }
 
   // A bubble with text selected in it is not redrawn (an edit, a link found) until the selection goes: it would lose it.
@@ -390,7 +429,7 @@ export function chatView(chatId) {
     const q = m.reply_to;
     const bubble = h('div', { class: 'bubble' },
       person ? h('div', { class: 'who' }, person) : null,
-      q ? h('div', { class: 'quoted' }, q.from ? h('span', { class: 'qwho' }, nameOf(q.from)) : null, q.text ?? '') : null,
+      q ? h('button', { type: 'button', class: 'quoted', title: t('Go to the quoted message'), onclick: () => jump(q) }, q.from ? h('span', { class: 'qwho' }, nameOf(q.from)) : null, q.text ?? '') : null,
       m.file ? fileView(m.file, () => fill(el, m), m.id) : null,
       m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(!folded.has(m.id)),
         onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, t('transcript'), ' ', icon(folded.has(m.id) ? 'chevron-right' : 'chevron-down')) : null,
@@ -400,7 +439,7 @@ export function chatView(chatId) {
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
     holdable(bubble, m);
-    el.replaceChildren(...(own ? [] : [h('span', { class: 'avatar' }, (m.emoji ?? (person ? person.slice(0, 1).toUpperCase() : chat.emoji)) || '•')]), bubble);
+    el.replaceChildren(...(own ? [] : [avatarOf(el, m, person)]), bubble);
     if (links && !own && m.text && m.done !== false) {
       links.look(m.text).then((more) => { const at = shown.get(m.id); if (more && !gone && at?.el === el) fill(el, at.m); });
     }
@@ -450,7 +489,7 @@ export function chatView(chatId) {
     }
     let cont = false;
     if (!last || dayKey(last.ts) !== dayKey(m.ts)) list.append(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))));
-    else cont = last.from === m.from && m.ts - last.ts < GROUP_MS;
+    else cont = last.from === m.from && stampOf(last.text, beings) === stampOf(m.text, beings) && m.ts - last.ts < GROUP_MS;
     const row = reuse ?? h('div', {});
     row.className = `msg ${mine(m) ? 'mine' : 'theirs'}${cont ? ' cont' : ''}`;
     if (!mine(m)) { footAt = row; if (ready && !document.hidden) seeAgain(); }
@@ -527,12 +566,18 @@ export function chatView(chatId) {
     release(f);
     drawChips();
   }
-  for (const from of [gallery, camera, picker]) from.addEventListener('change', () => {
-    for (const f of from.files) { staged.push(f); if (from === picker) asFile.add(f); if (isImage(f.type)) thumbs.set(f, URL.createObjectURL(f)); }
-    from.value = '';
+  function stage(files, asIs) {
+    for (const f of files) { staged.push(f); if (asIs) asFile.add(f); if (isImage(f.type)) thumbs.set(f, URL.createObjectURL(f)); }
     drawChips();
     box.input.focus();
-  });
+  }
+  for (const from of [gallery, camera, picker]) from.addEventListener('change', () => { stage(from.files, from === picker); from.value = ''; });
+  // Dropped or pasted (wide.js): as through File. The messages come back first, where the chips are.
+  const stageDropped = (files) => {
+    if (chat.read_only) return;
+    if (shownPane !== 'chat') history.back();
+    stage(files, true);
+  };
 
   function view(items, at, more) {
     if (viewer || at < 0) return;
@@ -562,7 +607,7 @@ export function chatView(chatId) {
     files.forEach((f) => thumbs.delete(f));
     const quality = photoQuality() === 'original' ? 'original' : isHd() ? 'hd' : 'standard';
     hdNow = null;
-    const how = (f) => (asFile.has(f) ? {} : quality === 'original' ? { document: isPhoto(f.type) } : { photo: shrinkable(f.type) ? quality : null });
+    const how = (f) => howToSend(f.type, quality, asFile.has(f));
     const text = box.take();
     drawChips();
     if (!files.length) {
@@ -671,6 +716,7 @@ export function chatView(chatId) {
   function describe(chats, status) {
     chat = chats.find((c) => c.id === chatId) ?? chat;
     me = status?.you?.name ?? null;
+    if (status?.beings) beings = [...status.beings, ...linkedNodes().flatMap((n) => n.beings)];
     if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { hasFolder = true; links ??= pathLinks(chatId); }
     canCall = typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being;
     titleEl.textContent = chat.title ?? chatId;
@@ -772,10 +818,11 @@ export function chatView(chatId) {
     chatId,
     back,
     onResize: keep,
+    stage: stageDropped,
     dispose() {
       keepScroll();
       gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
-      stopSpeech(); delete window.egptSpoken; stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
+      stopSpeech(); delete window.egptSpoken; clearTimeout(unmarking); stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();
       viewer?.dispose();

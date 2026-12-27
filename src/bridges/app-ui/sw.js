@@ -166,14 +166,14 @@ async function answer(e) {
   return had;
 }
 
-// A picture: its copy, else the node's, kept in place of the conversation's older one. A failure is the image's alone.
+// A picture: its copy, else the node's, kept in place of the older one (the conversation's, or that person's in it). A failure is the image's alone.
 async function picture(req) {
   const cache = await caches.open(PICS);
   const had = await cache.match(req.url);
   if (had) return had;
   const r = await fetch(req);
   if (r.ok) {
-    const of = (url) => new URL(url).searchParams.get('conversation');
+    const of = (url) => { const q = new URL(url).searchParams; return JSON.stringify([q.get('conversation'), q.get('person')]); };
     for (const k of await cache.keys()) if (of(k.url) === of(req.url)) await cache.delete(k);
     await cache.put(req.url, r.clone());
     const all = await cache.keys();

@@ -65,6 +65,9 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
   // spine.start()), but the WS is already live, so onIncoming reads the ref at
   // call time rather than capturing it at construction.
   let onMsg = null, onEditCb = null, onMediaCb = null;
+  // A limb takes lines and files before the host registers for them (boot): they wait here, in order.
+  const waitingMsg = [], waitingMedia = [];
+  const held = (queue, run) => new Promise((resolve, reject) => queue.push((cb) => { try { resolve(run(cb)); } catch (e) { reject(e); } }));
 
   // Runaway protection is no longer port-level: the SINGLE turn-counter guard
   // (src/stop-guard.mjs, wired at the spine's prompt chokepoint) is the whole loop-breaker
@@ -94,14 +97,14 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // (beeper.mjs) deliberately does NOT await this in its dispatch chain: that would
     // re-serialize every conversation's turn and defeat placeholder-on-arrival. The
     // spine's enqueue pushes synchronously, so arrival order is preserved regardless.
-    onIncoming: async (body, from) => (onMsg ? onMsg({ body, from }) : undefined),   // its value: what the line's turn settled with ({ joined: <promise of the live turn's end> } for a steered line)
+    onIncoming: async (body, from) => (onMsg ? onMsg({ body, from }) : held(waitingMsg, (cb) => cb({ body, from }))),   // its value: what the line's turn settled with ({ joined: <promise of the live turn's end> } for a steered line)
     // Raw edit hook → port onEdit. Returns the host's truthy-if-consumed verdict
     // straight back to the bridge (used later by mesh to mirror streamed edits).
     onMessageEdit: async (chatId, msgId, newText, oldText) =>
       onEditCb ? onEditCb({ chatId, msgId, newText, oldText }) : false,
     // Media persistence hook → port onMedia. The bridge expects the saved path
     // (or video descriptor) back, so return whatever the host hands us.
-    onMedia: async (m) => (onMediaCb ? onMediaCb(m) : undefined),
+    onMedia: async (m) => (onMediaCb ? onMediaCb(m) : held(waitingMedia, (cb) => cb(m))),
   });
   // Wrap what this node posts concentrically: outer bridge layer (per-node, above), inner agent
   // layer (per-being, from opts.agentSig*), around the stamped core. The composition lives in the
@@ -113,9 +116,9 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
   const wrapPersona = makeWrapPersona({ bridgeSignatureOpen, bridgeSignatureClose, nodeName, plainOf: opts.plainOf, visibleOnly: real.visibleOnly === true, bare: real.bare === true });
 
   return {
-    onMessage(cb) { onMsg = cb; },
+    onMessage(cb) { onMsg = cb; for (const run of waitingMsg.splice(0)) run(cb); },
     onEdit(cb) { onEditCb = cb; },
-    onMedia(cb) { onMediaCb = cb; },
+    onMedia(cb) { onMediaCb = cb; for (const run of waitingMedia.splice(0)) run(cb); },
 
     // chat may be a room id, exact title, or slug — the real send resolves it.
     // The bridge ENFORCES the being's body_emoji (operator contract): prefix it
@@ -342,6 +345,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // The app's pictures (app-pics.mjs): an asset's bytes (Beeper), a chat's photo and a file's bytes (the Telegram bot).
     async assetBytes(url, max) { return real.assetBytes ? await real.assetBytes(url, max) : null; },
     async chatPhoto(chat) { return real.chatPhoto ? await real.chatPhoto(chat) : null; },
+    async userPhoto(user) { return real.userPhoto ? await real.userPhoto(user) : null; },
     async fileBytes(fileId, max) { return real.fileBytes ? await real.fileBytes(fileId, max) : null; },
     async chatRaw(chat) {
       return real.chatRaw ? await real.chatRaw(chat) : null;
