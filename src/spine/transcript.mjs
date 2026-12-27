@@ -17,7 +17,7 @@ import { recordMemberStat, isoFromMs, LOBBY_SLUG } from '../conversations-state.
 import { Room } from '../room-core.mjs';
 import { transcriptAppend, replyLine, datedEntries, SYSTEM_SPEAKER } from '../transcript-log.mjs';
 import { renderFrontMatter } from '../transcript-meta.mjs';
-import { isLiveStreamFrame, liveFrameRecord, streamRecord, dayBoundary, formatDispatchLine, limbAction } from '../dispatch-line.mjs';
+import { isLiveStreamFrame, liveFrameRecord, streamRecord, dayBoundary, formatDispatchLine, limbAction, postedAction } from '../dispatch-line.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
 import { appendFile as fsAppendFile, mkdir as fsMkdir, readFile as fsReadFile, stat as fsStat } from 'node:fs/promises';
 import { existsSync as fsExistsSync, statSync as fsStatSync } from 'node:fs';
@@ -240,6 +240,27 @@ export function createTranscript({
     } catch (e) { onLog(`stream ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; }
   }
 
+  // A node's own meta-event as a stage direction under `being`'s name. An empty body writes nothing.
+  const stage = (ev, body, being, what) => onFile(ev, async () => { try {
+    if (!body) return false;
+    const t = await target(ev);
+    if (!t) return false;
+    await mkdir(t.room.baseDir(), { recursive: true });
+    const fpath = t.transcriptPath;
+    await closeBlock(fpath);
+    const line = formatDispatchLine({ senderName: labelOf(being), ...lineContext(ev), timeZone, ts: now(), body, stageDirection: true });
+    // The entry is built BEFORE the day is marked: transcriptAppend throws on an empty
+    // body, and a dayMark whose entry never landed would leave the file's day advanced
+    // with no boundary written in it. Same order at every write site below.
+    const entry = transcriptAppend({
+      existing: existsSync(fpath), body: line,
+      name: ev.chatName, surface: t.surface, slug: t.slug, chatId: t.chatId,
+    });
+    await appendFile(fpath, dayMark(fpath, now()) + entry, 'utf8');
+    record({ path: fpath, entry: line });
+    return true;
+  } catch (e) { onLog(`${what} ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; } });
+
   return {
     /**
      * THE EMITTING HALF (operator 2026-08-27): "every byte coming out of the model gets logged
@@ -310,26 +331,13 @@ export function createTranscript({
      */
     async logAction(ev, action, { being = null } = {}) {
       if (!ev?.chatId) return false;
-      return onFile(ev, async () => { try {
-        const body = limbAction(action);
-        if (!body) return false;                                   // an unknown limb invents no vocabulary
-        const t = await target(ev);
-        if (!t) return false;
-        await mkdir(t.room.baseDir(), { recursive: true });
-        const fpath = t.transcriptPath;
-        await closeBlock(fpath);
-        const line = formatDispatchLine({ senderName: labelOf(being), ...lineContext(ev), timeZone, ts: now(), body, stageDirection: true });
-        // The entry is built BEFORE the day is marked: transcriptAppend throws on an empty
-        // body, and a dayMark whose entry never landed would leave the file's day advanced
-        // with no boundary written in it. Same order at every write site below.
-        const entry = transcriptAppend({
-          existing: existsSync(fpath), body: line,
-          name: ev.chatName, surface: t.surface, slug: t.slug, chatId: t.chatId,
-        });
-        await appendFile(fpath, dayMark(fpath, now()) + entry, 'utf8');
-        record({ path: fpath, entry: line });
-        return true;
-      } catch (e) { onLog(`limb ${ev?.surface}/${ev?.chatId}: ${e?.message ?? e}`); return false; } });
+      return stage(ev, limbAction(action), being, 'limb');   // an unknown limb invents no vocabulary
+    },
+
+    // The id a being's post has in ev's chat (dispatch-line.postedAction).
+    async logPosted(ev, { being = null, id, text } = {}) {
+      if (!ev?.chatId || !id) return false;
+      return stage(ev, postedAction({ id, text }), being, 'posted');
     },
 
     /**

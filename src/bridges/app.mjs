@@ -921,7 +921,6 @@ export async function startAppBridge({
     const replyId = body.reply_to == null ? null : String(body.reply_to);
     const target = replyId != null ? chat.log.find((x) => x.id === replyId && x.kind !== 'work' && !x.working) : null;
     if (replyId != null && !target) return json(res, 404, { error: 'unknown message' });
-    if (door && target && target.wid == null) return json(res, 409, { error: 'that message has no id in its chat yet' });
     const n = now(), note = body.note === true;
     const wait = guestWait(who, n);
     if (wait) return tooMany(res, wait);
@@ -977,18 +976,28 @@ export async function startAppBridge({
     catch (e) { if (!e.status) throw e; return json(res, e.status, { error: e.message, ...e.more }); }
   };
   const readOnly = (res, door) => json(res, 403, { error: door.readOnly ?? 'this door cannot post', read_only: true });
+  // An answer to a message the chat has no id for, as one line: a being's handle first (so it is woken), the answer, then
+  // the text quoted, its own mentions defused so that nobody else is.
+  const QUOTED_MAX = 200;
+  function quotedInline(of, text) {
+    const handle = of.from === 'being' && !text.startsWith('/') ? handleOf(of.being) : null;
+    const said = String(of.text || of.file?.name || '').replace(/\s+/g, ' ').trim().replaceAll('@', '＠');
+    const quote = said.length > QUOTED_MAX ? `${said.slice(0, QUOTED_MAX - 1).trimEnd()}…` : said;
+    return `${handle ? `@${handle} ` : ''}${text}${quote ? `\n\n> ${quote}` : ''}`;
+  }
   // A door's line or file, posted in its chat as the operator (doorSend), then on the panel: as the chat's record of it
   // if that came first (its id), else the operator's line the record will settle (app-door.mjs entry). file: { path, name,
   // size, mime }, text its caption.
-  async function viaDoor(chat, { text, file = null, replyTo = null }) {
+  async function viaDoor(chat, { text: typed, file = null, replyTo = null }) {
     await chat.mirroring;
     let r;
-    try { r = await doorSend({ chatId: chat.chatId, text, file: file?.path ?? null, ...(file?.document ? { document: true } : {}), ...(replyTo ? { replyTo: replyTo.wid } : {}) }); }
+    try { r = await doorSend({ chatId: chat.chatId, text: typed, file: file?.path ?? null, ...(file?.document ? { document: true } : {}), ...(replyTo ? { replyTo: replyTo.wid ?? null, unquoted: quotedInline(replyTo, typed) } : {}) }); }
     catch (e) { log(`${chat.chatId}: not posted — ${e?.message ?? e}`); throw refusal(502, `not posted: ${e?.message ?? e}`); }
     const wid = r?.id != null ? String(r.id) : null;
+    const text = r?.text ?? typed;   // the line as posted: with the quote in it when the chat could not be told which message
     log(`posted [${chat.chatId}]${wid ? ` #${wid}` : ''}: ${file ? `file ${JSON.stringify(file.name)}` : JSON.stringify(text.slice(0, 60))}`);
     const m = (wid && chat.log.findLast((x) => x.wid === wid))
-      || panels.append(chat, OPERATOR, text, true, { sent: true, ...(replyTo ? { reply: replyTo.id } : {}), ...(wid ? { wid } : {}), ...(file ? { file: { id: newFileId(), name: file.name, size: file.size, mime: file.mime, path: null } } : {}) });
+      || panels.append(chat, OPERATOR, text, true, { sent: true, ...(replyTo && r?.text == null ? { reply: replyTo.id } : {}), ...(wid ? { wid } : {}), ...(file ? { file: { id: newFileId(), name: file.name, size: file.size, mime: file.mime, path: null } } : {}) });
     return { message: view(m, chat) };
   }
 
