@@ -270,7 +270,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     // every other outbound (C13, 2026-07-26 — both used to stamp without wrapping).
     sendMedia(chat, filePath, opts = {}) {
       const caption = opts.caption != null ? wrapPersona(opts, opts.caption) : null;
-      return real.sendMedia?.(chat, filePath, { caption, persona: opts.persona, replyTo: opts.replyTo ?? null, ...(opts.own === false ? { own: false } : {}), ...(opts[SPINE_VOICE] ? { [SPINE_VOICE]: true } : {}) });
+      return real.sendMedia?.(chat, filePath, { caption, persona: opts.persona, replyTo: opts.replyTo ?? null, ...(opts.document ? { document: true } : {}), ...(opts.own === false ? { own: false } : {}), ...(opts[SPINE_VOICE] ? { [SPINE_VOICE]: true } : {}) });
     },
     editOwn(chat, msgId, text, opts = {}) { return real.editMessage?.(chat, msgId, wrapPersona(opts, text)); },
     // An app door's line into a Telegram bot chat, posted by the bot and taken as the operator's own (telegram.mjs postAsOperator); null elsewhere.

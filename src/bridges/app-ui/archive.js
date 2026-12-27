@@ -32,9 +32,9 @@ export function archiveStore() {
 
 // One menu for the view (over its bottom; cls 'dropdown': under a chat's header): a title, if any, and buttons; closed by a
 // choice, Escape or a tap outside. toggle: the button whose own tap opens and closes it.
-export function rowMenu({ cls = 'chatmenu', toggle = null, onClose } = {}) {
+export function rowMenu({ cls = 'chatmenu', toggle = null, onClose, label = t('Chat options') } = {}) {
   let back = null;
-  const el = h('div', { class: `pressmenu ${cls}`, role: 'group', 'aria-label': t('Chat options'), hidden: true,
+  const el = h('div', { class: `pressmenu ${cls}`, role: 'group', 'aria-label': label, hidden: true,
     onkeydown: (e) => { if (e.key === 'Escape') close(true); } });
   const outside = (e) => { if (!el.contains(e.target) && !toggle?.contains(e.target)) close(); };
   function close(refocus = false) {

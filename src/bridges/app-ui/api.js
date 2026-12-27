@@ -39,13 +39,28 @@ export async function failure(r) {
   return new ApiError(r.status, `HTTP ${r.status}${said ? ` — ${said.slice(0, 500)}` : ''}`);
 }
 
+// fetch cannot say how much of a body has gone; XMLHttpRequest can.
+const viaXhr = (url, { method, headers, body, onProgress }) => new Promise((resolve, reject) => {
+  const x = new XMLHttpRequest();
+  x.open(method, url);
+  for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+  x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+  x.onload = () => {
+    const got = x.getAllResponseHeaders().trim().split(/[\r\n]+/).filter(Boolean).map((l) => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1).trim()]);
+    resolve(new Response(x.status === 204 ? null : x.responseText, { status: x.status, headers: got }));
+  };
+  x.onerror = x.onabort = () => reject(new Error('network'));
+  x.send(body);
+});
+
 // The node's answer, ok; a 401 renews the session and retries once.
 export async function request(path, opts = {}, renewed = false) {
-  const { method = 'GET', body, headers = {}, signal } = opts;
+  const { method = 'GET', body, headers = {}, signal, onProgress } = opts;
   const raw = body instanceof Blob;
   let r;
   try {
-    r = await fetch(BASE + path, {
+    r = await (onProgress && typeof XMLHttpRequest === 'function' ? viaXhr : fetch)(BASE + path, {
+      onProgress,
       method,
       credentials: 'same-origin',
       cache: 'no-store',
@@ -91,12 +106,15 @@ export function openInApp(e, f) {
 // A file as the body; its name and caption percent-encoded (encodeURIComponent writes '+' as %2B, which the node needs).
 // batch { id, count, index }: one of the files of a Send, which reach the being as one line.
 // voice: a voice note (X-Voice): the node transcribes it for a being, and a door posts it as audio.
-export const upload = (chatId, file, caption, id, batch = null, voice = false) => api(`${chatPath(chatId)}/files`, {
+// document (X-Document): a door posts it as a document, not as a photo the network recompresses.
+export const upload = (chatId, file, caption, id, batch = null, voice = false, document = false, onProgress = null) => api(`${chatPath(chatId)}/files`, {
   method: 'POST',
   body: file,
+  onProgress,
   headers: {
     'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name), 'X-Caption': encodeURIComponent(caption ?? ''), 'X-Id': id,
     ...(voice ? { 'X-Voice': '1' } : {}),
+    ...(document ? { 'X-Document': '1' } : {}),
     ...(batch ? { 'X-Batch': batch.id, 'X-Batch-Count': String(batch.count), 'X-Batch-Index': String(batch.index) } : {}),
   },
 });

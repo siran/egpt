@@ -1680,7 +1680,7 @@ export async function startBeeperBridge(opts = {}) {
     const t = await res.text();
     return t ? JSON.parse(t) : null;
   }
-  async function sendMedia(chatIDOrName, filePath, { caption = null, replyTo = null, own = true } = {}) {
+  async function sendMedia(chatIDOrName, filePath, { caption = null, replyTo = null, own = true, document = false } = {}) {
     const chatID = await resolveChatId(chatIDOrName);
     if (!chatID || !filePath) {
       onLog(`beeper: media DROPPED — chat=${JSON.stringify(chatIDOrName)} resolved=${chatID} file=${JSON.stringify(filePath)}`);
@@ -1696,7 +1696,7 @@ export async function startBeeperBridge(opts = {}) {
       // the pre-conversion caption would never find our own send). NO caption is untouched — null
       // in, null out, and the roster is never read.
       const captionText = caption ? await rosterNamesAsMentions(caption, chatID) : null;
-      const body = { attachment: { uploadID: up.uploadID, type: attachmentType(up.mimeType), ...(up.mimeType ? { mimeType: up.mimeType } : {}), ...(up.fileName ? { fileName: up.fileName } : {}) } };
+      const body = { attachment: { uploadID: up.uploadID, type: document ? 'file' : attachmentType(up.mimeType), ...(up.mimeType ? { mimeType: up.mimeType } : {}), ...(up.fileName ? { fileName: up.fileName } : {}) } };
       if (captionText) body.text = captionText;
       if (replyTo) body.replyToMessageID = String(replyTo);
       // A captioned media send is re-findable by its caption, so it gets the same

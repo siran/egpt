@@ -3041,6 +3041,14 @@ describe('beeper bridge — E limbs + reply-to-E notification', () => {
     expect(fake.reactions[0]).toMatchObject({ chatID: CHAT('chat-1'), messageID: '157204', reactionKey: '🔥' });
   });
 
+  it('sendMedia with document: an image is posted as a file attachment', async () => {
+    const { bridge } = await startBridge();
+    const p = join(stateDir, 'foto.jpg');
+    writeFileSync(p, 'fake-image-bytes');
+    await bridge.sendMedia(CHAT('chat-1'), p, { caption: 'original', document: true });
+    expect(fake.posts[fake.posts.length - 1].attachment).toMatchObject({ type: 'file' });
+  });
+
   it('sendMedia uploads the file then posts an attachment referencing the uploadID', async () => {
     const { bridge } = await startBridge();
     const p = join(stateDir, 'pic.png');

@@ -26,7 +26,7 @@ function fakeStart() {
       async sendAndGetId(text, o) { const id = `id-${spy.statusPosts.length + 1}`; spy.statusPosts.push({ text, chatId: o?.chatId }); return id; },
       editMessage(chatId, msgId, text) { spy.statusEdits.push({ chatId, msgId, text }); },
       deleteMessage(chatId, msgId) { spy.statusDeletes.push({ chatId, msgId }); },
-      sendMedia(chatId, filePath, o) { spy.media.push({ chatId, filePath, caption: o?.caption ?? null, ...(o?.own === false ? { own: false } : {}) }); return true; },
+      sendMedia(chatId, filePath, o) { spy.media.push({ chatId, filePath, caption: o?.caption ?? null, ...(o?.document ? { document: true } : {}), ...(o?.own === false ? { own: false } : {}) }); return true; },
       isAlive: () => spy.alive,
       stop: () => { spy.stopped = true; },
     };
@@ -400,6 +400,13 @@ describe('beeper-port adapter — layered signatures (bridge + agent wrap)', () 
       { chatId: '!room', msgId: 'm1', text: '🌉 🐶 egpt: corregido 💸' },
       { chatId: '!room', msgId: 'm2', text: '🌉 📨 … ✅ 💸' },
     ]);
+  });
+
+  it('sendMedia forwards document', async () => {
+    const { start, spy } = fakeStart();
+    const port = await createBeeperBridgePort({}, { start });
+    await port.sendMedia('!room', '/tmp/a.jpg', { document: true });
+    expect(spy.media[0].document).toBe(true);
   });
 
   // THE MOUTH'S POST (operator 2026-09-05) — the ONE outbound on this port that must NOT wrap.

@@ -821,20 +821,20 @@ export function startTelegramBridge({
   }
 
   // .ogg/.opus is a voice note; Telegram's audio player takes only mp3/m4a, so any other audio is a document.
-  function mediaMethod(filePath) {
+  function mediaMethod(filePath, document = false) {
     const ext = extname(String(filePath)).slice(1).toLowerCase();
     const mime = MIME_BY_EXT[ext] ?? null;
     let kind = mediaKind(mime, ext);
     if (kind === 'audio') kind = ['ogg', 'opus'].includes(ext) ? 'voice' : ['mp3', 'm4a'].includes(ext) ? 'audio' : 'document';
-    return { mime, ...MEDIA_SEND[kind] };
+    return { mime, ...MEDIA_SEND[document ? 'document' : kind] };
   }
 
   // A caption over Telegram's limit goes out as a text reply to the media instead.
-  async function sendMedia(chatId, filePath, { caption = null, replyTo = null } = {}) {
+  async function sendMedia(chatId, filePath, { caption = null, replyTo = null, document = false } = {}) {
     chatId = current(chatId);
     const chat = apiChatId(chatId);
     if (chat == null || !filePath) { log(`media refused — ${chatId} is not a telegram chat or there is no file`); return false; }
-    const { method, field, mime } = mediaMethod(filePath);
+    const { method, field, mime } = mediaMethod(filePath, document);
     if (caption != null) caption = stripInvisible(caption);
     const long = !!caption && [...caption].length > CAPTION_MAX;
     try {
@@ -865,10 +865,10 @@ export function startTelegramBridge({
   // A line the operator wrote in the app (a door), posted by the bot as "🤖 <name>: <text>" (the head a peer node reads, peer-relay.mjs; Telegram shows the bot as sender), then
   // taken through handle() as his own message, as if he had typed it there: a bot is never sent its own posts. The text is his
   // alone (no prefix); the message is the posted one (real id, reply, file). Not awaited: a voice note's transcription follows.
-  async function postAsOperator(chatId, { text = '', file = null, replyTo = null, name, userId }) {
+  async function postAsOperator(chatId, { text = '', file = null, document = false, replyTo = null, name, userId }) {
     chatId = current(chatId);
     const said = text.trim() ? `🤖 ${name}: ${text}` : `🤖 ${name}`;
-    const r = file ? await sendMedia(chatId, file, { caption: said, replyTo }) : await send(said, { chatId, replyToMessageID: replyTo });
+    const r = file ? await sendMedia(chatId, file, { caption: said, replyTo, document }) : await send(said, { chatId, replyToMessageID: replyTo });
     if (!r?.message) return null;
     sent.delete(`${chatId}#${r.messageId}`);   // not this node's output: his line, which the spine must not take for an echo
     const { text: _t, caption: _c, ...rest } = r.message;

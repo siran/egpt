@@ -2677,19 +2677,19 @@ ${more}`, 'utf8');
   };
   // The operator's line (or file) posted in the chat `at.to` of `at.surface` as his: a door's (doorSend), and the answer to a being's /question
   // from the Pending tab (answerPending). Throws why it cannot.
-  const postAsOperator = async (at, { text, file, replyTo }) => {
+  const postAsOperator = async (at, { text, file, document, replyTo }) => {
     const why = appDoorReadOnly(at);
     if (why) throw new Error(why);
     const answers = replyTo != null ? msgIds.resolve(at.to, replyTo) : null;
     if (replyTo != null && !answers) throw new Error('that message is not known in this chat');
     if (isTelegramChatId(at.to)) {   // the bot posts it ("<name>: <text>") and the limb takes it as his own line; nothing comes back
-      const r = await telegramPort.postAsOperator(at.to, { text: text || '', file: file || null, replyTo: answers, ...tgOperator() });
+      const r = await telegramPort.postAsOperator(at.to, { text: text || '', file: file || null, document, replyTo: answers, ...tgOperator() });
       if (!r) throw new Error(telegramPort.sendFailure?.(at.to) ?? 'the send failed');
       return { id: r.displayId ?? r.confirmedId ?? null };
     }
     const on = postBridgeFor('primary');
     const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
-    const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null }) : await on.send(at.to, text, opts);
+    const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null, ...(document ? { document: true } : {}) }) : await on.send(at.to, text, opts);
     if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
     const platformId = (await r.confirmedId) ?? null;   // the display id its record will carry, as the Telegram branch answers
     return { id: platformId == null ? null : msgIds.assign(at.to, platformId, Date.now()) };
@@ -2888,10 +2888,10 @@ ${more}`, 'utf8');
       // connection's send, unsigned), not kept as this node's own (own: false): the ear takes it as his line, as if he had
       // typed it there (operator 2026-12-04). A Telegram bot chat: through the bot, which the limb then takes as his line (2026-12-20).
       // replyTo: the chat's id of the message it answers (a display id or the platform's), as /react and /send name one.
-      doorSend: async ({ chatId, text, file, replyTo }) => {
+      doorSend: async ({ chatId, text, file, document, replyTo }) => {
         const at = appDoorOf(await _loadState(), chatId);
         if (!at) throw new Error('no such door');
-        return postAsOperator(at, { text, file, replyTo });
+        return postAsOperator(at, { text, file, document, replyTo });
       },
       // A door's reaction: the operator's own on the real chat, through the same connection and guard as doorSend; heard back as his (own: false).
       doorReact: async ({ chatId, msgId, emoji, on }) => {
