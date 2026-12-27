@@ -108,7 +108,7 @@ async function open() {
   return { v, viewer, shown };
 }
 function pick(v, ...files) {
-  const picker = v.el.find((e) => e.tagName === 'input');
+  const picker = v.el.all((e) => e.tagName === 'input' && e.type === 'file').at(-1);
   picker.files = files;
   picker.dispatchEvent(new Event('change'));
 }
@@ -168,12 +168,12 @@ describe('staged images', () => {
     expect(chips(v).kids).toHaveLength(1);
   });
 
-  it('sent: the URLs revoked; several files are one batch, the text the first one\'s caption; one file, no batch', async () => {
+  it('sent: the picture kept for its row; several files are one batch, the text the first one\'s caption; one file, no batch', async () => {
     const { v } = await open();
     pick(v, png('a.png'), new File(['pdf'], 'b.pdf', { type: 'application/pdf' }));
     v.el.find((e) => e.tagName === 'textarea').value = '¿cuál?';
     click(v.el.find((e) => e.className === 'send'));
-    expect(revoked).toEqual(['blob:1']);
+    expect(revoked).toEqual([]);   // the staged picture is the row's now
     expect(chips(v).hidden).toBe(true);
     await flush();
     expect(uploads.map((u) => u.headers)).toEqual([
@@ -186,6 +186,61 @@ describe('staged images', () => {
     await flush();
     expect(uploads[2].headers).not.toHaveProperty('X-Batch');
     expect(uploads[2].headers).not.toHaveProperty('X-Batch-Count');
+  });
+});
+
+describe('📎 and how a photo is sent', () => {
+  const inputs = (v) => v.el.all((e) => e.tagName === 'input' && e.type === 'file');   // gallery, camera, file
+  const take = (input, ...files) => { input.files = files; input.dispatchEvent(new Event('change')); };
+  const jpg = (name) => new File(['jpg'], name, { type: 'image/jpeg' });
+  const hd = (v) => v.el.find((e) => e.className?.startsWith('chip hd'));
+  const sendNow = async (v) => { click(v.el.find((e) => e.className === 'send')); await flush(); };
+
+  it('a sheet with Gallery, Camera and File, each opening its own picker', async () => {
+    const { v } = await open();
+    const [gallery, camera, file] = inputs(v);
+    expect([gallery.accept, gallery.multiple, camera.accept, camera.capture, file.accept, file.multiple])
+      .toEqual(['image/*,video/*', '', 'image/*', 'environment', undefined, '']);
+    const opened = [];
+    for (const i of [gallery, camera, file]) i.click = () => opened.push(i);
+    const clip = v.el.find((e) => e.tagName === 'button' && e['aria-label'] === 'Attach a file');
+    const sheet = v.el.find((e) => e.className === 'pressmenu attachmenu');
+    for (const name of ['Gallery', 'Camera', 'File']) {
+      click(clip);
+      expect(sheet.hidden).toBe(false);
+      const b = sheet.all((e) => e.tagName === 'button').find((e) => e.text().endsWith(name));
+      click(b);
+      expect(sheet.hidden).toBe(true);
+    }
+    expect(opened).toEqual([gallery, camera, file]);
+    v.dispose();
+  });
+
+  it('the HD mark is on by default and toggles for that Send only; a File pick has none', async () => {
+    const { v } = await open();
+    const [gallery, , file] = inputs(v);
+    take(file, jpg('doc.jpg'));
+    expect(hd(v)).toBeNull();
+    take(gallery, jpg('a.jpg'));
+    expect(hd(v)['aria-pressed']).toBe('true');
+    click(hd(v));
+    expect(hd(v)['aria-pressed']).toBe('false');
+    await sendNow(v);
+    take(gallery, jpg('b.jpg'));
+    expect(hd(v)['aria-pressed']).toBe('true');
+    v.dispose();
+  });
+
+  it('original: a gallery photo says X-Document, a video or a File pick does not', async () => {
+    win.egptNative.photoQuality = () => 'original';
+    const { v } = await open();
+    const [gallery, , file] = inputs(v);
+    take(gallery, jpg('a.jpg'), new File(['mp4'], 'v.mp4', { type: 'video/mp4' }));
+    take(file, jpg('doc.jpg'));
+    expect(hd(v)).toBeNull();
+    await sendNow(v);
+    expect(uploads.map((u) => [u.body.name, u.headers['X-Document']])).toEqual([['a.jpg', '1'], ['v.mp4', undefined], ['doc.jpg', undefined]]);
+    v.dispose();
   });
 });
 
@@ -342,7 +397,7 @@ describe('a file not saved yet, a thumbnail that fails', () => {
     pick(v, png('d.png'));
     click(v.el.find((e) => e.className === 'send'));
     await flush();
-    expect(v.el.find((e) => e.className === 'thumb' && e.href === '/app/files/U1')).toBeTruthy();
+    expect(v.el.find((e) => e.className === 'thumb' && e.href === 'blob:1')).toBeTruthy();   // the phone's copy, not downloaded
     expect(v.el.find((e) => e.text?.() === '[image]d.pngprocessing…')).toBeNull();
   });
 
@@ -390,7 +445,7 @@ describe('an upload whose save failed (v0.7)', () => {
     expect(uploads[1].headers['X-Id']).not.toBe(uploads[0].headers['X-Id']);
     expect(failedCard('d.png').text()).toBe('[alert-triangle]d.pngfailed — sent again');
 
-    const picker = v.el.find((e) => e.tagName === 'input');
+    const picker = v.el.all((e) => e.tagName === 'input').at(-1);
     picker.click = vi.fn();
     click(failedCard('d.png'));
     es.onmessage({ data: JSON.stringify(msg(31, { id: 'Fz', name: 'z.png', mime: 'image/png', ready: false, failed: true }, { from: 'operator' })) });

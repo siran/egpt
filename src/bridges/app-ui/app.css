@@ -432,3 +432,17 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .linklist .filecard { margin: 0 0 6px; }
 .linkurl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; max-width: 70vw; }
 .tabempty { padding: 16px 0; text-align: center; }
+
+/* 📎's sheet, and the HD mark before the staged photos */
+.pressmenu.attachmenu { left: 8px; transform: none; gap: 8px; padding: 8px; }
+.attachmenu button { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 76px; border-radius: 14px; }
+.attachmenu .ico { width: 1.5rem; height: 1.5rem; color: var(--accent); }
+.chip.hd { align-self: center; font-weight: 700; border: 1px solid var(--border); }
+.chip.hd.on { background: var(--accent); color: var(--accent-text); }
+/* a photo or video being sent: the phone's copy at full strength, its progress over its foot */
+.msg.sending .bubble:has(.sentmedia) { opacity: 1; }
+.thumb video { display: block; max-width: 100%; max-height: 320px; border-radius: 10px; }
+.sentmedia { position: relative; }
+.upbar { display: block; width: 100%; height: 4px; border: 0; accent-color: var(--accent); }
+.sentmedia .upbar { position: absolute; left: 8px; right: 8px; bottom: 8px; width: calc(100% - 16px); }
+.upbar[hidden] { display: none; }

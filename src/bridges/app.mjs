@@ -84,6 +84,7 @@
 //                                                    a door); a new one is a human reaction to the spine, as on Beeper; in a door, made
 //                                                    on its chat as his (502 not reacted: in a Telegram bot chat the bot's one reaction is the beings')
 //   POST /app/chats/<id>/files  raw body; Content-Type, X-Filename, X-Caption?, X-Id? (percent-encoded) → {message}; ≤ 50 MB
+//                                                    X-Document: 1: in a door, posted as a document (bytes untouched), not as a photo or video
 //                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
 //   GET  /app/files/<file id>?view=1                 → an HTML file inline, for the reader's sandboxed frame
@@ -354,7 +355,7 @@ export async function startAppBridge({
   onAskFiled = null,          // (fn(ask)): each open question the node files (boot: the ingest asks' add), so a /question's event can wait for it
   askWaitMs = 5000,           // how long such an event waits for its question before it goes without `ask`
   onReacted = null,           // (fn({ chatId, msgId, being, emoji, remove, account })): each reaction the spine places or takes off (sender.mjs makeOutbound)
-  doorSend = null,            // async ({ chatId, text, file, replyTo }) → { id }: a door's line (file: a path, text its caption; replyTo: the chat's id of the message it answers) posted in its chat as the operator; throws
+  doorSend = null,            // async ({ chatId, text, file, document, replyTo }) → { id }: a door's line (file: a path, text its caption; replyTo: the chat's id of the message it answers) posted in its chat as the operator; throws
   doorReact = null,           // async ({ chatId, msgId, emoji, on }): the operator's reaction on a door's message, in its chat (msgId: the chat's own id of it); throws
   toOgg = null,               // async (input, output): any audio as Opus/ogg, for a voice note a door posts; null: posted as it came
   timeZone = null,            // the transcript's clock (default_time_zone): a door's lines' times
@@ -933,7 +934,7 @@ export async function startAppBridge({
   async function viaDoor(chat, { text, file = null, replyTo = null }) {
     await chat.mirroring;
     let r;
-    try { r = await doorSend({ chatId: chat.chatId, text, file: file?.path ?? null, ...(replyTo ? { replyTo: replyTo.wid } : {}) }); }
+    try { r = await doorSend({ chatId: chat.chatId, text, file: file?.path ?? null, ...(file?.document ? { document: true } : {}), ...(replyTo ? { replyTo: replyTo.wid } : {}) }); }
     catch (e) { log(`${chat.chatId}: not posted — ${e?.message ?? e}`); throw refusal(502, `not posted: ${e?.message ?? e}`); }
     const wid = r?.id != null ? String(r.id) : null;
     log(`posted [${chat.chatId}]${wid ? ` #${wid}` : ''}: ${file ? `file ${JSON.stringify(file.name)}` : JSON.stringify(text.slice(0, 60))}`);
@@ -960,7 +961,7 @@ export async function startAppBridge({
     const wait = guestWait(who, now());
     if (wait) { req.resume(); return tooMany(res, wait); }
     const voice = headerText(req, 'x-voice') === '1';
-    const reply = door ? throughDoor(chat, req, name, caption, voice) : receive(chat, who, device, req, name, caption, batch, voice);
+    const reply = door ? throughDoor(chat, req, name, caption, voice, headerText(req, 'x-document') === '1') : receive(chat, who, device, req, name, caption, batch, voice);
     if (key) posted.keep(key, reply, now());
     return answer(res, reply);
   }
@@ -969,7 +970,7 @@ export async function startAppBridge({
   // chat's record of it (its media saved by the limb that hears it) gives the message its file.
   // A voice note (X-Voice: 1) is posted as an Opus/ogg audio file when the node can convert it (toOgg), an ogg too (a phone's
   // own may start at a page WhatsApp refuses), else as it came.
-  async function throughDoor(chat, req, name, caption, voice = false) {
+  async function throughDoor(chat, req, name, caption, voice = false, document = false) {
     const dir = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
     let path = join(dir, name.replace(/[<>:"|?*\x00-\x1f]/g, '_'));
     try {
@@ -982,7 +983,7 @@ export async function startAppBridge({
         try { await mkdir(join(dir, 'ogg')); await toOgg(path, ogg); path = ogg; name = basename(ogg); mime = 'audio/ogg'; size = (await stat(ogg)).size; }
         catch (e) { log(`${chat.chatId}: voice note not converted to ogg (${e?.message ?? e}) — posted as it came`); }
       }
-      return await viaDoor(chat, { text: caption, file: { path, name, size, mime } });
+      return await viaDoor(chat, { text: caption, file: { path, name, size, mime, document } });
     } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
   }
 

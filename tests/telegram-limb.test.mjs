@@ -711,6 +711,17 @@ describe('telegram limb — outbound', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('sendMedia with document: a photo or video goes as a document', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'egpt-tg-doc-'));
+    try {
+      const api = fakeApi();
+      const { bridge } = start(api);
+      for (const n of ['a.jpg', 'b.mp4']) { const p = join(dir, n); writeFileSync(p, 'bytes'); await bridge.sendMedia('tg:42', p, { document: true }); }
+      expect(api.calls.filter((c) => c.method.startsWith('send')).map((c) => c.method)).toEqual(['sendDocument', 'sendDocument']);
+      bridge.stop();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('sendMedia: a caption over the limit follows as a text reply; a refused upload is false with its reason, token scrubbed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'egpt-tg-media-'));
     try {

@@ -17,6 +17,7 @@ import { clearError, showError, inSettings } from './dom.js';
 import { t, lang } from './i18n.js';
 import { applyTheme } from './theme.js';
 import { register } from './offline.js';
+import { start as resumeUploads } from './uploads.js';
 
 // Replaced in the history, so Back does not return here. A hit that does not read: the chat alone.
 function gotoView(chatId, raw) {
@@ -102,3 +103,4 @@ document.addEventListener('visibilitychange', tellViewing);
 route();
 if (vv) fit();
 register();
+resumeUploads();   // what a page that closed left unsent

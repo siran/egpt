@@ -863,6 +863,16 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
       await n.node.stop();
     });
 
+    it('X-Document: a photo goes as a document, not as a photo', async () => {
+      const n = await telegramDoor();
+      const up = await fetch(`${n.base}chats/${encodeURIComponent(n.door.id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${n.token()}`, 'Content-Type': 'image/jpeg', 'X-Filename': 'foto.jpg', 'X-Caption': '', 'X-Document': '1' }, body: 'jpeg' });
+      expect(up.status).toBe(200);
+      await heard(n, 1);
+      expect([n.api.of('sendDocument').length, n.api.of('sendPhoto').length]).toEqual([1, 0]);
+      await idle(n);
+      await n.node.stop();
+    });
+
     it('a failed post is a 502 and nothing enters the spine', async () => {
       const n = await telegramDoor();
       n.api.failing = true;
