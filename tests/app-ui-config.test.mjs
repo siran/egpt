@@ -64,7 +64,7 @@ const row = (v, path) => v.el.all((e) => e.className === 'cfg-opt' && e.all((c) 
 const btn = (el, label) => el.all((e) => e.tagName === 'button' && e.text() === label)[0];
 const tap = async (b) => { b.dispatchEvent(new Event('click')); await flush(); };
 const submit = async (el) => { el.all((e) => e.tagName === 'form')[0].dispatchEvent(new Event('submit', { cancelable: true })); await flush(); };
-const banner = (v) => v.el.all((e) => e.className === 'cfg-pending card')[0];
+const banner = (v) => v.el.all((e) => e.className === 'cfg-pending')[0];
 const note = (el) => el.all((e) => e.className.startsWith('cfg-note'))[0].text();
 
 describe('Node settings', () => {
@@ -151,6 +151,7 @@ describe('Node settings', () => {
 
   it('changes that wait for a restart are said once, with the node\'s restart, confirmed; gone when it is back', async () => {
     const v = await open();
+    expect(banner(v).parentNode).toBe(v.el);   // outside the scrolling list
     await tap(btn(row(v, 'transcription_service.posts_back'), 'On'));
     await tap(btn(row(v, 'transcription_service.enabled'), 'Off'));
     expect(banner(v).hidden).toBe(false);
@@ -173,6 +174,8 @@ describe('Node settings', () => {
     const v = await open();
     expect(banner(v).text()).toContain('restarts by itself');
     expect(banner(v).all((e) => e.tagName === 'button')).toEqual([]);
+    expect(v.el.all((e) => e.className === 'cfg-warn' && !e.hidden && e.text().includes('restarts it at once'))).toHaveLength(1);
+    expect(row(v, 'transcription_service.enabled').text()).toContain('restarts the node');
     v.dispose();
   });
 

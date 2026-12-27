@@ -432,4 +432,6 @@ export const ES = {
   'Advanced ({n})': 'Avanzado ({n})',
   'A wrong value here can stop the node or cut you off from it.': 'Un valor equivocado aquí puede detener el nodo o dejarte sin acceso.',
   'Settings could not be read.': 'No se pudieron leer los ajustes.',
+  'restarts the node': 'reinicia el nodo',
+  'This node restarts by itself: saving a setting marked “restarts the node” restarts it at once, after the running replies.': 'Este nodo se reinicia solo: al guardar un ajuste marcado «reinicia el nodo» se reinicia enseguida, tras las respuestas en curso.',
 };

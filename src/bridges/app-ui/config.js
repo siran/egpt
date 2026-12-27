@@ -27,8 +27,9 @@ function span(ms) {
 export function configView() {
   const title = h('span', { class: 'grow' }, t('Node settings'));
   const where = h('p', { class: 'cfg-node' });
+  const atOnce = h('p', { class: 'cfg-warn', hidden: true }, t('This node restarts by itself: saving a setting marked “restarts the node” restarts it at once, after the running replies.'));
   const search = h('input', { type: 'search', class: 'search cfg-search', placeholder: t('Search settings'), 'aria-label': t('Search settings') });
-  const banner = h('div', { class: 'cfg-pending card', role: 'status', hidden: true });
+  const banner = h('div', { class: 'cfg-pending', role: 'status', hidden: true });
   const list = h('div', { class: 'cfg-groups' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const none = h('p', { class: 'muted pad', hidden: true }, t('No setting matches.'));
   let gone = false, data = null, timer = null, restarting = 0, asking = false, stalled = false;
@@ -59,7 +60,9 @@ export function configView() {
       if (gone) return;
       row.opt = r.option;
       data.pending = r.pending;
+      const auto = data.auto_restart;
       data.auto_restart = r.auto_restart;
+      if (auto !== r.auto_restart) redrawAll();
       row.note = [r.option.outside ? t('Saved.') : r.applies === 'restart' ? t('Saved. It needs a restart.') : t('Saved. It applies now.'), 'ok'];
       draw(row);
       drawBanner();
@@ -140,7 +143,7 @@ export function configView() {
     el.replaceChildren(
       h('div', { class: 'cfg-head' }, h('h3', {}, said(opt.label)),
         !opt.set && !opt.secret && !opt.personal ? h('span', { class: 'cfg-tag' }, t('default')) : null,
-        opt.restart ? h('span', { class: 'cfg-tag' }, t('restart')) : null),
+        opt.restart ? h('span', { class: 'cfg-tag' }, data.auto_restart ? t('restarts the node') : t('restart')) : null),
       h('p', { class: 'cfg-help' }, said(opt.help)),
       control(row),
       h('div', { class: 'cfg-foot' }, h('code', {}, opt.path),
@@ -152,6 +155,11 @@ export function configView() {
         h('div', { class: 'row-btns' }, button(t('Change it'), null, 'yes', () => save(row, row.asking)), button(t('Cancel'), null, 'no', () => { row.asking = null; draw(row); }))) : '',
       h('p', { class: `cfg-note ${row.note?.[1] ?? ''}`, role: 'status' }, row.note?.[0] ?? ''));
     if (k) el.querySelector?.(`[data-k="${CSS.escape(k)}"]`)?.focus();
+  }
+
+  function redrawAll() {
+    atOnce.hidden = !data.auto_restart;
+    for (const row of rows.values()) draw(row);
   }
 
   // ── what waits for a restart ──
@@ -219,6 +227,7 @@ export function configView() {
       folds.push({ ...group, plain, adv, more });
     }
     list.replaceChildren(...folds.map((f) => f.el));
+    atOnce.hidden = !data.auto_restart;
     filter();
     drawBanner();
   }
@@ -252,7 +261,8 @@ export function configView() {
   }
   const el = h('section', { class: 'view' },
     header(title, { back: '#/status', actions: [h('button', { type: 'button', class: 'btn', onclick: load }, t('Refresh'))] }),
-    h('div', { class: 'scroll' }, h('div', { class: 'cfg' }, where, search, banner, list, none)));
+    banner,   // beside the list, not over it: it stays in sight and hides nothing
+    h('div', { class: 'scroll' }, h('div', { class: 'cfg' }, where, atOnce, search, list, none)));
   load();
   return { el, dispose() { gone = true; clearTimeout(timer); } };
 }

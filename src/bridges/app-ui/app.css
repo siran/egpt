@@ -600,11 +600,11 @@ button.fab { border: 0; cursor: pointer; }
 
 /* Node settings (config.js) */
 .cfg { max-width: 720px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.cfg [hidden] { display: none; }
+.cfg [hidden], .cfg-pending[hidden] { display: none; }
 .cfg-node { margin: 0; color: var(--muted); font-size: 0.85rem; }
 .cfg-search { width: 100%; }
-.cfg-pending { position: sticky; top: 0; z-index: 2; border-color: var(--accent-2); }
-.cfg-pending p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.cfg-pending { flex: none; max-height: 40%; overflow-y: auto; padding: 8px 12px; background: var(--panel); border-bottom: 2px solid var(--accent-2); }
+.cfg-pending p { margin: 0 0 4px; overflow-wrap: anywhere; }
 .cfg-groups { display: flex; flex-direction: column; gap: 10px; }
 .cfg-group > summary { display: flex; gap: 8px; min-height: 36px; align-items: center; cursor: pointer; font-weight: 600; }
 .cfg-group > summary::before { content: "\25B8"; color: var(--muted); }
