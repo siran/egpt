@@ -143,9 +143,10 @@ export function chatView(chatId) {
     onQuote: (text) => box.add(`${asQuote(text)}\n\n`),
   });
   const menu = h('div', { class: 'pressmenu', hidden: true });
-  const pill = h('button', { type: 'button', class: 'newpill', hidden: true, onclick: () => { follow = null; stick = true; toBottom(); pill.hidden = true; } }, icon('arrow-down'), ' ', t('new'));
+  const newCount = h('span', { class: 'unread n', hidden: true });
+  const down = h('button', { type: 'button', class: 'godown', hidden: true, 'aria-label': t('Go to the latest message'), title: t('Go to the latest message'), onclick: () => { follow = null; toBottom(); } }, icon('chevron-down'), newCount);
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
-  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu, attach.el);
+  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, down, stopBtn, menu, attach.el);
   const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
   const tabs = chatTabs(chatId, { view, onTab });
   const head = header([nameBtn, live], { back: '#/', onBack: (e) => { if (shownPane !== 'chat') { e.preventDefault(); history.back(); } } });
@@ -173,7 +174,14 @@ export function chatView(chatId) {
   const folded = new Set();     // message ids whose transcript is folded (open by default)
   let viewer = null, links = null;   // links: the chat's folder paths (pathLinks), an operator's
   const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  const setTop = (v) => { scroller.scrollTop = v; auto = scroller.scrollTop; stick = atBottom(); if (stick) pill.hidden = true; };
+  let below = 0;   // messages come in since the reader left the bottom
+  const drawDown = () => {   // ↓, while the list is not at its end
+    if (stick) below = 0;
+    down.hidden = stick;
+    newCount.hidden = !below;
+    newCount.textContent = String(below);
+  };
+  const setTop = (v) => { scroller.scrollTop = v; auto = scroller.scrollTop; stick = atBottom(); drawDown(); };
   const toBottom = () => setTop(scroller.scrollHeight);
   const keep = () => { if (stick) toBottom(); };
   // A new being's message is followed down until its top reaches the viewport's top; then the reader reads on from its start.
@@ -185,8 +193,8 @@ export function chatView(chatId) {
   }
   scroller.addEventListener('scroll', () => {
     stick = atBottom();
-    if (stick) pill.hidden = true;
-    else if (scroller.scrollTop < auto - 1) follow = null;   // the reader moved it up, not us
+    drawDown();
+    if (!stick && scroller.scrollTop < auto - 1) follow = null;   // the reader moved it up, not us
     auto = scroller.scrollTop;
   });
 
@@ -306,9 +314,14 @@ export function chatView(chatId) {
     playAfter((x) => x.id === id);
   };
 
-  // A tap on a quote: its message, scrolled to and marked. Not among these: what the node said of it, as a search result
-  // older than the list is shown; with nothing said of it, a line.
-  let marked = null, unmarking = null;
+  // A tap on a quote: its message, scrolled to and marked until another is. Not among these: what the node said of it, as a
+  // search result older than the list is shown; with nothing said of it, a line.
+  let marked = null;
+  function markFound(row) {
+    marked?.classList.remove('found');
+    marked = row;
+    marked.classList.add('found');
+  }
   function jump(q) {
     const at = shown.get(q.id) ?? (q.wid == null ? null : [...shown.values()].find((x) => x.m.wid === q.wid));
     if (!at) {
@@ -321,12 +334,7 @@ export function chatView(chatId) {
     follow = null;
     stick = scroller.scrollHeight - top - scroller.clientHeight < 80;
     scroller.scrollTo({ top, behavior: 'smooth' });
-    clearTimeout(unmarking);
-    marked?.classList.remove('found');
-    marked = at.el;
-    void marked.offsetWidth;   // the mark's animation from its start again
-    marked.classList.add('found');
-    unmarking = setTimeout(() => marked.classList.remove('found'), 3000);
+    markFound(at.el);
   }
 
   // Beside another's line: the emoji of the being that said it, else the person's picture, else their letter. A row keeps
@@ -484,7 +492,6 @@ export function chatView(chatId) {
       if (settled) seeAgain();
       if (follow) followStep();
       else if (stick) toBottom();
-      else pill.hidden = false;
       return;
     }
     let cont = false;
@@ -500,7 +507,7 @@ export function chatView(chatId) {
     if (!placed) return;   // the first ones: lay() stands the list once they are all in
     if (mine(m)) { stick = true; follow = null; toBottom(); }
     else if (stick) { follow = row; followStep(); }
-    else pill.hidden = false;
+    else { below++; drawDown(); }
   }
 
   function connect() {
@@ -739,9 +746,9 @@ export function chatView(chatId) {
     placed = true;
     follow = null;
     const back = scrolled(), goto = takeGoto(chatId), at = goto && shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id);
-    if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); at.el.classList.add('found'); }   // a search result: that message
+    if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); markFound(at.el); }   // a search result: that message
     else if (back == null) toBottom();
-    else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
+    else setTop(back);
     if (paneOfEntry() !== 'chat') tabs.show(paneOfEntry());   // back here from the folder or the work queue, opened over a pane
     if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
   }
@@ -822,7 +829,7 @@ export function chatView(chatId) {
     dispose() {
       keepScroll();
       gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
-      stopSpeech(); delete window.egptSpoken; clearTimeout(unmarking); stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
+      stopSpeech(); delete window.egptSpoken; stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();
       viewer?.dispose();

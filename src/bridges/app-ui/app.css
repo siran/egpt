@@ -42,8 +42,11 @@ button { font: inherit; color: inherit; }
 .view { display: flex; flex-direction: column; height: var(--app-h, 100dvh); }
 .view.busy { opacity: 0.6; pointer-events: none; }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; overflow-anchor: auto; }
-.newpill { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 2; padding: 6px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--text); font-size: 0.85rem; box-shadow: 0 2px 8px rgba(0,0,0,.25); cursor: pointer; overflow-anchor: none; }
-.newpill[hidden] { display: none; }
+.godown { position: absolute; right: 10px; bottom: 10px; z-index: 2; width: 42px; height: 42px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--text); font-size: 1.3rem; box-shadow: 0 2px 8px rgba(0,0,0,.25); cursor: pointer; }
+.godown[hidden] { display: none; }
+.godown .unread { position: absolute; top: -6px; right: -4px; }
+.godown .unread[hidden] { display: none; }
+.godown:not([hidden]) ~ .stopspeech { bottom: 62px; }
 .stopspeech { position: absolute; right: 10px; bottom: 10px; z-index: 2; width: 40px; height: 40px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--text); font-size: 1.1rem; box-shadow: 0 2px 8px rgba(0,0,0,.25); cursor: pointer; }
 .stopspeech[hidden] { display: none; }
 .msg.reading .bubble { outline: 2px solid var(--accent); }
@@ -341,8 +344,7 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .foundbox { max-height: 40%; overflow: auto; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .foundbox[hidden] { display: none; }
 .foundbox p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.found .bubble { outline: 2px solid var(--accent-2); animation: found 3s forwards; }
-@keyframes found { to { outline-color: transparent; } }
+.msg.found .bubble { outline: 2px solid var(--accent-2); }
 
 /* archived chats: a row's options (a hold; the ⋯ only for a keyboard or a screen reader), its menu, the end-of-list row, the label in a search */
 .item .row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
