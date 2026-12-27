@@ -79,7 +79,7 @@ function build({ mode = 'on', train, work, turnTimeoutMs = 0, steers = false, no
     actions: createReplyActions({ bridge, peerMouth, bodyEmojiOf: () => E, labelOf: () => 'E', onLog }),
     router: createRouter({ getAgents: () => agents, getConfig: () => config, defaultBeing: 'egpt' }),
     gating: createGating({ getConfig: () => config, defaultKey: 'egpt', sideGroupFor }),
-    identity: { build: (m) => ({ ...m, line: m.body }) },
+    identity: { build: (m) => ({ ...m, line: m.body }), spineEvent: async (surface, chatId) => ({ ...CHAT, surface, chatId, ts: 1 }) },
     heartbeats: { runDue() {} }, readTranscript: async () => '', clock: { now },
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, rng: () => 0.5,
     log: { line: onLog },
@@ -867,6 +867,45 @@ describe('a refused mark: the ⏳ opens for that same line', () => {
     await b.bridge.emit(msg('@e hola'));
     await flush();
     expect(b.bridge.streams.map((s) => s.init)).toEqual(['Hola.']);
+  });
+});
+
+describe('a background wake where lines carry marks: no line to mark, so the ⏳ stands in', () => {
+  const wake = (b) => b.spine.wakeOnBackground({ being: 'egpt', surface: 'whatsapp', chatId: '!g', summaries: ['the build'] });
+  const held = (text, { tool = false } = {}) => { const g = gate(); return { g, work: async (onPartial) => { if (tool) onPartial('', { tool: 'Bash' }); await g.p; return { text }; } }; };
+  const run = async (w, opts = {}) => {
+    const b = build({ mode: 'mention', work: w.work, ...opts });
+    const done = wake(b);
+    await until(() => b.brain.calls.length);
+    await flush();
+    return { b, end: async () => { w.g.open(); await done; await flush(); } };
+  };
+
+  it('a tool use opens it, and the report lands in it', async () => {
+    const { b, end } = await run(held('Built.', { tool: true }));
+    expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
+    await end();
+    expect(b.bridge.streams.map((s) => s.finals)).toEqual([['Built.']]);
+    expect(b.reactions()).toEqual([]);
+  });
+
+  it('a long turn opens it after the ambient delay', async () => {
+    const { b, end } = await run(held('Built.'));
+    expect(b.bridge.streams).toEqual([]);
+    b.timers.fire();
+    await flush();
+    expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
+    await end();
+    expect(b.bridge.streams.map((s) => s.finals)).toEqual([['Built.']]);
+  });
+
+  it('a short silent one leaves nothing', async () => {
+    const { b, end } = await run(held('…'));
+    await end();
+    b.timers.fire();
+    await flush();
+    expect(b.bridge.streams).toEqual([]);
+    expect(b.posts()).toEqual([]);
   });
 });
 

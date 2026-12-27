@@ -39,10 +39,13 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
     const human = humanTurn(ev);
     let placed = marks ?? [];
     let out = null, row = null, opening = null, working = false, ahead = 0, running = false, replied = false;
+    // A marks turn with no line to mark (a background wake): the ⏳ stands in once the model uses a tool or has run
+    // AMBIENT_OPEN_MS. Not at once: a posted bubble cannot be taken back, and the turn may end silent.
+    let standIn = false;
 
     // No door row for a turn that opens no ⏳.
     function openRow() {
-      if (d.silent || whole(d)) return;
+      if (d.silent || (whole(d) && !standIn)) return;
       const id = ++turnIds;
       row = (state) => { void transcript.turn?.(ev, { being: to, id, state, ahead }); };
       row(ahead > 0 && !running ? 'queued' : 'working');
@@ -74,6 +77,8 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
         out = open({ queued: ahead > 0, queuedAhead: ahead, ambient: whole(d) || (d.mode === 'on' && !human), whole: !!d.emoji, hideSilence: d.mode === 'on' });
         if (!marks) arrived();
         else for (const m of marks) m.refused?.then(refused);
+        standIn = !!d.emoji && !d.quiet && ev.msgId == null && d.replyChatId == null;
+        if (standIn) out.allowBubble?.();
         openRow();
         return out;
       },
@@ -82,13 +87,13 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
         running = true;
         out.activate?.();
         if (queued) row?.('working');
-        if (d.mode === 'on' && !human && !whole(d)) opening = setTimeoutFn(() => out.begin?.(), AMBIENT_OPEN_MS);
+        if (standIn || (d.mode === 'on' && !human && !whole(d))) opening = setTimeoutFn(() => out.begin?.(), AMBIENT_OPEN_MS);
       },
       // The line goes to the model.
       working() { for (const m of placed) m.started(); },
       // The model is done: nothing is opened after this.
       replied() { replied = true; },
-      toolUse() { if (!whole(d)) out.begin?.(); },
+      toolUse() { if (!whole(d) || standIn) out.begin?.(); },
       // Streamed text. The first words of a whole turn take the marks off (for every turn on the line) and open the
       // bubble. prose: hides action lines.
       text(partial, raw, prose) {
