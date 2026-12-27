@@ -265,6 +265,9 @@ describe('the config.yaml writer', () => {
   ];
   it('sets into flow maps, empty blocks, CRLF files and over a block scalar', () => {
     for (const [from, key, value, to] of cases) expect(configTextWith(from, key, value), from).toBe(to);
+    // a new key goes under its block's last line, not below the comments that follow the block
+    const nested = 'a:\n  b:\n    c:\n      d: [ x ] # own\n      # inside\n  # e off\n  # e:\n  #   f: 1\nz: 1\n';
+    expect(configTextWith(nested, 'a.b.g', 'v')).toBe(nested.replace('# inside\n', '# inside\n    g: v\n'));
   });
   it('removes one key, flow or block; an absent one changes nothing', () => {
     expect(configTextWithout('a: { x: 1, y: 2 }\n', 'a.x')).toBe('a: { y: 2 }\n');

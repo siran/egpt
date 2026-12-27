@@ -235,7 +235,7 @@ const sync = [
   o('sync.enabled', 'switch', false, ['Share folders with other nodes', 'Compartir carpetas con otros nodos'], ['Runs Syncthing. The node name must be in the list of nodes.', 'Ejecuta Syncthing. El nombre del nodo debe estar en la lista.'], adv),
   o('sync.nodes', 'pairs', null, ['Nodes and their Syncthing ids', 'Nodos y sus ids de Syncthing'], ['One per line: name: device id (empty until known).', 'Uno por línea: nombre: id de dispositivo (vacío si no se sabe).'], { nullable: true, ...cut }),
   o('sync.addresses', 'pairs', null, ['Where to dial a node', 'Dónde llamar a un nodo'], ['name: tcp://host:22000, one per line.', 'nombre: tcp://equipo:22000, uno por línea.'], adv),
-  o('sync.chats', 'list', null, ['Chats shared', 'Chats compartidos'], ['surface/folder, surface, or all; one per line.', 'surface/carpeta, surface o all; uno por línea.'], cut),
+  o('sync.chats', 'list', null, ['Chats shared', 'Chats compartidos'], ['surface/folder, surface, or all; one per line.', 'surface/carpeta, surface o all; uno por línea.'], { word: 'all', ...cut }),
   o('sync.knowledge', 'switch', true, ['Share handoffs, memory and secrets', 'Compartir relevos, memoria y secretos'], ['Off: they stay on this node.', 'Apagado: se quedan en este nodo.'], adv),
   o('sync.notes', 'switch', true, ['Share the app’s notes', 'Compartir las notas de la app'], ['Both ways between the nodes.', 'En los dos sentidos entre nodos.']),
   o('sync.addressed', 'switch', false, ['Send items addressed to a node', 'Enviar cosas dirigidas a un nodo'], ['Every node must run this first.', 'Todos los nodos deben ejecutar antes esta versión.'], adv),

@@ -91,13 +91,12 @@ function blockIndent(mapNode, text) {
   return keyStart - lineStart;
 }
 
-// Where a new sibling line belongs inside mapNode: right after the LAST existing item's full
-// range (range[2] — value text + any trailing comment/newline), which for a nested-map value
-// already lands past that whole nested block, not just its own first line. Falls back to EOF
-// for a genuinely empty map (a rare `foo: {}`).
+// Where a new sibling line belongs inside mapNode: after its last entry's own lines (a comment further out is not
+// part of it). EOF for an empty map.
 function blockInsertionPoint(mapNode, text) {
   if (!mapNode.items.length) return text.length;
-  return mapNode.items[mapNode.items.length - 1].value.range[2];
+  const last = mapNode.items[mapNode.items.length - 1], keyAt = last.key.range[0];
+  return blockLinesEnd(text, last, keyAt - (text.lastIndexOf('\n', keyAt - 1) + 1));
 }
 
 const isMap = (node) => node?.constructor?.name === 'YAMLMap';
