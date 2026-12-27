@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createTurns } from './turns.mjs';
+import { createTurnSignals } from './turn-signal.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
 import { INTAKE_LANES } from './lag-probe.mjs';
 import { createLiveness, workOf } from './liveness.mjs';
@@ -17,7 +18,7 @@ import { isBrainFailureResult } from '../brain-errors.mjs';
 import { replyLine, contextSinceLastTurn, contextNotGiven, promptWithRecentContext, bodyForMessageId, promptWithQuotedMessage, RECENT_CONTEXT_MAX_CHARS } from '../transcript-log.mjs';
 import { isHumanTurn, turnKind, parseStopWord, pauseNotice, isStopPhrase, STOP_PHRASE } from '../stop-guard.mjs';
 import { SHELL_SURFACE } from './identity.mjs';
-import { mentionHits, withoutAddress, isDeliberateSilence, isSilenceReply } from '../auto-mode.mjs';
+import { mentionHits, withoutAddress, isDeliberateSilence } from '../auto-mode.mjs';
 import { lifecycleExit } from './ingest.mjs';
 import { isLiveStreamFrame } from '../dispatch-line.mjs';
 import { cleanForSpeech } from '../speech-clean.mjs';
@@ -90,14 +91,6 @@ import { SPINE_VOICE } from '../bridges/limb-panel.mjs';
 
 // The agent a routed target is gated as. A mesh (relay) target has `being: null`; the relay agent's name is on t.mesh.
 const gateAs = (t, fallback) => t?.being ?? t?.mesh?.being ?? fallback;
-
-// An ambient 'on' turn still running this long opens its ⏳ train.
-const AMBIENT_OPEN_MS = 10_000;
-// A turn that never opens ⏳ and posts its reply whole: a quiet one, and every one with the emoji train.
-const whole = (d) => !!(d.quiet || d.emoji);
-// Such a turn opens on its first real text only (no tool use, timer or steer opens it); the train is the liveness.
-// Text that is still a polite silence, or the start of one ('.', '..'), opens nothing.
-const silentSoFar = (t) => isSilenceReply(t) || isSilenceReply(`${String(t ?? '').trim()}...`);
 
 /**
  * Build the spine. Nothing starts until start(). All deps are injected so the
@@ -208,6 +201,8 @@ export function createSpine({
   // A reaction's msgId is its target, not the sender's; no being's reaction reaches the spine, so each is a person's.
   const wasSentByUs = (e) => e.kind !== 'reaction' && !!bridge.wasSentByUs?.(e.chatId, e.msgId);
   const humanTurn = (ev) => isHumanTurn(ev, { isEnvelope, wasSentByUs });
+  // What a person sees while a turn is coming (turn-signal.mjs).
+  const { reactsOn, signalOf } = createTurnSignals({ turns, transcript, humanTurn, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn });
   // Three-way for the loop guard: 'human' resets, 'being' counts, 'echo' (our own output re-entering) does neither.
   const kindOf = (ev) => turnKind(ev, { isEnvelope, wasSentByUs, fromThisNode });
   // Lifecycle commands (/restart, /upgrade, /rewind) are the recovery path, exempt from the guard.
@@ -331,16 +326,16 @@ export function createSpine({
     const { to, ev, mention, pinned, trigger = null, marks = [] } = entry;
     let d;
     const drop = () => { for (const m of marks) m.off(); };
-    try { d = await gating.decide(to, ev, mention, { reacts: marksHere(to, ev) }); }
+    try { d = await gating.decide(to, ev, mention, { reacts: reactsOn(to, ev) }); }
     catch (e) { drop(); note(`dwell ${turnKey}: re-decide failed — ${e?.message ?? e}`); return; }
     if (d.mode !== 'auto' || !d.mayReply) { drop(); note(`dwell ${turnKey}: mode ${d.mode} — dwell dropped (no auto reply)`); return; }
     const at = d.replyChatId ?? null;  // the chat's automatic SI+ group (see openAndRunReply)
     const replyTo = at ? null : (ev.msgId ?? null);  // quote in every mode, auto included
     const ahead = bumpTrain(turnKey);
-    const out = sender.open(at ?? ev.chatId, { being: to, replyTo, auto: true, origin: at ? null : ev.chatId });
+    const signal = signalOf(to, ev, d, { marks });
+    const out = signal.queued((style) => sender.open(at ?? ev.chatId, { being: to, replyTo, auto: true, origin: at ? null : ev.chatId, ...style }), ahead);
     // `trigger` is the prompt base only when the drained cycle is empty.
-    const work = atWork(to, ev, d, ahead);
-    turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, burst: true, pinned, trigger, marks, work }));
+    turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, burst: true, pinned, trigger, signal }));
   }
 
   // enqueue resolves when this message's turn (if any) completes, so a caller can await a message end to end.
@@ -559,7 +554,7 @@ export function createSpine({
   async function gateOf(target, ev) {
     const to = gateAs(target, null);
     const mention = target.mention ?? ev.mention;
-    return { target, meshTarget: target.mesh ?? null, to, mention, d: await gating.decide(to, ev, mention, { denied: !!target.denied, bot: !humanTurn(ev), reacts: target.mesh ? null : marksHere(to, ev) }) };
+    return { target, meshTarget: target.mesh ?? null, to, mention, d: await gating.decide(to, ev, mention, { denied: !!target.denied, bot: !humanTurn(ev), reacts: target.mesh ? null : reactsOn(to, ev) }) };
   }
   // Would this gate let its being run on the line? (the operator's own line in an auto chat runs none)
   const reaches = (ev) => ({ d }) => d.mayReply && !(d.mode === 'auto' && ev.isSender);
@@ -803,7 +798,7 @@ export function createSpine({
     // Auto dwell: accumulate into the cycle and arm/extend the delay; one turn answers the burst (fireDwell).
     if (d.mayReply && d.mode === 'auto') {
       pushCycle(turnKey, cycleLine);
-      armDwell(turnKey, { to, ev, mention, pinned, trigger, marks: markOf(to, d, ev) });
+      armDwell(turnKey, { to, ev, mention, pinned, trigger, marks: signalOf(to, ev, d).arrived() });
       return;
     }
 
@@ -813,7 +808,7 @@ export function createSpine({
       // With no trigger pass `ev` itself: { line: null } would drop the dispatch head and keep the handle.
       const own = trigger == null ? ev : { ...ev, line: trigger };
       const missed = await withMissed(to, ev, d, turnKey, own.line ?? own.body);
-      if (await steerLiveTurn({ to, ev: missed ? { ...own, line: missed.line } : own, turnKey, human: humanTurn(ev) && !whole(d), ack: !d.quiet })) {
+      if (await steerLiveTurn({ to, ev: missed ? { ...own, line: missed.line } : own, turnKey, ...signalOf(to, ev, d).steering })) {
         missed?.taken();
         return { joined: turns.whenLiveEnds(turnKey) };  // `joined` (the settled value) ends with the live turn it joined
       }
@@ -881,34 +876,10 @@ export function createSpine({
     const at = d.replyChatId ?? null;
     const replyTo = at ? null : (ev.msgId ?? null);
     const ahead = bumpTrain(turnKey);
-    // replyIn null: replyTo is this chat's own id. ambient: opens no ⏳, so a silence posts nothing: a quiet or
-    // emoji-train turn, or an 'on' turn on a non-human line.
-    const ambient = whole(d) || (d.mode === 'on' && !humanTurn(ev));
-    const out = sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, queued: ahead > 0, queuedAhead: ahead, auto: d.mode === 'auto', ambient, whole: !!d.emoji, hideSilence: d.mode === 'on', origin: at ? null : ev.chatId, answers });
-    const marks = markOf(to, d, ev);
-    const work = atWork(to, ev, d, ahead);
-    return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, ambient, marks, answer, work }));
-  }
-
-  // Tells the app's doors a turn is queued/working (transcript.turn). None for a turn that opens no ⏳.
-  let turnIds = 0;
-  function atWork(to, ev, d, ahead) {
-    if (d.silent || whole(d)) return null;
-    const id = ++turnIds;
-    const say = (state) => { void transcript.turn?.(ev, { being: to, id, state, ahead }); };
-    say(ahead > 0 ? 'queued' : 'working');
-    return say;
-  }
-
-  // The mark on the line a turn answers, placed at arrival: the emoji train on a human's line, else ✍️ on a
-  // human's unaddressed 'on' line. None in a side group or on a reaction. marksHere: can this chat carry it
-  // (gating.decide sets `emoji` on it).
-  const marksHere = (to, ev) => () => (turns.canMarkNow ?? turns.canMark)?.(to, ev) ?? false;
-  function markOf(to, d, ev) {
-    if (d.replyChatId != null || ev.kind === 'reaction') return [];
-    const m = !d.emoji ? (d.unaddressed ? turns.receipt?.(to, ev) : null)
-      : (humanTurn(ev) || ev.relay?.kind === 'friend') && ev.msgId != null ? turns.train?.(to, ev) : null;
-    return m ? [m] : [];
+    // replyIn null: replyTo is this chat's own id.
+    const signal = signalOf(to, ev, d);
+    const out = signal.queued((style) => sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, auto: d.mode === 'auto', origin: at ? null : ev.chatId, answers, ...style }), ahead);
+    return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, answer, signal }));
   }
 
   // A background task the being started finished with no turn in flight (boot: warm onBackgroundDone). Gated like
@@ -942,7 +913,7 @@ export function createSpine({
     if (stopSwitch?.present()) { note(`wake ${where}: STOP file present — not woken`); return false; }
     const channel = guard ? guardChannel(ev) : null;
     if (guard?.blocked(channel)) { note(`guard: ${channel} stopped — background wake suppressed`); return false; }
-    const d = await gating.decide(being, ev, WAKE_MENTION, { reacts: marksHere(being, ev) });
+    const d = await gating.decide(being, ev, WAKE_MENTION, { reacts: reactsOn(being, ev) });
     if (!d.mayReply) { note(`wake ${where}: mode ${d.mode} — not woken`); return false; }
     if (guard) await guardCountNonHuman(ev, channel, true);
     const { key: turnKey, pinned } = await turns.keyOf(being, ev);
@@ -962,7 +933,7 @@ export function createSpine({
   // A command's turn (/<handle> super): the being answers the command's line through the reply path.
   // `trigger`: prompt with this instead (/side). `side`: reply in the chat's side group.
   async function commandTurn({ being, ev, trigger = null, side = false }) {
-    const d = await gating.decide(being, ev, COMMAND_MENTION, { bot: !humanTurn(ev), reacts: marksHere(being, ev), side });
+    const d = await gating.decide(being, ev, COMMAND_MENTION, { bot: !humanTurn(ev), reacts: reactsOn(being, ev), side });
     if (!d.mayReply) { note(`command ${being}/${ev.chatId}: mode ${d.mode} — no turn`); return null; }
     const { key: turnKey, pinned } = await turns.keyOf(being, ev);
     return { turn: openAndRunReply({ to: being, ev, d, turnKey, pinned, trigger }) };
@@ -995,18 +966,16 @@ export function createSpine({
   // The reply turn's body. Once the placeholder is open, EVERY exit resolves it visibly: the reply, the no-reply
   // marker or a failure. The reply is recorded before delivery, so a delivery fault cannot lose it.
   // `burst`: the dwell fired; prompt with the drained cycle. `answer`: the reply is already written, no model call.
-  // `marks`: the train, off after the reply, before the limbs.
-  async function runReplyTurn({ to, ev, d, out, replyTo = null, turnKey, queued, burst = false, pinned = false, trigger = null, ambient = false, marks = [], answer = null, work = null }) {
-    let live = null, opening = null, answered = false;
+  // `signal`: the turn's signs (turn-signal.mjs).
+  async function runReplyTurn({ to, ev, d, out, replyTo = null, turnKey, queued, burst = false, pinned = false, trigger = null, answer = null, signal }) {
+    let live = null, answered = false;
     try {
       // Claim the live slot (sender and chat, for steering). Here, not at arrival: a queued turn must not take it
       // from the one streaming.
       const claim = { senderId: ev.senderId ?? null, chatId: ev.chatId ?? null, out };
       turns.setLive(turnKey, claim);
-      out.activate?.();                                 // queued → live the moment its turn starts
-      if (queued) work?.('working');
+      signal.started(queued);
       live = liveness.turnStarted({ out, being: to, ev, chat: d.replyChatId ?? ev.chatId, auto: d.mode === 'auto' });
-      if (ambient && !whole(d)) opening = setTimeoutFn(() => out.begin?.(), AMBIENT_OPEN_MS);  // the train opens if the turn runs this long
       // Drain the accumulated cycle, which also moves the next turn's baseline.
       const pending = drainCycle(turnKey);
       // A queued turn prompts with the cycle, an immediate one discards it, except mode:auto (the operator's own
@@ -1052,28 +1021,16 @@ export function createSpine({
       // The chat gets the PROSE only: partialProse hides action lines (and a half-typed one) just as the final parse
       // will, with the same quotedId. The record gets every raw byte the model emits (logStream), which later frames
       // would overwrite. Not awaited: a token delta must not wait on fs.
-      let streamed = '', working = false;
+      let streamed = '';
       const prose = (partial) => (actions?.partialProse ? actions.partialProse(partial, ev, { quotedId: replyTo, being: to }) : partial);
-      const show = (partial) => { if (!d.silent) out.update(prose(partial)); };
-      // The first text of a whole turn: the bubble, with the text so far, replaces the mark.
-      const open = (partial) => {
-        working = true;
-        for (const m of marks) m.off(true);            // off for every turn on the line
-        show(partial);
-      };
       const onPartial = (partial, use) => {
-        if (use?.tool) {
-          if (!whole(d)) return out.begin?.();         // the being used a tool: an ambient turn opens its train
-          return;
-        }
+        if (use?.tool) return signal.toolUse();
         const raw = typeof partial === 'string' ? partial : (partial?.text ?? '');
         transcript.logStream?.(ev, streamed, raw, { being: to });
         streamed = raw;
-        // A silence so far: recorded, not shown. Any other text opens the bubble, a bot's line too.
-        if (whole(d) && !working) return silentSoFar(prose(raw)) ? undefined : open(partial);
-        return show(partial);
+        signal.text(partial, raw, prose);
       };
-      for (const m of marks) m.started();              // 🤔: the line goes to the model now
+      signal.working();
       const reply = answer != null ? { text: answer, being: to } : await runTurnWithTimeout(to, ev, promptEv, onPartial);   // `answer`: already written (a CLI's own turn on a finished task) — delivered, no model call
       answered = true;
       const rawText = reply?.text ?? '';
@@ -1112,14 +1069,7 @@ export function createSpine({
         verbose: reply?.verbose === true,
       });
       if (deliverable && d.replyChatId == null) notePosted?.({ being: to, ev, text: proseText, id: out.confirmedId, via: out.confirmedIn });
-      // Marks come off before the limbs (one reaction per account per message: a /react and the mark would clobber
-      // each other). Awaited only then: a mark waiting for the mouth's copy must not hold the turn.
-      const limbs = !!parsed?.run.length;
-      // A polite silence leaves one ack reaction (dispatch.silence_ack) on every line it answered.
-      const ack = d.emoji && !limbs && !turnFailed && isDeliberateSilence(proseText) ? turns.silenceAck?.() ?? null : null;
-      const off = Promise.all(marks.map((m) => m.off(limbs, ack)));
-      if (ack && marks.length) await turns.answerSilence?.(turnKey, to, ack);
-      if (limbs) await off;
+      await signal.answered({ turnKey, limbs: !!parsed?.run.length, silence: !turnFailed && isDeliberateSilence(proseText) });
       // …and to the chat members seated for its replies.
       if (deliverable && !isDeliberateSilence(proseText)) await roomRelay?.fanOutReply?.(ev, to, proseText);
       // Voice-out, in addition to the text: a voice-note trigger or an explicit `@ev` attaches audio as a reply to
@@ -1163,13 +1113,11 @@ export function createSpine({
       }
       return responded;
     } catch (e) {
-      // Resolve the placeholder visibly. The message is already recorded. The brain failing: the failure line;
-      // a delivery fault: ❌.
-      const why = e?.message ?? String(e);
-      if (!d.silent) { try { await (answered ? out.fail?.(e) : out.finish({ text: '', failed: true, error: why, failReason: why })); } catch { /* best effort */ } }
+      // Resolve the placeholder visibly. The message is already recorded.
+      await signal.failed(e, answered);
       note(`turn ${to}/${ev.chatId}: ${e?.message ?? e}`);
       return false;
-    } finally { if (opening) clearTimeoutFn(opening); for (const m of marks) m.off(); dropTrain(turnKey); turns.clearLive(turnKey); liveness.turnEnded(live); work?.('done'); }
+    } finally { dropTrain(turnKey); turns.clearLive(turnKey); liveness.turnEnded(live); signal.done(); }
   }
 
   // --- the time-driven half. The STOP file is checked first, so an operator's `touch EGPT_HOME/STOP` stops a running

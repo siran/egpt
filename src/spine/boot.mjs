@@ -109,6 +109,7 @@ import { createMeshService } from './mesh.mjs';
 // One turns instance for both the mesh service and the spine: a relayed turn and a local turn
 // in one conversation share a key and must meet on the same queue.
 import { createTurns, THINKING_FRAMES, THINKING_FRAME_MS } from './turns.mjs';
+import { adoptedSignal } from './turn-signal.mjs';
 import { createCompaction } from './compaction.mjs';
 // The room outbox; unrelated to ~/.egpt/state/outbox (src/tools/outbox-send.mjs).
 import { createOutboxDrain } from '../room-outbox.mjs';
@@ -3307,8 +3308,7 @@ ${more}`, 'utf8');
         const link = m.link && beingLink.forBeing({ being, surface, slug, boxed: m.opened.sandboxed === true });
         brain.adoptKey(h.key, held[h.key] ?? m.conv);
         // A turn still running is shown as working until it ends.
-        const conv = a.orphan ? brain.convOfKey(h.key) : null, marked = conv && turns.canMarkNow(conv.being, conv);
-        const say = (state) => { if (conv && !marked) void services.transcript.turn(conv, { being: conv.being, id: `adopted:${h.key}`, state }); };
+        const say = adoptedSignal({ turns, transcript: services.transcript, conv: a.orphan ? brain.convOfKey(h.key) : null, id: `adopted:${h.key}` });
         say('working');
         pool.adopt(h.key, { onTurnEnd: () => say('done'), brainOptions: { ...m.opened, sessionId: a.sessionId ?? m.sessionId ?? null, adopt: a, ...(link ? { beingLink: { mint: () => link.mint(m.link) } } : {}) }, klass: m.klass, idleTtlMs: m.idleTtlMs, opened: m.opened, launch: m.launch ?? undefined });
         log.line?.(`[cli-host] adopted ${h.key} pid ${a.pid}${a.background?.length ? ` (${a.background.length} background task(s))` : ''}${a.orphan ? ' — a turn still running' : ''}`);

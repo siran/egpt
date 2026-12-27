@@ -14,6 +14,7 @@ import { getBeing } from '../conversations-state.mjs';
 import { receives, replyAllowed, mayEmitChat, isSilenceReply, isAutoMode, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
 import { beeperBlockOf } from '../tools/config-io.mjs';
 import { closedChat } from './closed-chats.mjs';
+import { chooseMarks, whole } from './turn-signal.mjs';
 
 // The mode a being runs under in a conversation, and which tier set it. `bv` is getBeing's view
 // of the conversation (`.mode`, and `.surface`/`.chatId` for closed_chats), or null.
@@ -53,9 +54,8 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
   //              `quiet` (no ⏳ train, posted once whole, '…' never shown). So is a human's 'on'
   //              line that does not address the being (`unaddressed`)
   //   side       this one turn replies in the chat's side group (/side)
-  //   reacts     () => Promise<boolean>: can the chat's mouth mark a line? Then, unless
-  //              dispatch.thinking_train is 'bubble', the turn is `emoji`: the line carries
-  //              reactions instead of a ⏳. `addressed` is set when a human's line names the being
+  //   reacts     turn-signal.mjs chooseMarks: `emoji` = the line carries reactions instead of a ⏳;
+  //              `addressed` is then set when a human's line names the being
   async function decide(being, ev, mention = ev.mention, { denied = false, bot = false, reacts = null, side = false } = {}) {
     const c = cfg();
     let state = null;
@@ -86,8 +86,7 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
     }
     const unaddressed = !silent && !bot && mode === 'on' && !addressed;
     const quiet = silent || (bot ? c.dispatch?.bot_quiet !== false : unaddressed);
-    let emoji = !silent && c.dispatch?.thinking_train !== 'bubble' && mayReply && !!reacts;
-    if (emoji) { try { emoji = (await reacts()) === true; } catch { emoji = false; } }
+    const emoji = await chooseMarks({ train: c.dispatch?.thinking_train, silent, mayReply, reacts });
     const direct = emoji && !bot && addressed && ev.msgId != null;
     return { mode, receives: receives(mode), mayReply, ...(replyChatId ? { replyChatId } : {}), ...(silent ? { silent } : {}), ...(quiet ? { quiet } : {}), ...(unaddressed ? { unaddressed } : {}), ...(emoji ? { emoji } : {}), ...(direct ? { addressed: true } : {}) };
   }
@@ -100,7 +99,7 @@ export function createGating({ getConfig = () => ({}), loadState = null, seedOf 
     if (decision.silent) return !failed && !!String(replyText ?? '').trim();   // its limbs may run; the spine never posts its words
     if (failed || !String(replyText ?? '').trim()) return true;
     // 'auto' gates like 'on'.
-    return !((decision.mode === 'on' || decision.mode === 'auto' || decision.quiet || decision.emoji) && isSilenceReply(replyText));
+    return !((decision.mode === 'on' || decision.mode === 'auto' || whole(decision)) && isSilenceReply(replyText));
   }
 
   return { decide, surfaces };

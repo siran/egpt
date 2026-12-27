@@ -63,7 +63,7 @@ const CODE = {
   'synthesizer.port': () => SYNTHESIZER_DEFAULT_PORT,
   'synthesizer.bind': [synth, "scfg.bind || '127.0.0.1'"],
   'synthesizer.server.token': [synth, 'cfg?.synthesizer?.server?.token'],
-  'dispatch.thinking_train': [gating, "c.dispatch?.thinking_train !== 'bubble'"],
+  'dispatch.thinking_train': ['src/spine/turn-signal.mjs', "train === 'bubble'"],
   'dispatch.thinking_frames': () => THINKING_FRAMES,
   'dispatch.thinking_frame_ms': () => THINKING_FRAME_MS,
   'dispatch.silence_ack': [boot, "getConfig()?.dispatch?.silence_ack ?? '👍'"],
