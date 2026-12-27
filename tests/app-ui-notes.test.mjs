@@ -1,0 +1,296 @@
+// app-ui-notes.test.mjs — Notes and Links in the web UI (app-ui/notes.js, links.js, notes-store.js) on a small fake DOM, over
+// the node's real notes store (app-notes.mjs) in a temp folder: saving with base_rev and its conflict copy, the draft kept,
+// pins, a pasted link and a link's note written in the phone's format, pictures, the ⋮ entries (not in the Android app, none for a guest).
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAppNotes } from '../src/bridges/app-notes.mjs';
+import { openMenu } from './app-ui-menu.helper.mjs';
+
+class El extends EventTarget {
+  constructor(tag) {
+    super();
+    Object.assign(this, { tagName: tag, kids: [], style: {}, value: '', hidden: false, className: '', textContent: '', innerHTML: '', scrollTop: 0, parentNode: null });
+    this.classList = { contains: (c) => this.className.split(' ').includes(c), add() {}, remove() {}, toggle() {} };
+  }
+  setAttribute(k, v) { this[k] = k === 'hidden' ? true : v; }
+  removeAttribute(k) { delete this[k]; }
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+  focus() {}
+  append(...k) { for (const x of k) if (x instanceof El) { x.remove(); x.parentNode = this; } this.kids.push(...k); }
+  replaceChildren(...k) { for (const x of this.kids) if (x instanceof El) x.parentNode = null; this.kids = []; this.append(...k); }
+  remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); this.parentNode = null; }
+  contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+  all(p, out = []) { for (const k of this.kids) if (k instanceof El) { if (p(k)) out.push(k); k.all(p, out); } return out; }
+  find(p) { return this.all(p)[0] ?? null; }
+  text() { return [this.textContent, ...this.kids.map((k) => (k instanceof El ? k.text() : String(k)))].join(''); }
+}
+class FakeEventSource { static CLOSED = 2; constructor(url) { this.url = url; this.readyState = 0; streams.push(this); } close() { this.readyState = 2; } }
+const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
+const flush = async (n = 60) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5)); expect(ok()).toBeTruthy(); };
+
+let dir, node, store, streams, role, native, desktopMark, loc, offline, puts;
+beforeEach(async () => {
+  vi.resetModules();
+  dir = await mkdtemp(join(tmpdir(), 'egpt-ui-notes-'));
+  node = createAppNotes({ dir });
+  await node.load();
+  store = {}; streams = []; role = 'operator'; native = undefined; desktopMark = undefined; offline = false; puts = [];
+  const win = new EventTarget();
+  Object.defineProperty(win, 'egptNative', { get: () => native });
+  Object.defineProperty(win, '__egptDesktop', { get: () => desktopMark });
+  win.confirm = () => true;
+  const ids = { error: new El('div'), disconnected: new El('button') };
+  loc = { hash: '', assign: vi.fn(), replace: vi.fn(), reload: vi.fn() };
+  vi.stubGlobal('window', win);
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
+  vi.stubGlobal('location', loc);
+  vi.stubGlobal('navigator', { language: 'en-US' });
+  vi.stubGlobal('history', { state: null, replaceState: vi.fn() });
+  // localStorage whose keys Object.keys lists, as a browser's.
+  vi.stubGlobal('localStorage', Object.defineProperties(store, {
+    getItem: { value: (k) => (Object.hasOwn(store, k) ? store[k] : null) }, setItem: { value: (k, v) => { store[k] = String(v); } }, removeItem: { value: (k) => { delete store[k]; } },
+  }));
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+  vi.stubGlobal('EventSource', FakeEventSource);
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const method = init.method ?? 'GET';
+    if (url === '/app/status') return json({ node: 'wren', you: { name: 'x', role }, beings: [] });
+    if (url.startsWith('/app/notes')) {
+      if (role === 'guest') return json({ error: 'forbidden' }, 403);
+      if (offline) throw new Error('network');
+      const u = new URL(url, 'http://x'), id = u.pathname.split('/')[3];
+      if (!id) return json(await node.list(Number(u.searchParams.get('since'))));
+      const b = JSON.parse(init.body);
+      if (method === 'PUT') { puts.push({ id, ...b }); return json(await node.put(id, { body: b.body, base: b.base_rev }, 'web')); }
+      return json(await node.remove(id, b.base_rev, 'web'));
+    }
+    if (url === '/app/chats' || url === '/app/conversations' || url === '/app/pending') return json([]);
+    return json({ error: 'not found' }, 404);
+  }));
+});
+afterEach(async () => { await flush(); vi.unstubAllGlobals(); await rm(dir, { recursive: true, force: true }); });
+
+const UI = '../src/bridges/app-ui/';
+const ID = '00000000-aaaa-4bbb-8ccc-000000000001';
+const put = async (id, body, base = 0) => (await node.put(id, { body, base }, 'phone')).note;
+const all = async () => (await node.list(0)).notes;
+const byClass = (v, c) => v.el.find((e) => e.className.split(' ').includes(c));
+const area = (v) => v.el.find((e) => e.tagName === 'textarea');
+const type = (el, text) => { el.value = text; el.dispatchEvent(new Event('input')); };
+const press = (el, key, mods = {}) => el.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key, ...mods }));
+const tap = (el) => el.dispatchEvent(new Event('click', { cancelable: true }));
+const button = (v, label) => v.el.find((e) => e.tagName === 'button' && (e.text() === label || e['aria-label'] === label));
+const titles = (v) => v.el.all((e) => e.className === 'title').map((e) => e.text());
+
+describe('Notes', () => {
+  it('the list: pinned first, then newest; links and diary notes shown, the pins note and deleted ones not; searched', async () => {
+    await put(ID, '# Old pinned\nalpha');
+    await put('links-2026-12-20', '# Links 2026-12-20\n- 09:05 https://a.example/\n');
+    await put('diary-2026-12-20', '# 2026-12-20\n');
+    await put('note-gone-1', 'gone');
+    await node.remove('note-gone-1', 1, 'phone');
+    await put('app-pins', `# Pinned notes\n\n- ${ID}\n`);
+    const { notesView } = await import(`${UI}notes.js`);
+    const v = notesView();
+    await until(() => titles(v).includes('Old pinned'));
+    expect(titles(v)).toEqual(['Diary', 'Old pinned', '2026-12-20', 'Links 2026-12-20']);
+    type(v.el.find((e) => e.tagName === 'input'), 'ALPHA');
+    expect(titles(v)).toEqual(['Old pinned']);
+    v.dispose();
+  });
+
+  it('saved as typed with base_rev; changed elsewhere meanwhile: both kept, the editor goes on in the copy and says so', async () => {
+    await put(ID, 'first');
+    const { noteView } = await import(`${UI}notes.js`);
+    const v = noteView(ID);
+    await until(() => button(v, 'Edit'));
+    tap(button(v, 'Edit'));
+    await put(ID, 'from the phone', 1);
+    type(area(v), 'typed here');
+    press(area(v), 's', { ctrlKey: true });
+    await until(() => byClass(v, 'notebanner').hidden === false);
+    expect(puts.at(-1)).toMatchObject({ id: ID, base_rev: 1, body: 'typed here' });
+    expect(byClass(v, 'notebanner').text()).toContain('What you typed is kept in this copy');
+    const bodies = Object.fromEntries((await all()).map((n) => [n.id, n.body]));
+    expect(bodies[ID]).toBe('from the phone');
+    expect(Object.entries(bodies).find(([k]) => k.startsWith(`${ID.slice(0, 10)}`) && k.includes('-conflict-'))[1]).toBe('typed here');
+    expect(area(v).value).toBe('typed here');
+    type(area(v), 'typed here, more');
+    press(area(v), 's', { ctrlKey: true });
+    await until(() => puts.at(-1).body === 'typed here, more');
+    expect(puts.at(-1).id).toContain('-conflict-');
+    await flush();
+    expect((await all()).filter((n) => n.id.includes('-conflict-'))).toHaveLength(1);
+    v.dispose();
+  });
+
+  it('a change from elsewhere is shown while nothing typed is unsaved, and never over what is being typed', async () => {
+    await put(ID, 'one');
+    const { noteView } = await import(`${UI}notes.js`);
+    const v = noteView(ID);
+    await until(() => button(v, 'Edit'));
+    tap(button(v, 'Edit'));
+    const say = () => streams.at(-1).onmessage({ data: JSON.stringify({ notes_changed: 1 }) });
+    await put(ID, 'two', 1);
+    say();
+    await until(() => area(v).value === 'two');
+    type(area(v), 'two and mine');
+    await put(ID, 'three', 2);
+    say();
+    await flush();
+    expect(area(v).value).toBe('two and mine');
+    v.dispose();
+  });
+
+  it('what the node has not taken is a draft that survives a reload, listed, and sent when it answers', async () => {
+    const { noteView, notesView } = await import(`${UI}notes.js`);
+    const v = noteView(ID);
+    await until(() => area(v));
+    offline = true;
+    type(area(v), 'written offline');
+    v.dispose();   // flushed: the node does not answer
+    await flush();
+    expect(JSON.parse(store[`egpt-mynote:${ID}`]).text).toBe('written offline');
+    offline = false;
+    const list = notesView();
+    await until(() => titles(list).includes('written offline'));
+    expect(list.el.text()).toContain('Not saved yet');
+    list.dispose();
+    const again = noteView(ID);
+    await until(() => area(again) && store[`egpt-mynote:${ID}`] === undefined);
+    expect(area(again).value).toBe('written offline');
+    expect((await all()).map((n) => [n.id, n.body])).toEqual([[ID, 'written offline']]);
+    again.dispose();
+  });
+
+  it('delete asks first, sends base_rev and leaves; a diary day not yet written opens with its heading', async () => {
+    await put(ID, 'bye');
+    const { noteView } = await import(`${UI}notes.js`);
+    const v = noteView(ID);
+    await until(() => button(v, 'Delete') && byClass(v, 'doc'));
+    window.confirm = () => false;
+    tap(button(v, 'Delete'));
+    await flush();
+    expect((await all())[0].deleted).toBe(false);
+    window.confirm = () => true;
+    tap(button(v, 'Delete'));
+    await until(() => loc.replace.mock.calls.length);
+    expect((await all())[0]).toMatchObject({ deleted: true, rev: 2 });
+    v.dispose();
+    const day = noteView('diary-2026-12-20');
+    await until(() => area(day));
+    expect(area(day).value).toBe('# 2026-12-20\n');
+    day.dispose();
+    expect(puts).toHaveLength(0);
+  });
+});
+
+describe('Links', () => {
+  it('a pasted link goes into today\'s note in the phone\'s format; its note under its line; unfolded and searched', async () => {
+    const { linksView } = await import(`${UI}links.js`);
+    const { isoDay } = await import(`${UI}linklog.js`);
+    const v = linksView();
+    await until(() => v.el.text().includes('No links yet'));
+    const paste = v.el.find((e) => e.className === 'search paste');
+    type(paste, 'look www.example.com/a?utm_source=x');
+    press(paste, 'Enter');
+    await until(() => titles(v).includes('www.example.com/a'));
+    const day = isoDay(new Date()), note = (await all())[0];
+    expect(note.id).toBe(`links-${day}`);
+    expect(note.body).toMatch(new RegExp(`^# Links ${day}\\n- \\d{2}:\\d{2} https://www\\.example\\.com/a\\n$`));
+    expect(paste.value).toBe('');
+    tap(v.el.find((e) => e.className === 'row'));
+    tap(button(v, 'Add note'));
+    type(area(v), 'for later');
+    expect(store['egpt-linknote:https://www.example.com/a']).toBe('for later');
+    tap(v.el.all((e) => e.tagName === 'button' && e.text() === 'Save').at(-1));
+    await until(() => !area(v));
+    expect((await all())[0].body).toContain('\n  - note: for later\n');
+    expect(v.el.text()).toContain('Note: for later');
+    expect(v.el.find((e) => e.tagName === 'a' && e.href === 'https://www.example.com/a')).toBeTruthy();
+    v.dispose();
+  });
+
+  it('only http and https links can be opened', async () => {
+    await put('links-2026-12-20', '# Links 2026-12-20\n- 09:05 javascript:alert(1)\n');
+    const { linksView } = await import(`${UI}links.js`);
+    const v = linksView();
+    await until(() => titles(v).length);
+    tap(v.el.find((e) => e.className === 'row'));
+    expect(v.el.all((e) => e.tagName === 'a' && e.href !== '#/')).toEqual([]);
+    v.dispose();
+  });
+
+  it('a lost race is applied again on the node\'s newest and leaves no copy', async () => {
+    await put('links-2026-12-20', '# Links 2026-12-20\n- 09:05 https://a.example/\n');
+    const { notes } = await import(`${UI}notes-store.js`);
+    let raced = false;
+    await notes.apply('links-2026-12-20', (body) => {
+      if (!raced) { raced = true; node.edit('links-2026-12-20', (b) => `${b}  - title: A\n`, 'node'); }
+      return `${body}- 10:00 https://b.example/\n`;
+    });
+    const live = (await all()).filter((n) => !n.deleted);
+    expect(live).toHaveLength(1);
+    expect(live[0].body).toBe('# Links 2026-12-20\n- 09:05 https://a.example/\n  - title: A\n- 10:00 https://b.example/\n');
+  });
+
+  it('Send to… puts the link at the end of that chat\'s draft', async () => {
+    const { addToDraft } = await import(`${UI}sendto.js`);
+    addToDraft('app:e.1', 'https://a.example/');
+    store['egpt-draft:app:e.2'] = 'hi ';
+    addToDraft('app:e.2', 'https://a.example/');
+    expect(store['egpt-draft:app:e.1']).toBe('https://a.example/');
+    expect(store['egpt-draft:app:e.2']).toBe('hi\n\nhttps://a.example/');
+  });
+});
+
+describe('a note\'s own files and markup', () => {
+  it('its pictures and files are served from the node; anything else is text or a link, never markup', async () => {
+    const { noteHtml } = await import(`${UI}notes.js`);
+    expect(noteHtml(`![p.png](${ID}.files/p%20(1).png)`)).toContain(`<img src="/app/notes/${ID}/files/p%20(1).png" alt="p.png"`);
+    expect(noteHtml(`[a.pdf](${ID}.files/a.pdf)`)).toContain(`href="/app/notes/${ID}/files/a.pdf"`);
+    expect(noteHtml('![x](https://pics.example/x.png)')).toContain('<a href="https://pics.example/x.png"');
+    for (const bad of ['![x](javascript:alert(1))', `![x](${ID}.files/..)`, `![x](${ID}.files/%2e%2e)`, '![x](/app/devices)', '<img src=x onerror=alert(1)>', `![a" onerror="x](${ID}.files/p.png)`]) {
+      expect(noteHtml(bad), bad).not.toMatch(/<img(?![^>]*src="\/app\/notes\/)|<img[^>]*" onerror=|href="javascript/);
+    }
+  });
+});
+
+describe('where they are', () => {
+  const menu = async () => {
+    const { chatsView } = await import(`${UI}chats.js`);
+    const v = chatsView();
+    await flush();
+    const names = openMenu(v).map((b) => b.kids[0].text());
+    v.dispose();
+    return names;
+  };
+  it('a browser and the desktop app have Notes and Links in ⋮', async () => {
+    expect(await menu()).toEqual(expect.arrayContaining(['Notes', 'Links']));
+    native = { version: () => '1', download() {} };
+    desktopMark = () => {};
+    expect(await menu()).toEqual(expect.arrayContaining(['Notes', 'Links']));
+  });
+  it('the Android app, any version of it, has its own tabs: neither is there', async () => {
+    for (const bridge of [{ download() {}, version: () => '0.1' }, { startCall() {}, theme: () => '' }]) {
+      native = bridge;
+      const names = await menu();
+      expect(names).toContain('Today');
+      expect(names).not.toEqual(expect.arrayContaining(['Notes']));
+      expect(names).not.toContain('Links');
+    }
+  });
+  it('a guest has neither, and the views say so', async () => {
+    role = 'guest';
+    const names = await menu();
+    expect(names).not.toContain('Notes');
+    expect(names).not.toContain('Links');
+    const { notesView } = await import(`${UI}notes.js`);
+    const v = notesView();
+    await until(() => v.el.text().includes('Notes are not available here.'));
+    v.dispose();
+  });
+});

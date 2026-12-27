@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { h, header, hhmm, uptime, size, whenShort, showError, clearError, refreshing } from './dom.js';
 import { t, lang, setLang, num } from './i18n.js';
 import { theme, setTheme, MODES, DEFAULT_ACCENT, DEFAULT_ACCENT2 } from './theme.js';
+import { photoQuality, setPhotoQuality } from './photo.js';
 
 function appVersion() {
   try { return window.egptNative?.version?.() ?? null; } catch { return null; }
@@ -12,9 +13,16 @@ const card = (title, ...kids) => h('div', { class: 'card' }, h('h2', {}, title),
 // In the Android app its own Settings decide language and theme (egptNative.lang / .theme win), so those rows only show in a plain browser.
 const native = (k) => { try { return typeof window.egptNative?.[k] === 'function'; } catch { return false; } };
 const langRow = () => [h('dt', {}, t('Language')), h('dd', { class: 'langs' }, [['es', 'Español'], ['en', 'English']].map(([l, name]) => h('button', { type: 'button', class: lang() === l ? 'btn primary' : 'btn', 'aria-pressed': String(lang() === l), onclick: () => setLang(l) }, name)))];
+function photoRow() {
+  const box = h('dd', { class: 'wide photoq' });
+  const names = { standard: t('Standard'), hd: 'HD', original: t('Original') };
+  const draw = () => box.replaceChildren(...Object.entries(names).map(([v, name]) => h('button', { type: 'button', class: photoQuality() === v ? 'btn primary' : 'btn', 'data-quality': v, 'aria-pressed': String(photoQuality() === v), onclick: () => { setPhotoQuality(v); draw(); } }, name)));
+  draw();
+  return [h('dt', { class: 'wide' }, t('Photo quality')), box];
+}
 const themeRow = () => [h('dt', { class: 'wide' }, t('Theme')), h('dd', { class: 'wide' }, themeBox())];
 const facts = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v != null && v !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]),
-  native('lang') ? null : langRow(), native('theme') ? null : themeRow());
+  native('lang') ? null : langRow(), native('theme') ? null : themeRow(), native('photoQuality') ? null : photoRow());
 
 // Theme row: mode, accent, second accent; redraws after each choice.
 const SWATCHES = () => [['#2b67e8', t('Blue')], ['#4f46e5', t('Indigo')], ['#0b7a7d', t('Teal')], ['#23803f', t('Green')], ['#b36b00', t('Amber')], ['#d9611a', t('Orange')], ['#d6336c', t('Rose')], ['#7c3aed', t('Violet')]];

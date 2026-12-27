@@ -1,13 +1,20 @@
 // photo.js — how a photo from the gallery or the camera is sent: the app's Settings, Photos (egptNative.photoQuality():
-// 'standard' | 'hd' | 'original'; an older app or a browser: 'hd'). Standard and HD are recompressed here, the EXIF
+// 'standard' | 'hd' | 'original'); without it (a browser, the desktop) the Status page's choice, else 'hd'. Standard and HD are recompressed here, the EXIF
 // (location included, as far as the phone gave it) carried over; original goes untouched, as a document.
 export const PRESETS = { standard: { long: 1600, quality: 0.8 }, hd: { long: 4096, quality: 0.9 } };
 
+const KEY = 'egpt-photo-quality';
+export const QUALITIES = ['standard', 'hd', 'original'];
 export function photoQuality() {
   try {
-    const v = window.egptNative?.photoQuality?.();
+    const native = window.egptNative?.photoQuality;
+    const v = native ? window.egptNative.photoQuality() : localStorage.getItem(KEY);
     return v === 'standard' || v === 'original' ? v : 'hd';
   } catch { return 'hd'; }
+}
+export function setPhotoQuality(v) {
+  if (!QUALITIES.includes(v)) return;
+  try { localStorage.setItem(KEY, v); } catch { /* blocked: not saved */ }
 }
 
 export const isPhoto = (mime) => /^image\/(jpeg|png|webp|heic|heif|avif)$/.test(mime ?? '');

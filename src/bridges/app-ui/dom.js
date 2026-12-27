@@ -31,6 +31,9 @@ export function face({ of, pic, group, person, letter } = {}, el = h('span', { c
   return el;
 }
 
+// The Android app, which has its own Notes and Links tabs: its bridge. The desktop shell's marks itself (__egptDesktop).
+export const inAndroid = () => !!window.egptNative && !window.__egptDesktop;
+
 // The wide layout (app.js) with a mouse.
 export const desktop = () => !!document.getElementById('view')?.classList?.contains('wide') && window.matchMedia('(pointer: fine)').matches;
 
