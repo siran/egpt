@@ -525,3 +525,24 @@ describe('the search stays', () => {
     s.v.dispose();
   });
 });
+
+describe('the excerpt of a message with markdown', () => {
+  const show = async (text, ...words) => {
+    const { excerpt } = await import('../src/bridges/app-ui/find.js');
+    const { marksOf } = await import('../src/bridges/app-ui/match.js');
+    const out = excerpt(text, marksOf(text, words));
+    return [out.map((x) => (typeof x === 'string' ? x : x.text())).join(''), out.filter((x) => typeof x !== 'string').map((x) => x.text())];
+  };
+
+  it('is shown without the markup, the highlights on the same words', async () => {
+    expect(await show('**In New chat:** pick a _being_', 'new', 'being')).toEqual(['In New chat: pick a being', ['New', 'being']]);
+    expect(await show('## Plan\n- ~~old~~ *new* `a*b*c` > x', 'plan', 'new', 'a*b')).toEqual(['Plan new'.replace('new', 'old new a*b*c > x'), ['Plan', 'new', 'a*b']]);
+    expect(await show('see [the map](https://example.com/a_b_c) today', 'map', 'today')).toEqual(['see the map today', ['map', 'today']]);
+  });
+
+  it('leaves what is not markup: snake_case, a bare address, and a link whose address holds the match', async () => {
+    expect(await show('run my_file_name 2 * 3 * 4', 'file')).toEqual(['run my_file_name 2 * 3 * 4', ['file']]);
+    expect(await show('at https://example.com/_x_/**y**', 'example')).toEqual(['at https://example.com/_x_/**y**', ['example']]);
+    expect(await show('[here](https://example.com/q)', 'example')).toEqual(['[here](https://example.com/q)', ['example']]);
+  });
+});

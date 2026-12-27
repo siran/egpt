@@ -1,6 +1,6 @@
-// chat-tabs.js — a chat's Media and Links tabs (GET /app/chats/<id>/media and /links), beside the chat itself.
+// chat-tabs.js — a chat's Media and Links panes (GET /app/chats/<id>/media and /links), in the chat's place; chat.js opens them.
 // Media: a grid of thumbnails for images (a tap opens the viewer), a row for any other file (a tap opens it, as in the chat);
-// Links: host, url and date, a tap opens it outside. Each list is read when its tab is shown, a page at a time.
+// Links: host, url and date, a tap opens it outside. Each list is read when its pane is shown, a page at a time.
 import { api, chatPath, openInApp } from './api.js';
 import { h, size, whenShort, showError } from './dom.js';
 import { t } from './i18n.js';
@@ -18,15 +18,13 @@ const caption = (it) => [it.from, it.caption].filter(Boolean).join(' — ') || l
 const fileOf = (it) => ({ id: decodeURIComponent(it.url.split('/').pop()), name: it.name, mime: it.mime });
 const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
 
-// view(items, at, more): the chat's gallery viewer; more: { has(), load() } for the pages the Media tab has not read yet. onTab(name): the chat's own panes show or hide.
+// view(items, at, more): the chat's gallery viewer; more: { has(), load() } for the pages the Media pane has not read yet. onTab(name): what show(name) shows, 'chat' | 'media' | 'links'.
 export function chatTabs(chatId, { view, onTab }) {
-  const tab = { chat: null, media: null, links: null };
   const mediaPane = h('div', { class: 'tabpane', hidden: true });
   const linksPane = h('div', { class: 'tabpane', hidden: true });
   const pages = {};   // name → { has(), load() } of its paged list
   const panes = { media: mediaPane, links: linksPane };
-  const bar = h('nav', { class: 'chat-tabs' });
-  let current = 'chat', gone = false;
+  let gone = false;
 
   // A paged list in `pane`: load(before) → the next items; draw(items, list) adds them.
   function paged(pane, name, draw, emptyText) {
@@ -108,17 +106,10 @@ export function chatTabs(chatId, { view, onTab }) {
     links: () => paged(linksPane, 'links', drawLinks, t('No links in this chat yet')),
   };
 
-  const labels = { chat: t('Chat'), media: t('Media'), links: t('Links') };
-  for (const name of Object.keys(labels)) {
-    tab[name] = h('button', { type: 'button', class: name === current ? 'on' : '', onclick: () => show(name) }, labels[name]);
-    bar.append(tab[name]);
-  }
   function show(name) {
-    current = name;
-    for (const [n, b] of Object.entries(tab)) b.className = n === name ? 'on' : '';
     for (const [n, p] of Object.entries(panes)) p.hidden = n !== name;
     onTab(name);
     if (loaders[name]) loaders[name]().catch(showError);
   }
-  return { bar, panes: [mediaPane, linksPane], show, dispose() { gone = true; } };
+  return { panes: [mediaPane, linksPane], show, dispose() { gone = true; } };
 }

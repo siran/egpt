@@ -1,6 +1,7 @@
 // app-ui-call.test.mjs — the chat header's call button (src/bridges/app-ui/chat.js): shown only in an app that has egptNative.startCall, for a being (not in a DM or
 // a guest's chat), and a tap hands the app the chat, its name, the being and its emoji; in a door, those of the being's own chat, opened first.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { menuRow } from './app-ui-menu.helper.mjs';
 
 class El extends EventTarget {
   constructor(tag) {
@@ -70,9 +71,9 @@ async function open({ native, card = {}, role = 'operator' }) {
   const { chatView } = await import('../src/bridges/app-ui/chat.js');
   const v = chatView(CHAT);
   await flush();
-  return { v, call: v.el.find((e) => e.tagName === 'button' && String(e.title).startsWith('Call')) };
+  return { v, call: menuRow(v, 'phone') };
 }
-const shown = (b) => !!b && !b.hidden;
+const shown = (b) => !!b;
 
 describe('the call button', () => {
   it('shows in an app that can call, and a tap passes the chat, its name, the being and its emoji', async () => {
@@ -106,7 +107,7 @@ describe('the call button', () => {
     const startCall = vi.fn();
     const { v, call } = await open({ native: { startCall }, card: DOOR });
     expect(shown(call)).toBe(true);
-    expect(call.title).toBe('Call egpt in your own chat');
+    expect([call.text(), call.title]).toEqual(['[phone]Call', 'Call egpt in your own chat']);
     fetch.mockImplementation(async () => json({ id: 'app:own', title: 'E', being: 'egpt', emoji: '🐙' }));
     call.dispatchEvent(new Event('click'));
     await flush();

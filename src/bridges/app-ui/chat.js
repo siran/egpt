@@ -1,7 +1,9 @@
 // chat.js — one chat: its messages (GET …/messages), live over SSE (…/events, resumed from the last seq), edits in place
 // by id; the composer sends text (POST …/messages) and files (POST …/files), each with a client id so a retry is safe.
-// Work messages (v0.6) are not shown, nor trusted: the header's badge says what runs for the chat now (chatWork, work.js:
-// the node's registry) and opens the chat's work queue; a footer under the being's last message says it too, its items on a tap.
+// The header's name (avatar, title) opens the chat's dropdown: Call, Media, Links, Folder, Work, only what applies.
+// Work messages (v0.6) are not shown, nor trusted: the dropdown's Work row says what runs for the chat now (chatWork, work.js:
+// the node's registry) and opens the chat's work queue, a dot on the avatar while something runs; a footer under the being's last
+// message says it too, its items on a tap.
 // Images open in the viewer over the chat (viewer.js): the chat's, from a message; a staged one, from its chip.
 // An upload whose save failed (file.failed, v0.7): a tap sends it again from the File this view still holds, else opens
 // the picker to choose it again.
@@ -13,8 +15,9 @@
 // a bubble held offers a quick row of reactions (👍 👎 ❓ ❤️ 😂 🙏 and any other), yours again takes it off.
 // 🎤 (voice.js) records a voice note and sends it as a file with X-Voice: 1: in a being's chat the node transcribes it for the being,
 // in a door it is posted on the real chat as audio.
-// 📞 (the app's, egptNative.startCall) opens the call screen: talk with the chat's being, in its own chat, hands-free (the app listens, sends what is said as a voice note, reads the answer aloud).
-// Chat · Media · Links under the header (chat-tabs.js): the chat's files and links, by node request. 📁 opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
+// Call (the app's, egptNative.startCall) opens the call screen: talk with the chat's being, in its own chat, hands-free (the app listens, sends what is said as a voice note, reads the answer aloud).
+// Media and Links (chat-tabs.js): the chat's files and links, by node request, in the chat's place; a history entry, so Back returns
+// to the messages where they were. Folder opens the chat's conversation folder (folder.js, an operator's, not in a DM); a path of it in a being's message is a link.
 // Audio (a voice note) plays inline, one <audio> per file kept across redraws, its transcript open under it (a tap folds it).
 // One ending starts the next below: its audio, else its text read aloud (Read aloud in the menu starts the chain from a text
 // message; the phone's voice, egptNative.speak, else the browser's, speechSynthesis; neither: no item). The row read is marked and
@@ -32,6 +35,7 @@ import { composer } from './composer.js';
 import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
 import { chatTabs } from './chat-tabs.js';
+import { rowMenu } from './archive.js';
 import { markIcon, chatWork, minutesOf, settled, stateWord } from './work.js';
 import { icon } from './icons.js';
 import { folderHref, fileHref, pathLinks } from './folder.js';
@@ -65,21 +69,44 @@ export function chatView(chatId) {
   const isGuest = (from) => String(from ?? '').startsWith('guest:');
   const mine = (m) => (chat.kind === 'dm' ? (isGuest(chat.person?.id) ? m.from === 'operator' : isGuest(m.from)) : m.from === 'operator' || isGuest(m.from));
   const live = h('span', { class: 'live', title: t('live') });
-  const titleEl = h('span', { class: 'grow' }, '…');
+  const titleEl = h('span', { class: 'chatttl' }, '…');
+  const paneEl = h('span', { class: 'sub', hidden: true });   // which pane is open
   const avatarEl = h('span', { class: 'avatar sm' });
+  const workDot = h('span', { class: 'workdot', hidden: true });
   const netEl = h('span');
-  const badge = h('a', { class: 'btn badge', href: `#/work/${encodeURIComponent(chatId)}` });
-  const folder = h('a', { class: 'icon', href: folderHref(chatId), 'aria-label': t('Folder'), title: t('Folder'), hidden: true }, icon('folder'));
+  let shownPane = 'chat', left = null;   // chat | media | links; the messages' place while a pane is over them (null: the bottom)
+  let canCall = false, hasFolder = false;
+  const nameBtn = h('button', { type: 'button', class: 'chatname', 'aria-haspopup': 'true', 'aria-expanded': 'false',
+    onclick: () => (dropdown.el.hidden ? openDropdown() : dropdown.close()) },
+  h('span', { class: 'avatarbox' }, avatarEl, workDot), netEl, h('span', { class: 'chatlines' }, titleEl, paneEl), icon('chevron-down'));
+  const dropdown = rowMenu({ cls: 'dropdown', toggle: nameBtn, onClose: () => nameBtn.setAttribute('aria-expanded', 'false') });
+  const workRow = h('span', { class: 'worksaid' });   // the Work row's words, redrawn in place while the dropdown is open
   // A call with the chat's being: only in an app that has egptNative.startCall (the call screen is the app's), never in a DM or a guest's chat. A door's opens the being's own chat and calls there: nothing said is posted on the real chat.
-  const call = h('button', { type: 'button', class: 'icon', 'aria-label': t('Call'), title: t('Call'), hidden: true,
-    onclick: async () => {
-      try {
-        const own = chat.conversation ? await api('chats', { method: 'POST', body: { being: chat.being } }) : chat;
-        if (gone) return;
-        if (own !== chat) location.assign(`#/chat/${encodeURIComponent(own.id)}`);
-        window.egptNative.startCall(own.id, own.title ?? '', own.being ?? '', own.emoji ?? '', false);
-      } catch (e) { showError(e); }
-    } }, icon('phone'));
+  async function callBeing() {
+    try {
+      const own = chat.conversation ? await api('chats', { method: 'POST', body: { being: chat.being } }) : chat;
+      if (gone) return;
+      if (own !== chat) location.assign(`#/chat/${encodeURIComponent(own.id)}`);
+      window.egptNative.startCall(own.id, own.title ?? '', own.being ?? '', own.emoji ?? '', false);
+    } catch (e) { showError(e); }
+  }
+  function openDropdown() {
+    const row = (name, text, run, attrs) => [[icon(name), h('span', {}, text)], run, attrs];
+    const paneRow = (name, mark, text) => (shownPane === name ? row('message-square', t('Messages'), () => history.back()) : row(mark, text, () => openPane(name)));
+    nameBtn.setAttribute('aria-expanded', 'true');
+    dropdown.open(null, [
+      ...(canCall ? [row('phone', t('Call'), callBeing, chat.conversation ? { title: t('Call {name} in your own chat', { name: chat.being }) } : {})] : []),
+      paneRow('media', 'image', t('Media')),
+      paneRow('links', 'external-link', t('Links')),
+      ...(hasFolder ? [row('folder', t('Folder'), () => { location.hash = folderHref(chatId); })] : []),
+      ...(work.running.length || work.recent.length ? [[workRow, () => { location.hash = `#/work/${encodeURIComponent(chatId)}`; }]] : []),
+    ], nameBtn);
+  }
+  function labelName() {
+    const running = work?.running.length;
+    nameBtn.setAttribute('aria-label', [t('{name}: chat options', { name: titleEl.textContent }), shownPane === 'chat' ? null : paneEl.textContent,
+      running ? t('{n} running', { n: running }) : null].filter(Boolean).join(', '));
+  }
   const list = h('div', { class: 'messages' });
   const pendingBox = h('div', {});
   const scroller = h('div', { class: 'scroll chat-scroll' }, list, pendingBox);
@@ -100,8 +127,10 @@ export function chatView(chatId) {
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
   const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, pill, stopBtn, menu);
   const found = h('div', { class: 'foundbox', hidden: true });   // a search result older than the list, in full
-  const tabs = chatTabs(chatId, { view, onTab: (name) => el.setAttribute('data-tab', name) });
-  const el = h('section', { class: 'view chat' }, header([avatarEl, netEl, titleEl, live], { back: '#/', actions: [call, folder, badge] }), tabs.bar, ...tabs.panes, found, pane, box.el);
+  const tabs = chatTabs(chatId, { view, onTab });
+  const head = header([nameBtn, live], { back: '#/', onBack: (e) => { if (shownPane !== 'chat') { e.preventDefault(); history.back(); } } });
+  head.append(dropdown.el);
+  const el = h('section', { class: 'view chat' }, head, ...tabs.panes, found, pane, box.el);
 
   const shown = new Map();   // message id → { m, el }
   let placed = false;        // the first messages are in, and the list stands where it should
@@ -109,7 +138,7 @@ export function chatView(chatId) {
   // Seen, in the list's own key, up to what the node's card of this chat says now (read again: its `in` is the node's word).
   const seeing = (card) => { if (!document.hidden && !gone) markSeen(card?.conversation ?? chatId, card?.in); };
   const seeAgain = () => api('chats').then((cs) => seeing(cs.find((c) => c.id === chatId))).catch(showError);
-  let work = null, tick = null;   // what the badge says (chatWork's now()); its redraw while shown
+  let work = null, tick = null;   // what the Work row says (chatWork's now()); its redraw while shown
   const foot = h('div', { class: 'workfoot', hidden: true });
   let footAt = null, footOpen = false;   // the being's last row; the items listed
   const staged = [];         // files picked, sent with the next Send
@@ -337,23 +366,26 @@ export function chatView(chatId) {
     }
   }
 
-  // A gear and n running, or what finished (a tick, done) for JUST_MS; else nothing. Redrawn every 30 s while shown: minutes, expiry.
+  // The Work row: a gear, n running and the longest's minutes, or what finished (a tick, done) for JUST_MS. The avatar's dot while
+  // something runs. Redrawn every 30 s while there is any: minutes, expiry.
   function drawBadge() {
     clearTimeout(tick);
     work = jobs.now();
-    const s = settled(work.recent);
-    badge.replaceChildren(...(work.running.length ? [markIcon('running'), ` ${t('{n} running', { n: work.running.length })}`] : [markIcon(s), ` ${stateWord(s)}`]));
-    badge.hidden = !work.running.length && !work.recent.length;
-    if (!badge.hidden) tick = setTimeout(drawBadge, 30_000);
+    const { running, recent } = work, s = settled(recent);
+    workRow.replaceChildren(markIcon(running.length ? 'running' : s), h('span', {}, t('Work'), h('span', { class: 'sub' }, running.length ? runningSaid() : stateWord(s))));
+    workDot.hidden = !running.length;
+    if (running.length || recent.length) tick = setTimeout(drawBadge, 30_000);
+    labelName();
     drawFoot();
   }
-  // As the badge: n running · the longest's minutes, or done: the titles; a tap lists them, running first.
+  const runningSaid = () => `${t('{n} running', { n: work.running.length })} · ${t('{n} min', { n: Math.max(...work.running.map((x) => minutesOf(x))) })}`;
+  // As the Work row: n running · the longest's minutes, or done: the titles; a tap lists them, running first.
   function drawFoot() {
-    foot.hidden = badge.hidden;
-    if (foot.hidden) return;
     const { running, recent } = work, now = Date.now(), s = settled(recent);
+    foot.hidden = !running.length && !recent.length;
+    if (foot.hidden) return;
     const said = running.length
-      ? [markIcon('running'), ` ${t('{n} running', { n: running.length })} · ${t('{n} min', { n: Math.max(...running.map((x) => minutesOf(x, now))) })}`]
+      ? [markIcon('running'), ` ${runningSaid()}`]
       : [markIcon(s), ` ${stateWord(s)}: ${recent.map((x) => x.title).join(', ')}`];
     foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawFoot(); keep(); } }, said),
       ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, markIcon(x.state), ` ${x.title} · ${stateWord(x.state)} · ${t('{n} min', { n: minutesOf(x, now) })}`)))] : []));
@@ -548,13 +580,31 @@ export function chatView(chatId) {
     try { if (!stick && /^#\/(?:view|folder|file)\//.test(location.hash)) sessionStorage.setItem(scrollKey, String(scroller.scrollTop)); } catch (e) { showError(e); }
   }
 
+  function onTab(name) {
+    const was = shownPane;
+    if (was === 'chat' && name !== 'chat') { left = stick ? null : scroller.scrollTop; follow = null; closeMenu(); }
+    shownPane = name;
+    el.setAttribute('data-tab', name);
+    paneEl.textContent = name === 'media' ? t('Media') : name === 'links' ? t('Links') : '';
+    paneEl.hidden = name === 'chat';
+    if (name === 'chat' && was !== 'chat') { if (left == null) toBottom(); else setTop(left); }
+    labelName();
+  }
+  // From the messages a pane is a new history entry, from the other pane the same one: Back returns to the messages.
+  function openPane(name) {
+    history[shownPane === 'chat' ? 'pushState' : 'replaceState']({ pane: name, chat: chatId }, '');
+    tabs.show(name);
+  }
+  const paneOfEntry = () => (globalThis.history?.state?.chat === chatId ? history.state.pane : 'chat');
+  const onPop = () => { dropdown.close(); const name = paneOfEntry(); if (name !== shownPane) tabs.show(name); };
+  window.addEventListener('popstate', onPop);
+
   // The chat's header, from its card in the chats list and the node's status.
   function describe(chats, status) {
     chat = chats.find((c) => c.id === chatId) ?? chat;
     me = status?.you?.name ?? null;
-    if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { folder.hidden = false; links ??= pathLinks(chatId); }
-    call.hidden = !(typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being);
-    if (chat.conversation) call.title = t('Call {name} in your own chat', { name: chat.being });
+    if (chat.kind !== 'dm' && status?.you?.role !== 'guest') { hasFolder = true; links ??= pathLinks(chatId); }
+    canCall = typeof window.egptNative?.startCall === 'function' && chat.kind !== 'dm' && status?.you?.role !== 'guest' && !!chat.being;
     titleEl.textContent = chat.title ?? chatId;
     if (chat.conversation && !chat.being) avatarEl.replaceChildren(icon('user'));
     else avatarEl.textContent = chat.emoji || '•';
@@ -574,6 +624,7 @@ export function chatView(chatId) {
     if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); at.el.classList.add('found'); }   // a search result: that message
     else if (back == null) toBottom();
     else { scroller.scrollTop = back; stick = scroller.scrollHeight - back - scroller.clientHeight < 80; }
+    if (paneOfEntry() !== 'chat') tabs.show(paneOfEntry());   // back here from the folder or the work queue, opened over a pane
     if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
   }
   // No copy of it and no answer: said, until the node's messages come.
@@ -601,6 +652,7 @@ export function chatView(chatId) {
       showError(e);
       if (unanswered(e)) unsaved();
       titleEl.textContent = chat.title ?? chatId;
+      labelName();
     }
   }
   // The phone's queued lines, under their ids: one with no row gets one, one whose row waits is sent again.
@@ -636,7 +688,7 @@ export function chatView(chatId) {
     onResize: keep,
     dispose() {
       keepScroll();
-      gone = true; window.removeEventListener('egpt-back', load); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       stopSpeech(); delete window.egptSpoken; stopPress(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();
