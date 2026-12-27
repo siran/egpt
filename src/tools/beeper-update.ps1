@@ -22,6 +22,8 @@
 #   beeper-update.cmd -DryRun         print the plan and stop (-WhatIf too)
 #   beeper-update.cmd -RestartOnly    no install, restart everything in order (a Beeper older than
 #                                     the installed one is still running)
+#   beeper-update.cmd -Only <name>    restart the running service egpt-beeper-<name> alone, the app
+#                                     untouched; refused (busy) while an update is running
 #   beeper-update.cmd -Force          reinstall even if not newer
 #   beeper-update.cmd -NoRelaunchGui  leave the app closed
 #   -NoElevate                        never ask for UAC
@@ -37,6 +39,7 @@
 param(
   [Alias('WhatIf')][switch] $DryRun,
   [switch] $RestartOnly,
+  [string] $Only,
   [switch] $Force,
   [switch] $NoRelaunchGui,
   [switch] $CloseAppOnly,
@@ -56,6 +59,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($Only) { $RestartOnly = $true }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $repo 'setup\beeper-desktop.ps1')
 
@@ -113,11 +117,12 @@ function Read-MachineState {
 }
 
 function Get-UpdatePlan($s) {
-  $running = @($s.services | Where-Object { $_.running } | ForEach-Object { $_.name })
+  $mine = @($s.services | Where-Object { $_.running -and (-not $Only -or $_.name -eq "egpt-beeper-$Only") })
+  $running = @($mine | ForEach-Object { $_.name })
   $p = [ordered]@{
     ok = $true; dryRun = [bool]$DryRun; flow = $(if ($running.Count) { 'services' } else { 'app' })
     from = $s.installed; to = $s.installed; install = (-not $RestartOnly)
-    stop = $running; closeApp = [bool]$s.appRunning; start = $running; relaunchApp = (([bool]$s.appRunning -or $RelaunchApp) -and -not $NoRelaunchGui)
+    stop = $running; closeApp = ([bool]$s.appRunning -and -not $Only); start = $running; relaunchApp = (([bool]$s.appRunning -or $RelaunchApp) -and -not $NoRelaunchGui -and -not $Only)
   }
   $refuse = { param($step, $err, $remedy) $p.ok = $false; $p.step = $step; $p.error = $err; if ($remedy) { $p.remedy = $remedy }; $p }
   if ($s.system) { return & $refuse 'identity' 'running as SYSTEM - Beeper is per-user; run this as the eGPT user' }
@@ -130,7 +135,8 @@ function Get-UpdatePlan($s) {
     if ($pd.adminRequired -and -not $s.elevated) { return & $refuse 'admin-rights' 'this download needs administrator rights' "run $selfCmd (it asks for administrator)" }
     $p.to = $pd.version
   }
-  $denied = @($s.services | Where-Object { $_.running -and -not $_.canControl } | ForEach-Object { $_.name })
+  if ($Only -and -not $running.Count) { return & $refuse 'service' "no running service egpt-beeper-$Only" }
+  $denied = @($mine | Where-Object { -not $_.canControl } | ForEach-Object { $_.name })
   if ($denied.Count) { return & $refuse 'permission' "this user may not stop/start $($denied -join ', ')" "run $grantCmd once as administrator" }
   return $p
 }
@@ -154,6 +160,7 @@ $plan = Get-UpdatePlan $state
 if (-not $plan.ok) {
   if (-not $DryRun -and -not $NoElevate -and -not $state.elevated -and $plan.step -in @('permission', 'admin-rights')) {
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-LocalAppData', "`"$LocalAppData`"", '-AppData', "`"$AppData`"", '-EgptHome', "`"$EgptHome`"")
+    if ($Only) { $a += @('-Only', $Only) }
     foreach ($k in 'RestartOnly', 'Force', 'NoRelaunchGui', 'RelaunchApp', 'Pause') { if (Get-Variable $k -ValueOnly) { $a += "-$k" } }
     if ($Installer) { $a += @('-Installer', "`"$Installer`"", '-Sha512', $Sha512) }
     Say "$($plan.error) - elevating..."
@@ -196,6 +203,12 @@ $t0 = Get-Date
 $tokens = Get-BeeperTokens -RepoRoot $repo -EgptHome $EgptHome
 $failStep = $null; $failErr = $null; $step = 'stop'
 $updateLock = Open-BeeperClaim (Get-BeeperUpdateLockPath $LocalAppData)
+if ($Only) {
+  $updater = Join-Path $LocalAppData 'beepertexts-updater'
+  if (-not $updateLock -or @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($updater, [StringComparison]::OrdinalIgnoreCase) }).Count) {
+    Done ([ordered]@{ ok = $false; step = 'busy'; error = 'a Beeper update is running' }) 1
+  }
+}
 # The app first: if it will not quit, nothing has been stopped, so nothing needs bringing back.
 # (eGPT closes it beforehand with -CloseAppOnly, so this is for a run started by hand.)
 if ($plan.closeApp) {
@@ -212,7 +225,7 @@ if ($plan.closeApp) {
 # A profile the app shares with a service (setup\beeper-desktop.ps1): holding its claim keeps the
 # reconciler from starting that service mid-install. Released before the services start.
 $claim = $null
-foreach ($s in Get-BeeperServices $exe) {
+foreach ($s in Get-BeeperServices $exe | Where-Object { $plan.stop -contains $_.Name -or -not $Only }) {
   $ap = [string](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.Name)\Parameters").AppParameters
   if (Test-BeeperSharedProfile $ap $AppData (Get-BeeperPreStartHook $s.Name)) { $claim = Open-BeeperClaim (Get-BeeperClaimPath (Get-BeeperShareProfile $ap $AppData)) }
 }
@@ -224,9 +237,9 @@ try {
     Stop-Service $svc -Force
     (Get-Service $svc).WaitForStatus('Stopped', '00:01:00')
   }
-  $deadline = (Get-Date).AddSeconds(15)
+  $deadline = (Get-Date).AddSeconds($(if ($Only) { 0 } else { 15 }))
   while ((Get-Process Beeper -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-  if (Get-Process Beeper -ErrorAction SilentlyContinue) { throw 'a Beeper.exe is still running; nothing was installed' }
+  if (-not $Only -and (Get-Process Beeper -ErrorAction SilentlyContinue)) { throw 'a Beeper.exe is still running; nothing was installed' }
 
   if ($plan.install) {
     # /S is NSIS silent; --updated tells it this is an update. No --force-run: the relaunch below is ordered.

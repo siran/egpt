@@ -219,6 +219,11 @@ export async function startBeeperBridge(opts = {}) {
     rediscover = null,
     telegramFriendPost = null,   // (post) => hands a friend bot's post to the Telegram limb instead of dropping it
     telegramBot = null,   // () => { id, username } | null: this node's bot; a chat it is in is the bot's to hear, so copies here are dropped
+    // The install answers its API but has refused the websocket for deafAfterMs, with an empty chat
+    // list or a 404: ({ since, status, hold }) on each such refusal; hold = setBeeperRestart.
+    onDeaf = null,
+    onHeard = () => {},   // the websocket is ready
+    deafAfterMs = 3 * 60_000,
     networks = [],   // empty = every network Beeper bridges
     // async (chatId) => { enabled, postsBack } for this chat's transcription (transcription-service.mjs).
     // Default: transcribe but never post, so a bridge with no host never announces itself.
@@ -1502,6 +1507,19 @@ export async function startBeeperBridge(opts = {}) {
   // --- WebSocket afferent (subscribe '*', handle message.upserted) ---
   let ws = null, _stopped = false, _wsReady = false, _reconnectTimer = null;
   let _reconnectMs = RECONNECT_MIN_MS;   // backs off to RECONNECT_MAX_MS while Beeper is down
+  let _refusedSince = null;
+
+  async function judgeRefusal(status) {
+    const since = (_refusedSince ??= Date.now());
+    if (!onDeaf || _beeperRestart || Date.now() - since < deafAfterMs) return;
+    if (status !== 404) {
+      try { const j = await api('GET', '/v1/chats'); if ((j?.items ?? j ?? []).length) return; }
+      catch { return; }   // the API does not answer either: another fault
+    }
+    if (_stopped || _refusedSince !== since) return;
+    try { await onDeaf({ since, status, hold: setBeeperRestart }); }
+    catch (e) { onLog(`beeper: onDeaf threw — ${e?.message ?? e}`); }
+  }
 
   // --- ear probe (ear-probe.mjs): this limb feeds it inbound text and restarts by dropping the
   // socket, which the 'close' handler redials.
@@ -1528,7 +1546,9 @@ export async function startBeeperBridge(opts = {}) {
       let ev; try { ev = JSON.parse(buf.toString()); } catch { return; }
       if (ev.type === 'ready') {
         _wsReady = true;
+        _refusedSince = null;
         _reconnectMs = RECONNECT_MIN_MS;
+        onHeard();
         try { ws.send(JSON.stringify({ type: 'subscriptions.set', requestID: 'egpt', chatIDs: ['*'] })); onLog('beeper: subscribed to all chats'); }
         catch (e) { onLog(`beeper: subscribe failed — ${e?.message ?? e}`); }
         return;
@@ -1571,7 +1591,12 @@ export async function startBeeperBridge(opts = {}) {
       _reconnectTimer = setTimeout(redial, _reconnectMs);
       _reconnectMs = Math.min(_reconnectMs * 2, RECONNECT_MAX_MS);
     });
-    ws.on('error', (e) => onLog(`beeper: WS error — ${e?.message ?? e}`));
+    ws.on('error', (e) => {
+      onLog(`beeper: WS error — ${e?.message ?? e}`);
+      const status = Number(/Unexpected server response: (\d+)/.exec(e?.message ?? '')?.[1]);
+      if (status) void judgeRefusal(status);
+      else if (e?.code === 'ECONNREFUSED') _refusedSince = null;
+    });
   }
   // Beeper takes the first free port from 23373, so a restarted Desktop can move: look the
   // install up before dialling. Neither failure may stop the reconnect loop.
@@ -1596,6 +1621,8 @@ export async function startBeeperBridge(opts = {}) {
       if (_beeperRestart) return;
       let end;
       _beeperRestart = { over: new Promise((r) => { end = r; }), end };
+      if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
+      _refusedSince = null;
       onLog('beeper: Beeper restarting for update — calls wait, no redial, no ear verdict');
       return;
     }
