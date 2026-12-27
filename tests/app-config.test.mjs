@@ -1,0 +1,267 @@
+// app-config.test.mjs — GET/PUT /app/config (src/spine/app-config.mjs behind the app limb): a real loopback server over a
+// config.yaml in a temp folder. Secrets and personal values never leave the node, a stale write is refused, the file is
+// replaced whole with a backup, its comments kept; an operator device's alone.
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtemp, rm, readFile, writeFile, readdir } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as YAML from 'yaml';
+import { startAppBridge } from '../src/bridges/app.mjs';
+import { createAppDevices } from '../src/bridges/app-devices.mjs';
+import { createAppConfig } from '../src/spine/app-config.mjs';
+import { assertConfig } from '../src/spine/boot.mjs';
+import { configTextWith, configTextWithout } from '../src/tools/config-io.mjs';
+import { freeSafeHttpPort } from './free-safe-http-port.mjs';
+
+const SECRETS = ['FAKE-tx-secret-1', 'FAKE-oauth-2', 'Fakename Person', 'FAKE-sender-3', 'FAKE-voice-4'];
+const YAML_TEXT = `# my node
+node_name: kg            # who I am
+user_name: "${SECRETS[2]}"
+agents:
+  egpt: { configuration: egpt }
+# the thinking marks
+dispatch:
+  # which marks
+  thinking_train: emoji   # or bubble
+  bot_quiet: false
+transcription:
+  server:
+    token: ${SECRETS[0]}
+sandbox_oauth_token: ${SECRETS[1]}
+media_flood:
+  never_ban:
+    - ${SECRETS[3]}
+synthesizer: { server: { token: ${SECRETS[4]} } }
+public_commands:
+  # anyone
+  - send   # files
+  - end
+`;
+
+const live = [];
+afterEach(async () => { while (live.length) await live.pop()(); });
+
+async function node({ text = YAML_TEXT, config = true, now } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'egpt-app-config-'));
+  const file = join(dir, 'config.yaml');
+  await writeFile(file, text, 'utf8');
+  const running = YAML.parse(text.startsWith('#') ? text : YAML_TEXT);
+  const lines = [], audits = [];
+  const port = await freeSafeHttpPort();
+  const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
+  const b = await startAppBridge({
+    port, stateDir: dir, devices, node: () => ({ name: 'kg', version: '0' }), onIncoming: () => {}, onLog: (m) => lines.push(m),
+    config: config ? createAppConfig({ path: file, running: () => running, check: assertConfig, audit: async (device, path) => audits.push([device, path]), log: (m) => lines.push(m), ...(now ? { now: () => now(file) } : {}) }) : null,
+  });
+  live.push(async () => { await b.stop(); await devices.flush(); await rm(dir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${port}/app/`;
+  let token = null;
+  const call = async (method, path, body, headers = {}) => {
+    const r = await fetch(`${base}${path}`, { method, headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    const raw = await r.text();
+    return { status: r.status, raw, body: raw ? JSON.parse(raw) : null, headers: r.headers };
+  };
+  const pair = async (code) => { token = (await call('POST', 'pair', { code, device: 'Pixel' })).body.token; };
+  await pair(devices.issue('pixel').code);
+  const on = () => readFile(file, 'utf8');
+  const option = async (path) => (await call('GET', 'config')).body.options.find((o) => o.path === path);
+  const put = (body) => call('PUT', 'config', body);
+  return { dir, file, base, call, pair, devices, on, option, put, lines, audits, setToken: (t) => { token = t; } };
+}
+const noSecret = (...texts) => { for (const t of texts) for (const s of SECRETS) expect(t).not.toContain(s); };
+const beside = async (n) => (await readdir(n.dir)).filter((f) => f.startsWith('config.yaml.'));
+
+describe('GET /app/config', () => {
+  it('groups and options with the value, the default and whether the file sets it; secrets and personal values only as set', async () => {
+    const n = await node();
+    const r = await n.call('GET', 'config');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ node: 'kg', pending: [], auto_restart: false });
+    expect(r.body.groups.map((g) => g.id)).toContain('voice');
+    const of = (p) => r.body.options.find((o) => o.path === p);
+    expect(of('dispatch.bot_quiet')).toMatchObject({ set: true, value: false, default: true, restart: false, type: 'switch' });
+    expect(of('dispatch.thinking_frame_ms')).toMatchObject({ set: false, value: 2000, default: 2000 });
+    expect(of('transcription_service.listening_reaction')).toMatchObject({ choices: [false, true, 'operator'], value: false, restart: true });
+    for (const p of ['transcription.server.token', 'sandbox_oauth_token', 'user_name', 'media_flood.never_ban', 'synthesizer.server.token']) {
+      expect(of(p).set, p).toBe(true);
+      expect(Object.keys(of(p)), p).not.toEqual(expect.arrayContaining(['value']));
+      expect('default' in of(p), p).toBe(false);
+    }
+    noSecret(r.raw, n.lines.join('\n'));
+  });
+
+  it('a system message\'s default is the language pack\'s; a dispatch setting inherited from the older whatsapp block says so', async () => {
+    const n = await node({ text: `${YAML_TEXT}language: es_VE\nwhatsapp: { auto_e_default: accum }\n` });
+    const es = YAML.parse(await readFile(new URL('../config/locales/es_VE.yaml', import.meta.url), 'utf8')).system_messages;
+    expect((await n.option('system_messages.started')).default).toBe(es.started);
+    expect(await n.option('dispatch.auto_default_mode')).toMatchObject({ set: false, value: 'accum', inherited: 'whatsapp.auto_e_default' });
+  });
+});
+
+describe('PUT /app/config', () => {
+  it('writes one value: comments and every other byte kept, the old file kept as a backup, audited without the value', async () => {
+    const n = await node();
+    const r = await n.put({ path: 'dispatch.thinking_train', value: 'bubble', was: 'emoji' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ applies: 'now', pending: [], option: { value: 'bubble', set: true } });
+    expect(await n.on()).toBe(YAML_TEXT.replace('thinking_train: emoji   # or bubble', 'thinking_train: bubble   # or bubble'));
+    const [bak, ...more] = await beside(n);
+    expect(more).toEqual([]);
+    expect(bak).toMatch(/^config\.yaml\.bak-app-\d{8}T\d{6}$/);
+    expect(await readFile(join(n.dir, bak), 'utf8')).toBe(YAML_TEXT);
+    expect(n.audits).toEqual([['pixel', 'dispatch.thinking_train']]);
+    expect(n.lines.filter((l) => l.startsWith('config:'))).toEqual(['config: set dispatch.thinking_train by pixel']);
+  });
+
+  it('the last ten backups are kept', async () => {
+    let t = Date.UTC(2026, 11, 1);
+    const n = await node({ now: () => (t += 1000) });
+    for (let i = 0; i < 12; i++) expect((await n.put({ path: 'dispatch.thinking_train', value: i % 2 ? 'emoji' : 'bubble', was: i % 2 ? 'bubble' : 'emoji' })).status).toBe(200);
+    expect(await beside(n)).toHaveLength(10);
+  });
+
+  it('a switch written as a word reads as what it means, and is changed as one', async () => {
+    const n = await node({ text: `${YAML_TEXT}reply_in_side_group: on\n` });
+    expect(await n.option('reply_in_side_group')).toMatchObject({ set: true, value: true });
+    expect((await n.put({ path: 'reply_in_side_group', value: false, was: true })).body.option).toMatchObject({ value: false });
+    const named = await node({ text: `${YAML_TEXT}reply_in_side_group: Club SI\n` });
+    expect(await named.option('reply_in_side_group')).toMatchObject({ odd: true });
+  });
+
+  it('a key that waits for a restart says so, and stays pending for every later answer', async () => {
+    const n = await node();
+    const r = await n.put({ path: 'transcription_service.listening_reaction', value: 'operator', was: null });
+    expect(r.body).toMatchObject({ applies: 'restart', pending: ['transcription_service'] });
+    expect((await n.call('GET', 'config')).body.pending).toEqual(['transcription_service']);
+    // the spine takes nothing in while one waits, so a live key waits too
+    expect((await n.put({ path: 'dispatch.bot_quiet', value: true, was: false })).body.applies).toBe('restart');
+    expect(YAML.parse(await n.on()).transcription_service).toEqual({ listening_reaction: 'operator' });
+  });
+
+  it('unset removes the key\'s own line: back to the default, the comments above it left', async () => {
+    const n = await node();
+    const r = await n.put({ path: 'dispatch.thinking_train', unset: true, was: 'emoji' });
+    expect(r.body.option).toMatchObject({ set: false, value: 'emoji' });
+    expect(await n.on()).toBe(YAML_TEXT.replace('  thinking_train: emoji   # or bubble\n', ''));
+  });
+
+  it('a list keeps the comment of each item that stays', async () => {
+    const n = await node();
+    expect((await n.put({ path: 'public_commands', value: ['send', 'side'], was: ['send', 'end'] })).status).toBe(200);
+    expect(await n.on()).toContain('public_commands:\n  # anyone\n  - send   # files\n  - side\n');
+  });
+
+  it('a secret is replaced, write-only: was is whether it was set, and it is in no answer or log', async () => {
+    const n = await node();
+    const r = await n.put({ path: 'transcription.server.token', value: 'FAKE-new-secret', was: true });
+    expect(r.status).toBe(200);
+    expect(r.body.option).toMatchObject({ set: true });
+    expect(YAML.parse(await n.on()).transcription.server.token).toBe('FAKE-new-secret');
+    const bad = await n.put({ path: 'transcription.server.token', value: ['FAKE-new-secret'], was: true });
+    expect(bad.status).toBe(400);
+    const stale = await n.put({ path: 'transcription.server.token', value: 'x', was: false });
+    expect(stale.status).toBe(409);
+    for (const t of [r.raw, bad.raw, stale.raw, n.lines.join('\n'), JSON.stringify(n.audits)]) { expect(t).not.toContain('FAKE-new-secret'); noSecret(t); }
+  });
+
+  it('400 with a plain reason for what the catalogue does not allow, and the file is not touched', async () => {
+    const n = await node();
+    const cases = [
+      [{ path: 'agents.egpt.model', value: 'x', was: null }, /unknown option/],
+      [{ path: 'dispatch.bot_quiet', value: 'yes', was: false }, /takes true or false/],
+      [{ path: 'dispatch.thinking_train', value: 'loud', was: 'emoji' }, /takes one of: emoji, bubble/],
+      [{ path: 'echo_coverage_similarity', value: 2, was: null }, /1 or less/],
+      [{ path: 'transcriptor.port', value: 1.5, was: null }, /whole number/],
+      [{ path: 'compaction.cooling', value: 'soon', was: null }, /a time/],
+      [{ path: 'compaction.ratio', value: 40, was: null }, /share/],
+      [{ path: 'default_time_zone', value: 'Mars/Base', was: null }, /time zone/],
+      [{ path: 'transcription_service.use_config', value: 'nope', was: null }, /none defined/],
+      [{ path: 'public_commands', value: 'send', was: ['send', 'end'] }, /a list/],
+      [{ path: 'node_name', value: 'other', was: 'kg' }, /by hand/],
+      [{ path: 'dispatch.bot_quiet', value: true }, /was/],
+      [{ path: 'dispatch.bot_quiet', was: false }, /value, or unset/],
+    ];
+    for (const [body, reason] of cases) {
+      const r = await n.put(body);
+      expect(r.status, JSON.stringify(body)).toBe(400);
+      expect(r.body.error).toMatch(reason);
+    }
+    expect(await n.on()).toBe(YAML_TEXT);
+    expect(await beside(n)).toEqual([]);
+  });
+
+  it('400 for a change the node would not boot with', async () => {
+    const n = await node();
+    const r = await n.put({ path: 'transcription_service.echo.peer_priority', value: ['other'], was: null });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toContain('echo peer set');
+    expect(await n.on()).toBe(YAML_TEXT);
+  });
+
+  it('409 when the file no longer holds what was read', async () => {
+    const n = await node();
+    await writeFile(n.file, YAML_TEXT.replace('bot_quiet: false', 'bot_quiet: true'), 'utf8');
+    const r = await n.put({ path: 'dispatch.bot_quiet', value: true, was: false });
+    expect(r.status).toBe(409);
+    expect(await n.on()).toContain('bot_quiet: true');
+    expect(await beside(n)).toEqual([]);
+  });
+
+  it('409 when the file changes while it is being saved: the other writer\'s text stays, no temp file left', async () => {
+    const theirs = `${YAML_TEXT}theme: dark\n`;
+    const n = await node({ now: (file) => { writeFileSync(file, theirs); return Date.UTC(2020, 0, 1); } });
+    expect((await n.put({ path: 'dispatch.bot_quiet', value: true, was: false })).status).toBe(409);
+    expect(await n.on()).toBe(theirs);
+    expect((await beside(n)).filter((f) => f.includes('tmp'))).toEqual([]);
+  });
+
+  it('a file that does not parse is neither read out nor written over', async () => {
+    const n = await node({ text: `node_name: kg\nsandbox_oauth_token: ${SECRETS[1]}: [\n` });
+    const get = await n.call('GET', 'config'), put = await n.put({ path: 'echo', value: false, was: null });
+    expect([get.status, put.status]).toEqual([409, 409]);
+    noSecret(get.raw, put.raw, n.lines.join('\n'));
+    expect(await beside(n)).toEqual([]);
+  });
+
+  it('two writes at once both land', async () => {
+    const n = await node();
+    const all = await Promise.all([n.put({ path: 'echo', value: false, was: null }), n.put({ path: 'liveness.every_ms', value: 9000, was: null })]);
+    expect(all.map((r) => r.status)).toEqual([200, 200]);
+    expect(YAML.parse(await n.on())).toMatchObject({ echo: false, liveness: { every_ms: 9000 } });
+  });
+
+  it('an operator device\'s alone; a cookie\'s write needs X-Egpt-App; 404 on a node that offers none', async () => {
+    const n = await node();
+    const cookie = /egpt_app=[^;]+/.exec((await n.call('POST', 'ui/session')).headers.get('set-cookie'))[0];
+    n.setToken(null);
+    expect((await n.call('GET', 'config')).status).toBe(401);
+    expect((await n.call('PUT', 'config', { path: 'echo', value: false, was: null }, { Cookie: cookie })).status).toBe(403);
+    await n.pair(n.devices.issue(null, { guest: 'Maria' }).code);
+    expect((await n.call('GET', 'config')).status).toBe(403);
+    expect((await n.put({ path: 'echo', value: false, was: null })).status).toBe(403);
+    expect(await n.on()).toBe(YAML_TEXT);
+    const none = await node({ config: false });
+    expect((await none.call('GET', 'config')).status).toBe(404);
+  });
+});
+
+describe('the config.yaml writer', () => {
+  const cases = [
+    ['a: { x: 1 }\n', 'a.y', true, 'a: { x: 1, y: true }\n'],
+    ['a: {}\n', 'a.b.c', 1, 'a: { b: { c: 1 } }\n'],
+    ['k:\nz: 1\n', 'k', 'v', 'k: v\nz: 1\n'],
+    ['a:\n# next\nd: 2\n', 'a.b', 1, 'a:\n  b: 1\n# next\nd: 2\n'],
+    ['a: 1\r\n', 'b.c', 2, 'a: 1\r\nb:\r\n  c: 2\r\n'],
+    ['t: |\n  x\nz: 1\n', 't', 'p\nq', 't: "p\\nq"\nz: 1\n'],
+  ];
+  it('sets into flow maps, empty blocks, CRLF files and over a block scalar', () => {
+    for (const [from, key, value, to] of cases) expect(configTextWith(from, key, value), from).toBe(to);
+  });
+  it('removes one key, flow or block; an absent one changes nothing', () => {
+    expect(configTextWithout('a: { x: 1, y: 2 }\n', 'a.x')).toBe('a: { y: 2 }\n');
+    expect(configTextWithout('a: { x: 1, y: 2 }\n', 'a.y')).toBe('a: { x: 1 }\n');
+    expect(configTextWithout('a:\n  b: 1\nd: 2\n', 'a.b')).toBe('a:\nd: 2\n');
+    expect(configTextWithout('a: 1\n', 'b.c')).toBe('a: 1\n');
+  });
+});

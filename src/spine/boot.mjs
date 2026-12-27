@@ -26,6 +26,7 @@ import { AYDE_USERS_FILE } from '../bridges/http-ayde.mjs';
 import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
+import { createAppConfig } from './app-config.mjs';
 import { createAppPeople } from './app-people.mjs';
 import { createAppPics, beeperMediaRoots } from './app-pics.mjs';
 import { startMcpBridge, isMcpChatId, isOpenConnector, isSignedInConnector, connectorsOf } from '../bridges/mcp.mjs';
@@ -2822,6 +2823,8 @@ ${more}`, 'utf8');
       health: appHealth,
       // POST /app/node/restart: the /restart command's own exit (announceAndExit 43, the same drain and lines), audited as the command is.
       restart: async (device) => { await commands.audit({ chatName: 'app', senderName: device }, 'restart'); await announceAndExit(43); },
+      // GET/PUT /app/config: config.yaml's options, a change audited as /config.
+      config: createAppConfig({ path: CONFIG_YAML_PATH, running: () => cfg, check: assertConfig, audit: (device, path) => commands.audit({ chatName: 'app', senderName: device }, `config ${path}`), log: alog }),
       beingOf: appBeingOf,
       signsOf: (being) => [cfg.bridge_signature_close ?? '', agentSignatureCloseOf(being)],
       // Every being here; for a guest, those that take it (router.mayWake: its id or guest:* named, never '*'), asked as

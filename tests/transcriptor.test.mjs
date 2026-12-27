@@ -199,13 +199,13 @@ describe('transcriptor server — one decode at a time', () => {
 });
 
 // A 413 REFUSES ONE FILE (operator 2026-09-16). The worker used to destroy the request the moment it
-// crossed the 32 MB cap, so its documented 413 was never written: the client saw a connection reset
+// crossed the body cap, so its documented 413 was never written: the client saw a connection reset
 // ("fetch failed", ECONNRESET) - indistinguishable from a worker that is down.
 describe('transcriptor server — a body over the cap', () => {
   it('is answered 413, not a connection reset, and the client error carries status 413; the next note is served', async () => {
     const { calls, endpoint } = await startServer();
     const big = join(dir, 'video.mp4');
-    writeFileSync(big, Buffer.alloc(32 * 1024 * 1024 + 1, 7));
+    writeFileSync(big, Buffer.alloc(50 * 1024 * 1024 + 1, 7));
     const err = await transcribeViaEndpoint(big, { endpoint, keyB64: KEY }).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err.message).toMatch(/413/);
@@ -631,7 +631,7 @@ describe('transcriptor — "do you have this sha?" first, and a memory that outl
   it('LOCK: a file over the cap — unknown to the lookup, then 413 carrying status 413; the next note is served', async () => {
     const c = counting(); const logs = [];
     const w = await startServer({ transcribe: c.transcribe, onLog: (m) => logs.push(m) });
-    const big = fileOf('video', Buffer.alloc(32 * 1024 * 1024 + 1, 7));
+    const big = fileOf('video', Buffer.alloc(50 * 1024 * 1024 + 1, 7));
     const err = await transcribeViaEndpoint(big, { endpoint: w.endpoint, keyB64: KEY }).catch((e) => e);
     expect(err.status).toBe(413);
     expect(logs.some((m) => /lookup [0-9a-f]{12} from \S+ unknown — the audio follows/.test(m))).toBe(true);

@@ -231,6 +231,19 @@ export async function startWhisperServer({
 
   const handle = {
     url,
+    // For a server that no longer answers: kill our child (the exit handler respawns it) and wait for the new one.
+    restart: async () => {
+      const old = proc;
+      if (stopped || adopted || !old) return false;
+      ready = false;
+      old.kill();
+      const deadline = Date.now() + readyTimeoutMs;
+      while (!ready && !stopped && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, READY_POLL_MS));
+        if (proc && proc !== old) ready = await pingReady();
+      }
+      return true;
+    },
     // An adopted server has no `proc` of ours — its liveness is the probe's verdict.
     isAlive: () => ready && (adopted || !!proc),
     // True when this server belongs to someone else (a service, another spine).
@@ -250,11 +263,143 @@ export async function startWhisperServer({
   return handle;
 }
 
+// One decode at a time on one server. A fresh note goes before the next piece of a long recording; recordings already
+// started resume oldest first. take() -> { ready, between, release }.
+export function createTurns() {
+  let busy = false, seq = 0;
+  const fresh = [], resumed = [];
+  const pass = () => { const w = fresh.shift() ?? resumed.shift(); if (w) w.go(); else busy = false; };
+  const wait = (list, n) => new Promise((go) => {
+    if (!busy) { busy = true; return go(); }
+    list.push({ n, go });
+    list.sort((a, b) => a.n - b.n);
+  });
+  return function take() {
+    const n = seq++;
+    return {
+      ready: wait(fresh, n),
+      release: pass,
+      between: async () => {
+        if (!fresh.length && !(resumed[0]?.n < n)) return;
+        const again = wait(resumed, n);
+        pass();
+        await again;
+      },
+    };
+  };
+}
+
+// ── LONG RECORDINGS ARE DECODED IN PIECES ────────────────────────────────────
+// Up to PIECE_MAX_SEC is one request. Longer is cut at the quietest 0.3s between PIECE_MIN_SEC and PIECE_MAX_SEC, so
+// a waiting note is at most one piece away (~15s on the GPU). No piece is shorter than PIECE_TAIL_SEC.
+export const PIECE_MAX_SEC = 60;
+const PIECE_MIN_SEC = 40;
+const PIECE_TAIL_SEC = 10;
+const BYTES_PER_SEC = 32_000;                                // 16kHz mono s16le
+const FRAME = BYTES_PER_SEC / 50, QUIET_FRAMES = 15;         // 20ms frames
+
+function wavData(bytes) {
+  if (bytes.toString('latin1', 0, 4) !== 'RIFF') return null;
+  for (let at = 12; at + 8 <= bytes.length;) {
+    const size = bytes.readUInt32LE(at + 4);
+    if (bytes.toString('latin1', at, at + 4) === 'data') return bytes.subarray(at + 8, at + 8 + size);
+    at += 8 + size + (size & 1);
+  }
+  return null;
+}
+
+function wavOf(data) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVEfmt ', 8);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(16000, 24); h.writeUInt32LE(BYTES_PER_SEC, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+// The middle of the quietest window within [from, to); the latest of equals.
+function quietestCut(data, from, to) {
+  const energy = [];
+  for (let f = from; f + FRAME <= to; f += FRAME) {
+    let e = 0;
+    for (let i = f; i < f + FRAME; i += 2) { const s = data.readInt16LE(i); e += s * s; }
+    energy.push(e);
+  }
+  let sum = 0, best = Infinity, at = 0;
+  for (let i = 0; i < energy.length; i++) {
+    sum += energy[i] - (energy[i - QUIET_FRAMES] ?? 0);
+    if (i >= QUIET_FRAMES - 1 && sum <= best) { best = sum; at = i; }
+  }
+  return from + (at - (QUIET_FRAMES >> 1)) * FRAME;
+}
+
+// A converted wav → the wavs to send, in order. A short one (or not a wav) is itself, untouched.
+export function splitWav(bytes) {
+  const data = wavData(bytes);
+  if (!data || data.length <= PIECE_MAX_SEC * BYTES_PER_SEC) return [bytes];
+  const pieces = [];
+  let at = 0;
+  while (data.length - at > PIECE_MAX_SEC * BYTES_PER_SEC) {
+    const to = Math.min(at + PIECE_MAX_SEC * BYTES_PER_SEC, data.length - PIECE_TAIL_SEC * BYTES_PER_SEC);
+    const cut = quietestCut(data, at + PIECE_MIN_SEC * BYTES_PER_SEC, to - (to % 2));
+    pieces.push(wavOf(data.subarray(at, cut)));
+    at = cut;
+  }
+  pieces.push(wavOf(data.subarray(at)));
+  return pieces;
+}
+
+// ── A GIVEN-UP DECODE IS NEVER OVERLAPPED ────────────────────────────────────
+// Aborting the request does not surely stop the server's decode (only newer builds notice the closed connection).
+// /inference holds one lock, so a request with no file is answered only once the server is free. One that is not
+// answered either is stuck: restart it, when it is ours to restart.
+async function settle(url, ms, restart, log) {
+  const probe = new FormData();
+  probe.append('probe', '1');
+  try {
+    await (await fetch(`${url}/inference`, { method: 'POST', body: probe, signal: AbortSignal.timeout(ms) })).arrayBuffer();
+  } catch (e) {
+    if (e?.name !== 'TimeoutError') return;                  // nothing listens: nothing decodes
+    const restarted = await restart?.();
+    log(`whisper-server: still busy ${ms}ms after a request was given up — ${restarted ? 'restarted it' : 'it is not ours to restart'}`);
+  }
+}
+
+const FETCH_CEILING_MS = 290_000;                            // fetch() itself gives up on a response at 300s
+
+async function infer(wav, { url, language, audio_ctx, timeoutMs, restart, detect }, log) {
+  const sec = wavDurationSec(wav.length);
+  const form = new FormData();
+  form.append('file', new Blob([wav], { type: 'audio/wav' }), 'audio.wav');
+  form.append('response_format', detect ? 'verbose_json' : 'json');
+  form.append('temperature', '0');
+  if (language) form.append('language', String(language));
+  const ac = audio_ctx === 'auto' ? audioCtxFor(sec) : null;
+  if (ac != null) form.append('audio_ctx', String(ac));
+  if (detect) {
+    form.append('token_timestamps', 'false');                // else verbose_json wraps the text mid-word
+    form.append('no_language_probabilities', 'true');
+  }
+  const base = url.replace(/\/+$/, '');
+  const limit = Math.ceil(Math.min(timeoutMs + 2000 * sec, FETCH_CEILING_MS));
+  let res, body;
+  try {
+    res = await fetch(`${base}/inference`, { method: 'POST', body: form, signal: AbortSignal.timeout(limit) });
+    body = await res.text();
+  } catch (e) {
+    await settle(base, limit, restart, log);
+    throw e;
+  }
+  if (!res.ok) throw new Error(`/inference ${res.status}: ${body.slice(0, 200)}`);
+  try { return JSON.parse(body); } catch { return {}; }
+}
+
 // Transcribe one audio file via a running whisper-server's /inference.
 // Converts to 16kHz WAV first (whisper's required input), POSTs multipart,
 // returns the transcript text (or null on empty). Throws on transport/HTTP
-// error so the caller can fall back.
-export async function transcribeViaWhisperServer(audioPath, { url, ffmpeg = 'ffmpeg', language, audio_ctx, timeoutMs = 120_000, convert = convertToWav16k }, log = () => {}, meta = null) {
+// error so the caller can fall back. `timeoutMs` is the floor of a request's limit (2s more per second of audio);
+// `between` is awaited between the pieces of a long recording.
+export async function transcribeViaWhisperServer(audioPath, { url, ffmpeg = 'ffmpeg', language, audio_ctx, timeoutMs = 120_000, convert = convertToWav16k, restart, between }, log = () => {}, meta = null) {
   const t0 = Date.now();
   let wav;
   try {
@@ -262,22 +407,21 @@ export async function transcribeViaWhisperServer(audioPath, { url, ffmpeg = 'ffm
     const bytes = await readFile(wav);
     const durationSec = wavDurationSec(bytes.length);   // duration from the WAV we just made (#3)
     if (meta) meta.durationSec = durationSec;
-    const form = new FormData();
-    form.append('file', new Blob([bytes], { type: 'audio/wav' }), 'audio.wav');
-    form.append('response_format', 'json');
-    form.append('temperature', '0');
-    if (language) form.append('language', String(language));
-    const ac = audio_ctx === 'auto' ? audioCtxFor(durationSec) : null;
-    if (ac != null) form.append('audio_ctx', String(ac));
-    const res = await fetch(`${url.replace(/\/+$/, '')}/inference`, {
-      method: 'POST',
-      body: form,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) throw new Error(`/inference ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    const j = await res.json().catch(() => ({}));
-    const text = String(j.text ?? '').trim();
-    log(`whisper-server: ${audioPath.split(/[\\/]/).pop()} → ${text.length}ch in ${Date.now() - t0}ms`);
+    const pieces = splitWav(bytes);
+    // With no language set, the first piece that has text names it for the rest: a whole-file request also detects
+    // it once, from the start.
+    let lang = language, detect = pieces.length > 1 && (!language || language === 'auto');
+    const texts = [];
+    for (const [i, piece] of pieces.entries()) {
+      if (i) await between?.();
+      const j = await infer(piece, { url, language: lang, audio_ctx, timeoutMs, restart, detect }, log);
+      const part = String(j.text ?? '').trim();
+      if (!part) continue;
+      texts.push(part);
+      if (detect && j.language && !['auto', 'unknown'].includes(j.language)) { lang = j.language; detect = false; }
+    }
+    const text = texts.join('\n');
+    log(`whisper-server: ${audioPath.split(/[\\/]/).pop()} → ${text.length}ch in ${Date.now() - t0}ms${pieces.length > 1 ? ` (${pieces.length} pieces)` : ''}`);
     return text || null;
   } finally {
     if (wav) { try { await unlink(wav); } catch { /* ignore */ } }
@@ -288,8 +432,8 @@ export async function transcribeViaWhisperServer(audioPath, { url, ffmpeg = 'ffm
 // startTranscriptorServer's `transcribe` option expects — bound to a
 // running server. Errors return null so the worker reports a 422 (and the
 // main spine falls back to its local whisper), never a 500 storm.
-export function makeWhisperServerTranscriber({ url, ffmpeg, language, audio_ctx, timeoutMs, convert }) {
-  return async function transcribe(audioPath, cfg = {}, log = () => {}, meta = null) {
+export function makeWhisperServerTranscriber({ url, ffmpeg, language, audio_ctx, timeoutMs, convert, restart }) {
+  return async function transcribe(audioPath, cfg = {}, log = () => {}, meta = null, between) {
     try {
       return await transcribeViaWhisperServer(audioPath, {
         url,
@@ -298,6 +442,8 @@ export function makeWhisperServerTranscriber({ url, ffmpeg, language, audio_ctx,
         audio_ctx: cfg.audio_ctx ?? audio_ctx,
         timeoutMs,
         convert,
+        restart,
+        between,
       }, log, meta);
     } catch (e) {
       log(`whisper-server: transcribe failed — ${e?.message ?? e}`);
