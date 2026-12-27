@@ -13,7 +13,7 @@ import { asQuote, clip, selectionQuoter } from './quote.js';
 import { imageViewer } from './viewer.js';
 import { chatTabs } from './chat-tabs.js';
 import { rowMenu } from './archive.js';
-import { markIcon, chatWork, minutesOf, settled, stateWord } from './work.js';
+import { markIcon, chatWork, clocks, byRank, settled, stateWord } from './work.js';
 import { icon } from './icons.js';
 import { folderHref, fileHref, pathLinks } from './folder.js';
 import { recorder, voiceSupported } from './voice.js';
@@ -139,6 +139,7 @@ export function chatView(chatId) {
   const seeing = (card) => { if (!document.hidden && !gone) markSeen(card?.conversation ?? chatId, card?.in); };
   const seeAgain = () => api('chats').then((cs) => seeing(cs.find((c) => c.id === chatId))).catch(showError);
   let work = null, tick = null;
+  const clock = clocks();
   const foot = h('div', { class: 'workfoot', hidden: true });
   let footAt = null, footOpen = false;
   const staged = [];
@@ -472,6 +473,7 @@ export function chatView(chatId) {
   function drawBadge() {
     clearTimeout(tick);
     work = jobs.now();
+    clock.clear();
     const { running, recent } = work, s = settled(recent);
     workRow.replaceChildren(markIcon(running.length ? 'running' : s), h('span', {}, t('Work'), h('span', { class: 'sub' }, running.length ? runningSaid() : stateWord(s))));
     workDot.hidden = !running.length;
@@ -479,16 +481,17 @@ export function chatView(chatId) {
     labelName();
     drawFoot();
   }
-  const runningSaid = () => `${t('{n} running', { n: work.running.length })} · ${t('{n} min', { n: Math.max(...work.running.map((x) => minutesOf(x))) })}`;
+  // With the time of the one running longest.
+  const runningSaid = () => [`${t('{n} running', { n: work.running.length })} · `, clock.said([...work.running].sort(byRank).at(-1))];
   function drawFoot() {
-    const { running, recent } = work, now = Date.now(), s = settled(recent);
+    const { running, recent } = work, s = settled(recent);
     foot.hidden = !running.length && !recent.length;
     if (foot.hidden) return;
     const said = running.length
-      ? [markIcon('running'), ` ${runningSaid()}`]
+      ? [markIcon('running'), ' ', runningSaid()]
       : [markIcon(s), ` ${stateWord(s)}: ${recent.map((x) => x.title).join(', ')}`];
-    foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawFoot(); keep(); } }, said),
-      ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, markIcon(x.state), ` ${x.title} · ${stateWord(x.state)} · ${t('{n} min', { n: minutesOf(x, now) })}`)))] : []));
+    foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawBadge(); keep(); } }, said),
+      ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, markIcon(x.state), ` ${x.title} · ${stateWord(x.state)} · `, clock.said(x))))] : []));
   }
   const jobs = chatWork(() => chat, drawBadge);
   drawBadge();
@@ -855,7 +858,7 @@ export function chatView(chatId) {
     stage: stageDropped,
     dispose() {
       keepScroll();
-      gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
+      gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clock.dispose(); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
       document.removeEventListener('keydown', onKey); hideToast(); picking.dispose();
       stopSpeech(); delete window.egptSpoken; stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();

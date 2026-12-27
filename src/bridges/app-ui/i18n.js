@@ -328,6 +328,8 @@ export const ES = {
   "{name} is in no other conversation here.": "{name} no está en ninguna otra conversación aquí.",
   "{name} is {size}; the server takes up to {max}": "{name} pesa {size}; el servidor admite hasta {max}",
   "{n} min": "{n} min",
+  "{n} s": "{n} s",
+  "{h} h {m} min": "{h} h {m} min",
   "{n} new": "{n} nuevos",
   "{n} running": "{n} en marcha",
   "{rss} (heap {heap})": "{rss} (heap {heap})",

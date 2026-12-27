@@ -46,7 +46,7 @@ let routes, streams, fetched, loc;
 
 beforeEach(() => {
   vi.resetModules();
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   vi.setSystemTime(T);
   streams = [];
   fetched = [];
@@ -134,11 +134,11 @@ describe('a chat', () => {
     expect(feet()).toHaveLength(1);
     expect(footOf(rows()[2])).toBe(feet()[0]);
     expect(feet()[0].hidden).toBe(false);
-    expect(feet()[0].text()).toBe('[settings] 2 running · 4 min');
+    expect(feet()[0].text()).toBe('[settings] 2 running · 4:00');
     expect(badge.text()).toBe('[settings] 2 running');
     tap();
     expect(feet()[0].find((e) => e.className === 'worksum')['aria-expanded']).toBe('true');
-    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['[settings] Lint · running · 1 min', '[settings] Run the audit · running · 4 min']);
+    expect(feet()[0].all((e) => e.tagName === 'li').map((e) => e.text())).toEqual(['[settings] Lint · running · 1:00', '[settings] Run the audit · running · 4:00']);
 
     push(own(), line(6, 'e', 'otra'));
     expect(feet()).toHaveLength(1);
@@ -151,7 +151,7 @@ describe('a chat', () => {
     expect(footOf(rows()[4])).toBe(feet()[0]);
 
     await vi.advanceTimersByTimeAsync(2 * min);
-    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('[settings] 2 running · 6 min');
+    expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('[settings] 2 running · 6:00');
     push(node(), { node_work: E('a', 'done', { title: 'Run the audit', ended_ts: Date.now(), minutes: 9 }) });
     push(node(), { node_work: E('b', 'done', { title: '<img src=x onerror=alert(1)>', ended_ts: Date.now(), minutes: 2 }) });
     expect(feet()[0].find((e) => e.className === 'worksum').text()).toBe('[check] done: Run the audit, <img src=x onerror=alert(1)>');
@@ -176,11 +176,50 @@ describe('a chat', () => {
     expect(dot.hidden).toBe(false);
     expect(chatName(v)['aria-label']).toContain('1 running');
     const row = menuRow(v, 'settings');
-    expect(row.text()).toBe('[settings]Work1 running · 4 min');
+    expect(row.text()).toBe('[settings]Work1 running · 4:00');
     push(node(), { node_work: E('a', 'done', { ended_ts: T, minutes: 9 }) });
     expect(dot.hidden).toBe(true);
     expect([dropdown(v).hidden, dropdown(v).kids.includes(row), row.text()]).toEqual([false, true, '[check]Workdone']);
     v.dispose();
+  });
+
+  it('a start the node knows is counted by the second, only the number rewritten', async () => {
+    const { v } = await open([line(1, 'e', 'hola')], [E('a', 'running', { started_ts: T - 45_000 })]);
+    const foot = () => v.el.find((e) => e.className === 'workfoot').find((e) => e.className === 'worksum');
+    const sum = foot(), spent = sum.find((e) => e.className === 'spent');
+    expect(sum.text()).toBe('[settings] 1 running · 45 s');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([sum.text(), foot() === sum, sum.find((e) => e.className === 'spent') === spent]).toEqual(['[settings] 1 running · 46 s', true, true]);
+    await vi.advanceTimersByTimeAsync(38_000);
+    expect(foot().text()).toBe('[settings] 1 running · 1:24');
+    v.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the seconds stop while the page is hidden, and when nothing runs', async () => {
+    const { v, node } = await open([line(1, 'e', 'hola')]);
+    const idle = vi.getTimerCount();
+    const said = () => v.el.find((e) => e.className === 'workfoot').find((e) => e.className === 'worksum').text();
+    const show = (hidden) => { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); };
+    push(node(), { node_work: E('a', 'running', { started_ts: T }) });
+    expect(vi.getTimerCount()).toBe(idle + 2);   // the redraw and the seconds
+    show(true);
+    expect(vi.getTimerCount()).toBe(idle + 1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(said()).toBe('[settings] 1 running · 0 s');
+    show(false);
+    expect([said(), vi.getTimerCount()]).toEqual(['[settings] 1 running · 5 s', idle + 2]);
+    push(node(), { node_work: E('a', 'done', { ended_ts: Date.now(), minutes: 0 }) });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(vi.getTimerCount()).toBe(idle + 1);
+    v.dispose();
+  });
+
+  it('seconds, then m:ss, from an hour h and min; an estimated start and a finished task stay in minutes', async () => {
+    const { spent } = await import('../src/bridges/app-ui/work.js');
+    const run = (ms, extra) => spent({ state: 'running', started_ts: T - ms, ...extra }, T);
+    expect([run(0), run(59_999), run(min), run(59 * min + 59_000), run(65 * min + 30_000), run(-2000)]).toEqual(['0 s', '59 s', '1:00', '59:59', '1 h 05 min', '0 s']);
+    expect([run(90_000, { estimated: true }), spent({ state: 'done', minutes: 9 }, T)]).toEqual(['1 min', '9 min']);
   });
 
   it('no being message yet: no footer, the Work row alone', async () => {
@@ -243,7 +282,7 @@ describe('a chat\'s work queue', () => {
     const v = workView('app:wren');
     await flush();
     expect(cards(v)).toEqual([['🐦 Wren', ['[settings] task a', '[check] task c']], ['Posted', ['status 20']]]);
-    expect(v.el.all((e) => e.className === 'meta').map((e) => e.text())).toEqual(['wren · agent · 10 min', expect.stringMatching(/^wren · agent · done \d\d:\d\d · 2 min$/), expect.stringMatching(/^posted \d\d:\d\d$/)]);
+    expect(v.el.all((e) => e.className === 'meta').map((e) => e.text())).toEqual(['wren · agent · 10:00', expect.stringMatching(/^wren · agent · done \d\d:\d\d · 2 min$/), expect.stringMatching(/^posted \d\d:\d\d$/)]);
     expect(v.el.find((e) => e.className === 'icon back').href).toBe('#/chat/app%3Awren');
     push(byUrl('/app/events'), { cursor: 50, chat: A, message: work(50, 'running', RUN2) });
     push(byUrl('/app/events?node_work=1'), { node_work: item('a', WA, 'done', { pinned: true, ended_ts: T, minutes: 10 }) });
@@ -307,9 +346,9 @@ describe('the node\'s Work view (v0.7)', () => {
       ['<b>Tg</b> telegram', ['[x] <img src=x onerror=alert(1)>']],
     ]);
     const metas = v.el.all((e) => e.className === 'meta').map((e) => e.text());
-    expect(metas[0]).toBe('wren · agent · 4 min');
+    expect(metas[0]).toBe('wren · agent · 4:00');
     expect(metas[1]).toMatch(/^wren · agent · done \d\d:\d\d · 3 min$/);
-    expect(metas[2]).toBe('e · shell · 20 min');
+    expect(metas[2]).toBe('e · shell · 20:00');
     const titles = v.el.all((e) => e.tagName === 'h2');
     expect(titles[1].find((e) => e.tagName === 'a').href).toBe('#/chat/app%3Aegpt');
     expect(titles[0].find((e) => e.tagName === 'a')).toBeNull();
@@ -423,7 +462,7 @@ describe('the node\'s Work view: scanning', () => {
     const v = await open();
     const meta = v.el.find((e) => e.className === 'meta');
     expect(meta.find((e) => e.tagName === 'b').text()).toBe('wren');
-    expect(meta.text()).toBe('wren · agent · 4 min');
+    expect(meta.text()).toBe('wren · agent · 4:00');
     v.dispose();
   });
 
@@ -444,10 +483,10 @@ describe('the node\'s Work view: scanning', () => {
     routes['/app/node/work'] = [item('a', WA, 'running', { started_ts: T - 4 * min })];
     const v = await open();
     const meta = () => v.el.find((e) => e.className === 'meta').text();
-    expect(meta()).toBe('wren · agent · 4 min');
-    expect(vi.getTimerCount()).toBe(1);
+    expect(meta()).toBe('wren · agent · 4:00');
+    expect(vi.getTimerCount()).toBe(2);   // the redraw and the seconds
     await vi.advanceTimersByTimeAsync(5 * min);
-    expect(meta()).toBe('wren · agent · 9 min');
+    expect(meta()).toBe('wren · agent · 9:00');
     v.dispose();
     expect(vi.getTimerCount()).toBe(0);
     expect(v.el.find((e) => /workbar/.test(e.className)).all((e) => e.className === 'tag')).toEqual([]);
@@ -844,7 +883,7 @@ describe('a chat says what runs now, from the node\'s registry', () => {
     ];
     const { v, badge, foot, node } = await openChat(B, [line(1, 'wren', 'hola')], tasks);
     expect(badge.text()).toBe('[settings] 2 running');
-    expect(foot().text()).toBe('[settings] 2 running · 7 min');
+    expect(foot().text()).toBe('[settings] 2 running · 7:00');
     push(node(), { node_work: item('a', WA, 'done', { pinned: true, ended_ts: T, minutes: 7 }) });
     expect(badge.text()).toBe('[settings] 1 running');
     v.dispose();

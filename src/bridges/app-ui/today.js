@@ -5,7 +5,7 @@ import { t, locale } from './i18n.js';
 import { loadSeen, firstUse, freshCount, markSeen } from './unread.js';
 import { itemsOf, chatRow, doorOf, nodeSwitch } from './chats.js';
 import { archiveStore } from './archive.js';
-import { pendingView, liveList, taskStore, taskRow, byRank } from './work.js';
+import { pendingView, liveList, taskStore, taskRow, byRank, clocks } from './work.js';
 import { diarySection } from './diary.js';
 
 const SHOWN = 5;
@@ -54,12 +54,13 @@ export function todayView({ diaryFirst = false } = {}) {
 
   const rows = h('div', { class: 'card' }, h('p', { class: 'muted' }, t('Loading…')));
   const did = section(t('What the beings did'), rows, h('a', { class: 'more', href: '#/work' }, t('See all')));
-  const tasks = taskStore();
+  const tasks = taskStore(), clock = clocks();
   const draw = () => {
     const today = dayKey(Date.now());
     const mine = [...tasks.items.values()].filter((x) => x.state === 'running' || (x.ended_ts && dayKey(x.ended_ts) === today)).sort(byRank);
     setCount(did, mine.length);
-    rows.replaceChildren(...(mine.length ? mine.slice(0, SHOWN).map((x) => taskRow(x, true)) : [h('p', { class: 'muted' }, t('No background work.'))]));
+    clock.clear();
+    rows.replaceChildren(...(mine.length ? mine.slice(0, SHOWN).map((x) => taskRow(x, clock, true)) : [h('p', { class: 'muted' }, t('No background work.'))]));
   };
   const stopWork = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (l) => { tasks.read(l); draw(); }, '?node_work=1');
   const timer = setInterval(draw, 30_000);
@@ -69,5 +70,5 @@ export function todayView({ diaryFirst = false } = {}) {
   if (diary) sections.splice(diaryFirst ? 0 : sections.length, 0, diary.el);
   const el = h('section', { class: 'view today' }, header([nodeSwitch() ?? t('Today'), ' ', h('span', { class: 'tag' }, date)], { back: '#/' }),
     h('div', { class: 'scroll' }, h('div', { class: 'cards' }, sections)));
-  return { el, back: () => diary?.back() ?? false, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clearInterval(timer); diary?.dispose(); } };
+  return { el, back: () => diary?.back() ?? false, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clock.dispose(); clearInterval(timer); diary?.dispose(); } };
 }
