@@ -85,4 +85,28 @@ describe('GET /app/diary/<day>', () => {
     await L.pair('Maria');
     expect((await L.call('GET', 'diary/2026-12-21')).status).toBe(403);
   });
+
+  it('one entry per message, the operator\'s own; captions without the stamp and sign; msg: what a jump needs', async () => {
+    const L = await diaryLimb({ signsOf: () => ['🏰'], msgIds: { displayOf: (to, id) => (to === 'conv-other' && id === '7' ? '1221-090000' : null), assign: () => null, resolve: () => null } });
+    await L.pair();
+    const file = async (name) => writeFile(join(L.other, 'media', name), 'x');
+    const mine = '20261221-090000-an-image-aaaa1111.jpg', heard = '20261221-090001-e-bot-image-aaaa1111.jpg', doc = '20261221-100000-e-bot-document-bbbb2222.apk';
+    for (const n of [mine, heard, doc]) await file(n);
+    const entry = (when, who, kind, id, name, caption) => `- ${when} · ${who} · ${kind} · #${id} · [${name}](${name}) — ${caption}\n`;
+    await writeFile(join(L.other, 'media', 'index.nu.md'), entry('2026-12-21 09:00', 'E Bot', 'image', '7', heard, '🤖 An: mira') + entry('2026-12-21 10:00', 'E Bot', 'document', '8', doc, '🐶 E: eGPT 1.0 🏰'));
+    await writeFile(join(L.other, 'media', 'index.kg.md'), entry('2026-12-21 09:00', 'An', 'image', '7', mine, 'mira'));
+    const items = await (await L.call('GET', 'diary/2026-12-21?tz=0')).json();
+    expect(items.map((i) => [i.name, i.caption])).toEqual([[doc, 'E: eGPT 1.0'], [mine, 'mira']]);
+    expect(items[1].msg).toEqual({ wid: '1221-090000', ts: Date.UTC(2026, 11, 21, 9, 0), who: 'An', mine: true, text: 'mira' });
+    expect(items[0].msg).toEqual({ ts: Date.UTC(2026, 11, 21, 10, 0), who: 'E', text: 'eGPT 1.0' });
+  });
+
+  it('a link carries the message it is in', async () => {
+    const L = await diaryLimb();
+    await L.pair();
+    await L.call('POST', 'chats', { being: 'e' });
+    await L.b.send('mira https://example.com/a', { chatId: 'app:egpt' });
+    const [link] = await (await L.call('GET', 'diary/2026-12-21?tz=0')).json();
+    expect(link).toMatchObject({ chat: { id: 'app:egpt' }, msg: { ts: NOON, text: 'mira https://example.com/a' } });
+  });
 });
