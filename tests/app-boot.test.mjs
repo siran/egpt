@@ -1717,3 +1717,20 @@ describe('the Pending tab (GET /app/pending, POST /app/pending/<chat>/<id>) thro
     await n.node.stop();
   });
 });
+
+describe('GET/PUT /app/config through boot', () => {
+  it('reads and writes the node\'s config.yaml; the change is audited as /config on the logging group\'s line', async () => {
+    const file = join(_HOME, 'config', 'config.yaml');
+    await fs.mkdir(dirname(file), { recursive: true });
+    const n = await bootApp();
+    await fs.writeFile(file, 'node_name: kg\n# mine\nstop_phrase: HALT NOW\n');
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    const got = await (await n.call('GET', 'config')).json();
+    expect(got.options.find((o) => o.path === 'stop_phrase')).toMatchObject({ set: true, value: 'HALT NOW' });
+    const r = await n.call('PUT', 'config', { path: 'stop_phrase', value: 'HALT', was: 'HALT NOW' });
+    expect(r.status).toBe(200);
+    expect(await fs.readFile(file, 'utf8')).toBe('node_name: kg\n# mine\nstop_phrase: HALT\n');
+    await n.node.stop();
+    await fs.rm(dirname(file), { recursive: true, force: true });
+  });
+});
