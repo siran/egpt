@@ -303,6 +303,15 @@ export async function statsPath(surface, chatId, { name, io = {}, rename = false
   return path;
 }
 
+// [[sender id, name]] of those a chat's stats count.
+export async function chatMembers(surface, chatId, { io = {} } = {}) {
+  try {
+    const path = await chatStatsPath(surface, chatId, { io, rename: false });
+    const members = YAML.parse(await (io.readFile ?? readFile)(path, 'utf8'))?.members ?? {};
+    return Object.entries(members).map(([id, m]) => [id, m?.name ?? null]);
+  } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
+}
+
 // A chat's stats `first_seen` (ms), or null when it has none. `name` finds the file without a scan.
 export async function chatFirstSeen(surface, chatId, { name, io = {} } = {}) {
   try {

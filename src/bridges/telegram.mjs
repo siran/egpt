@@ -502,6 +502,13 @@ export function startTelegramBridge({
       return { group: c?.type !== 'private', ...(c?.photo ? { key: c.photo.small_file_unique_id, fileId: c.photo.small_file_id } : {}) };
     } catch (e) { log(`chat photo not asked — ${scrub(e?.message ?? e)}`); return null; }
   }
+  // A person's photo, its smallest size: { key?, fileId? }; null: not answered.
+  async function userPhoto(userId) {
+    try {
+      const p = (await call('getUserProfilePhotos', { user_id: Number(userId), limit: 1 }))?.photos?.[0]?.[0];
+      return p ? { key: p.file_unique_id, fileId: p.file_id } : {};
+    } catch (e) { log(`user photo not asked — ${scrub(e?.message ?? e)}`); return null; }
+  }
   async function fileBytes(fileId, max) {
     try {
       const bytes = Buffer.from(await (await fileResponse(fileId)).res.arrayBuffer());
@@ -951,6 +958,7 @@ export function startTelegramBridge({
     isAlive: () => alive,
     hearFriend,
     chatPhoto,
+    userPhoto,
     fileBytes,
     botIdentity: () => (me ? { id: me.id, username: me.username, ...(me.first_name ? { name: [me.first_name, me.last_name].filter(Boolean).join(' ') } : {}) } : null),   // null until getMe answers
     stop: () => {

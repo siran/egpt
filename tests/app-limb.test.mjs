@@ -995,6 +995,31 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect((await call('GET', 'avatar?conversation=whatsapp/grp@g.us')).status).toBe(401);
   });
 
+  it('a quoted line says what it answers, older than the panel too; a person\'s line their picture\'s version key', async () => {
+    const h = host();
+    const filler = Array.from({ length: 700 }, (_, i) => `Maria@[Familia].wa (09:01) #f${i}: relleno ${i}`);
+    h.files.set(FAM, `${['Maria@[Familia].wa (09:00) #old: el primero', ...filler,
+      'Maria@[Familia].wa (09:03) #q1: [re #old] respondo al viejo',
+      'E@[Familia].wa (09:04): /reply #q1 visto',
+      'An@[Familia].wa (09:05) #q2: [re #gone] a uno que no está',
+      'Maria@[Familia].wa (09:06) #q3: [re #f699] al anterior'].join('\n\n')}\n\n`);
+    const asked = [];
+    const pics = { info: () => ({}), refresh: async () => {}, onChange: () => () => {}, people: async (c) => { asked.push(c); },
+      person: (c, name) => (c === 'whatsapp/grp@g.us' && name === 'Maria' ? { pic: 'v9' } : {}), read: async (c, name) => (name === 'Maria' ? { bytes: Buffer.from('x'), type: 'image/png', version: 'v9' } : null) };
+    const { call, pair } = await limb({ ...h, pics });
+    await pair();
+    const { id } = await (await call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const list = await said(call, id), by = (wid) => list.find((m) => m.wid === wid);
+    expect(by('q1').reply_to).toEqual({ wid: 'old', from: 'Maria', text: 'el primero', ts: expect.any(Number) });
+    expect(list.find((m) => m.from === 'e').reply_to).toEqual({ id: 'wq1', from: 'Maria', text: 'respondo al viejo' });
+    expect(by('q2').reply_to).toEqual({ wid: 'gone' });
+    expect(by('q3').reply_to).toEqual({ id: 'wf699', from: 'Maria', text: 'relleno 699' });
+    expect([by('q1').pic, by('q2').pic]).toEqual(['v9', undefined]);
+    expect(asked).toEqual(['whatsapp/grp@g.us']);
+    expect((await call('GET', 'avatar?conversation=whatsapp/grp@g.us&person=Maria&v=v9')).status).toBe(200);
+    expect((await call('GET', 'avatar?conversation=whatsapp/grp@g.us&person=Roger&v=v9')).status).toBe(404);
+  });
+
   it('GET /app/conversations: `in`, the times of its transcript\'s lines from others — people and beings; not the operator\'s, this node\'s own frame, a stream, a withheld reply, a reaction, an edit, a reply that is only an action, a voice note\'s transcription; no key with none; the host\'s transcript path never shown', async () => {
     const h = host();
     h.files.set(FAM, `${SAID.join('\n\n')}\n\n`);

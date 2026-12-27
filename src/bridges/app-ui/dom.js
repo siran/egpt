@@ -19,12 +19,12 @@ export function h(tag, props = {}, ...kids) {
 
 const loaded = new Set();   // pictures this page has shown: a redraw shows them with no icon first
 // A chat's face, into el: its picture (of: the conversation, pic: its version key), else a person or a group icon, which
-// stays until the picture has loaded.
-export function face({ of, pic, group } = {}, el = h('span', { class: 'avatar face' })) {
-  const mark = icon(group ? 'users' : 'user');
+// stays until the picture has loaded. person: a person of that conversation, their letter in the icon's place.
+export function face({ of, pic, group, person, letter } = {}, el = h('span', { class: 'avatar face' })) {
+  const mark = letter ? h('span', {}, letter) : icon(group ? 'users' : 'user');
   el.replaceChildren(mark);
   if (!pic) return el;
-  const src = `${BASE}avatar?conversation=${encodeURIComponent(of)}&v=${encodeURIComponent(pic)}`;
+  const src = `${BASE}avatar?conversation=${encodeURIComponent(of)}${person ? `&person=${encodeURIComponent(person)}` : ''}&v=${encodeURIComponent(pic)}`;
   const img = h('img', { src, alt: '', loading: loaded.has(src) ? null : 'lazy', decoding: 'async', onload: () => { loaded.add(src); mark.remove(); }, onerror: () => el.replaceChildren(mark) });
   if (loaded.has(src)) el.replaceChildren(img);
   else el.append(img);

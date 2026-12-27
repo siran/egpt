@@ -100,6 +100,34 @@ describe('which picture', () => {
     expect(pics.info('telegram/tg:6')).toEqual({});
   });
 
+  it('a person in a conversation: by the id the chat\'s stats give the name, else the name; a name that is two people\'s has none', async () => {
+    const p = (id, fullName, img, more = {}) => ({ id, fullName, ...(img ? { imgURL: at(img) } : {}), ...more });
+    lists.primary = [chat('g', 'group', { participants: { items: [p('@me', 'Zed', 'two.png', { isSelf: true }), p('@ada', 'Saved As Ada', 'ada.jpg'), p('@bo', 'Bo', 'group.png'),
+      p('@s1', 'Sam', 'two.png'), p('@s2', 'Sam', 'group.png'), p('@cy', 'Cy', null)] } })];
+    const asked = [];
+    const pics = make({ members: async (c) => { asked.push(c); return [['@ada', 'Ada']]; } });
+    await pics.refresh();
+    expect(pics.person('whatsapp/g', 'Ada')).toEqual({});
+    await pics.people('whatsapp/g');
+    expect(await pics.read('whatsapp/g', 'Ada')).toMatchObject({ type: 'image/jpeg', bytes: JPG, version: pics.person('whatsapp/g', 'Ada').pic });
+    expect(await pics.read('whatsapp/g', 'Bo')).toMatchObject({ bytes: PNG });
+    for (const name of ['Sam', 'Cy', 'Zed', 'Nobody', '']) expect(pics.person('whatsapp/g', name), name).toEqual({});
+    expect(await pics.read('whatsapp/../x', 'Ada')).toBeNull();
+    expect(asked).toEqual(['whatsapp/g']);
+  });
+
+  it('a person in a Telegram bot chat: the Bot API\'s profile photo of their id, asked once a day', async () => {
+    const asked = [];
+    const bot = { chatPhoto: async () => ({ group: true }), userPhoto: async (id) => { asked.push(id); return id === '11' ? { key: 'k11', fileId: 'f11' } : {}; }, fileBytes: async () => JPG };
+    const pics = make({ telegram: () => bot, members: async () => [['11', 'Ada'], ['12', 'Bo']] });
+    await pics.people('telegram/tg:-5');
+    await pics.refresh();
+    await pics.refresh(['telegram/tg:-5']);
+    expect(asked).toEqual(['11', '12']);
+    expect(await pics.read('telegram/tg:-5', 'Ada')).toMatchObject({ type: 'image/jpeg' });
+    expect(pics.person('telegram/tg:-5', 'Bo')).toEqual({});
+  });
+
   it('the media folders: the default profile and the profiles under the node\'s state', async () => {
     await mkdir(join(dir, 'state', 'x-beeper'), { recursive: true });
     await mkdir(join(dir, 'state', 'other'), { recursive: true });

@@ -179,6 +179,8 @@ export const ES = {
   "Nothing running.": "No hay nada en marcha.",
   "Nothing saved yet. Hold a message and choose Save.": "Aún no hay nada guardado. Mantén pulsado un mensaje y elige Guardar.",
   "Older than this chat shows · {who} · {when}": "Más antiguo de lo que muestra el chat · {who} · {when}",
+  "Go to the quoted message": "Ir al mensaje citado",
+  "The quoted message is not in this chat.": "El mensaje citado no está en este chat.",
   "On {node}": "En {node}",
   "Open": "Abrir",
   "Open in new window": "Abrir en ventana nueva",

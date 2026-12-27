@@ -69,7 +69,7 @@ import { loadAdapterModule } from '../adapters/registry.mjs';
 import {
   CONV_YAML_PATH, readState as readConvState, writeState as writeConvState, slugDir, getContact, defaultBeingOf, residentsOf, answersIn, resolveTarget, resolveChoose, choiceLines, choiceRefusal, surfaceQualifier, targetLabel, MSG_SKIP_SURFACES, conversationPathOf, LOBBY_SLUG, fixedSlugFor,
   aliasMouthInfo, setAliasMouthChat, mutateState, moveChatId, isForkEntry, aliasContact, getBeing, recentContacts, sanitizeSlug, statsSettled,
-  folderChatIds, FOLDER_MOVES_DIR,
+  folderChatIds, FOLDER_MOVES_DIR, chatMembers,
 } from '../conversations-state.mjs';
 import { createStopGuard, STOP_FILE, stopFilePresent, writeStopFile, anyChannel, pauseNotice, normalizeLine } from '../stop-guard.mjs';
 import { createFloodBan } from '../flood-ban.mjs';
@@ -2807,6 +2807,7 @@ ${more}`, 'utf8');
       sources: () => (declaredConnections.length ? declaredConnections : tokenFor(null) ? ['primary'] : [])
         .filter((account) => account === 'primary' || account === 'secondary').map((account) => ({ account, port: postBridgeFor(account) })),
       telegram: () => telegramPort,
+      members: (conversation) => chatMembers(conversation.slice(0, conversation.indexOf('/')), conversation.slice(conversation.indexOf('/') + 1)),
       roots: () => beeperMediaRoots(EGPT_HOME),
       log: alog,
     });

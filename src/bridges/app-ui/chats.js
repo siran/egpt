@@ -58,8 +58,9 @@ export function itemsOf(chats, convs) {
 }
 
 // A being's line an account carried, "<emoji> <name>: …": the being's. The node knows its own; this one, every linked node's.
+export const stampOf = (text, beings) => beings.find((x) => x.emoji && x.name && text?.startsWith(`${x.emoji} ${x.name}: `));
 function spokenBy(l, beings) {
-  const b = l.mine ? null : beings.find((x) => x.emoji && x.name && l.text?.startsWith(`${x.emoji} ${x.name}: `));
+  const b = l.mine ? null : stampOf(l.text, beings);
   return b ? { ...l, who: b.name, text: l.text.slice(`${b.emoji} ${b.name}: `.length) } : l;
 }
 

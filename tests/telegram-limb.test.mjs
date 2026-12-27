@@ -141,6 +141,9 @@ describe('telegram limb — boot: getMe names the bot, never the token', () => {
     expect(await bridge.chatPhoto('tg:-5')).toEqual({ group: true, key: 'u1', fileId: 's1' });
     expect(await bridge.chatPhoto('tg:6')).toEqual({ group: false });
     expect(await bridge.chatPhoto('tg:9')).toBeNull();
+    api.answers.getUserProfilePhotos = (b) => api.ok({ photos: b.user_id === 7 ? [[{ file_id: 's7', file_unique_id: 'u7' }, { file_id: 'big' }]] : [] });
+    expect(await bridge.userPhoto('7')).toEqual({ key: 'u7', fileId: 's7' });
+    expect(await bridge.userPhoto('8')).toEqual({});
     expect(String(await bridge.fileBytes('s1', 100))).toBe('bytes');
     expect(await bridge.fileBytes('s1', 3)).toBeNull();
     expect(lines.join('\n')).not.toContain(TOKEN);
