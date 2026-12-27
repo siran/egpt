@@ -405,6 +405,19 @@ describe('a file not saved yet, a thumbnail that fails', () => {
     expect(v.el.find((e) => e.text?.() === '[image]d.pngprocessing…')).toBeNull();
   });
 
+  it('a reaction or an edit keeps the picture\'s element: it does not load again', async () => {
+    const { v } = await open();
+    const es = streams[0], thumb = () => v.el.find((e) => e.className === 'thumb' && e.href === '/app/files/Fc');
+    const say = (seq, more) => es.onmessage({ data: JSON.stringify(msg(seq, { id: 'Fc', name: 'c.png', mime: 'image/png' }, { id: 'm5', ...more })) });
+    say(6);
+    const was = thumb();
+    say(7, { reactions: [{ emoji: '👂', by: 'e' }] });
+    say(8, { reactions: [{ emoji: '👂', by: 'e' }, { emoji: '🔎', by: 'e' }] });
+    expect(thumb()).toBe(was);
+    expect(v.el.all((e) => e.className === 'thumb' && e.href === '/app/files/Fc')).toHaveLength(1);
+    v.dispose();
+  });
+
   it('a thumbnail that fails to load is asked for again after 1, 2 and 4 s, then left', async () => {
     const { v } = await open();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

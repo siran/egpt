@@ -165,6 +165,7 @@ export function chatView(chatId) {
   let hdNow = null;   // the HD mark's choice for this Send; null: the setting's
   const isHd = () => hdNow ?? photoQuality() === 'hd';
   const resent = new Set();     // file ids sent again
+  const pictures = new Map();   // image file id → its thumbnail, reused by each redraw (a reaction, an edit): it does not load again
   const audios = new Map();     // audio file id → its <audio>, reused by each redraw so playback goes on
   const folded = new Set();     // message ids whose transcript is folded (open by default)
   let viewer = null, links = null;   // links: the chat's folder paths (pathLinks), an operator's
@@ -226,11 +227,14 @@ export function chatView(chatId) {
     }
     if (isAudio(f)) return h('div', { class: 'voice' }, player(f));
     if (isImage(f.mime)) {
+      if (pictures.has(f.id)) return pictures.get(f.id);
       let tries = 0;
       const [width, height] = sizes()[f.id] ?? [];
       const img = h('img', { src: href, alt: f.name, width, height, loading: 'lazy', onload: () => { keepSize(f.id, img.naturalWidth, img.naturalHeight); keep(); },
         onerror: () => { if (tries < IMG_RETRIES) setTimeout(() => { if (!gone) img.src = `${href}?try=${++tries}`; }, 1000 * 2 ** tries); } });
-      return h('a', { class: 'thumb', href, download: f.name, onclick: (e) => { e.preventDefault(); viewImages(f.id); } }, img);
+      const a = h('a', { class: 'thumb', href, download: f.name, onclick: (e) => { e.preventDefault(); viewImages(f.id); } }, img);
+      pictures.set(f.id, a);
+      return a;
     }
     const card = readable(f) ? { href: readerHref(chatId, f.id), onclick: () => remember(f) }
       : isVideo(f.mime) ? { href, download: f.name, onclick: (e) => { e.preventDefault(); viewImages(f.id); } }
