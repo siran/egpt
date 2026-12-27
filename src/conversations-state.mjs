@@ -1,6 +1,7 @@
 // The conversation registry (config/conversations.yaml): one entry per chat, keyed by surface and chat id.
 // Also the stats files, the identity feed and layers, and finding a conversation's folder on disk.
 
+import { replaceFile } from './tools/replace-file.mjs';
 import { readFile, writeFile, mkdir, stat, rename, readdir, unlink, lstat, rmdir, open } from 'node:fs/promises';
 import { existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, basename, relative } from 'node:path';
@@ -1711,7 +1712,7 @@ export async function writeState(yamlPath, state, { cache = statCache } = {}) {
   const tmp = `${yamlPath}.tmp-${process.pid}-${Date.now()}-${++_tmpSeq}`;
   await writeFile(tmp, _yaml(slim), 'utf8');
   const written = await stat(tmp);
-  await rename(tmp, yamlPath);
+  await replaceFile(tmp, yamlPath);
   cache.put(yamlPath, written, _stored(slim), _parseFile);
 }
 

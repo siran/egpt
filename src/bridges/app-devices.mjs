@@ -3,10 +3,11 @@
 // Roles: operator (a record without one), guest, visitor (a public connector's sign-in) and connector. A visitor's
 // person is its claimed name, not the connection.
 import { randomBytes, randomInt, createHash, timingSafeEqual, scrypt } from 'node:crypto';
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { stripInvisible } from '../invisible.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
+import { replaceFile } from '../tools/replace-file.mjs';
 
 export const CODE_MS = 10 * 60_000;
 export const WRONG_MAX = 5;
@@ -51,7 +52,7 @@ export function createAppDevices({ path, now = () => Date.now(), log = () => {},
     await mkdir(dirname(path), { recursive: true });
     const n = now(), kept = sessions.filter((s) => s.until > n).map((s) => ({ sha256: s.hash.toString('hex'), device: s.device, until: iso(s.until) }));
     await writeFile(`${path}.tmp`, `${JSON.stringify({ devices, sessions: kept, names }, null, 2)}\n`, 'utf8');
-    await rename(`${path}.tmp`, path);
+    await replaceFile(`${path}.tmp`, path);
   }).catch((e) => log(`could not save ${path} — ${e?.message ?? e}`)));
   const named = (name) => devices.find((d) => d.device.toLowerCase() === name.toLowerCase());
 

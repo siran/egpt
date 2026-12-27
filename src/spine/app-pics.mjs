@@ -10,6 +10,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { shortChatId } from '../bridges/chat-id.mjs';
 import { surfaceOf } from './identity.mjs';
+import { replaceFile } from '../tools/replace-file.mjs';
 
 export const PIC_MAX_BYTES = 1024 * 1024;   // served as Beeper has it (no resizing): a larger one is not
 const PIC_FILES_MAX = 600;
@@ -103,7 +104,7 @@ export function createAppPics({
   async function save() {
     await mkdir(dir, { recursive: true });
     await writeFile(`${index}.tmp`, JSON.stringify({ chats: [...chats].map(([account, list]) => [account, [...list]]), bot: [...bot] }), 'utf8');
-    await rename(`${index}.tmp`, index);
+    await replaceFile(`${index}.tmp`, index);
   }
 
   let walking = null, next = 0;

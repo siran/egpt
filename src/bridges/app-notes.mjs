@@ -4,11 +4,12 @@
 // back. ?since= filters on when this node first held a version, not on `updated`, so older replicas reach devices.
 // A Syncthing conflict file becomes a conflict copy whose id and content come from the file alone, so every node
 // makes the same one.
-import { readdir, readFile, writeFile, mkdir, rename, unlink, lstat, utimes } from 'node:fs/promises';
+import { readdir, readFile, writeFile, mkdir, unlink, lstat, utimes } from 'node:fs/promises';
 import { watch as fsWatch, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import * as YAML from 'yaml';
+import { replaceFile } from '../tools/replace-file.mjs';
 
 export const NOTE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const filesDirOf = (id) => `${id}.files`;
@@ -74,7 +75,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
       dirty = false;
       await mkdir(dirname(indexPath), { recursive: true });
       await writeFile(`${indexPath}.tmp`, JSON.stringify(Object.fromEntries(index)), 'utf8');
-      await rename(`${indexPath}.tmp`, indexPath);
+      await replaceFile(`${indexPath}.tmp`, indexPath);
     }
     if (changed) { const n = changed; changed = 0; onChange(n); }
   }
@@ -94,7 +95,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     try {
       await writeFile(tmp, text, 'utf8');
       await utimes(tmp, new Date(n.updated), new Date(n.updated));
-      await rename(tmp, path);
+      await replaceFile(tmp, path);
     } catch (e) { await unlink(tmp).catch(() => {}); throw e; }
     const st = await lstat(path);
     cache.set(n.id, { mtimeMs: st.mtimeMs, size: st.size, note: n });

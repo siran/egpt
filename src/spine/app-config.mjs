@@ -2,13 +2,14 @@
 // those of named maps (LISTS) included; /app/config/entries adds, renames and removes an engine or a profile.
 // A secret or personal value never leaves the node ("set" or not). A write is refused when the file no longer holds what
 // the client saw (`was`); the new text is checked, the old file kept as <file>.bak-app-<stamp> (the last KEEP), then renamed into place.
-import { readFile, writeFile, rename, copyFile, realpath, readdir, unlink, constants } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, realpath, readdir, unlink, constants } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as YAML from 'yaml';
 import { OPTIONS, GROUPS, LISTS } from '../../config/config-catalog.mjs';
 import { configTextWith, configTextWithout, spliceYamlKey, spliceYamlScalar, YamlSpliceRefusal } from '../tools/config-io.mjs';
 import { languagePack } from '../tools/template.mjs';
+import { replaceFile } from '../tools/replace-file.mjs';
 import { parseSize, parseDuration } from '../tools/compact-being.mjs';
 import { parseIdleTtl } from './brainpool.mjs';
 import { resolveTimeZone, parseFrequency } from './heartbeat-loader.mjs';
@@ -216,13 +217,6 @@ async function backup(file, now) {
   const mine = (await readdir(dirname(file))).filter((f) => f.startsWith(`${basename(file)}.bak-app-`)).sort();
   for (const old of mine.slice(0, -KEEP)) await unlink(join(dirname(file), old)).catch(() => {});
 }
-// Windows refuses a rename while a reader has the target open: a few short tries.
-async function replace(from, to) {
-  for (let n = 0; ; n++) {
-    try { return await rename(from, to); }
-    catch (e) { if (n >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; await new Promise((r) => setTimeout(r, 40)); }
-  }
-}
 
 export function createAppConfig({
   path,                                   // config.yaml
@@ -267,7 +261,7 @@ export function createAppConfig({
       await writeFile(tmp, next, 'utf8');
       if (text) await backup(file, now);
       if (await readFile(file, 'utf8').catch(() => '') !== text) throw refuse(409, 'config.yaml changed while saving; try again');
-      await replace(tmp, file);
+      await replaceFile(tmp, file);
     } finally { await unlink(tmp).catch(() => {}); }
     return { got, written: true };
   }
