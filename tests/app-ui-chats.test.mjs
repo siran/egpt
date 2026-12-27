@@ -647,15 +647,16 @@ describe('the own chats in an app linked to several nodes', () => {
     { node: 'n3', name: 'nu', here: false, up: false, seen: TODAY, beings: [{ handle: 'n', name: 'Nube', emoji: '☁️' }] },
   ];
   const own = (handle, name, last_ts) => ({ id: `app:${handle}`, title: name, being: handle, emoji: '🐦', conversation: null, last_ts });
-  let answer, openBeing, openChat, lists;
+  let answer, openBeing, openChat, lists, shared;
   beforeEach(() => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     nodeBeings = [{ handle: 'e', name: 'E', emoji: '🐶' }, { handle: 'meca', name: 'meca', emoji: '🔧' }];
     answer = JSON.stringify(LINKED());
     lists = { n2: [own('wren', 'wren', 8000), own('e', 'E', 7000)], n3: [own('n', 'Nube', 6000)] };
+    shared = {};
     openBeing = vi.fn(); openChat = vi.fn();
     window.egptNative = { nodeBeings: () => answer, openBeing, openChat, nodeRead: (node, path, id) => setImmediate(() => {
-      const body = path === 'chats' ? lists[node] : [];
+      const body = path === 'chats' ? lists[node] : path === 'conversations' ? shared[node] ?? [] : [];
       window.dispatchEvent(Object.assign(new Event('egpt-node-read'), { detail: { id, status: body ? 200 : 0, body: JSON.stringify(body) } }));
     }) };
   });
@@ -691,6 +692,24 @@ describe('the own chats in an app linked to several nodes', () => {
     r = await show();
     expect(at(r.rows, 'Nube').title).toBe(`Nube · nu, visto ${new Date(BEFORE).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}`);
     r.v.dispose();
+  });
+
+  it('a chat both nodes have opens here while this one only restarts, there once it is down for longer', async () => {
+    shared.n2 = [{ ...convs[0], chat: 'app:e.000000000001', last_ts: 1 }];
+    const row = (rows) => rows().find((r) => part(r, 'title') === convs[0].title && r.find((k) => k.className === `net ${convs[0].surface}`));
+    for (const [gone, away] of [[20_000, 0], [120_000, 1]]) {
+      const list = LINKED();
+      Object.assign(list[0], { up: false, seen: NOW - gone });
+      answer = JSON.stringify(list);
+      vi.resetModules();
+      openChat.mockClear();
+      const { v, rows } = await show();
+      await flush();
+      tap(row(rows));
+      await flush();
+      expect(openChat).toHaveBeenCalledTimes(away);
+      v.dispose();
+    }
   });
 
   it('this node said to be down: its own rows dimmed too', async () => {

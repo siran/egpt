@@ -13,6 +13,7 @@ const CHECK_MS = 2000, ASK_EVERY = 18, ANYWAY_MS = 180_000;   // a newer version
 let offline = false, synced = 0, probing = null;
 
 export const isOffline = () => offline;
+export const lastAnswer = () => synced;   // when the node last answered (0: not yet)
 // A failed read that the node did not answer: nothing came, or a gateway said it is not there (502 and up).
 export const unanswered = (e) => e.status === 0 || e.status >= 502;
 

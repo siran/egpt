@@ -23,12 +23,13 @@ import { searcher, hitRow, filterChips, openAt, hitJson, MIN_CHARS } from './fin
 import { saved } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
-import { isOffline, unanswered, savedCopy, offlineBadge, WAIT_MS } from './offline.js';
+import { isOffline, lastAnswer, unanswered, savedCopy, offlineBadge, WAIT_MS } from './offline.js';
 import { t } from './i18n.js';
 
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
+const RESTART_MS = 90_000;
 const SORT_KEY = 'egpt-chats-sort', CACHE_KEY = 'egpt-chats-cache', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded', SEARCH_KEY = 'egpt-chats-search', FOUND_KEY = 'egpt-chats-found', NODE_KEY = 'egpt-chats-node:';
 const REREAD_MS = 15_000, NODES_MS = 30_000;   // other nodes send no event: read again, at most this often, and this often while shown
 
@@ -163,7 +164,12 @@ export function chatsView() {
     return heard.get(node);
   };
   const down = (n) => n.up === false || silentNodes.has(n.node);
-  const hereDown = () => isOffline() || linkedNodes().find((n) => n.here)?.up === false;
+  // Not while it restarts (RESTART_MS): its chats open here, from the copy, and what is written waits. Opened on another
+  // node, a chat would miss what this one's beings do until the transcripts sync.
+  const hereDown = () => {
+    const here = linkedNodes().find((n) => n.here), long = (at) => Date.now() - at > RESTART_MS;
+    return (isOffline() && long(lastAnswer())) || (here?.up === false && long(here.seen ?? 0));
+  };
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
   let silent = false;   // nothing to show and the node does not answer
   const counts = { saved: 0, pending: 0, running: 0 };   // this node's, as last known, for ⋮ before the node says
