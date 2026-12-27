@@ -639,6 +639,62 @@ describe('a newer UI on the node', () => {
     expect(pill.hidden).toBe(true);
   });
 
+  describe('with a worker', () => {
+    let sets;   // the caches: name → whether its set is complete
+    beforeEach(() => {
+      sets = { 'egpt-shell-v-old': true };
+      vi.stubGlobal('caches', { keys: async () => Object.keys(sets), match: async (url, { cacheName }) => (url === '/app/ui/__complete' && sets[cacheName] ? {} : undefined) });
+    });
+    const pass = async (ms) => { await vi.advanceTimersByTimeAsync(ms); await flush(); };
+
+    it('the pill waits for the new version\'s set to be complete on the phone', async () => {
+      sets['egpt-shell-v-new'] = false;
+      await answered(served('v-new'));
+      await pass(20_000);
+      expect(pill.hidden).toBe(true);
+      sets['egpt-shell-v-new'] = true;
+      await pass(2000);
+      expect(pill.hidden).toBe(false);
+      expect(loc.reload).not.toHaveBeenCalled();
+    });
+
+    it('a set already complete, or none at all on the phone, shows it at once', async () => {
+      sets['egpt-shell-v-new'] = true;
+      await answered(served('v-new'));
+      await flush();
+      expect(pill.hidden).toBe(false);
+      sets = {};
+      await answered(served('v-newer'));
+      await flush();
+      expect(pill.hidden).toBe(false);
+    });
+
+    it('two deploys in a row: it stands for the latest', async () => {
+      await answered(served('v-new'), served('v-newer'));
+      sets['egpt-shell-v-new'] = true;
+      await pass(4000);
+      expect(pill.hidden).toBe(true);
+      sets['egpt-shell-v-newer'] = true;
+      await pass(2000);
+      expect(pill.hidden).toBe(false);
+    });
+
+    it('while it waits the node is asked again (the worker retries then), and after 3 minutes the pill shows anyway', async () => {
+      await answered(served('v-new'));
+      fetch.mockClear();
+      fetch.mockImplementation(async () => served('v-new'));
+      await pass(36_000);
+      expect(fetch.mock.calls.map(([u, i]) => [u, i.headers['X-Egpt-Live']])).toEqual([['/app/status', '1']]);
+      await pass(142_000);
+      expect(pill.hidden).toBe(true);
+      await pass(2000);
+      expect(pill.hidden).toBe(false);
+      fetch.mockClear();
+      await pass(60_000);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
   it('a tap disposes the view, then reloads', async () => {
     net.up = true;
     loc.hash = '#/chat/app%3Aegpt';
