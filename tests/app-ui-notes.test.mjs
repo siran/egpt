@@ -166,6 +166,21 @@ describe('Notes', () => {
     again.dispose();
   });
 
+  it('a new note can be written with the node not answering', async () => {
+    offline = true;
+    const { noteView, notesView } = await import(`${UI}notes.js`);
+    const list = notesView();
+    tap(byClass(list, 'fab'));
+    list.dispose();
+    const id = decodeURIComponent(loc.assign.mock.calls[0][0].slice('#/note/'.length));
+    const v = noteView(id);
+    await until(() => area(v));
+    type(area(v), 'made offline');
+    v.dispose();
+    await flush();
+    expect(JSON.parse(store[`egpt-mynote:${id}`]).text).toBe('made offline');
+  });
+
   it('delete asks first, sends base_rev and leaves; a diary day not yet written opens with its heading', async () => {
     await put(ID, 'bye');
     const { noteView } = await import(`${UI}notes.js`);

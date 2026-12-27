@@ -18,6 +18,7 @@ export const noteHtml = (body) => renderMarkdown(body, { files: noteFile });
 const readDraft = (id) => { try { const d = JSON.parse(localStorage.getItem(DRAFT + id)); return typeof d?.text === 'string' ? d : null; } catch { return null; } };
 const writeDraft = (id, d) => { try { if (d) localStorage.setItem(DRAFT + id, JSON.stringify(d)); else localStorage.removeItem(DRAFT + id); } catch (e) { showError(e); } };
 const draftIds = () => { try { return Object.keys(localStorage).filter((k) => k.startsWith(DRAFT)).map((k) => k.slice(DRAFT.length)); } catch { return []; } };
+const fresh = new Set();   // ids made here: known to be new with no answer from the node
 const saving = new Map();   // id → the save in flight: a view opened meanwhile reads the draft after it
 const newBody = (id) => (diaryDay(id) ? `# ${diaryDay(id)}\n` : '');
 
@@ -26,7 +27,7 @@ const gone403 = (box) => () => box.replaceChildren(h('p', { class: 'muted pad' }
 export function notesView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search notes'), 'aria-label': t('Search notes'), oninput: () => draw() });
-  const fab = h('button', { type: 'button', class: 'fab', 'aria-label': t('New note'), title: t('New note'), onclick: () => location.assign(noteHref(newNoteId())) }, icon('plus'));
+  const fab = h('button', { type: 'button', class: 'fab', 'aria-label': t('New note'), title: t('New note'), onclick: () => { const id = newNoteId(); fresh.add(id); location.assign(noteHref(id)); } }, icon('plus'));
   const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), h('div', { class: 'findbar' }, search), h('div', { class: 'scroll' }, list), fab);
   const diary = () => h('a', { class: 'row', href: '#/today/diary' }, h('span', { class: 'avatar' }, icon('file')),
     h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Diary')), h('span', { class: 'sub' }, new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))));
@@ -215,6 +216,7 @@ export function noteView(id) {
       follow(notes.get(noteId));
       draw();
     }, gone403(body));
+    if (!ready && (fresh.has(noteId) || readDraft(noteId))) begin();   // no wait for a node that may not answer
   })();
   const flush = () => { if (document.hidden) save(); };
   document.addEventListener('visibilitychange', flush);

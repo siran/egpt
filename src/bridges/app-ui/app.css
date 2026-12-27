@@ -468,6 +468,8 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .pin.on, .icon.on { color: var(--accent); }
 .pin.on svg, .icon.on svg { fill: currentColor; }
 a.pin { text-decoration: none; }
+button.fab { border: 0; cursor: pointer; }
+.notebody .doc .h { font-size: 1.3rem; }
 .view.note .notebody { display: flex; flex-direction: column; }
 .view.note .bar h1 { min-width: 3em; }
 .noteedit { flex: 1; width: 100%; box-sizing: border-box; border: 0; resize: none; padding: 16px 18px; font: inherit; line-height: 1.5; background: var(--bg); color: var(--text); }
