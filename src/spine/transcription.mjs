@@ -35,6 +35,7 @@ import { parseTranscriptionConfig } from '../transcription-service.mjs';
 import { POSTS_BACK_DELAY_MS } from '../incoming-media.mjs';
 import { readState, CONV_YAML_PATH, getContact, slugDir, createTranscriptsOf } from '../conversations-state.mjs';
 import { routesToOwnTranscriptor } from './transcriptor-worker.mjs';
+import { createTranscribeRequests } from './transcribe-requests.mjs';
 import { createEcsWaker } from '../tools/whisper-ecs.mjs';
 import { createEcsClient, readAwsKeyPair } from '../tools/aws-ecs.mjs';
 import { roomNode } from '../room-core.mjs';
@@ -65,7 +66,14 @@ export function createTranscription({
   const syncedFrom = [...new Set((profile.fallback_order ?? []).map((n) => profile[n]).filter((e) => e?.type === 'synced' && e.from && e.from !== roomNode()).map((e) => String(e.from)))];
   const transcriptsOf = createTranscriptsOf({ stateOf: (node) => readState(join(home, 'knowledge', node, 'node', 'config', 'conversations.yaml')) });
 
+  // `ask: true` on a synced rung: this node also asks that node, in the knowledge folder. answer_with: the rungs this
+  // node decodes others' requests with (none: it answers none).
+  const requests = createTranscribeRequests({ root: join(home, 'knowledge'), node: roomNode() });
+  const asks = (profile.fallback_order ?? []).some((n) => profile[n]?.type === 'synced' && profile[n].ask === true);
+  const answerWith = [].concat(profile.answer_with ?? []).map(String);
+
   const { transcribe, stop, boot } = buildTranscriptionPipeline({
+    requests,
     profile,
     transcriptsOf,
     transcribeViaEndpoint,
@@ -161,6 +169,8 @@ export function createTranscription({
     cliCfg,
     syncedFrom,
     transcriptsOf,
+    asked: asks ? requests : null,
+    answerWith,
     postsBackDelayMs,
     resolveTranscriptionService,
   };

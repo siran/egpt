@@ -2392,7 +2392,7 @@ export const CONFIG_SCHEMA = {
             ANOTHER node's transcription of the same note, read from the shared
             conversation folder: its transcript.<from>.md, matched by the audio
             hash on the (voice transcription, Ns, audio <hash>) line. No model,
-            no network. Declines when from is this node. When the chat's folder
+            no network unless ask. Declines when from is this node. When the chat's folder
             has another name on that node, its transcript (or a side group's
             transcript-<name>.<from>.md) is found by the chat_id in its head.
             LATE TEXTS: each hour a node with this rung looks again for its voice
@@ -2406,6 +2406,20 @@ export const CONFIG_SCHEMA = {
                         engine. DEFAULT: 120
               poll_ms   how often the file is checked (stat; read only when
                         changed). DEFAULT: 2000
+              ask       true: also ask that node, for a note it never hears
+                        (this node's app, or heard while it was off). The
+                        audio (max 25 MB) goes in one request file in
+                        knowledge/_transcribe/<from>/, so it needs sync with
+                        knowledge on, on both nodes; every sync.nodes node
+                        holds it until answered. DEFAULT: off
+              keep_h    how long an unanswered request waits for that node;
+                        an answer after wait_s is a LATE TEXT. DEFAULT: 168
+          answer_with: [<rung>, …]   (beside fallback_order, not a rung)
+            answer other nodes' requests, decoding with these rungs of this
+            profile and no other (name the one with the model you want; a
+            synced rung is never used). One at a time; no text after retries
+            at 1, 5 and 30 min is answered as a failure. DEFAULT: off.
+            RESTART key.
           type: "whisper-cli"
             command, model_path, language, ffmpeg_command, threads — the
             always-available floor.

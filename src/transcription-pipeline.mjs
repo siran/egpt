@@ -21,7 +21,8 @@
 //                           network (stat every poll, read only when the file changed). The folder's name may differ
 //                           there: when this folder's file is not of the chat (cfg.synced_chat), its other transcripts
 //                           are looked for by chat id. It declines when the caller gave no folder (cfg.synced_dir) or
-//                           `from` is this node.
+//                           `from` is this node. ask: true also asks that node for these bytes (keep_h: 168), for a
+//                           note it never hears (src/spine/transcribe-requests.mjs); no folder is needed then.
 //   whisper-cli           — per-note binary spawn; the floor — EXCEPT while a resident
 //                           whisper-server is serving on this node (see tryCli).
 //
@@ -64,6 +65,7 @@ export function buildTranscriptionPipeline({
   statFile = (p) => stat(p),      // async (path) -> { mtimeMs, size } (throws when absent)
   readText = (p) => readFile(p, 'utf8'),
   transcriptsOf = async () => [],  // (dir, chatId, node) -> that node's transcripts of the chat, in any sibling folder (conversations-state createTranscriptsOf)
+  requests = null,                // the asker's side of src/spine/transcribe-requests.mjs, for `synced` with ask: true
   makeEcsWaker = null,            // (eng) -> { acquire, release, boot, stop } (src/tools/whisper-ecs.mjs); null skips the type
   now = () => Date.now(),
   onTransition = () => {},        // ({from, to, recovered}) -> void
@@ -236,12 +238,13 @@ export function buildTranscriptionPipeline({
   // ANOTHER NODE'S TRANSCRIPTION of these bytes, from the shared folder: transcript.<from>.md only (never this
   // node's own file, never a placeholder — voiceTranscriptionForAudio matches the hashed outcome line alone).
   // The wait counts on the injected `now`; each poll is one stat, and the file is read only when it changed.
-  async function trySynced(eng, cfg, sha, meta) {
+  async function trySynced(eng, audioPath, cfg, sha, meta) {
     const fail = (why) => { failReason.set(eng.name, why); return null; };
-    if (!sha || !cfg?.synced_dir) return fail('no audio hash or conversation folder to look in');
+    const ask = eng.ask === true && !!requests;
+    if (!sha || (!cfg?.synced_dir && !ask)) return fail('no audio hash or conversation folder to look in');
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(eng.from ?? ''))) return fail(`"from" is not a node name: ${eng.from}`);
     if (eng.from === ownNode) return fail('"from" is this node');
-    const own = join(cfg.synced_dir, `transcript.${eng.from}.md`);
+    const own = cfg.synced_dir ? join(cfg.synced_dir, `transcript.${eng.from}.md`) : null;
     const deadline = now() + (eng.wait_s ?? 120) * 1000, pollMs = eng.poll_ms ?? 2000;
     const seen = new Map();   // file -> its stamp when last read
     let ownChat = null;       // the chat id in this folder's file
@@ -254,12 +257,18 @@ export function buildTranscriptionPipeline({
       if (file === own) ownChat = parseFrontMatter(text).chat_id ?? null;
       return voiceTranscriptionForAudio(text, sha);
     };
+    if (ask) await requests.ask(eng.from, { sha, audioPath, keepMs: (eng.keep_h ?? 168) * 3_600_000 })
+      .catch((e) => onLog(`pipeline: "${eng.name}" could not ask ${eng.from} — ${e?.message ?? e}`));
     for (;;) {
-      let hit = await look(own);
-      if (!hit && cfg.synced_chat && ownChat !== cfg.synced_chat) {
+      let hit = own ? await look(own) : null;
+      if (!hit && own && cfg.synced_chat && ownChat !== cfg.synced_chat) {
         for (const file of await transcriptsOf(cfg.synced_dir, cfg.synced_chat, eng.from)) if (file !== own && (hit = await look(file))) break;
       }
+      const answered = !hit && ask ? await requests.answer(eng.from, sha) : null;
+      if (answered?.transcript) hit = { text: answered.transcript, durationSec: answered.durationSec };
+      else if (answered) { await requests.drop(eng.from, sha); return fail(`${eng.from}: ${answered.error}`); }
       if (hit) {
+        if (ask) await requests.drop(eng.from, sha);
         if (meta && hit.durationSec) meta.durationSec = hit.durationSec;
         failReason.delete(eng.name);
         return hit.text;
@@ -318,7 +327,9 @@ export function buildTranscriptionPipeline({
       catch (e) { onLog(`pipeline: the decode-start hook threw — ${e?.message ?? e}`); }
     };
     const failedWorkers = [];   // whisper-server-remote rungs that did NOT answer this note (candidates to reconcile to)
-    const rungs = [...engines];   // + a whisper-server-local rung found warming, walked once more after the rest (tryLocal)
+    // cfg.only_rungs: a decode for another node (answer_with): those rungs, and never a `synced` one.
+    const rungs = cfg?.only_rungs ? engines.filter((e) => e.type !== 'synced' && cfg.only_rungs.includes(e.name)) : [...engines];   // + a whisper-server-local rung found warming, walked once more after the rest (tryLocal)
+    const listed = rungs.length;
     try {
       for (const [i, eng] of rungs.entries()) {
         let t = null;
@@ -326,11 +337,11 @@ export function buildTranscriptionPipeline({
           t = await tryRemote(eng, audioPath, log, meta, decodingHere);
           if (!t && eng.endpoint) failedWorkers.push({ name: eng.name, endpoint: eng.endpoint, keyB64: eng.token });
         }
-        else if (eng.type === 'whisper-server-local') t = await tryLocal(eng, audioPath, cfg, log, meta, decodingHere, i < engines.length ? rungs : null);
+        else if (eng.type === 'whisper-server-local') t = await tryLocal(eng, audioPath, cfg, log, meta, decodingHere, i < listed ? rungs : null);
         else if (eng.type === 'whisper-server-ecs') t = await tryEcs(eng, audioPath, cfg, log, meta, decodingHere);
         else if (eng.type === 'synced') {
           // Another node's work, not a winner of this chain: no reconcile, no transition notice.
-          const synced = await trySynced(eng, cfg, sha, meta);
+          const synced = await trySynced(eng, audioPath, cfg, sha, meta);
           if (synced) return synced;
           continue;
         }
