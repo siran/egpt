@@ -8,6 +8,7 @@ import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { transcriptEntries } from '../transcript-log.mjs';
 import { parseReplyActions, partialProse } from '../spine/reply-actions.mjs';
+import { silentSoFar } from '../spine/turn-signal.mjs';
 import { stripInvisible } from '../invisible.mjs';
 import { VOICE_MARK, VOICE_FACTS, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from '../incoming-media.mjs';
 import { slugPart, mediaIndexName } from '../media-save.mjs';
@@ -327,7 +328,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     },
     stream(chat, label, text) {
       const being = keyOf(label), t = stripInvisible(partialProse(String(text ?? ''), { chatId: chat.chatId })).trim();
-      if (!being || !t) return;
+      if (!being || !t || silentSoFar(t)) return;   // the chat shows no '…' being written
       chat.streams ??= new Map();
       const m = chat.streams.get(being);
       if (!m) { chat.streams.set(being, panels.append(chat, 'being', t, false, { being })); return; }

@@ -116,22 +116,23 @@ describe('on mode, a human line not addressed to the being — quiet', () => {
     expect(b.eStreams()).toEqual([['Hecho', [], ['Hecho']]]);
   });
 
-  it('REPRODUCE: an unaddressed line steered into the quiet turn gets no ✍️ and opens nothing; an addressed one does both', async () => {
+  it('REPRODUCE: an unaddressed line steered into the quiet turn gets ✍️ and opens nothing; an addressed one does both', async () => {
     const g = gate();
     const b = build({ steers: true, work: async () => { await g.p; return { text: 'Listo.' }; } });
     const first = msg('qué calor hace hoy');   // its own quiet turn: the arrival ✍️ (on-mode-arrival-ack.test.mjs)
     const done = b.bridge.emit(first);
     await until(() => b.brain.calls.length);
-    await b.bridge.emit(msg('mirá esto'));
+    const also = msg('mirá esto');
+    await b.bridge.emit(also);
     await flush();
     expect(b.brain.steered).toEqual(['mirá esto']);
-    expect(b.bridge.reactions).toEqual([[first.msgId, '✍️']]);
+    expect(b.bridge.reactions).toEqual([[first.msgId, '✍️'], [also.msgId, '✍️']]);
     expect(b.eStreams()).toEqual([]);
     const addressed = msg('e y aquello');
     await b.bridge.emit(addressed);
     await flush();
     expect(b.brain.steered).toEqual(['mirá esto', 'e y aquello']);
-    expect(b.bridge.reactions).toEqual([[first.msgId, '✍️'], [addressed.msgId, '✍️']]);
+    expect(b.bridge.reactions).toEqual([[first.msgId, '✍️'], [also.msgId, '✍️'], [addressed.msgId, '✍️']]);
     expect(b.eStreams().map(([init]) => init)).toEqual([THINKING]);
     g.open();
     await done;

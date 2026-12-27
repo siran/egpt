@@ -128,6 +128,20 @@ describe('a being at work in a door', () => {
   });
 });
 
+describe('a being\'s partial in a door (app-door.mjs)', () => {
+  it('a polite silence, or the start of one, shows nothing; its words do', async () => {
+    const { createDoorMirror } = await import('../src/bridges/app-door.mjs');
+    const said = [];
+    const panels = { append: (chat, from, text) => { const m = { text }; said.push(m); return m; }, changed: () => {} };
+    const mirror = createDoorMirror({ panels, beingOf: () => ({ key: 'wren', name: 'wren' }), operator: 'An', node: () => ({ name: 'kg' }), signsOf: () => [] });
+    const chat = { chatId: 'c' };
+    for (const t of ['.', '..', '…', '...']) mirror.stream(chat, 'wren', t);
+    expect(said).toEqual([]);
+    mirror.stream(chat, 'wren', '... bueno, sí');
+    expect(said.map((m) => m.text)).toEqual(['... bueno, sí']);
+  });
+});
+
 describe('a list\'s line of a transcript (app-door.mjs)', () => {
   const read = async (text) => {
     const { createDoorMirror } = await import('../src/bridges/app-door.mjs');

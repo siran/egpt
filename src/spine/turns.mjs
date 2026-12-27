@@ -76,11 +76,22 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     return admits ? allow : false;
   }
 
+  // What names a line on another account. A reaction event carries only its target's id, so its key is read off this
+  // chat's connection, once.
+  const targetKeys = new WeakMap();
+  function keyFor(to, ev) {
+    if (ev.kind !== 'reaction') return () => ({ msgKey: ev.msgHash, timestamp: ev.msgTs });
+    return () => {
+      if (!targetKeys.has(ev)) targetKeys.set(ev, outbound(to, ev.chatId).keyOf(ev.msgId, 'train')());
+      return targetKeys.get(ev);
+    };
+  }
+
   // Places one reaction on the inbound message, from whichever account says the reply (sender.mjs makeOutbound `react`).
   // If the mouth cannot place it, there is NO reaction anywhere: one from the wrong account shows who is listening.
   // Never throws.
   async function placeReaction(to, ev, emoji, { what = 'steer-ack', ...opts } = {}) {
-    try { return await outbound(to, ev.chatId).react(ev.msgId, emoji, () => ({ msgKey: ev.msgHash, timestamp: ev.msgTs }), what, opts); }
+    try { return await outbound(to, ev.chatId).react(ev.msgId, emoji, keyFor(to, ev), what, opts); }
     catch (e) { note(`${what} ${to}/${ev.chatId}: ${e?.message ?? e}`); return false; }
   }
 
@@ -100,6 +111,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     let held = true;
     return {
       started: m.started,
+      landed: m.landed,
       off(all = false, ack = null) {
         if (held) { held = false; if (--m.refs === 0) lines.delete(k); }
         return all || !m.refs ? m.off(ack) : m.settled();
@@ -119,7 +131,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
       if (ok && on[acct] === g) on[acct] = null;
       if (acct === 'here') note(`${what} ${to}/${ev.chatId}: ${ok ? 'took' : 'could NOT take'} the ${g} off #${ev.msgId}, on the account holding the line`);
     };
-    const key = () => ({ msgKey: ev.msgHash, timestamp: ev.msgTs });
+    const key = keyFor(to, ev);
     const bare = (g) => String(g).replace(/\uFE0F/g, '');
     const clear = async (acct) => {
       if (!mine[acct].size) return;
@@ -132,7 +144,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
       on[acct] = null;
     };
     const hereP = put(at, glyphs[0], handover || !wait ? {} : { wait });
-    let chain = hereP, leaving = null;
+    let chain = hereP, leaving = null, first = null;   // first: the mouth's own placing of glyphs[0]
     // When the mouth already has its copy it places the first mark itself, not behind the holder's slower API.
     const held = handover ? Promise.resolve(outbound(to, ev.chatId).mouthHas(key, 0, what, true)).catch(() => false) : null;
     if (handover) {
@@ -140,7 +152,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
         if (!has || done || at !== 'here' || on.here) return new Promise(() => {});
         at = 'mouth';
         leaving = hereP.then(() => take('here'));
-        return put('mouth', glyphs[0]);
+        return (first = put('mouth', glyphs[0]));
       });
       chain = Promise.race([hereP, viaMouth]);
     }
@@ -166,6 +178,7 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     return {
       refs: 0,
       gone,                                    // settles once the mark is off
+      landed: hereP.then(async (ok) => ok || (!!held && await held && (await first) === true)),   // did glyphs[0] go on?
       settled: () => chain,
       started() {
         const f = list();
@@ -200,9 +213,16 @@ export function createTurns({ brain, bridge = null, bridgeOf = null, peerMouth =
     const k = markKey(to, ev);
     return verdicts.has(k) ? verdicts.get(k) : outbound(to, ev.chatId).reacts() === true;
   }
+  // `refused` resolves only if the line cannot carry the train (the probe says so, or placing it failed); it is off by then.
   function train(to, ev) {
-    const r = receipt(to, ev, TRAIN_EMOJI, { what: 'train', wait: TRAIN_COPY_WAIT_MS, handover: true, frames: thinkingFrames });
-    probeMark(to, ev).then((ok) => { if (!ok) r.off(true); });
+    // A reaction's target gets its mark from the mouth alone: from the holding account it would replace the reaction that
+    // account's person just made.
+    const r = receipt(to, ev, TRAIN_EMOJI, { what: 'train', wait: TRAIN_COPY_WAIT_MS, handover: ev.kind !== 'reaction', frames: thinkingFrames });
+    r.refused = new Promise((resolve) => {
+      const refuse = (ok) => { if (!ok) { r.off(true); resolve(); } };
+      probeMark(to, ev).then(refuse);
+      r.landed.then(refuse);
+    });
     return r;
   }
   // May the train go on this chat's lines (makeOutbound canMark)? gating.decide takes it for `emoji`.

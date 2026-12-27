@@ -520,7 +520,8 @@ export function createSpine({
     // The relayed turn is guarded in its origin conversation.
     const channel = (guard && !isEnvelope(ev)) ? guardChannel(ev) : null;
     const act = await timed('classify', ev, () => classify(ev, channel));
-    if (!act) return;                  // 'off' — not received (C4): not recorded, not processed
+    const outcome = ev.voiceLine === 'outcome';
+    if (!act) { if (outcome) releaseVoice(ev); return; }   // 'off' — not received (C4): not recorded, not processed
     // Not recorded: relay-channel traffic (beeper is its log) and any envelope in ANY chat (mesh may post them into
     // the self chat, and a recorded frame is read back as recent context). Both tests are needed: the name test
     // catches human lines and placeholders on a wire. Routing is unaffected. A limb's stand-in echo (ev.recorded) is
@@ -541,7 +542,8 @@ export function createSpine({
     if (radioRelay && ev.isVoice && !ev.absent && humanTurn(ev)) {
       radioRelay(ev).catch((e) => note(`radio relay ${ev.surface}/${ev.chatId}: ${e?.message ?? e}`));
     }
-    return timed('act', ev, act);
+    if (!outcome) return timed('act', ev, act);
+    try { return await timed('act', ev, act); } finally { releaseVoice(ev); }
   }
 
   // Who takes the line (the router's targets) and what each target's gate says. Reads only.
@@ -555,6 +557,21 @@ export function createSpine({
     const to = gateAs(target, null);
     const mention = target.mention ?? ev.mention;
     return { target, meshTarget: target.mesh ?? null, to, mention, d: await gating.decide(to, ev, mention, { denied: !!target.denied, bot: !humanTurn(ev), reacts: target.mesh ? null : reactsOn(to, ev) }) };
+  }
+  // A voice note is answered only once transcribed. A being that would answer it whatever it says marks it at
+  // arrival; the transcribed line's turn shares that mark, and this hold is let go once it has been dispatched.
+  const voiceMarks = new Map();   // `${chatId} ${msgId}` -> the marks held for that note
+  async function markVoice(ev, gated) {   // gated: the arrival's read-only gates
+    const can = (g) => !g.meshTarget && g.d.emoji && reaches(ev)(g);
+    // Gated again as a live line, which knows of a side group: only for the ones that may take a mark.
+    const gates = await Promise.all(gated.filter(can).map((g) => gateOf(g.target, ev)));
+    const marks = gates.filter(can).flatMap((g) => signalOf(g.to, ev, g.d).arrived());
+    if (marks.length) voiceMarks.set(`${ev.chatId} ${ev.msgId}`, marks);
+  }
+  function releaseVoice(ev) {
+    const k = `${ev.chatId} ${ev.msgId}`;
+    for (const m of voiceMarks.get(k) ?? []) m.off();
+    voiceMarks.delete(k);
   }
   // Would this gate let its being run on the line? (the operator's own line in an auto chat runs none)
   const reaches = (ev) => ({ d }) => d.mayReply && !(d.mode === 'auto' && ev.isSender);
@@ -600,8 +617,12 @@ export function createSpine({
     // neither. The gate is read as backlog, which creates nothing.
     if (ev.voiceLine === 'arrival') {
       const route = ev.backlog ? null : await routeOf(ev);
-      if (route && !(await gatesOf(route.targets, { ...ev, backlog: true }, route.receives)).received) return null;
-      return () => { note(`voice: ${guardChannel(ev)} #${ev.msgId ?? '?'} arrived — recorded, being transcribed`); };
+      const gates = route && await gatesOf(route.targets, { ...ev, backlog: true }, route.receives);
+      if (gates && !gates.received) return null;
+      return async () => {
+        note(`voice: ${guardChannel(ev)} #${ev.msgId ?? '?'} arrived — recorded, being transcribed`);
+        if (gates) await markVoice(ev, gates.gated);
+      };
     }
 
     // Backlog (older than bridge start): recorded, never dispatched; counted for the wake notice.
@@ -1033,6 +1054,7 @@ export function createSpine({
       signal.working();
       const reply = answer != null ? { text: answer, being: to } : await runTurnWithTimeout(to, ev, promptEv, onPartial);   // `answer`: already written (a CLI's own turn on a finished task) — delivered, no model call
       answered = true;
+      signal.replied();
       const rawText = reply?.text ?? '';
       const surfaced = gating.surfaces(d, rawText, { failed: isBrainFailureResult(reply) });
       // A turn the engine reports failed (the flag, never the text) is not delivered: the no-reply marker, and the

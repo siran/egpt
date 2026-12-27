@@ -4253,7 +4253,7 @@ describe('GET /app/chats/<id>/media and /links: the chat\'s files and links, new
     const a = links.find((l) => l.url === 'https://example.com/a');
     expect(a).toMatchObject({ from: 'e', msg_id: expect.any(String), ts: expect.any(Number) });
     expect((await (await L.asOp('GET', 'chats/app%3Aegpt/links?limit=1')).json())).toHaveLength(1);
-    expect((await (await L.asOp('GET', `chats/app%3Aegpt/links?before=${a.ts - 1}`)).json())).toEqual([]);
+    expect((await (await L.asOp('GET', `chats/app%3Aegpt/links?before=${Math.min(...links.map((l) => l.ts))}`)).json())).toEqual([]);
   });
 
   it('a guest: its own chat, files only those its messages carry; the operator\'s chat is 404 for it, as /messages', async () => {
