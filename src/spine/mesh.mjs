@@ -1,5 +1,5 @@
 // mesh.mjs — the §2c mesh service: cross-node being relay (plans/2606291226-SPINE-REWRITE-PLAN.md
-// Phase 4b). `@being.node` in a chat reaches a being on ANOTHER machine; the reply
+// Phase 4b). Addressing a relay agent in a chat reaches a being on ANOTHER machine; the reply
 // streams back into the origin chat as a LIVING MIRROR (an edit-streamed placeholder
 // that fills in as the remote being answers).
 //
@@ -19,7 +19,7 @@
 //   isEnvelope(ev)  — a message carrying a provenance tail is relay traffic, not chat.
 //   handle(ev)      — process an envelope (BOTH directions: a request at the responder,
 //                     a reply/mirror-update at the origin).
-//   forward(ev,tgt) — a human's "@being.node …" is relayed to the target's node.
+//   forward(ev,tgt) — a human's line to a relay agent is relayed to the target's node.
 //   onEdit(edit)    — a streamed edit in the relay chat mirrors onward (wired to
 //                     bridge.onEdit at boot); returns truthy-if-consumed (bridge contract).
 //

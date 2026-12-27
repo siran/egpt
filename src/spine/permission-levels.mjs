@@ -1,15 +1,9 @@
 // permission-levels.mjs — parses config/permissions/<level>.md, the file
 // `access_level: <one of ACCESS_LEVELS>` (all of them set by /agents <handle>|all
 // access_level <level>, see spine/commands.mjs agentsAccessLevel; was /e access)
-// points a being at. Sibling module to brains.mjs (the agent-
-// TYPE resolver) but a deliberately different shape: brains.mjs resolves a def
-// ONCE per conversation and it gets frozen into `readonly` (see its own header);
-// this module is read FRESH, on every call, no caching, ever. That is
-// intentional and is the ONE place this feature breaks the frozen-agent-type
-// convention every other resolver in this repo follows on purpose — editing a
-// permissions file must change behavior immediately for every conversation
-// pointing at that level, with no command re-run (see brainpool.mjs's turn(),
-// which calls loadPermissionLevel every turn, freeze or no freeze).
+// points a being at. Read fresh on every call, no caching: editing a permissions file
+// changes behavior at once for every conversation pointing at that level, with no
+// command re-run (brainpool.mjs turn() calls loadPermissionLevel every turn).
 //
 // File format: the first non-blank line MUST be exactly `dangerously_skip_permissions: true` or
 // `dangerously_skip_permissions: false`; every `- ToolName` bullet anywhere after that (optionally

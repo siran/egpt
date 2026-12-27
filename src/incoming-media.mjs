@@ -10,13 +10,10 @@
 // This is that one implementation for the voice path. The limb supplies the
 // downloaded file + a reply mechanism + the host's enrolled/mute verdict + the
 // transcriber; the ack POLICY lives here. Saving to the chat's media/ folder is
-// the host's `_saveIncomingMedia` (egpt-spine.mjs), reached via the limb's `onMedia`
-// callback — also limb-agnostic.
+// src/spine/media.mjs, reached via the limb's `onMedia` callback — also limb-agnostic.
 //
-// IMPORTANT: this module imports NOTHING Node-only. telegram.mjs (which imports
-// it) is bundled for the browser extension; pulling in transcribe.mjs (which
-// needs node:child_process) would break that build. The transcriber is INJECTED
-// by the host (egpt-spine.mjs / the Beeper limb), which run in Node.
+// This module imports NOTHING Node-only: telegram.mjs imports it and must stay
+// bundlable for the browser. The transcriber is INJECTED by the caller.
 
 import { flagDegenerateTranscript } from './transcript-repeat-guard.mjs';
 
