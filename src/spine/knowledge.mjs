@@ -13,6 +13,7 @@ import { threadFolders, slugDir, claudeProjects } from '../conversations-state.m
 import { jsonlStoreDirOf } from '../sandbox-cli-session.mjs';
 import { createHash } from 'node:crypto';
 import { secretsDir, secretsNode } from '../secrets.mjs';
+import { replaceFile } from '../tools/replace-file.mjs';
 
 export const KNOWLEDGE_FOLDER_ID = 'egpt-knowledge';
 export const PASS_MS = 15 * 60_000;
@@ -85,7 +86,7 @@ async function copyIf(from, to, s) {
   const tmp = join(to, '..', `${TMP}${to.split(/[\\/]/).pop()}`);
   await copyFile(from, tmp);
   await utimes(tmp, s.atime, s.mtime);
-  await rename(tmp, to);
+  await replaceFile(tmp, to);
   return 1;
 }
 

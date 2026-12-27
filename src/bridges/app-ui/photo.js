@@ -1,6 +1,6 @@
 // photo.js — how a photo is sent: standard and hd are recompressed here with the EXIF (location too) carried over;
 // original goes untouched, as a document.
-export const PRESETS = { standard: { long: 1600, quality: 0.8 }, hd: { long: 4096, quality: 0.9 } };
+export const PRESETS = { standard: { long: 1600, quality: 0.8 }, hd: { long: 2560, quality: 0.85 } };
 
 const KEY = 'egpt-photo-quality';
 export const QUALITIES = ['standard', 'hd', 'original'];

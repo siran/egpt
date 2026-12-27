@@ -1,9 +1,10 @@
 // What the web limbs (http.mjs, app.mjs) share: the server, JSON and body helpers, POST retries, and
 // conversations as panels (a log of LOG_MAX messages, saved, streamed over SSE, with the port's outbound).
 import { createServer } from 'node:http';
-import { readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripInvisible } from '../invisible.mjs';
+import { replaceFile } from '../tools/replace-file.mjs';
 
 export const LOG_MAX = 200;
 export const PING_MS = 25_000;  // SSE keep-alive, under common proxy idle timeouts
@@ -100,7 +101,7 @@ export function createPanels({ dir = null, now = () => Date.now(), log = () => {
       chat.dirty = false;
       await mkdir(dir, { recursive: true });
       await writeFile(`${path}.tmp`, JSON.stringify(chat.log), 'utf8');
-      await rename(`${path}.tmp`, path);
+      await replaceFile(`${path}.tmp`, path);
     }, (e) => log(`could not save ${path} — ${e?.message ?? e}`));
   };
   const removeLog = (key) => {
