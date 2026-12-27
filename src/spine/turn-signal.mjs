@@ -18,8 +18,8 @@ export async function chooseMarks({ train, silent, mayReply, reacts }) {
 export const whole = (d) => !!(d.quiet || d.emoji);
 
 // A turn taken over after a restart: the doors' row, only where its line can carry no mark. say(state).
-export function adoptedSignal({ turns, transcript, conv, id }) {
-  const marked = conv && turns.canMarkNow(conv.being, conv);
+export function adoptedSignal({ turns, transcript, conv, id, train }) {
+  const marked = conv && train !== 'bubble' && turns.canMarkNow(conv.being, conv);
   return (state) => { if (conv && !marked) void transcript.turn(conv, { being: conv.being, id, state }); };
 }
 

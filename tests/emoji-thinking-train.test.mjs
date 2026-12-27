@@ -10,6 +10,7 @@ import { createSpine } from '../src/spine/spine.mjs';
 import { createSender, THINKING, QUEUED } from '../src/spine/sender.mjs';
 import { createReplyActions } from '../src/spine/reply-actions.mjs';
 import { createTurns } from '../src/spine/turns.mjs';
+import { adoptedSignal } from '../src/spine/turn-signal.mjs';
 import { makePeerMouth, makeLimbAwareBridge } from '../src/spine/boot.mjs';
 import { makeOutbound } from '../src/spine/sender.mjs';
 import { mentionStatus } from '../src/auto-mode.mjs';
@@ -814,6 +815,16 @@ describe('gating.decide — emoji, addressed', () => {
 });
 
 // ── WHERE NO MARK CAN GO, THE TURN IS BUBBLE'S (operator 2026-11-03) ────────────────────────────────
+describe('a turn taken over after a restart: the doors\' row follows thinking_train', () => {
+  const rows = (train) => {
+    const said = [];
+    adoptedSignal({ turns: { canMarkNow: () => true }, transcript: { turn: (conv, x) => said.push(x.state) }, conv: { being: 'egpt', chatId: '!g' }, id: 'adopted:k', train })('working');
+    return said;
+  };
+  it('bubble: the row shows, markable chat or not', () => expect(rows('bubble')).toEqual(['working']));
+  it('emoji (the default): none where the line carries marks', () => expect(rows(undefined)).toEqual([]));
+});
+
 describe('emoji train only where the chat can be marked; elsewhere bubble, for that turn', () => {
   it('REPRODUCE: a single-account node (no mouth) — the ⏳ opens, no reaction', async () => {
     const b = build({ mode: 'on', mouth: () => null, work: answers('Hola.') });
