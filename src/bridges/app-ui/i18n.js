@@ -37,8 +37,12 @@ export function t(key, vars) {
 
 export const ES = {
   "Theme": "Tema",
-  "Dark": "Oscuro",
-  "Light": "Claro",
+  "Night": "Noche",
+  "Milk": "Leche",
+  "French toast": "Tostada francesa",
+  "Arabic": "Árabe",
+  "Vienna": "Viena",
+  "Italian": "Italiano",
   "System": "Sistema",
   "Second color": "Segundo color",
   "Violet": "Violeta",
