@@ -64,10 +64,15 @@ describe('beeper-port adapter', () => {
     expect(got).toEqual([{ body: 'hola', from: { chatId: '!room', senderName: 'An' } }]);
   });
 
-  it('drops an inbound that arrives before onMessage is registered (no throw)', async () => {
+  it('an inbound that arrives before onMessage is registered waits for it, in order, and settles with its result', async () => {
     const { start, spy } = fakeStart();
-    await createBeeperBridgePort({}, { start });
-    await expect(spy.captured.onIncoming('early', { chatId: '!room' })).resolves.toBeUndefined();
+    const port = await createBeeperBridgePort({}, { start });
+    const first = spy.captured.onIncoming('early', { chatId: '!room' });
+    const second = spy.captured.onIncoming('next', { chatId: '!room' });
+    const got = [];
+    port.onMessage((m) => { got.push(m.body); return `took ${m.body}`; });
+    expect(got).toEqual(['early', 'next']);
+    await expect(Promise.all([first, second])).resolves.toEqual(['took early', 'took next']);
   });
 
   it('port send(chat, text) → real send(text, { chatId: chat }) — arg order flips', async () => {

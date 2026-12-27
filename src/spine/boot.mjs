@@ -3038,9 +3038,12 @@ ${more}`, 'utf8');
   // registrations become no-ops, so nothing this node can do will wake on it. Same Proxy shape
   // sendGuard.wrap uses — the bridge's whole surface passes through untouched except those three.
   const wakesOn = (ep) => !ep.ownerNode || ownNodeNamesOf(cfg).has(String(ep.ownerNode).trim().toLowerCase());
-  const outboundOnly = (port) => new Proxy(port, {
-    get: (t, k) => ((k === 'onMessage' || k === 'onEdit' || k === 'onMedia') ? (() => {}) : Reflect.get(t, k, t)),
-  });
+  // A registration taken away is made as a no-op on the port, or the port holds what arrives for ever.
+  const deaf = (port, keys) => {
+    for (const k of keys) port[k](() => {});
+    return new Proxy(port, { get: (t, k) => (keys.includes(k) ? (() => {}) : Reflect.get(t, k, t)) });
+  };
+  const outboundOnly = (port) => deaf(port, ['onMessage', 'onEdit', 'onMedia']);
   // ── AN EAR REMEMBERS WHAT IT HEARD (operator 2026-09-11) ──────────────────────────────────
   // *"inter-spine messaging chat-group matching is first done by name and members. if rodz is not
   // in, reply flows back from primary."* A reply the peer mouth cannot place must go back out on
@@ -3145,14 +3148,14 @@ ${more}`, 'utf8');
   // slow reply never delays the next arrival's gate) restores the order the port promises.
   const earWhereTheEarIsAbsent = (port, name) => {
     let inOrder = Promise.resolve();
-    return new Proxy(port, {
+    return new Proxy(deaf(port, ['onEdit', 'onMedia']), {
       get: (t, k) => (k === 'onMessage'
         ? (cb) => Reflect.get(t, k, t)((msg) => {
           const decided = inOrder.then(() => theEarIsAbsentFrom(msg?.from?.chatId, port, name));
           inOrder = decided.catch(() => false);
           return decided.then((wake) => (wake ? cb(msg) : undefined));
         })
-        : (k === 'onEdit' || k === 'onMedia') ? (() => {}) : Reflect.get(t, k, t)),
+        : Reflect.get(t, k, t)),
     });
   };
   // `ear` (operator 2026-09-10) is the INGEST half of the binding, decided by inboundConnections
@@ -3636,7 +3639,7 @@ ${more}`, 'utf8');
   };
   // The going-down half, unchanged: the sidecar the NEXT boot reads back, the capped "↻ …" line,
   // then the exit itself.
-  async function goDown(code) {
+  async function goDown(code, { drained = false } = {}) {
     const selfDm = announceChatId();   // the lifecycle announce target (above): Self, else the first admin chat
     try { await mkdir(join(EGPT_HOME, 'state'), { recursive: true }); await writeFile(sidecar, JSON.stringify({ chatId: selfDm, origin: originChat, kind: KIND_OF[code] ?? '?', preSha: shortSha(), pid: process.pid })); } catch {}
     // best-effort going-down — names the PID going down (capped so a slow POST can't wedge the
@@ -3652,6 +3655,8 @@ ${more}`, 'utf8');
     const details = carryOn.length ? ` · background work carries on: ${workOf(carryOn, null, labelOf).join('; ')}` : '';
     try { await Promise.race([sayLifecycle(selfDm, logMsg('going_down', { kind: KIND_OF[code] ?? 'restart', pid: process.pid, details })), new Promise((r) => setTimeout(r, 3000))]); }
     catch (e) { log.line?.(`[announce] could not post the going-down line (${e?.message ?? e}) — leaving anyway`); }
+    // Lines were still taken while that was said: their turns end before the process does.
+    if (drained && !restartForced) await new Promise((done) => { spine.drainForRestart(done, { onWait: publishDraining, background: false, lines: true, purpose: 'leaving' }); });
     try { await unlink(drainingFile); } catch { /* no drain was published — the usual case */ }
     if (kept) {
       try { await writeFile(heldFile, JSON.stringify(Object.fromEntries(pool.stats().keys.map((k) => [k, brain.convOfKey(k)])))); }
@@ -3678,6 +3683,9 @@ ${more}`, 'utf8');
   // background work is never waited for — it ends with this daemon's sessions. 42 outranks 45 (the
   // pull must still happen; the daemon holds off after it), 45 outranks 43.
   let restartCode = null;   // the code a pending restart drain leaves with
+  let restartForced = false;
+  // temp → rename, the ingest box's own rule for its writers: upgrade.ps1 never reads half a file.
+  const publishDraining = async (rec) => { await writeFile(`${drainingFile}.tmp`, JSON.stringify(rec), 'utf8'); await rename(`${drainingFile}.tmp`, drainingFile); };
   let originChat = null;    // chat a lifecycle command was typed in (null: ingest); persisted in the sidecar for the result line
   let beeperUpdate = null;  // /update beeper (created below, real node only)
   const OUTRANKS = { 46: 4, 42: 3, 45: 2, 43: 1 };
@@ -3695,13 +3703,13 @@ ${more}`, 'utf8');
       beeperUpdate.idle().then(() => announceAndExit(code, { force, chatId })).catch((e) => log.line?.(`[drain] ${e?.message ?? e}`));
       return;
     }
-    if (code === 45 && force) { await leave(45); return; }
+    if (code === 45 && force) { restartForced = true; await leave(45); return; }
     if (OUTRANKS[code]) {
+      restartForced ||= force;
       restartCode = OUTRANKS[code] > (OUTRANKS[restartCode] ?? 0) ? code : restartCode;
       let acked; const ackSent = new Promise((r) => { acked = r; });   // goDown must not outrun the ack
       const waiting = spine.drainForRestart(() => { ackSent.then(() => leave(restartCode)).catch((e) => log.line?.(`[drain] ${e?.message ?? e}`)); }, {
-        // temp → rename, the ingest box's own rule for its writers: upgrade.ps1 never reads half a file.
-        onWait: async (rec) => { await writeFile(`${drainingFile}.tmp`, JSON.stringify(rec), 'utf8'); await rename(`${drainingFile}.tmp`, drainingFile); },
+        onWait: publishDraining,
         force,                         // /restart force: wait for nothing
         background: code !== 45,       // /standdown: background work is not waited for
       });
@@ -3717,7 +3725,7 @@ ${more}`, 'utf8');
     const handingOver = !session1 && successorWaiting();
     if (code === 45 && !handingOver) { restartCode = null; log.line?.('[standdown] Session 1 let go of the profile while this spine drained — staying'); return; }
     if (handingOver) await Promise.race([spine.noteStoppedBackground(), new Promise((r) => { setTimeout(r, 5_000).unref?.(); })]);
-    await goDown(code);
+    await goDown(code, { drained: true });
   }
 
   // THE DAEMON HOLDS EVERY CLAUDE SESSION when it can (src/cli-host.mjs): spawned through it, held by
@@ -4881,7 +4889,10 @@ ${more}`, 'utf8');
   // beats that want them.
   await heartbeatLoader.activate({ stats: spine.stats, tickMs: effectiveTickMs });
 
-  spine.start();
+  // Lines wait in their limbs until the held sessions are adopted: a turn must not open a key adoption is about to fill.
+  let adoptionDone = null;
+  const adopted = cliHost ? new Promise((r) => { adoptionDone = r; }) : null;
+  spine.start({ after: adopted });
   mcpSeatAll();
   setTimeout(() => timelines.startBackfills(), 60_000).unref?.();   // a pending timeline backfill resumes a minute after boot, gently
   lagProbe.start();
@@ -4927,7 +4938,7 @@ ${more}`, 'utf8');
         log.line?.(`[cli-host] adopted ${h.key} pid ${a.pid}${a.background?.length ? ` (${a.background.length} background task(s))` : ''}${a.orphan ? ' — a turn still running' : ''}`);
       } catch (e) { log.line?.(`[cli-host] could not adopt ${h.key}, ending it: ${e?.message ?? e}`); cliHost.kill(h.hid); }
     }
-  })().catch((e) => log.line?.(`[cli-host] adoption failed: ${e?.message ?? e}`)).finally(afterAdoption);
+  })().catch((e) => log.line?.(`[cli-host] adoption failed: ${e?.message ?? e}`)).finally(() => { adoptionDone(); afterAdoption(); });
   else afterAdoption();
 
   // Feed the shell surface into the SAME dispatch (handleInbound is the spine's documented
