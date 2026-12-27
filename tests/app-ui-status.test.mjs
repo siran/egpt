@@ -71,7 +71,7 @@ describe('the Server card', () => {
     });
     expect(rows(card)['Last upgrade']).toMatch(/^.+ · aaaa111 → bbbb222$/);
     expect(card.text()).toContain('Update waiting: 3 commits');
-    const fills = card.all((e) => e.className === 'meter-fill').map((e) => e.style);
+    const fills = card.all((e) => e.className === 'meter-fill').map((e) => e.style.cssText);
     expect(fills).toEqual(['width:60%', 'width:62.5%']);
     v.dispose();
   });

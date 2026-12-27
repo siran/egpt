@@ -4,12 +4,13 @@
 // did: the node's work, running or finished today (work.js's store and rows, live as #/work). Operator-only data fails as in those
 // views: an error line.
 import { api } from './api.js';
-import { h, header, dayKey, refreshing, showError } from './dom.js';
+import { h, header, dayKey, refreshing, showError, inAndroid } from './dom.js';
 import { t, locale } from './i18n.js';
 import { loadSeen, firstUse, freshCount, markSeen } from './unread.js';
 import { itemsOf, chatRow, doorOf, nodeSwitch } from './chats.js';
 import { archiveStore } from './archive.js';
 import { pendingView, liveList, taskStore, taskRow, byRank } from './work.js';
+import { diarySection } from './diary.js';
 
 const SHOWN = 5;
 
@@ -20,7 +21,8 @@ function section(title, body, link, action = null) {
 }
 const setCount = (s, n) => s.count.replaceChildren(String(n));
 
-export function todayView() {
+// diaryFirst: #/today/diary, from the Notes list. The Android app has its own diary.
+export function todayView({ diaryFirst = false } = {}) {
   const date = new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
 
   const pending = pendingView({ limit: SHOWN, onCount: (n) => setCount(waiting, n) });   // called after its first read
@@ -67,7 +69,10 @@ export function todayView() {
   const stopWork = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (l) => { tasks.read(l); draw(); }, '?node_work=1');
   const timer = setInterval(draw, 30_000);   // running minutes
 
+  const diary = inAndroid() ? null : diarySection();
+  const sections = [waiting.el, fresh.el, did.el];
+  if (diary) sections.splice(diaryFirst ? 0 : sections.length, 0, diary.el);
   const el = h('section', { class: 'view today' }, header([nodeSwitch() ?? t('Today'), ' ', h('span', { class: 'tag' }, date)], { back: '#/' }),
-    h('div', { class: 'scroll' }, h('div', { class: 'cards' }, waiting.el, fresh.el, did.el)));
-  return { el, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clearInterval(timer); } };
+    h('div', { class: 'scroll' }, h('div', { class: 'cards' }, sections)));
+  return { el, back: () => diary?.back() ?? false, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clearInterval(timer); diary?.dispose(); } };
 }

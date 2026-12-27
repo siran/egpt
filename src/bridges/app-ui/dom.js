@@ -10,6 +10,7 @@ export function h(tag, props = {}, ...kids) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
     else if (k === 'html') el.innerHTML = v;
+    else if (k === 'style') el.style.cssText = v;   // the page's CSP refuses the attribute
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? '' : String(v));
   }
@@ -30,6 +31,9 @@ export function face({ of, pic, group, person, letter } = {}, el = h('span', { c
   else el.append(img);
   return el;
 }
+
+// The Android app, which has its own Notes and Links tabs: its bridge. The desktop shell's marks itself (__egptDesktop).
+export const inAndroid = () => !!window.egptNative && !window.__egptDesktop;
 
 // The wide layout (app.js) with a mouse.
 export const desktop = () => !!document.getElementById('view')?.classList?.contains('wide') && window.matchMedia('(pointer: fine)').matches;

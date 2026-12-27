@@ -18,6 +18,7 @@ const kept = (url) => {
   if (!u.pathname.startsWith('/app/') || u.pathname === '/app/ui/session') return null;
   if (u.pathname.startsWith('/app/ui/')) return 'shell';
   if (u.pathname === '/app/avatar') return 'pic';
+  if (/^\/app\/notes\/[^/]+\/files\//.test(u.pathname)) return null;
   if (/\/events$/.test(u.pathname) || u.pathname.startsWith('/app/files/') || u.pathname === '/app/folder/file') return null;
   if (u.pathname === '/app/search') return null;   // offline, the page searches the messages it has
   if (u.pathname === '/app/people') return null;   // the contacts are not kept

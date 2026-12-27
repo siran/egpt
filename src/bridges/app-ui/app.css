@@ -458,3 +458,46 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
   #view.wide .row:hover { background: var(--code); }
   #view.wide .item:hover .opts { display: inline-flex; align-items: center; justify-content: center; right: 8px; bottom: 6px; width: 30px; height: 24px; clip-path: none; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); }
 }
+
+/* notes, links, diary */
+.findbar { display: flex; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.findbar .search { flex: 1; min-width: 0; }
+.notesv, .linksv, .view.note { position: relative; }
+.notesv .list { padding-bottom: 88px; }
+.notesv .row > .avatar { flex: none; }
+.pin.on, .icon.on { color: var(--accent); }
+.pin.on svg, .icon.on svg { fill: currentColor; }
+a.pin { text-decoration: none; }
+button.fab { border: 0; cursor: pointer; }
+.notebody .doc .h { font-size: 1.3rem; }
+.view.note .notebody { display: flex; flex-direction: column; }
+.view.note .bar h1 { min-width: 3em; }
+.noteedit { flex: 1; width: 100%; box-sizing: border-box; border: 0; resize: none; padding: 16px 18px; font: inherit; line-height: 1.5; background: var(--bg); color: var(--text); }
+.noteedit:focus { outline: none; }
+.notebody .doc { width: 100%; box-sizing: border-box; }
+.md img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.notestatus { margin: 0; padding: 4px 16px; min-height: 1.4em; }
+.notebanner { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 16px; background: var(--bad-bg); color: var(--bad); }
+.notebanner[hidden] { display: none; }
+.notebanner a { color: inherit; font-weight: 600; }
+.linkrow { border-bottom: 1px solid var(--border); }
+.linkrow .item { border-bottom: 0; }
+.linkrow.on .row .title { white-space: normal; overflow-wrap: anywhere; }
+.linkmore { padding: 0 16px 12px; overflow-wrap: anywhere; }
+.linkmore p { margin: 0 0 4px; }
+.linkmore .linktext { white-space: pre-wrap; }
+.linkmore .row-btns, .linkedit .row-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.linknote { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
+.sendto { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg); }
+.sendto[hidden] { display: none; }
+.photoq { display: flex; flex-wrap: wrap; gap: 6px; }
+.diary h2 { margin: 6px 4px 8px; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+.diary h3 { margin: 12px 4px 6px; font-size: 0.9rem; color: var(--muted); }
+.diarynav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.diaryday { font-weight: 600; text-align: center; }
+.diarynote .more { display: block; padding-top: 6px; color: var(--accent); font-weight: 600; text-decoration: none; }
+.diary .card.list2 { padding: 2px 0; overflow: hidden; }
+.diary .card.list2 > p { margin: 8px 16px; }
+.diary .row { color: inherit; text-decoration: none; }
+.diary span.pin, .diary a.pin { display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.diary .thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; }

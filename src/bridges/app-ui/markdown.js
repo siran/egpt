@@ -16,12 +16,22 @@ const emphasis = (s) => s
   .replace(/(^|\W)_([^\s_](?:[^_]*?[^\s_])?)_(?!\w)/g, '$1<em>$2</em>')
   .replace(/~~(?=\S)(.*?\S)~~/g, '<del>$1</del>');
 
+// The resolver of a document's own files (renderMarkdown's files): their links and pictures. Set while it renders.
+let fileOf = null;
+const FILE_LINK_RE = /(!?)\[([^\]]*)\]\(((?:[^()\s\u0000]|\([^()\s\u0000]*\))+)\)/g;
+const ownFiles = (s, hold) => s.replace(FILE_LINK_RE, (all, bang, label, url) => {
+  const src = fileOf(url);
+  if (src) return hold(bang ? `<a href="${src}" target="_blank" rel="noopener noreferrer"><img src="${src}" alt="${label}" loading="lazy"></a>` : link(src, label));
+  return bang && safeHref(url) ? hold(link(url, label || url)) : all;
+});
+
 // One line: code spans, links and bare URLs are held aside while the rest gets its emphasis.
 export function inline(raw) {
   const held = [];
   const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
   let s = escapeHtml(String(raw).replace(/\u0000/g, ''));
   s = s.replace(/(`+)(.+?)\1/g, (_, __, code) => hold(`<code>${code}</code>`));
+  if (fileOf) s = ownFiles(s, hold);
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label, url) => (safeHref(url) ? hold(link(url, emphasis(label))) : all));
   s = s.replace(/\bhttps?:\/\/(?:[^\s\u0000&]|&amp;)+/g, (url) => {
     const [, u, tail] = /^(.*?)([.,;:!?)\]]*)$/.exec(url);
@@ -73,7 +83,13 @@ function list(items, doc) {
   return html;
 }
 
-export function renderMarkdown(text, { doc = false } = {}) {
+// files(url): the path of a file the text names, or null.
+export function renderMarkdown(text, { doc = false, files = null } = {}) {
+  fileOf = files;
+  try { return blocks(text, doc); } finally { fileOf = null; }
+}
+
+function blocks(text, doc) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let block = null;   // { kind: 'p' | 'quote', lines } | { kind: 'list', items }

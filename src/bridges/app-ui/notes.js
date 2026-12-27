@@ -1,0 +1,257 @@
+// notes.js — #/notes: the operator's notes, pinned first then newest, searched; #/note/<id>: one note, read (markdown and its
+// pictures) or edited. Saved as typed with base_rev; a note changed elsewhere meanwhile keeps both: the node makes a copy of
+// what was typed and the editor goes on in that copy. What the node has not taken is a draft in localStorage (egpt-mynote:<id>).
+import { api, MAX_FILE_BYTES } from './api.js';
+import { h, header, whenShort, showError, size } from './dom.js';
+import { t, locale } from './i18n.js';
+import { icon } from './icons.js';
+import { renderMarkdown } from './markdown.js';
+import { notes, newNoteId, titleOf, isConflict, isPinsNote, diaryDay, noteFile } from './notes-store.js';
+import { hasWords, isoDay } from './linklog.js';
+import { sendTo } from './sendto.js';
+import { imageViewer } from './viewer.js';
+
+const SAVE_DELAY_MS = 800;
+const DRAFT = 'egpt-mynote:';
+export const noteHref = (id) => `#/note/${encodeURIComponent(id)}`;
+export const noteHtml = (body) => renderMarkdown(body, { files: noteFile });
+
+// A tap on a file of a rendered note: a picture in the viewer, over host(); any other downloads. (A new window of the desktop app is the browser, with no session.)
+export function fileTaps(host) {
+  let viewer = null;
+  const onclick = (e) => {
+    const a = e.target.closest?.('a[href^="/app/"]'), img = a?.querySelector('img');
+    if (!a) return;
+    if (!img) { a.download = ''; return; }
+    e.preventDefault();
+    if (viewer) return;
+    viewer = imageViewer([{ src: a.getAttribute('href'), name: img.alt, actions: () => [] }], 0, () => { viewer = null; });
+    host().append(viewer.el);
+  };
+  return { onclick, back: () => (viewer ? (viewer.back(), true) : false), dispose: () => viewer?.dispose() };
+}
+
+const readDraft = (id) => { try { const d = JSON.parse(localStorage.getItem(DRAFT + id)); return typeof d?.text === 'string' ? d : null; } catch { return null; } };
+const writeDraft = (id, d) => { try { if (d) localStorage.setItem(DRAFT + id, JSON.stringify(d)); else localStorage.removeItem(DRAFT + id); } catch (e) { showError(e); } };
+const draftIds = () => { try { return Object.keys(localStorage).filter((k) => k.startsWith(DRAFT)).map((k) => k.slice(DRAFT.length)); } catch { return []; } };
+const fresh = new Set();   // ids made here: known to be new with no answer from the node
+const saving = new Map();   // id → the save in flight: a view opened meanwhile reads the draft after it
+const newBody = (id) => (diaryDay(id) ? `# ${diaryDay(id)}\n` : '');
+
+const gone403 = (box) => () => box.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.')));
+
+export function notesView() {
+  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search notes'), 'aria-label': t('Search notes'), oninput: () => draw() });
+  const fab = h('button', { type: 'button', class: 'fab', 'aria-label': t('New note'), title: t('New note'), onclick: () => { const id = newNoteId(); fresh.add(id); location.assign(noteHref(id)); } }, icon('plus'));
+  const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), h('div', { class: 'findbar' }, search), h('div', { class: 'scroll' }, list), fab);
+  const diary = () => h('a', { class: 'row', href: '#/today/diary' }, h('span', { class: 'avatar' }, icon('file')),
+    h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Diary')), h('span', { class: 'sub' }, new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))));
+  function row(n, pins) {
+    const pinned = pins.includes(n.id), draft = readDraft(n.id);
+    const said = [n.updated ? whenShort(n.updated) : null, isConflict(n.id) ? t('Conflict copy: both versions were kept') : null, draft ? t('Not saved yet') : null].filter(Boolean).join(' · ');
+    return h('div', { class: 'item' }, h('a', { class: 'row', href: noteHref(n.id) },
+      h('span', { class: 'grow' }, h('span', { class: 'name' }, isConflict(n.id) ? icon('alert-triangle') : null, h('span', { class: 'title' }, titleOf(draft?.text ?? n.body))), h('span', { class: 'sub' }, said))),
+    h('button', { type: 'button', class: pinned ? 'pin on' : 'pin', 'aria-label': pinned ? t('Unpin') : t('Pin'), title: pinned ? t('Unpin') : t('Pin'), 'aria-pressed': String(pinned),
+      onclick: () => notes.pin(n.id).then(draw, showError) }, icon('pin')));
+  }
+  function draw() {
+    if (!notes.loaded()) return;
+    const all = notes.list(), ids = new Set(all.map((n) => n.id)), pins = notes.pins(), q = search.value;
+    // Typed but never taken by the node: listed too.
+    const unsaved = draftIds().filter((id) => !ids.has(id) && !isPinsNote(id) && !notes.get(id)).map((id) => ({ id, body: readDraft(id)?.text ?? '' }));
+    const shown = [...unsaved, ...all].filter((n) => hasWords(readDraft(n.id)?.text ?? n.body, q));
+    list.replaceChildren(...[q ? null : diary(), ...shown.map((n) => row(n, pins)),
+      shown.length ? null : h('p', { class: 'muted pad' }, q ? t('No note matches.') : t('No notes yet.'))].filter(Boolean));
+  }
+  const stop = notes.watch(draw, gone403(list));
+  return { el, dispose() { stop(); } };
+}
+
+export function noteView(id) {
+  let noteId = id, rev = 0, base = newBody(id), mode = 'read', gone = false, ready = false, timer = null, busy = false;
+  const area = h('textarea', { class: 'noteedit', placeholder: t('Write a note'), 'aria-label': t('Write a note'),
+    oninput: () => { keepDraft(); say(t('Not saved yet')); clearTimeout(timer); timer = setTimeout(save, SAVE_DELAY_MS); },
+    onkeydown: (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); } },
+    onpaste: (e) => { const files = [...(e.clipboardData?.files ?? [])]; if (files.length && !e.clipboardData.types.includes('text/plain')) { e.preventDefault(); attach(files); } } });
+  const picker = h('input', { type: 'file', class: 'hidden', multiple: true, onchange: () => { const files = [...picker.files]; picker.value = ''; attach(files); } });
+  const taps = fileTaps(() => el);
+  const read = h('article', { class: 'md doc', onclick: taps.onclick });
+  const status = h('p', { class: 'muted small notestatus', role: 'status' });
+  const banner = h('div', { class: 'notebanner', role: 'alert', hidden: true });
+  const act = (name, label, run) => h('button', { type: 'button', class: 'icon', 'aria-label': label, title: label, onclick: run }, icon(name));
+  const attachBtn = act('paperclip', t('Attach a file'), () => picker.click());
+  const toggle = h('button', { type: 'button', class: 'btn', onclick: () => setMode(mode === 'read' ? 'edit' : 'read') });
+  const pinBtn = act('pin', t('Pin'), () => notes.pin(noteId).then(draw, showError));
+  const sendBtn = act('send-horizontal', t('Send to…'), () => picking.open(area.value.trim()));
+  const delBtn = act('trash-2', t('Delete'), del);
+  const picking = sendTo();
+  const body = h('div', { class: 'scroll notebody' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const el = h('section', { class: 'view note' }, header(t('Note'), { back: '#/notes', actions: [toggle, attachBtn, pinBtn, sendBtn, delBtn] }), banner, body, status, picker, picking.el);
+
+  const say = (text) => { status.textContent = text; };
+  const dirty = () => area.value !== base;
+  const deleted = () => !!notes.get(noteId)?.deleted;
+  function keepDraft(sent) {
+    writeDraft(noteId, dirty() ? { text: area.value, base, rev, ...(sent != null ? { sent } : {}) } : null);
+  }
+  function draw() {
+    if (!ready) return;
+    toggle.textContent = mode === 'read' ? t('Edit') : t('Preview');
+    attachBtn.hidden = mode !== 'edit';
+    const pinned = notes.pins().includes(noteId);
+    pinBtn.setAttribute('aria-pressed', String(pinned));
+    pinBtn.setAttribute('title', pinned ? t('Unpin') : t('Pin'));
+    pinBtn.setAttribute('aria-label', pinned ? t('Unpin') : t('Pin'));
+    pinBtn.className = pinned ? 'icon on' : 'icon';
+    if (mode === 'edit') { if (area.parentNode !== body) body.replaceChildren(area); return; }
+    if (deleted() && !dirty()) return body.replaceChildren(h('p', { class: 'muted pad' }, t('This note was deleted.')));
+    read.innerHTML = noteHtml(area.value);
+    if (read.parentNode !== body) body.replaceChildren(read);
+  }
+  function setMode(m) {
+    mode = m;
+    draw();
+    if (m === 'edit') area.focus();
+    else save();
+  }
+  // Another version from the node: taken only while nothing typed is unsaved; the cursor stays with the text around it.
+  function follow(n) {
+    if (!n || busy || saving.has(noteId) || n.rev === rev || dirty()) return;
+    rev = n.rev;
+    base = n.body;
+    if (area.value !== n.body) {
+      const old = area.value, from = area.selectionStart ?? 0, to = area.selectionEnd ?? 0;
+      area.value = n.body;
+      area.setSelectionRange?.(carry(old, n.body, from), carry(old, n.body, to));
+    }
+  }
+
+  function save() {
+    clearTimeout(timer);
+    if (saving.has(noteId)) return saving.get(noteId);
+    const text = area.value, at = noteId;
+    if (!ready || text === base || !text.trim()) return Promise.resolve();
+    keepDraft(text);
+    say(t('Saving…'));
+    const p = notes.save(at, text, rev).then((r) => {
+      rev = r.note.rev;
+      base = text;
+      writeDraft(at, null);
+      if (r.conflict) moveTo(r.note.id, at);
+      keepDraft();
+      say(dirty() ? t('Not saved yet') : t('Saved.'));
+      return true;
+    }, (e) => { say(t('Not saved: {error}', { error: e.message })); return false; }).then((ok) => {
+      saving.delete(at);
+      if (ok && dirty() && area.value.trim()) return save();
+      if (ok && !gone) draw();
+    });
+    saving.set(at, p);
+    return p;
+  }
+  // The text was kept as a copy: the editor goes on in it, and the other version is one tap away.
+  function moveTo(copy, from) {
+    noteId = copy;
+    if (gone) return;
+    history.replaceState?.(history.state, '', noteHref(copy));
+    banner.hidden = false;
+    banner.replaceChildren(h('span', {}, t('This note changed elsewhere. What you typed is kept in this copy.')), h('a', { href: noteHref(from) }, t('Open the other version')));
+  }
+
+  async function attach(files) {
+    if (!files.length || busy) return;
+    const big = files.find((f) => f.size > MAX_FILE_BYTES);
+    if (big) return showError(new Error(t('{name} is {size}; the server takes up to {max}', { name: big.name, size: size(big.size), max: size(MAX_FILE_BYTES) })));
+    await save();
+    busy = true;
+    area.setAttribute('readonly', '');
+    say(t('uploading…'));
+    try {
+      const n = notes.get(noteId);
+      if (!n || n.deleted) { const r = await notes.save(noteId, area.value, n?.rev ?? 0); rev = r.note.rev; base = area.value; }
+      for (const f of files) {
+        const r = await api(`notes/${noteId}/files`, { method: 'POST', body: f, headers: { 'Content-Type': f.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(f.name || 'image.png') } });
+        notes.take(r.note);
+        rev = r.note.rev;
+        base = area.value = r.note.body;
+      }
+      writeDraft(noteId, null);
+      say(t('Saved.'));
+    } catch (e) { say(''); showError(e); } finally { busy = false; area.removeAttribute('readonly'); }
+  }
+
+  async function del() {
+    if (!window.confirm(t('Delete this note?'))) return;
+    clearTimeout(timer);
+    await saving.get(noteId);
+    const n = notes.get(noteId);
+    try {
+      if (n && !n.deleted) {
+        const r = await notes.remove(noteId, rev);
+        if (r.conflict) {
+          banner.hidden = false;
+          banner.replaceChildren(h('span', {}, t('This note changed elsewhere, so it was not deleted.')));
+          follow(r.note);
+          return draw();
+        }
+      }
+      writeDraft(noteId, null);
+      base = area.value;
+      location.replace('#/notes');
+    } catch (e) { showError(e); }
+  }
+
+  // Once the note, or its absence, is known: the draft, else the node's text.
+  function begin() {
+    const n = notes.get(noteId), d = readDraft(noteId);
+    if (n && !n.deleted) { rev = n.rev; base = n.body; } else { rev = n?.rev ?? 0; }
+    area.value = base;
+    if (d && !(n && d.text === n.body)) {
+      area.value = d.text;
+      // What the node holds is what was last sent: typed on since, not a change from elsewhere.
+      if (!(n && d.sent === n.body)) { base = d.base ?? base; rev = d.rev ?? rev; }
+      mode = 'edit';
+    } else {
+      if (d) writeDraft(noteId, null);
+      mode = !n || n.deleted ? (n ? 'read' : 'edit') : 'read';
+    }
+    ready = true;
+    draw();
+    if (d && dirty()) { say(t('Not saved yet')); save(); }
+    if (!n && !d) area.focus();
+  }
+
+  let stop = () => {};
+  (async () => {
+    await saving.get(id);
+    if (gone) return;
+    stop = notes.watch(() => {
+      if (gone) return;
+      // The saved copy may lack the note: a new one is only known to be new from the node.
+      if (!ready) { if (notes.get(noteId) || notes.synced()) begin(); return; }
+      follow(notes.get(noteId));
+      draw();
+    }, gone403(body));
+    if (!ready && (fresh.has(noteId) || readDraft(noteId))) begin();   // no wait for a node that may not answer
+  })();
+  const flush = () => { if (document.hidden) save(); };
+  document.addEventListener('visibilitychange', flush);
+  const onBack = () => save();
+  window.addEventListener('egpt-back', onBack);
+  return {
+    el,
+    back: () => taps.back() || picking.back(),
+    dispose() { save(); gone = true; stop(); taps.dispose(); picking.dispose(); document.removeEventListener('visibilitychange', flush); window.removeEventListener('egpt-back', onBack); },
+  };
+}
+
+// EditorLogic.carry: where a cursor at `pos` of `old` goes in `text`.
+export function carry(old, text, pos) {
+  let p = 0, q = 0;
+  const max = Math.min(old.length, text.length);
+  while (p < max && old[p] === text[p]) p++;
+  while (q < max - p && old[old.length - 1 - q] === text[text.length - 1 - q]) q++;
+  const to = pos <= p ? pos : pos >= old.length - q ? pos + text.length - old.length : text.length - q;
+  return Math.min(text.length, Math.max(0, to));
+}
