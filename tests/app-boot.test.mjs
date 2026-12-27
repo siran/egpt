@@ -1066,6 +1066,37 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     });
   });
 
+  it('a line steered into a live turn carries the picture said before it, and the next turn does not get it again', async () => {
+    const turns = [], injected = [];
+    let release;
+    const session = () => (opts) => ({
+      sessionId: opts.sessionId ?? 's1',
+      turn: (m) => new Promise((res) => { turns.push(m); release = () => res({ text: 'listo', sessionId: 's1' }); emit(); }),
+      inject(m) { injected.push(m); emit(); return { ack: Promise.resolve({ ok: true }) }; },
+      close() {},
+    });
+    const state = seeded();
+    state.contacts.whatsapp[GROUP].agents = { egpt: { mode: 'accum', threadId: 'thread-familia' } };
+    const n = await bootDoors({ state, session });
+    let k = 0;
+    const line = (body, addressed) => n.spies.P.onIncoming(body, { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: `s${++k}`, atEStart: addressed, atEAnywhere: addressed });
+    line('e, uno', true);
+    await until(() => expect(turns).toHaveLength(1));
+    await line('(image foto.jpg) [saved: media/foto.jpg]\nmira esto', false);
+    line('e eso es contigo', true);
+    await until(() => expect(injected).toHaveLength(1));
+    expect(injected[0]).toContain('THE FOLLOWING IS ACCUMULATED CONTEXT');
+    expect(injected[0]).toMatch(/An@\[Familia\]\.wa \(\d\d:\d\d\)[^\n]*: \(image foto\.jpg\) \[saved: media\/foto\.jpg\]\nmira esto$/);
+    release();
+    await idle(n);
+    line('e, dos', true);
+    await until(() => expect(turns).toHaveLength(2));
+    expect(turns[1]).not.toContain('foto.jpg');
+    release();
+    await idle(n);
+    await n.node.stop();
+  });
+
   it('a door line is answered once: one turn per being on in the group; their replies coming back through the ear (this node\'s own posts) wake nobody, and the door shows each once', async () => {
     const n = await bootDoors();
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
