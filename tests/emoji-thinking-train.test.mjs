@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { createRouter } from '../src/spine/router.mjs';
 import { createGating } from '../src/spine/gating.mjs';
 import { createSpine } from '../src/spine/spine.mjs';
-import { createSender, THINKING } from '../src/spine/sender.mjs';
+import { createSender, THINKING, QUEUED } from '../src/spine/sender.mjs';
 import { createReplyActions } from '../src/spine/reply-actions.mjs';
 import { createTurns } from '../src/spine/turns.mjs';
 import { makePeerMouth, makeLimbAwareBridge } from '../src/spine/boot.mjs';
@@ -805,17 +805,68 @@ describe('emoji train only where the chat can be marked; elsewhere bubble, for t
     expect(b.reactions()).toEqual([]);
   });
 
-  it("REPRODUCE: a chat the mouth is not in — the first line is guessed emoji (never waits), the probe takes the mark off and the next line gets the ⏳", async () => {
-    const b = build({ mode: 'on', mouth: () => ({ route: async () => null, mouthIsElsewhere: () => true }), work: answers('Hola.') });
+  it("REPRODUCE: a chat the mouth is not in — the first line is guessed emoji (never waits); the probe takes the mark off and that same line gets the ⏳", async () => {
+    const g = gate();
+    const b = build({ mode: 'on', mouth: () => ({ route: async () => null, mouthIsElsewhere: () => true }), work: async () => { await g.p; return { text: 'Hola.' }; } });
     const one = msg('@e hola');
-    await b.bridge.emit(one);
-    await flush();
+    const done = b.bridge.emit(one);
+    await until(() => b.bridge.streams.length);
     expect(b.marks(one.msgId)[0]).toBe('+👾');
     expect(b.marks(one.msgId).at(-1)).toMatch(/^-/);
-    expect(b.bridge.streams.map((x) => x.init)).toEqual(['Hola.']);   // whole, no ⏳: the guess
+    expect(b.bridge.streams.map((x) => x.init)).toEqual([THINKING]);
+    g.open();
+    await done;
     await b.bridge.emit(msg('@e otra vez'));
     await flush();
-    expect(b.bridge.streams.map((s) => [s.init, s.finals])).toEqual([['Hola.', ['Hola.']], [THINKING, ['Hola.']]]);
+    expect(b.bridge.streams.map((s) => [s.init, s.finals])).toEqual([[THINKING, ['Hola.']], [THINKING, ['Hola.']]]);
+  });
+});
+
+// A chat that can mark as far as anyone knows, and refuses the reaction when it is placed (a Telegram group).
+describe('a refused mark: the ⏳ opens for that same line', () => {
+  const refusing = (opts) => { const b = build(opts); b.bridge.react = (chat, msgId, emoji) => { b.bridge.events.push(['refused', chat, msgId, emoji]); return false; }; return b; };
+  const held = () => { const g = gate(); return { g, work: async () => { await g.p; return { text: 'Hola.' }; } }; };
+
+  it('an addressed line opens ⏳ while the model works, and the reply lands in it', async () => {
+    const { g, work } = held();
+    const b = refusing({ mode: 'mention', work });
+    const done = b.bridge.emit(msg('@e hola'));
+    await until(() => b.bridge.streams.length);
+    expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
+    g.open();
+    await done;
+    expect(b.bridge.streams.map((s) => s.finals)).toEqual([['Hola.']]);
+  });
+
+  it('queued behind another turn, it opens as queued', async () => {
+    const { g, work } = held();
+    const b = refusing({ mode: 'mention', work });
+    const one = b.bridge.emit(msg('@e uno'));
+    await until(() => b.bridge.streams.length === 1);
+    const two = b.bridge.emit(msg('@e dos'));
+    await until(() => b.bridge.streams.length === 2);
+    expect(b.bridge.streams[1].init).toBe(QUEUED(1));
+    g.open();
+    await Promise.all([one, two]);
+  });
+
+  it("an unaddressed 'on' line stays as it was: nothing until the reply", async () => {
+    const { g, work } = held();
+    const b = refusing({ mode: 'on', work });
+    const done = b.bridge.emit(msg('qué calor'));
+    await until(() => b.brain.calls.length);
+    await flush(); await flush();
+    expect(b.bridge.streams).toEqual([]);
+    g.open();
+    await done;
+  });
+
+  it('an answer that beats the refusal opens no ⏳', async () => {
+    const b = build({ mode: 'mention', work: answers('Hola.') });
+    b.bridge.react = () => new Promise(() => {});
+    await b.bridge.emit(msg('@e hola'));
+    await flush();
+    expect(b.bridge.streams.map((s) => s.init)).toEqual(['Hola.']);
   });
 });
 

@@ -411,6 +411,8 @@ export function createSender({ bridge, bridgeOf = null, bodyEmojiOf = () => null
         activate() { activated = true; if (queued) push(THINKING); },
         // ambient: open now (the being started working, or a human steered in).
         begin() { if (!ended && !whole) start(); }, // whole (the emoji train) opens on its first text only
+        // A whole turn whose line turned out to carry no mark: begin() may open it after all. false = too late.
+        allowBubble() { if (ended) return false; whole = false; return true; },
         // More lines this reply answers (a steered one the model took).
         answers(ids) { tag.answers = [...new Set([...(tag.answers ?? []), ...ids])]; stream?.answers?.(ids); },
         // absorb() must run before the push: `stream?.update?.(absorb(t))` would skip it when there

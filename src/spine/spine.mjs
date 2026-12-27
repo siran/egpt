@@ -1033,6 +1033,7 @@ export function createSpine({
       signal.working();
       const reply = answer != null ? { text: answer, being: to } : await runTurnWithTimeout(to, ev, promptEv, onPartial);   // `answer`: already written (a CLI's own turn on a finished task) — delivered, no model call
       answered = true;
+      signal.replied();
       const rawText = reply?.text ?? '';
       const surfaced = gating.surfaces(d, rawText, { failed: isBrainFailureResult(reply) });
       // A turn the engine reports failed (the flag, never the text) is not delivered: the no-reply marker, and the

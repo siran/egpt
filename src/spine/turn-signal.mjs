@@ -38,7 +38,23 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
   function signalOf(to, ev, d, { marks = null } = {}) {
     const human = humanTurn(ev);
     let placed = marks ?? [];
-    let out = null, row = null, opening = null, working = false;
+    let out = null, row = null, opening = null, working = false, ahead = 0, running = false, replied = false;
+
+    // No door row for a turn that opens no ⏳.
+    function openRow() {
+      if (d.silent || whole(d)) return;
+      const id = ++turnIds;
+      row = (state) => { void transcript.turn?.(ev, { being: to, id, state, ahead }); };
+      row(ahead > 0 && !running ? 'queued' : 'working');
+    }
+
+    // The mark did not go on: a person's line gets the ⏳ and is from here a bubble line, like the chat's next ones.
+    function refused() {
+      if (replied || working || d.quiet || !out?.allowBubble?.()) return;
+      d.emoji = false;
+      out.begin();
+      openRow();
+    }
 
     // The emoji train on a human's line, else ✍️ on a human's unaddressed 'on' line. None in a side group or on a
     // reaction.
@@ -46,32 +62,32 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
       if (d.replyChatId != null || ev.kind === 'reaction') return placed;
       const m = !d.emoji ? (d.unaddressed ? turns.receipt?.(to, ev) : null)
         : (human || ev.relay?.kind === 'friend') && ev.msgId != null ? turns.train?.(to, ev) : null;
-      if (m) placed = [m];
+      if (m) { placed = [m]; m.refused?.then(refused); }
       return placed;
     }
 
     return {
       arrived,
       // The line's turn joins the queue, `ahead` turns in front. open(style) makes the sender's handle.
-      queued(open, ahead) {
+      queued(open, inFront) {
+        ahead = inFront;
         out = open({ queued: ahead > 0, queuedAhead: ahead, ambient: whole(d) || (d.mode === 'on' && !human), whole: !!d.emoji, hideSilence: d.mode === 'on' });
         if (!marks) arrived();
-        // No door row for a turn that opens no ⏳.
-        if (!d.silent && !whole(d)) {
-          const id = ++turnIds;
-          row = (state) => { void transcript.turn?.(ev, { being: to, id, state, ahead }); };
-          row(ahead > 0 ? 'queued' : 'working');
-        }
+        else for (const m of marks) m.refused?.then(refused);
+        openRow();
         return out;
       },
       // The turn has the conversation: the queued ⏳ and row go live.
       started(queued) {
+        running = true;
         out.activate?.();
         if (queued) row?.('working');
         if (d.mode === 'on' && !human && !whole(d)) opening = setTimeoutFn(() => out.begin?.(), AMBIENT_OPEN_MS);
       },
       // The line goes to the model.
       working() { for (const m of placed) m.started(); },
+      // The model is done: nothing is opened after this.
+      replied() { replied = true; },
       toolUse() { if (!whole(d)) out.begin?.(); },
       // Streamed text. The first words of a whole turn take the marks off (for every turn on the line) and open the
       // bubble. prose: hides action lines.
@@ -95,12 +111,14 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
       },
       // The turn threw. The brain failing: the failure line; a delivery fault after its reply: ❌.
       async failed(e, answered) {
+        replied = true;
         if (d.silent) return;
         const why = e?.message ?? String(e);
         try { await (answered ? out.fail?.(e) : out.finish({ text: '', failed: true, error: why, failReason: why })); } catch { /* best effort */ }
       },
       // Every exit.
       done() {
+        replied = true;
         if (opening) clearTimeoutFn(opening);
         for (const m of placed) m.off();
         row?.('done');
