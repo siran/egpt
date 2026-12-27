@@ -1,0 +1,166 @@
+// config-catalog.test.mjs — config/config-catalog.mjs, the options GET/PUT /app/config offers: every top-level key of
+// CONFIG_SCHEMA is catalogued or listed as not yet, and each default is what the code applies.
+import { describe, it, expect } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
+import { CONFIG_SCHEMA } from '../config/config-schema.mjs';
+import { OPTIONS, GROUPS, NOT_YET } from '../config/config-catalog.mjs';
+import { parseTranscriptionConfig } from '../src/transcription-service.mjs';
+import { POSTS_BACK_DELAY_MS } from '../src/incoming-media.mjs';
+import { LIVENESS_EVERY_MS, LIVENESS_BACKGROUND_EVERY_MS, LIVENESS_BACKGROUND_CHANGE_MS } from '../src/spine/liveness.mjs';
+import { LAG_DEFAULTS } from '../src/spine/lag-probe.mjs';
+import { THINKING_FRAMES, THINKING_FRAME_MS } from '../src/spine/turns.mjs';
+import { AUTO_MODES, DEFAULT_AUTO_MODE } from '../src/auto-mode.mjs';
+import { STOP_PHRASE } from '../src/stop-guard.mjs';
+import { DEFAULT_RATIO } from '../src/tools/compact-being.mjs';
+import { egptMethod } from '../src/tools/egpt-update.mjs';
+import { askTtlMs } from '../src/spine/ingest.mjs';
+import { TRANSCRIPTOR_DEFAULT_PORT } from '../src/tools/transcriptor.mjs';
+import { SYNTHESIZER_DEFAULT_PORT } from '../src/tools/synthesizer.mjs';
+import { SUBAGENT_MODELS, DEFAULT_SUBAGENT_MODEL } from '../src/background-agents.mjs';
+import { logLine } from '../src/tools/template.mjs';
+
+const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+const option = (path) => OPTIONS.find((o) => o.path === path);
+
+// path → how the code says its default: a value taken from the code, or [file, the code's own words for it].
+const boot = 'src/spine/boot.mjs', gating = 'src/spine/gating.mjs', compaction = 'src/spine/compaction.mjs', commands = 'src/spine/commands.mjs';
+const synth = 'src/spine/synthesizer-worker.mjs', worker = 'src/spine/transcriptor-worker.mjs', synthesis = 'src/spine/synthesis.mjs';
+const tx = 'src/spine/transcription.mjs', cli = 'src/tools/transcribe.mjs', lag = LAG_DEFAULTS;
+const CODE = {
+  'transcription_service.enabled': () => parseTranscriptionConfig({}).enabled,
+  'transcription_service.posts_back': () => parseTranscriptionConfig({}).postsBack,
+  'transcription_service.listening_reaction': () => parseTranscriptionConfig({}).listeningReaction,
+  'transcription_service.posts_back_delay_ms': () => POSTS_BACK_DELAY_MS,
+  'transcription_service.use_config': [tx, 'txSvc?.[txSvc?.use_config] ?? {}'],
+  'transcription_service.echo.timeout_ms': [boot, ': Number.isFinite(cfg.echo_timeout_ms) ? cfg.echo_timeout_ms : 20_000;'],
+  'transcription_service.echo.peer_priority': [boot, ': [nodeName]'],
+  echo: [boot, 'cfg.echo !== false'],
+  echo_max_age_ms: [boot, 'cfg.echo_max_age_ms : 3_600_000;'],
+  echo_coverage_similarity: [boot, 'cfg.echo_coverage_similarity : 0.6;'],
+  transcription_open: [boot, "cfg.transcription_open ?? ''"],
+  transcription_close: [boot, "cfg.transcription_close ?? ''"],
+  'transcription.cli.command': [cli, "cfg.command || 'whisper-cli'"],
+  'transcription.cli.model_path': [cli, 'const model = cfg.model_path;'],
+  'transcription.cli.language': [cli, 'language: cfg.language,'],
+  'transcription.cli.ffmpeg_command': [cli, "cfg.ffmpeg_command || 'ffmpeg'"],
+  'transcription.server.token': [worker, 'cfg?.transcription?.server?.token'],
+  'transcriptor.enabled': [worker, 'if (!tcfg?.enabled)'],
+  'transcriptor.port': () => TRANSCRIPTOR_DEFAULT_PORT,
+  'transcriptor.bind': [worker, "tcfg.bind || '127.0.0.1'"],
+  'voice_service.use_config': [synthesis, 'vsCfg?.[vsCfg?.use_config] ?? {}'],
+  'synthesizer.enabled': [synth, 'if (!scfg?.enabled) return;'],
+  'synthesizer.engine': [synth, "scfg.engine ?? 'piper'"],
+  'synthesizer.kokoro.voice': [synth, "kcfg.voice ?? 'ef_dora'"],
+  'synthesizer.kokoro.lang': [synth, "kcfg.lang ?? 'es'"],
+  'synthesizer.ffmpeg_command': [synth, "cfg?.synthesizer?.ffmpeg_command ?? 'ffmpeg'"],
+  'synthesizer.port': () => SYNTHESIZER_DEFAULT_PORT,
+  'synthesizer.bind': [synth, "scfg.bind || '127.0.0.1'"],
+  'synthesizer.server.token': [synth, 'cfg?.synthesizer?.server?.token'],
+  'dispatch.thinking_train': [gating, "c.dispatch?.thinking_train !== 'bubble'"],
+  'dispatch.thinking_frames': () => THINKING_FRAMES,
+  'dispatch.thinking_frame_ms': () => THINKING_FRAME_MS,
+  'dispatch.silence_ack': [boot, "getConfig()?.dispatch?.silence_ack ?? '👍'"],
+  'dispatch.bot_quiet': [gating, 'c.dispatch?.bot_quiet !== false'],
+  'dispatch.auto_default_mode': () => DEFAULT_AUTO_MODE,
+  'dispatch.auto_paused': [gating, '!!(c.dispatch?.auto_paused ?? c.whatsapp?.auto_e_paused)'],
+  'dispatch.address_without_at': [boot, 'cfg.dispatch?.address_without_at !== false'],
+  'dispatch.react_without_mouth': ['src/spine/sender.mjs', "(peerMouth.reactWithoutMouth?.() ?? 'ear') === 'ear'"],
+  'dispatch.own_reaction_ttl_ms': ['src/bridges/own-placements.mjs', 'const TTL_MS = 60_000;'],
+  'dispatch.own_reaction_cap': ['src/bridges/own-placements.mjs', 'const CAP = 500;'],
+  reply_in_side_group: [commands, 'replyInSideGroupOf(config?.reply_in_side_group) === true'],
+  public_commands: [commands, "const PUBLIC_COMMANDS_DEFAULT = ['split', 'send', 'end', 'side', 'secret'];"],
+  log_to_group: [boot, 'log_to_group'],
+  admin_channel: [boot, 'admin_channel'],
+  advice_channel: ['src/spine/advice.mjs', "c == null ? '' : String(c).trim(); return s || null;"],
+  default_network: [boot, "String(getConfig()?.default_network ?? '').trim()"],
+  'config_chat.network_order': [boot, "['telegram', 'whatsapp', 'telegram-bot']"],
+  'config_chat.exact': [boot, 'chatCfg.exact !== false'],
+  language: () => 'en_US',
+  'compaction.enabled': [compaction, '(o?.enabled ?? cfg().enabled) !== false'],
+  'compaction.ratio': () => DEFAULT_RATIO,
+  'compaction.critical_ratio': [compaction, 'parseSize(cfg().critical_ratio, window)'],
+  'compaction.warn_gap': [compaction, 'const DEFAULT_WARN_GAP = 0.03;'],
+  'compaction.cooling': [compaction, 'const DEFAULT_COOLING_MS = 120_000;'],
+  'compaction.idle_after': [compaction, 'parseDuration(cfg().idle_after)'],
+  'compaction.alert_before': [compaction, 'parseDuration(cfg().alert_before)'],
+  'compaction.notice': [compaction, "if (raw === undefined || raw === 'log') return 'log';"],
+  'compaction.compact_after_handoff': [compaction, 'cfg().compact_after_handoff === false'],
+  'compaction.handoff_prompt': [compaction, 'resolveTpl(cfg().handoff_prompt, agent, stamp)'],
+  'compaction.welcome': [compaction, 'resolveTpl(cfg().welcome, agent, warn.stamp)'],
+  'compaction.context_window': ['src/tools/compact-being.mjs', 'Number(config?.compaction?.context_window) || windowForModel(model)'],
+  compaction_warn_notice: [compaction, `const DEFAULT_WARN_NOTICE = '${option('compaction_warn_notice').default}';`],
+  compaction_alert_notice: [compaction, `const DEFAULT_ALERT_NOTICE = '${option('compaction_alert_notice').default}';`],
+  node_name: [boot, "String(cfg.node_name ?? '').trim()"],
+  node_alias: ['src/spine/mesh.mjs', 'Array.isArray(cfg().node_alias) ? cfg().node_alias : []'],
+  user_name: [boot, 'cfg.whatsapp?.user_name ?? cfg.user_name ?? null'],
+  default_time_zone: [boot, 'cfg.default_time_zone'],
+  node_role: [boot, 'getConfig()?.node_role'],
+  peer_nodes: [boot, 'Array.isArray(cfg.peer_nodes) ? cfg.peer_nodes : []'],
+  timelines_enabled: ['src/spine/timelines.mjs', 'cfg?.timelines_enabled === true'],
+  radio_quick_reply_string: [commands, "const RADIO_QUICK_REPLY_DEFAULT = 'rs';"],
+  'auto_update.egpt': () => egptMethod({}).method,
+  'auto_update.ask_on_boot': ['src/tools/egpt-update.mjs', 'auto_update?.ask_on_boot ?? true'],
+  auto_restart_on_config_change: [boot, 'next.auto_restart_on_config_change === true'],
+  turn_timeout_ms: [boot, 'cfg.turn_timeout_ms : 0;'],
+  'liveness.every_ms': () => LIVENESS_EVERY_MS,
+  'liveness.background_every_ms': () => LIVENESS_BACKGROUND_EVERY_MS,
+  'liveness.background_change_ms': () => LIVENESS_BACKGROUND_CHANGE_MS,
+  'lag_probe.threshold_ms': () => lag.threshold_ms,
+  'lag_probe.every_ms': () => lag.every_ms,
+  stop_phrase: () => STOP_PHRASE,
+  'loop_guard.inbound.turns': [boot, 'loopGuard.inbound.turns : 6,'],
+  'loop_guard.inbound.window': [boot, 'loopGuard.inbound.window : 2,'],
+  ...Object.fromEntries(OPTIONS.filter((o) => o.path.startsWith('loop_guard.outbound.')).map((o) => {
+    const k = o.path.split('.').pop();
+    return [o.path, [boot, `sends.${k} : ${String(o.default).replace(/(\d)(?=(\d{3})+$)/, '$1_')},`]];
+  })),
+  'media_flood.count': [boot, 'cfg.media_flood.count : 5,'],
+  'media_flood.window_ms': [boot, 'cfg.media_flood.window_ms : 20_000,'],
+  'media_flood.cooldown_ms': [boot, 'cfg.media_flood.cooldown_ms : 600_000,'],
+  'media_flood.never_ban': [boot, 'cfg.media_flood.never_ban : [],'],
+  'warm.idle_ttl_ms': [boot, 'parseIdleTtl(cfg.warm?.idle_ttl_ms) ?? -1'],
+  'warm.max': [boot, 'cfg.warm?.max ?? Infinity'],
+  'background_agents.model': () => DEFAULT_SUBAGENT_MODEL,
+  'background_agents.effort': ['src/background-agents.mjs', 'export const DEFAULT_SUBAGENT_MODEL'],   // no effort of its own: unset = the CLI's
+  'ingest.ttl_ms': () => askTtlMs({}),
+  sandbox_oauth_token: ['src/spine/brainpool.mjs', "config?.sandbox_oauth_token ?? ''"],
+};
+
+describe('the catalogue', () => {
+  it('every top-level key of CONFIG_SCHEMA is catalogued or listed as not yet, never both, and nothing else is', () => {
+    const catalogued = new Set(OPTIONS.map((o) => o.path.split('.')[0]));
+    const keys = Object.keys(CONFIG_SCHEMA);
+    expect(keys.filter((k) => !catalogued.has(k) && !(k in NOT_YET))).toEqual([]);
+    expect(keys.filter((k) => catalogued.has(k) && k in NOT_YET)).toEqual([]);
+    expect([...catalogued, ...Object.keys(NOT_YET)].filter((k) => !keys.includes(k))).toEqual([]);
+  });
+
+  it('each option: one path, a known group and type, a label and a help in both languages, a default among its choices', () => {
+    expect(new Set(OPTIONS.map((o) => o.path)).size).toBe(OPTIONS.length);
+    for (const o of OPTIONS) {
+      expect(GROUPS.map((g) => g.id), o.path).toContain(o.group);
+      expect(['switch', 'choice', 'number', 'text', 'list', 'size', 'duration', 'ttl', 'timezone'], o.path).toContain(o.type);
+      for (const x of [o.label.en, o.label.es, o.help.en, o.help.es]) expect(x?.trim(), o.path).toBeTruthy();
+      if (Array.isArray(o.choices) && o.default != null) expect(o.choices, o.path).toContain(o.default);
+    }
+    expect(option('dispatch.auto_default_mode').choices).toEqual(AUTO_MODES);
+    expect(option('background_agents.model').choices).toEqual([...SUBAGENT_MODELS, 'inherit']);
+    expect(option('language').choices.map((l) => `${l}.yaml`).sort()).toEqual(readdirSync(new URL('../config/locales/', import.meta.url)).sort());
+  });
+
+  it('whatever /config redacts by name is secret or personal here', () => {
+    const redacted = OPTIONS.filter((o) => o.group !== 'messages' && /token|key|secret|password|^account$|allowed_users|ics_url/i.test(o.path.split('.').pop()));
+    expect(redacted.length).toBeGreaterThan(0);
+    expect(redacted.filter((o) => !o.secret && !o.personal).map((o) => o.path)).toEqual([]);
+  });
+
+  it('every default agrees with the code', () => {
+    const messages = OPTIONS.filter((o) => o.group === 'messages' && o.path.startsWith('system_messages.'));
+    expect(Object.keys(CODE).sort()).toEqual(OPTIONS.filter((o) => !messages.includes(o)).map((o) => o.path).sort());
+    for (const [path, code] of Object.entries(CODE)) {
+      if (typeof code === 'function') expect(option(path).default, path).toEqual(code());
+      else expect(source(code[0]).includes(code[1]), `${path}: ${code[0]} no longer says ${code[1]}`).toBe(true);
+    }
+    for (const o of messages) expect(logLine({}, o.path.split('.')[1], {}), o.path).toBeTruthy();
+  });
+});
