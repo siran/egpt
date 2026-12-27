@@ -981,6 +981,91 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.node.stop();
   });
 
+  describe('a being at work shows in its door, as a row that is not a message', () => {
+    // Each turn waits for the test: { say (stream), end (reply text), fail }.
+    async function atWork() {
+      const gates = [];
+      const session = () => (opts) => ({ sessionId: opts.sessionId ?? 's1', turn(m, onUpdate) { return new Promise((res, rej) => { gates.push({ m, say: (t) => onUpdate(t), end: (text) => res({ text, sessionId: 's1' }), fail: () => rej(new Error('boom')) }); emit(); }); }, close() {} });
+      const state = seeded();
+      delete state.contacts.whatsapp[GROUP].agents.wren;
+      const n = await bootDoors({ state, session });
+      let k = 0;
+      const ask = (text) => { n.spies.P.onIncoming(text, { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, msgKey: `w${++k}`, atEStart: true, atEAnywhere: true }); };
+      const newDoor = async () => encodeURIComponent((await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json()).id);
+      const rows = async (id) => (await n.messages(id)).filter((m) => m.from === 'e');
+      const brief = async (id) => (await rows(id)).map((m) => [m.text, m.done, !!m.working]);
+      const shows = async (id, ...want) => { await vi.waitFor(async () => expect(await brief(id)).toEqual(want), { timeout: 5000 }); return rows(id); };
+      return { ...n, gates, ask, newDoor, rows, shows, turn: async (i) => { await until(() => expect(gates.length).toBeGreaterThan(i)); return gates[i]; } };
+    }
+    const thinking = ['⏳ Thinking…', false, true];
+
+    it('from the turn\'s opening: the placeholder row, then the streamed text, then the reply, all in one row; never a notification, a last line or a transcript line', async () => {
+      const n = await atWork();
+      const id = await n.newDoor();
+      const auth = { Authorization: `Bearer ${n.token()}` };
+      const all = sse(`${n.base}events?since=0`, auth), own = sse(`${n.base}chats/${id}/events?since=0`, auth);
+      const before = (await (await n.call('GET', 'chats')).json())[0];
+      n.ask('e, hola');
+      const turn = await n.turn(0);
+      const [row] = await n.shows(id, thinking);
+      const card = (await (await n.call('GET', 'chats')).json())[0];
+      expect(card.last).toEqual(before.last);
+      expect(card.in).toEqual(before.in);
+      expect(card.last_ts).toBeLessThanOrEqual((await n.messages(id)).find((m) => !m.working).ts);
+      expect(n.io.files.get(transcriptOf(n, 'whatsapp', GROUP))).not.toContain('Thinking');
+
+      turn.say('va');
+      expect((await n.shows(id, ['va', false, true]))[0].id).toBe(row.id);
+      turn.end('lista');
+      const [reply] = await n.shows(id, ['lista', true, false]);
+      expect(reply.id).toBe(row.id);
+      await idle(n);
+      await until(() => expect(all.events.map((e) => e.message.text)).toContain('lista'));
+      expect(all.events.filter((e) => e.message.from === 'e').map((e) => e.message.text)).toEqual(['lista']);
+      expect(own.events.filter((m) => m.id === row.id).map((m) => m.text)).toEqual(['⏳ Thinking…', 'va', 'lista']);
+      await n.shows(id, ['lista', true, false]);
+      all.close(); own.close();
+      await n.node.stop();
+    });
+
+    it.each([
+      ['a polite silence', (t) => t.end('…')],
+      ['a silence after text', (t) => { t.say('mmm'); t.end('…'); }],
+      ['a failed turn', (t) => t.fail()],
+      ['a turn that failed after text', (t) => { t.say('mmm'); t.fail(); }],
+    ])('%s leaves no row, and the open stream is told it is gone', async (_, ends) => {
+      const n = await atWork();
+      const id = await n.newDoor();
+      const own = sse(`${n.base}chats/${id}/events?since=0`, { Authorization: `Bearer ${n.token()}` });
+      n.ask('e, hola');
+      const turn = await n.turn(0);
+      const [row] = await n.shows(id, thinking);
+      ends(turn);
+      await idle(n);
+      await n.shows(id);
+      await until(() => expect(own.events.at(-1)).toMatchObject({ id: row.id, gone: true }));
+      own.close();
+      await n.node.stop();
+    });
+
+    it('a line behind a running turn keeps one row, which the next turn takes; a door made mid-turn shows it', async () => {
+      const n = await atWork();
+      n.ask('e, uno');
+      const first = await n.turn(0);
+      const id = await n.newDoor();
+      await n.shows(id, thinking);
+      n.ask('e, dos');
+      await vi.waitFor(async () => expect((await n.messages(id)).map((m) => m.text)).toContain('e, dos'), { timeout: 5000 });
+      await n.shows(id, thinking);
+      first.end('uno listo');
+      const second = await n.turn(1);
+      await n.shows(id, ['uno listo', true, false], thinking);
+      second.end('dos listo');
+      await n.shows(id, ['uno listo', true, false], ['dos listo', true, false]);
+      await n.node.stop();
+    });
+  });
+
   it('a door line is answered once: one turn per being on in the group; their replies coming back through the ear (this node\'s own posts) wake nobody, and the door shows each once', async () => {
     const n = await bootDoors();
     const door = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();

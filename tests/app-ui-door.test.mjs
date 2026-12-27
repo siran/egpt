@@ -94,6 +94,40 @@ describe('a door in the chat', () => {
   });
 });
 
+describe('a being at work in a door', () => {
+  const working = (seq, text, more = {}) => line(seq, 'e', text, { id: 'w1', done: false, working: true, ...more });
+  const push = (frame) => streams.at(-1).onmessage({ data: JSON.stringify(frame) });
+  const more = (row) => row.find((e) => e.className === 'more');
+
+  it('a row with the dots and no menu; its text, then the reply, take its place; gone takes it away', async () => {
+    const { v, rows } = await open([line(1, 'operator', 'e, hola'), working(2, '⏳ Thinking…')]);
+    const row = rows().at(-1);
+    expect(row.classList.contains('streaming')).toBe(true);
+    expect(row.find((e) => e.className === 'dots')).toBeTruthy();
+    expect(more(row)).toBeNull();
+    push(working(3, 'va'));
+    expect(rows()).toHaveLength(2);
+    push(line(4, 'e', 'lista', { id: 'w1' }));
+    expect(rows().at(-1)).toBe(row);
+    expect(row.classList.contains('streaming')).toBe(false);
+    expect(more(row)).toBeTruthy();
+    push(working(5, '⏳ Thinking…', { id: 'w2' }));
+    expect(rows()).toHaveLength(3);
+    push({ seq: 6, id: 'w2', gone: true });
+    expect(rows()).toHaveLength(2);
+    v.dispose();
+  });
+
+  it('a stream opened again drops the row: the node says again what is still at work', async () => {
+    const { v, rows } = await open([line(1, 'operator', 'e, hola'), working(2, '⏳ Thinking…')]);
+    streams.at(-1).onopen();
+    expect(rows()).toHaveLength(1);
+    push(working(2, '⏳ Thinking…'));
+    expect(rows()).toHaveLength(2);
+    v.dispose();
+  });
+});
+
 describe('a list\'s line of a transcript (app-door.mjs)', () => {
   const read = async (text) => {
     const { createDoorMirror } = await import('../src/bridges/app-door.mjs');

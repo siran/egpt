@@ -15,6 +15,7 @@ import { dirname } from 'node:path';
 import { createCliHost, connectCliHost, CLI_HOST_ENV } from '../src/cli-host.mjs';
 import { createWarmCliSession } from '../src/warm-cli-session.mjs';
 import { ipcPair, fakeClaude } from './fake-claude-cli.mjs';
+import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 
 // The fake claudes' pids (71xx) answer the liveness probe as alive, unless named here: pid → the code it throws.
 const probe = new Map();
@@ -44,7 +45,8 @@ const CHAT = '!room:beeper.com';
 const CHAT2 = '!room2:beeper.com';
 const SELF_DM = '!self-dm';
 const NAMES = { [CHAT]: 'fam', [CHAT2]: 'fam2', [SELF_DM]: 'self-dm' };
-const CONFIG = (agent = {}) => ({
+const CONFIG = (agent = {}, more = {}) => ({
+  ...more,
   node_name: 'kg',
   user_name: 'An',
   networks: { whatsapp: { chat_ids: [SELF_DM], allowed_users: ['u-1'] } },
@@ -85,7 +87,7 @@ function fakeTransport() {
 }
 
 // The daemon side, once per test; each spine is a boot over its own IPC pair to it.
-function daemon({ agent } = {}) {
+function daemon({ agent, cfg } = {}) {
   const spawns = [];
   const host = createCliHost({
     log: () => {}, setPriority: () => {},
@@ -117,7 +119,7 @@ function daemon({ agent } = {}) {
     host.attach(pair.daemonSide);
     const { start, built } = fakeTransport();
     const app = await boot({
-      readConfig: () => CONFIG(agent),
+      readConfig: () => CONFIG(agent, cfg),
       startBridge: start,
       cliHost: connectCliHost(pair.spineSide, { [CLI_HOST_ENV]: '1' }),
       // The real warm session — and never a real claude: a spawn that did not come from the host is refused.
@@ -249,6 +251,33 @@ describe('boot — the daemon holds the sessions across a spine restart', () => 
     await vi.waitFor(() => expect(finals(two.spy).some((f) => f.includes('sigues ahí?'))).toBe(true), { timeout: 5000 });
     expect(d.spawns).toHaveLength(1);
     expect(d.spawns[0].child.killed).toBe(false);
+    two.app.stop();
+  });
+
+  it('a turn still running when the spine restarts shows at work again in the app\'s door, until its reply', async () => {
+    const port = await freeSafeHttpPort();
+    const d = daemon({ agent: { name: 'E' }, cfg: { limbs: { app: { port, public_url: 'https://kg.example/app' } } } });
+    const base = `http://127.0.0.1:${port}/app/`;
+    let token;
+    const call = (method, path, body) => fetch(`${base}${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const one = await d.spine();
+    token = (await (await call('POST', 'pair', { code: one.app.appDevices.issue('pixel').code, device: 'Pixel 8' })).json()).token;
+    await one.say('e, hola');
+    await vi.waitFor(() => expect(finals(one.spy)).toHaveLength(1), { timeout: 5000 });
+    const id = encodeURIComponent((await (await call('POST', 'chats', { being: 'e', conversation: `whatsapp/${CHAT}` })).json()).id);
+    const rows = async () => (await (await call('GET', `chats/${id}/messages?since=0`)).json()).messages.filter((m) => m.from === 'e').map((m) => [m.text.slice(0, 5), !!m.working]);
+    const claude = d.spawns[0].child;
+    claude.holdNext = true;
+    one.say('e, piensa');
+    await vi.waitFor(() => expect(claude.held).toBeTruthy(), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await rows()).at(-1)).toEqual(['⏳ Thi', true]), { timeout: 5000 });
+    one.app.stop();
+    one.pair.drop();
+
+    const two = await d.spine();
+    await vi.waitFor(async () => expect((await rows()).filter(([, working]) => working)).toHaveLength(1), { timeout: 5000 });
+    claude.release();
+    await vi.waitFor(async () => expect(await rows()).toEqual([['echo:', false], ['echo:', false]]), { timeout: 5000 });
     two.app.stop();
   });
 

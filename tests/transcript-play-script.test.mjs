@@ -126,7 +126,7 @@ describe('streams stay in the file (operator ruling 2026-12-09)', () => {
       { path, being: 'wren', streaming: "kg's spine isn't lagging." },
       { path, being: 'wren', streaming: "kg's spine isn't lagging. The alert came from do." },
     ]);
-    expect(h.records.at(-1)).toEqual({ path, entry: "wren@[eGPT Admin].wa (14:14): kg's spine isn't lagging. The alert came from do." });
+    expect(h.records.filter((r) => !r.turn).at(-1)).toEqual({ path, entry: "wren@[eGPT Admin].wa (14:14): kg's spine isn't lagging. The alert came from do." });
   });
 
   it('a withheld reply stays written — it is the being\'s accum boundary', async () => {

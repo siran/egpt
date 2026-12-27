@@ -156,7 +156,7 @@ export function chatView(chatId) {
   const head = header([nameBtn, live], { back: '#/', onBack: (e) => { if (shownPane !== 'chat') { e.preventDefault(); history.back(); } } });
   head.append(dropdown.el);
   const picking = sendTo();
-  const picks = selection({ list, head, rows: () => [...shown.values()], onCopy: copySelected, onForward: startForward, onSave: saveSelected });
+  const picks = selection({ list, head, rows: () => [...shown.values()].filter(({ m }) => !m.working), onCopy: copySelected, onForward: startForward, onSave: saveSelected });
   const el = h('section', { class: 'view chat' }, head, picks.bar, ...tabs.panes, found, pane, box.el, picking.el);
 
   const shown = new Map();   // message id → { m, el }
@@ -500,10 +500,10 @@ export function chatView(chatId) {
         onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, t('transcript'), ' ', icon(folded.has(m.id) ? 'chevron-right' : 'chevron-down')) : null,
       m.text && (!m.transcript || !folded.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
       h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, t('note')) : null, m.edited ? t('edited · ') : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
-        more),
+        m.working ? null : more),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
-    holdable(bubble, m);
+    if (!m.working) holdable(bubble, m);
     el.replaceChildren(...(own ? [] : [avatarOf(el, m, person)]), bubble);
     if (links && !own && m.text && m.done !== false) {
       links.look(m.text).then((more) => { const at = shown.get(m.id); if (more && !gone && at?.el === el) fill(el, at.m); });
@@ -538,14 +538,29 @@ export function chatView(chatId) {
   drawBadge();
 
   // A message new (appended, under its day) or known (redrawn in place: an edit, a stream's update, its settling).
+  // A row that is not a message (m.working, a being's turn in progress) leaves: its day, left empty, with it.
+  function removeRow(id) {
+    const at = shown.get(id);
+    if (!at) return;
+    const day = at.el.previousElementSibling, next = at.el.nextElementSibling;
+    at.el.remove();
+    if (day?.className === 'day' && (!next || next.className === 'day')) day.remove();
+    shown.delete(id);
+    last = [...shown.values()].at(-1)?.m ?? null;
+    if (picks.active()) picks.redraw();
+  }
   function upsert(m, reuse = null) {
     if (m.kind === 'work') return;
+    if (m.gone) return removeRow(m.id);
     const had = shown.get(m.id);
     if (!had && !reuse && m.file && mine(m)) reuse = taken(uploads.claim(chatId, m), m.id);
     if (had && m.seq < had.m.seq) return;   // an older copy (a POST's answer after its edit came)
     if (had) {
       const settled = ready && m.done && !had.m.done && !mine(m) && !document.hidden;   // a stream's line is in a door's transcript when it settles
+      const came = had.m.working && !m.working;   // the turn's row is its reply now: a message from here on
+      if (came) { picks.row(had.el, m.id); footAt = had.el; }
       had.m = m; fill(had.el, m);
+      if (came && !stick) { below++; drawDown(); }
       if (picks.active()) picks.redraw();
       if (settled) seeAgain();
       if (follow) followStep();
@@ -557,8 +572,8 @@ export function chatView(chatId) {
     else cont = last.from === m.from && stampOf(last.text, beings) === stampOf(m.text, beings) && m.ts - last.ts < GROUP_MS;
     const row = reuse ?? h('div', {});
     row.className = `msg ${mine(m) ? 'mine' : 'theirs'}${cont ? ' cont' : ''}`;
-    picks.row(row, m.id);
-    if (!mine(m)) { footAt = row; if (ready && !document.hidden) seeAgain(); }
+    if (!m.working) picks.row(row, m.id);
+    if (!mine(m) && !m.working) { footAt = row; if (ready && !document.hidden) seeAgain(); }
     fill(row, m);
     list.append(row);
     shown.set(m.id, { m, el: row });
@@ -567,7 +582,7 @@ export function chatView(chatId) {
     if (!placed) return;   // the first ones: lay() stands the list once they are all in
     if (mine(m)) { stick = true; follow = null; toBottom(); }
     else if (stick) { follow = row; followStep(); }
-    else { below++; drawDown(); }
+    else if (!m.working) { below++; drawDown(); }
   }
 
   function connect() {
@@ -576,6 +591,7 @@ export function chatView(chatId) {
     es = new EventSource(`${BASE}${chatPath(chatId)}/events?since=${seq}`);
     es.onopen = () => {
       fails = 0; live.classList.add('on');
+      for (const [id, at] of [...shown]) if (at.m.working) removeRow(id);   // the stream says again what is at work now
       if (dropped && !document.hidden) seeAgain();   // the node may have restarted: a read says which UI it serves now
       dropped = false;
     };
@@ -860,7 +876,7 @@ export function chatView(chatId) {
       if (gone || answered) return;
       jobs.seed(work);
       if (chats) describe(chats, status);
-      if (first) { lay(first); sendQueued(); }
+      if (first) { lay({ ...first, messages: first.messages.filter((m) => !m.working) }); sendQueued(); }
       else if (isOffline()) unsaved();
       else waited = setTimeout(unsaved, WAIT_MS);
     });

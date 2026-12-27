@@ -29,7 +29,7 @@ async function searchSaved(q, limit, filter) {
     const conversation = chat?.conversation ?? chatId;
     if (filter.in != null && filter.in !== conversation) continue;
     const title = convs?.find((c) => c.conversation === conversation)?.title ?? chat?.title ?? chatId;
-    for (const m of messages) {
+    for (const m of messages.filter((x) => !x.working)) {
       const text = String(m.text ?? ''), mine = m.from === 'operator', who = String(m.name ?? m.from);
       if (m.kind === 'work' || (filter.mine && !mine) || (filter.who != null && (mine || who !== filter.who))) continue;
       const folded = fold(text);

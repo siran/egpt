@@ -498,7 +498,8 @@ export function createSpine({
     // armed this dwell. It is the BASE only when the drained cycle came back empty (a burst with
     // lines prompts with those verbatim), and each of those lines was already stripped on its way
     // into the cycle; this closes the one case that is not.
-    turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, burst: true, pinned, trigger, marks }));
+    const work = atWork(to, ev, d, ahead);
+    turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, burst: true, pinned, trigger, marks, work }));
   }
 
   // enqueue resolves when THIS message's turn (if any) completes, so a caller — and
@@ -1507,7 +1508,18 @@ export function createSpine({
     const ambient = whole(d) || (d.mode === 'on' && !humanTurn(ev));
     const out = sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, queued: ahead > 0, queuedAhead: ahead, auto: d.mode === 'auto', ambient, whole: !!d.emoji, hideSilence: d.mode === 'on', origin: at ? null : ev.chatId, answers });
     const marks = markOf(to, d, ev);
-    return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, ambient, marks, answer }));
+    const work = atWork(to, ev, d, ahead);
+    return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, ambient, marks, answer, work }));
+  }
+
+  // A turn open on ev's chat, for the app's doors (transcript.turn): said at once, then each state; 'done' ends it.
+  let turnIds = 0;
+  function atWork(to, ev, d, ahead) {
+    if (d.silent) return null;
+    const id = ++turnIds;
+    const say = (state) => { void transcript.turn?.(ev, { being: to, id, state, ahead }); };
+    say(ahead > 0 ? 'queued' : 'working');
+    return say;
   }
 
   // THE MARK ON THE LINE A TURN ANSWERS, placed at arrival (turns.receipt). The emoji train (2026-11-03):
@@ -1612,7 +1624,7 @@ export function createSpine({
   // concern only — it says nothing about the record.
   // `answer` (wakeOnBackground): the reply is already written, so it takes this same path — gate, FIFO, record, delivery — with no model call.
   // `marks` (markOf): 🤔 as the line goes to the model; off after the reply, before the limbs, and in the finally.
-  async function runReplyTurn({ to, ev, d, out, replyTo = null, turnKey, queued, burst = false, pinned = false, trigger = null, ambient = false, marks = [], answer = null }) {
+  async function runReplyTurn({ to, ev, d, out, replyTo = null, turnKey, queued, burst = false, pinned = false, trigger = null, ambient = false, marks = [], answer = null, work = null }) {
     let live = null, opening = null, answered = false;
     try {
       // THIS turn is now the live one on this key, and this is whose message it answers —
@@ -1623,6 +1635,7 @@ export function createSpine({
       // would claim the live slot from the turn actually streaming.
       turns.setLive(turnKey, { senderId: ev.senderId ?? null, chatId: ev.chatId ?? null, out });
       out.activate?.();                                 // queued → live the moment its turn starts
+      if (queued) work?.('working');
       live = liveness.turnStarted({ out, being: to, ev, chat: d.replyChatId ?? ev.chatId, auto: d.mode === 'auto' });
       if (ambient && !whole(d)) opening = setTimeoutFn(() => out.begin?.(), AMBIENT_OPEN_MS);   // the train opens if the turn runs this long
       // Drain the accumulated cycle. A QUEUED turn prompts with it (ending with its own
@@ -1919,7 +1932,7 @@ export function createSpine({
       if (!d.silent) { try { await (answered ? out.fail?.(e) : out.finish({ text: '', failed: true, error: why, failReason: why })); } catch { /* best effort */ } }
       note(`turn ${to}/${ev.chatId}: ${e?.message ?? e}`);
       return false;
-    } finally { if (opening) clearTimeoutFn(opening); for (const m of marks) m.off(); dropTrain(turnKey); turns.clearLive(turnKey); liveness.turnEnded(live); }
+    } finally { if (opening) clearTimeoutFn(opening); for (const m of marks) m.off(); dropTrain(turnKey); turns.clearLive(turnKey); liveness.turnEnded(live); work?.('done'); }
   }
 
   // --- the time-driven half: due heartbeats + accum flush. ---

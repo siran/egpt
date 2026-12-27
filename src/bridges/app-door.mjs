@@ -10,6 +10,8 @@
 //   - a voice note: its saved audio (media/…-audio-<id>.<ext>), its transcription (transcript: true) or why there is none
 //     on the same message once that line comes
 //   - a stream: one being message, written as it streams (partialProse), settled by that being's line
+//   - a turn (working): a row per being at work (working: true, not a message), which its stream writes into and its line
+//     settles; gone when the turn ends with neither
 //   - any other stage direction, a withheld reply, a stream block read back: not shown
 // …and the spine's own reactions as it places and takes them off (reacted), one per account, never recorded: the emoji
 // train, the steer ack. One placed on the holder's account comes back through the ear as the operator's: not shown so.
@@ -28,6 +30,7 @@ import { stripMarkdown } from '../speech-clean.mjs';
 import { mediaKind } from '../media-kind.mjs';
 import { BEING_STAMP } from './persona-wrap.mjs';
 import { operatorHeadOf } from './peer-relay.mjs';
+import { THINKING, QUEUED } from '../dispatch-line.mjs';
 
 const SEED_ENTRIES = LOG_MAX * 3;   // a being's line is there twice (its own and its post coming back), and streams, stage directions
 const PLACED_MAX = 1000;            // the holder's-account marks remembered per door, to know their echoes
@@ -157,6 +160,13 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     return (m.from === 'operator' && chat.log.findLast(sent)) || (m.wid ? finder(chat.log)(m.wid) : null);
   };
   const settle = (chat, s) => { s.done = true; s.settled ??= 0; panels.changed(chat, s); };
+  // A being's row that ends with no line of its own: a turn's leaves, a stream's stays as it stood.
+  const unsaid = (chat, being) => {
+    const s = chat.streams?.get(being);
+    if (!s) return;
+    chat.streams.delete(being);
+    if (s.working) panels.drop(chat, s); else settle(chat, s);
+  };
   // A message's reactions with one of the spine's placed (its account's last replaced) or taken off.
   const marked = (list, { being, emoji, remove, account }) => (remove
     ? list.filter((x) => !(x.via === account && bare(x.emoji) === bare(emoji)))
@@ -292,13 +302,30 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
           const was = already(chat, m);
           if (!was) { early(chat, m); add(chat, m); continue; }
           if (m.from === 'being') chat.streams.delete(m.being);
+          if (was.working) { delete was.working; delete was.queued; was.ts = m.ts; }
           Object.assign(was, { text: m.text, done: true, ...(m.replyWid && !was.reply ? { replyWid: m.replyWid } : {}), ...(m.question ? { question: true } : {}), ...(m.wid ? { wid: m.wid } : {}), ...(m.file ? { file: saved(was, m.file) } : {}) });
           early(chat, was);
           panels.changed(chat, was);
         }
       }
-      const s = being && chat.streams?.get(being);   // a reply withheld, or nothing the chat got
-      if (s) { chat.streams.delete(being); settle(chat, s); }
+      if (being) unsaid(chat, being);   // a reply withheld, or nothing the chat got
+    },
+    // The turns open on this door's conversation now ([{ being (its label), state, ahead }]); ended: the one just over.
+    working(chat, turns, ended = null) {
+      chat.streams ??= new Map();
+      const over = ended && keyOf(ended.being);
+      if (over && chat.streams.get(over)?.working) unsaid(chat, over);
+      const open = new Map();
+      for (const x of turns) {
+        const being = keyOf(x.being);
+        if (being && (x.state === 'working' || !open.has(being))) open.set(being, x);
+      }
+      for (const [being, s] of chat.streams) if (s.working && !open.has(being)) unsaid(chat, being);
+      for (const [being, x] of open) {
+        const queued = x.state === 'queued', s = chat.streams.get(being);
+        if (!s) chat.streams.set(being, panels.append(chat, 'being', queued ? QUEUED(x.ahead) : THINKING, false, { being, working: true, ...(queued ? { queued } : {}) }));
+        else if (s.queued && !queued) { delete s.queued; s.text = THINKING; panels.changed(chat, s); }
+      }
     },
     // A being's reply as it streams (its label, its text so far).
     stream(chat, label, text) {
@@ -308,6 +335,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
       const m = chat.streams.get(being);
       if (!m) { chat.streams.set(being, panels.append(chat, 'being', t, false, { being })); return; }
       m.text = t;
+      delete m.queued;
       panels.changed(chat, m);
     },
     // A reaction the spine placed or took off (makeOutbound onReacted) on the line #msgId: one per account, as on WhatsApp.

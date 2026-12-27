@@ -177,6 +177,8 @@
 // reply_to: {id, from, text} — the message a line answers (text: its first line, clipped; a file with no words, its name), as
 // the panel quotes it in the bubble. A door's original older than the panel: {wid, from, text, ts}; unknown: {id} or {wid}.
 // transcript: true — the text is its audio file's transcription (a voice note in a door).
+// working: true — a being at work in a door (app-door.mjs): not a message; said again at every read and stream, and it
+// leaves with a frame {seq, id, gone: true}.
 import { readdir, readFile, writeFile, stat, mkdir, unlink, open, realpath, rm, rename } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -458,11 +460,13 @@ export async function startAppBridge({
       ...(!by && m.name && chat.conversation ? pics?.person(chat.conversation, m.name) : {}),
       ...(m.file ? { file: { id: m.file.id, name: m.file.name, size: m.file.size, mime: m.file.mime, ready: m.file.path != null, ...(m.file.failed ? { failed: true } : {}) } } : {}),
       ...(m.kind === 'work' ? { kind: 'work', work: m.work } : {}),
+      ...(m.working ? { working: true } : {}),
       ...(m.transcript ? { transcript: true } : {}),
       ...(m.reactions ? { reactions: [...new Map(m.reactions.map((r) => [`${r.emoji} ${r.by}`, { emoji: r.emoji, by: handleOf(r.by) }])).values()] } : {}),
     };
   };
   const newFileId = () => randomBytes(16).toString('base64url');
+  const lastTs = (chat) => chat.log.findLast((m) => !m.working)?.ts ?? 0;
   const inChat = async (chat, path) => inDir(await folderOf(chat.chatId), path);
   const messagesDir = stateDir ? join(stateDir, MESSAGES_DIR) : null;
   // A DM's every line settles, so each reaches the other person's /app/events.
@@ -492,10 +496,19 @@ export async function startAppBridge({
     mediaNames: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; },
     mediaIndex: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readFile(join(dir, 'media', mediaIndexFile()), 'utf8').catch(() => '') : ''; } });
   const inMirror = (chat, fn) => (chat.mirroring = (chat.mirroring ?? Promise.resolve()).then(fn).catch((e) => log(`${chat.chatId}: ${e?.message ?? e}`)));
+  const atWork = new Map();   // transcript path → its open turns: id → { being, state, ahead }
+  // A turn's record: kept by path, so a door made mid-turn shows it too.
+  const turned = ({ path, being, turn: { id, state, ahead } }) => {
+    const open = atWork.get(path) ?? new Map(), was = open.get(id);
+    if (state === 'done') open.delete(id); else open.set(id, { being, state, ahead });
+    if (open.size) atWork.set(path, open); else atWork.delete(path);
+    return { open: [...open.values()], ended: state === 'done' && was?.state === 'working' ? was : null };
+  };
   const openDoor = (chat) => inMirror(chat, async () => {
     const door = await doorNow(chat);
     if (!door?.transcript || !transcripts) return;
     await mirror.seed(chat, await transcripts.read(door.transcript));
+    mirror.working(chat, [...(atWork.get(chat.path)?.values() ?? [])]);
     chat.seeded = true;
   });
   for (const chat of chats.values()) if (chat.door) openDoor(chat);
@@ -543,7 +556,7 @@ export async function startAppBridge({
       const transcript = chat.door ? chat.path : await ownTranscript(chat.chatId);
       if (!transcript) continue;
       listed.add(conversation);
-      list.push({ conversation, title: chat.door ? chat.title : cardFor(chat, null, who).title, surface: chat.door ? conversation.split('/')[0] : 'app', last_ts: chat.log.at(-1)?.ts ?? 0, transcript });
+      list.push({ conversation, title: chat.door ? chat.title : cardFor(chat, null, who).title, surface: chat.door ? conversation.split('/')[0] : 'app', last_ts: lastTs(chat), transcript });
     }
     return list;
   }
@@ -582,8 +595,9 @@ export async function startAppBridge({
     return null;
   };
   transcripts?.onRecord((r) => {
+    const turns = r.turn ? turned(r) : null;
     for (const chat of chats.values()) {
-      if (chat.door) inMirror(chat, () => (chat.path !== r.path ? null : r.entry != null ? mirror.entry(chat, r.entry) : mirror.stream(chat, r.being, r.streaming)));
+      if (chat.door) inMirror(chat, () => (chat.path !== r.path ? null : turns ? mirror.working(chat, turns.open, turns.ended) : r.entry != null ? mirror.entry(chat, r.entry) : mirror.stream(chat, r.being, r.streaming)));
     }
   });
   // The spine names the line by the platform's id; the record, and so the door's message, by the id shown (msg-id.mjs).
@@ -860,7 +874,7 @@ export async function startAppBridge({
       const door = await doorNow(c);
       if (c.door && !door) continue;
       const ins = door ? await inOf(door.transcript) : c.log.filter((m) => m.from !== who.id && m.kind !== 'work').map((m) => m.ts).slice(-IN_MAX);
-      out.push({ ...cardFor(c, door, who), last_ts: c.log.at(-1)?.ts ?? 0, conversation: door?.conversation ?? null, ...(door ? { surface: door.surface, ...(who.role === 'operator' ? picOf(door.conversation) : {}) } : {}), ...withIn(ins), ...(door ? lastOf(door.transcript) : withLast(lastSaid(c, who))) });
+      out.push({ ...cardFor(c, door, who), last_ts: lastTs(c), conversation: door?.conversation ?? null, ...(door ? { surface: door.surface, ...(who.role === 'operator' ? picOf(door.conversation) : {}) } : {}), ...withIn(ins), ...(door ? lastOf(door.transcript) : withLast(lastSaid(c, who))) });
     }
     pics?.refresh(out.filter((c) => c.conversation).map((c) => c.conversation));   // not waited for
     return json(res, 200, out);
@@ -905,7 +919,7 @@ export async function startAppBridge({
     const again = key && posted.get(key);
     if (again) return json(res, 200, await again);
     const replyId = body.reply_to == null ? null : String(body.reply_to);
-    const target = replyId != null ? chat.log.find((x) => x.id === replyId && x.kind !== 'work') : null;
+    const target = replyId != null ? chat.log.find((x) => x.id === replyId && x.kind !== 'work' && !x.working) : null;
     if (replyId != null && !target) return json(res, 404, { error: 'unknown message' });
     if (door && target && target.wid == null) return json(res, 409, { error: 'that message has no id in its chat yet' });
     const n = now(), note = body.note === true;
@@ -935,7 +949,7 @@ export async function startAppBridge({
     const emoji = typeof body.emoji === 'string' ? body.emoji.trim() : '';
     if (!emoji || emoji.length > 32 || !/[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(emoji) || typeof (body.on ?? true) !== 'boolean') return json(res, 400, { error: '{emoji: one emoji, on?: boolean}' });
     const m = chat.log.find((x) => x.id === msgId);
-    if (!m || m.kind === 'work') return json(res, 404, { error: 'unknown message' });
+    if (!m || m.kind === 'work' || m.working) return json(res, 404, { error: 'unknown message' });
     const on = body.on ?? true;
     if (door) {
       if (m.wid == null) return json(res, 409, { error: 'that message has no id in its chat yet' });
@@ -1235,7 +1249,7 @@ export async function startAppBridge({
   function linksIn(chat, before, from = -Infinity) {
     const found = new Map();
     for (const m of panels.since(chat, 0).messages) {
-      if (m.kind === 'work' || m.ts >= before || m.ts < from || typeof m.text !== 'string') continue;
+      if (m.kind === 'work' || m.working || m.ts >= before || m.ts < from || typeof m.text !== 'string') continue;
       for (const raw of m.text.match(LINK_RE) ?? []) {
         const u = raw.replace(/[.,;:!?)\]}]+$/, '');
         if (!/^https?:\/\/[^/.]+\./i.test(u) || (found.get(u)?.ts ?? -1) >= m.ts) continue;
