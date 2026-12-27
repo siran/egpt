@@ -543,3 +543,36 @@ button.fab { border: 0; cursor: pointer; }
 .diary .row { color: inherit; text-decoration: none; }
 .diary span.pin, .diary a.pin { display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
 .diary .thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; }
+
+/* Node settings (config.js) */
+.cfg { max-width: 720px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.cfg [hidden] { display: none; }
+.cfg-node { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.cfg-search { width: 100%; }
+.cfg-pending { position: sticky; top: 0; z-index: 2; border-color: var(--accent-2); }
+.cfg-pending p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.cfg-groups { display: flex; flex-direction: column; gap: 10px; }
+.cfg-group > summary { display: flex; gap: 8px; min-height: 36px; align-items: center; cursor: pointer; font-weight: 600; }
+.cfg-group > summary::before { content: "\25B8"; color: var(--muted); }
+.cfg-group[open] > summary::before { content: "\25BE"; }
+.cfg-opt { padding: 12px 0; border-top: 1px solid var(--border); }
+.cfg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cfg-head h3 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+.cfg-tag { border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; font-size: 0.72rem; color: var(--muted); }
+.cfg-help { margin: 2px 0 8px; font-size: 0.85rem; color: var(--muted); }
+.cfg-value { margin: 0; overflow-wrap: anywhere; }
+.cfg-choices, .cfg-form, .cfg-foot, .cfg-confirm .row-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cfg .btn { min-height: 36px; }
+.cfg-form input, .cfg-form select, .cfg-form textarea { flex: 1 1 180px; min-width: 0; min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; }
+.cfg-form textarea { flex-basis: 100%; resize: vertical; }
+.cfg-foot { justify-content: space-between; margin-top: 6px; }
+.cfg-foot code { font-size: 0.72rem; color: var(--muted); overflow-wrap: anywhere; }
+.cfg-foot .btn { font-size: 0.8rem; white-space: normal; text-align: left; overflow-wrap: anywhere; max-width: 100%; }
+.cfg-confirm { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--bad-bg); color: var(--bad); }
+.cfg-confirm p { margin: 0 0 6px; }
+.cfg-note { margin: 4px 0 0; font-size: 0.85rem; }
+.cfg-note:empty { display: none; }
+.cfg-note.ok { color: var(--ok); }
+.cfg-note.bad { color: var(--bad); overflow-wrap: anywhere; }
+.cfg-adv > summary { padding: 8px 0; cursor: pointer; border-top: 1px solid var(--border); color: var(--muted); }
+.cfg-warn { margin: 0 0 4px; padding: 6px 10px; border-radius: 10px; background: var(--bad-bg); color: var(--bad); font-size: 0.85rem; }

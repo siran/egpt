@@ -93,6 +93,8 @@ function draw(s, ui) {
     s.server && s.you?.role !== 'guest' && serverCard(s.server, ui),
     // the Android app has its own way there, in Settings
     s.you?.role === 'operator' && !inAndroid() && h('div', { class: 'card' }, h('a', { class: 'btn', href: '#/devices' }, t('Devices'))),
+    // no page of the Android app's own for these, so shown there too
+    s.you?.role === 'operator' && h('div', { class: 'card' }, h('a', { class: 'btn', href: '#/config' }, t('Node settings'))),
     card(t('Beings ({n})', { n: beings.length }), beings.map((b) => h('div', { class: 'row flat' },
       h('span', { class: 'avatar' }, b.emoji || '•'),
       h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))))),
