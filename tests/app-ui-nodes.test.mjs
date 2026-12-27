@@ -104,6 +104,13 @@ async function show({ wait = true } = {}) {
 const seen = (o, more = {}) => store.set('egpt-chats-seen', JSON.stringify({ init: true, seen: o, ...more }));
 
 describe('one list for every node', () => {
+  it('a picture is this node\'s own: another node\'s row has the icon', async () => {
+    const { mergeRows } = await import('../src/bridges/app-ui/nodes.js');
+    const row = (key, pic) => ({ key, title: key, last_ts: 1, face: { conversation: key, of: key, pic, group: true } });
+    const rows = mergeRows([row('whatsapp/a', 'here')], [{ node: 'n2', down: false, items: [row('whatsapp/a', 'there'), row('whatsapp/b', 'there')] }], false);
+    expect(rows.map((r) => r.face)).toEqual([expect.objectContaining({ pic: 'here' }), { group: true }]);
+  });
+
   it('a conversation once, by its id; the newest last line and time of all nodes; another node\'s own chats are not rows', async () => {
     const t = await show();
     expect(t.titles()).toEqual(['Family', 'Only there', 'Only here']);

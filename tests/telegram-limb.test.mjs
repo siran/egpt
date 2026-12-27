@@ -130,6 +130,23 @@ describe('telegram limb — boot: getMe names the bot, never the token', () => {
     bridge.stop();
   });
 
+  it('a chat\'s photo for the app: its key and file, then the bytes up to a cap; a refusal says null, never the token', async () => {
+    const api = fakeApi({ me: { ...ME, first_name: 'eGPT', last_name: 'Test' } });
+    api.answers.getChat = (b) => (b.chat_id === '-5' ? api.ok({ type: 'supergroup', photo: { small_file_id: 's1', small_file_unique_id: 'u1' } })
+      : b.chat_id === '6' ? api.ok({ type: 'private' }) : api.err(400, 'Bad Request: chat not found'));
+    api.files['x/s1'] = 'bytes';
+    const { bridge, lines } = start(api);
+    await bridge.startupReady;
+    expect(bridge.botIdentity().name).toBe('eGPT Test');
+    expect(await bridge.chatPhoto('tg:-5')).toEqual({ group: true, key: 'u1', fileId: 's1' });
+    expect(await bridge.chatPhoto('tg:6')).toEqual({ group: false });
+    expect(await bridge.chatPhoto('tg:9')).toBeNull();
+    expect(String(await bridge.fileBytes('s1', 100))).toBe('bytes');
+    expect(await bridge.fileBytes('s1', 3)).toBeNull();
+    expect(lines.join('\n')).not.toContain(TOKEN);
+    bridge.stop();
+  });
+
   it('a rejected token is named by length + sha only, and nothing polls', async () => {
     const api = fakeApi({ me: () => ({ status: 401, json: async () => ({ ok: false, error_code: 401, description: 'Unauthorized' }) }) });
     const { bridge, lines } = start(api);

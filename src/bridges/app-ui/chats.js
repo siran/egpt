@@ -13,7 +13,7 @@
 // /app/people); or a DM contact (GET /app/contacts, v1.0). A guest's being is its own chat at once: a guest has no doors. An
 // operator's picker also has the recent chats, and under the person search the ones that led to opening someone (localStorage).
 import { api, BASE } from './api.js';
-import { h, header, whenShort, dayKey, showError } from './dom.js';
+import { h, header, whenShort, dayKey, showError, face } from './dom.js';
 import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
@@ -38,6 +38,9 @@ function keep(key, v) { try { localStorage.setItem(key, v); } catch (e) { showEr
 const listOf = (what) => (v) => { const a = JSON.parse(v); if (!Array.isArray(a)) throw new Error(`${what}: not a list`); return new Set(a); };
 const pinsOf = listOf('pinned chats'), foldedOf = listOf('folded networks');
 
+// A conversation's face (dom.js), from how the node lists it.
+const faceOf = (c, of) => ({ of, pic: c.pic, group: c.group });
+
 // The rows: own chats (own: its being) and DMs, each conversation once (the newest door of a conversation the node no longer lists too).
 export function itemsOf(chats, convs) {
   const doors = new Map();
@@ -46,9 +49,9 @@ export function itemsOf(chats, convs) {
   return [
     ...chats.filter((c) => !c.conversation).map((c) => ({ key: c.id, title: c.title, surface: 'app', emoji: c.emoji || (c.kind === 'dm' ? null : '•'), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, last: c.last, own: c.kind === 'dm' ? null : c.being,
       sub: c.kind === 'dm' ? t('direct message') : t('{being} · own chat', { being: c.being }) })),
-    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, emoji: c.beings[0]?.emoji || '•', chat: c.chat, conversation: c.conversation, in: c.in, last: c.last ?? doors.get(c.conversation)?.last,
+    ...(convs ?? []).map((c) => ({ key: c.conversation, title: c.title, surface: c.surface, face: faceOf(c, c.conversation), chat: c.chat, conversation: c.conversation, in: c.in, last: c.last ?? doors.get(c.conversation)?.last,
       last_ts: Math.max(c.last_ts ?? 0, doors.get(c.conversation)?.last_ts ?? 0) })),
-    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, emoji: c.emoji || (c.being ? '•' : null), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, last: c.last })),
+    ...[...doors].filter(([k]) => !listed.has(k)).map(([k, c]) => ({ key: k, title: c.title, surface: c.surface, face: faceOf(c, k), chat: c.id, last_ts: c.last_ts ?? 0, in: c.in, last: c.last })),
   ];
 }
 
@@ -69,7 +72,7 @@ export async function doorOf(i) { const c = await api('chats', { method: 'POST',
 // tag: the "archived" label, shown in a search.
 export function chatRow(i, marks, { guest = false, tag = false, pinned = false, open } = {}) {
   const n = freshOf(marks, i);
-  const body = [h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
+  const body = [i.face ? face(i.face) : h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
     h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
       tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, lineOf(i))),
     h('span', { class: 'side' },
@@ -577,7 +580,7 @@ export function newChatView(handle) {
   const said = (s) => h('p', { class: 'muted pad' }, s), head = (s) => h('div', { class: 'group' }, s);
   const remember = () => { const q = who.value.trim(); keepSearches([q, ...searches().filter((s) => fold(s) !== fold(q))]); };
   const person = (p) => h('button', { type: 'button', class: 'row', onclick: async () => { if (await open({ contact: p.contact })) remember(); } },
-    h('span', { class: 'avatar' }, icon(p.kind === 'group' ? 'users' : 'user')),
+    face({ of: p.of, pic: p.pic, group: p.kind === 'group' }),
     h('span', { class: 'grow' }, h('span', { class: 'name' }, netIcon(p.network), h('span', { class: 'title' }, p.name)), h('span', { class: 'sub' }, p.kind === 'group' ? t('group') : p.phone ?? p.username ?? netLabel(p.network))));
   const chat = (i, then) => chatRow(i, marks, { tag: archive.has(i.key), open: async () => { if (await open({ conversation: i.conversation })) then?.(); } });
   function under() {
@@ -648,7 +651,7 @@ export function newChatView(handle) {
     const q = fold(search.value.trim());
     const hits = doors.filter((d) => !q || fold(d.title).includes(q) || fold(d.surface).includes(q));
     list.replaceChildren(...hits.map((d) => h('button', { type: 'button', class: 'row', onclick: () => open({ being: handle, conversation: d.conversation }) },
-      h('span', { class: 'avatar' }, b.emoji || '•'),
+      face(faceOf(d, d.conversation)),
       h('span', { class: 'grow' }, h('span', { class: 'name' }, netIcon(d.surface), h('span', { class: 'title' }, d.title)), h('span', { class: 'sub' }, d.surface)))));
     if (!hits.length) list.append(h('p', { class: 'muted pad' }, doors.length ? t('No conversation matches.') : t('{name} is in no other conversation here.', { name: b.name || b.handle })));
   }

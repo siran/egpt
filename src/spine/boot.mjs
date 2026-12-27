@@ -27,6 +27,7 @@ import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
 import { createAppPeople } from './app-people.mjs';
+import { createAppPics, beeperMediaRoots } from './app-pics.mjs';
 import { startMcpBridge, isMcpChatId, isOpenConnector, isSignedInConnector, connectorsOf } from '../bridges/mcp.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { createAppPhone } from '../bridges/app-phone.mjs';
@@ -2800,6 +2801,15 @@ ${more}`, 'utf8');
     return sendGuard.wrap({ ...port, owns: isMcpChatId });
   })();
   const appPort = appDevices && await (async () => {
+    // The pictures of the app's conversations: each account's chats, and the bot's own.
+    const appPics = createAppPics({
+      dir: join(EGPT_HOME, 'state', 'app-pics'),
+      sources: () => (declaredConnections.length ? declaredConnections : tokenFor(null) ? ['primary'] : [])
+        .filter((account) => account === 'primary' || account === 'secondary').map((account) => ({ account, port: postBridgeFor(account) })),
+      telegram: () => telegramPort,
+      roots: () => beeperMediaRoots(EGPT_HOME),
+      log: alog,
+    });
     const port = await createBeeperBridgePort({
       ...sharedBridgeOpts,
       bind: appBlock.bind, port: appBlock.port, devices: appDevices, now,
@@ -2848,6 +2858,7 @@ ${more}`, 'utf8');
         reaches: (surface) => !appDoorReadOnly({ surface, to: '' }),
         loadState: _loadState,
         resolve: (surface, chatId, opts) => contacts.resolve(surface, chatId, opts),
+        picture: appPics.info,
         // No being answers there unless named: one whose default mode takes every line starts as mention.
         seed: () => {
           const config = getConfig();
@@ -2856,6 +2867,8 @@ ${more}`, 'utf8');
         },
         log: alog,
       }) || null,
+      pics: appPics,
+      botName: () => telegramPort?.botIdentity?.()?.name ?? null,
       transcripts: {
         read: (path) => (io.readFile ?? readFile)(path, 'utf8').catch(() => null), onRecord: (fn) => { appRecorded = fn; },
         stat: (path) => stat(path).then((s) => ({ size: s.size, mtimeMs: s.mtimeMs }), () => null),

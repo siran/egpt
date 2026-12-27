@@ -64,7 +64,7 @@ const CONFLICT_MIN_MS = 60_000, CONFLICT_MAX_MS = 15 * 60_000;
 const RETRY_AFTER_MAX_S = 30;
 const NET_RETRY_MS = [1_000, 3_000, 9_000];
 // A repeat changes nothing (at worst refused "not modified"); any other method makes something.
-const IDEMPOTENT = new Set(['editMessageText', 'setMessageReaction', 'getFile', 'getChatMember', 'closeForumTopic', 'setChatTitle', 'setChatDescription']);
+const IDEMPOTENT = new Set(['editMessageText', 'setMessageReaction', 'getFile', 'getChat', 'getChatMember', 'closeForumTopic', 'setChatTitle', 'setChatDescription']);
 // Retry rule: any method if the request never left (getaddrinfo, syscall 'connect' incl. net's happy-eyeballs AggregateError = EDW's ETIMEDOUT, UND_ERR_CONNECT_TIMEOUT); after it may have (read ECONNRESET/ETIMEDOUT, UND_ERR_SOCKET) only IDEMPOTENT.
 const unsent = (c) => c?.code === 'UND_ERR_CONNECT_TIMEOUT' || c?.syscall === 'connect' || c?.syscall === 'getaddrinfo'
   || (Array.isArray(c?.errors) && c.errors.length > 0 && c.errors.every(unsent));
@@ -487,18 +487,37 @@ export function startTelegramBridge({
     }, 'edit');
   }
 
+  // getFile, then the file URL (it carries the token: never logged): its response, ok.
+  async function fileResponse(fileId) {
+    const f = await call('getFile', { file_id: fileId });
+    if (!f?.file_path) throw new Error('getFile returned no file_path');
+    const res = await fetchFn(`${API_BASE}/file/bot${token}/${f.file_path}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return { res, path: f.file_path };
+  }
+  // The app's pictures (app-pics.mjs). A chat's photo, small (160 px): { group, key?, fileId? }; null: not answered.
+  async function chatPhoto(chatId) {
+    try {
+      const c = await call('getChat', { chat_id: apiChatId(current(chatId)) });
+      return { group: c?.type !== 'private', ...(c?.photo ? { key: c.photo.small_file_unique_id, fileId: c.photo.small_file_id } : {}) };
+    } catch (e) { log(`chat photo not asked — ${scrub(e?.message ?? e)}`); return null; }
+  }
+  async function fileBytes(fileId, max) {
+    try {
+      const bytes = Buffer.from(await (await fileResponse(fileId)).res.arrayBuffer());
+      return bytes.length <= max ? bytes : null;
+    } catch (e) { log(`file not read — ${scrub(e?.message ?? e)}`); return null; }
+  }
+
   // getFile, then the file URL (it carries the token: never logged). { path } or null, said why.
   async function download(md, title) {
     const size = Number(md.file?.file_size) || 0;
     if (size > DOWNLOAD_MAX) { log(`[${title}] ${md.kind} of ${Math.round(size / 1048576)} MB not downloaded — over the Bot API's 20 MB`); return null; }
     try {
       if (md.file.fetch) return await md.file.fetch() ?? Promise.reject(new Error('no local file'));   // a friend's file heard through Beeper: its local copy
-      const f = await call('getFile', { file_id: md.file.file_id });
-      if (!f?.file_path) throw new Error('getFile returned no file_path');
-      const res = await fetchFn(`${API_BASE}/file/bot${token}/${f.file_path}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { res, path } = await fileResponse(md.file.file_id);
       await mkdir(mediaDir, { recursive: true });
-      const dest = join(mediaDir, `${now()}-${String(md.file.file_unique_id ?? md.file.file_id).replace(/[^\w-]/g, '')}-${basename(md.fileName || f.file_path).replace(/[^\w.-]+/g, '_')}`);
+      const dest = join(mediaDir, `${now()}-${String(md.file.file_unique_id ?? md.file.file_id).replace(/[^\w-]/g, '')}-${basename(md.fileName || path).replace(/[^\w.-]+/g, '_')}`);
       await writeFile(dest, Buffer.from(await res.arrayBuffer()));
       return dest;
     } catch (e) { log(`[${title}] ${md.kind} download failed — ${scrub(e?.message ?? e)}`); return null; }
@@ -931,7 +950,9 @@ export function startTelegramBridge({
     resolveChatId: (id) => (isTelegramChatId(id) ? current(String(id)) : null),
     isAlive: () => alive,
     hearFriend,
-    botIdentity: () => (me ? { id: me.id, username: me.username } : null),   // null until getMe answers
+    chatPhoto,
+    fileBytes,
+    botIdentity: () => (me ? { id: me.id, username: me.username, ...(me.first_name ? { name: [me.first_name, me.last_name].filter(Boolean).join(' ') } : {}) } : null),   // null until getMe answers
     stop: () => {
       stopped = true;
       ac.abort();
