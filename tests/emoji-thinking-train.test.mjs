@@ -462,6 +462,24 @@ describe('emoji train: queued and steered', () => {
   });
 });
 
+describe('a steered line: a person\'s gets ✍️/👍 addressed or not; a bot\'s none', () => {
+  for (const [what, extra, marks] of [["a person's unaddressed line", {}, ['+✍️', '+👍']], ["a bot's line", BEING, []]]) {
+    it(what, async () => {
+      const g = gate();
+      const b = build({ mode: 'on', steers: true, work: async () => { await g.p; return { text: 'Listo.' }; } });
+      const done = b.bridge.emit(msg('@e uno'));
+      await until(() => b.brain.calls.length);
+      const steered = msg('y también esto', extra);
+      await b.bridge.emit(steered);
+      await flush(); await flush();
+      expect(b.brain.steered).toEqual(['y también esto']);
+      expect(b.marks(steered.msgId)).toEqual(marks);
+      g.open();
+      await done;
+    });
+  }
+});
+
 // Operator 2026-12-16: "perhaps we can change polite silence by an ack reaction" (a reaction, never a message).
 describe('emoji train: a polite silence leaves dispatch.silence_ack on the lines it answered', () => {
   it('REPRODUCE: a silent turn leaves the ack on its line, one reaction after the train', async () => {

@@ -116,7 +116,8 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
         if (!d.silent) out.update(prose(partial));
       },
       // How a line steered into the live turn is signalled: ✍️/👍, and whether it opens that turn's bubble.
-      steering: { human: human && !whole(d), ack: !d.quiet },
+      // A person's line is acked addressed or not; a silent being never shows it took one.
+      steering: { human: human && !whole(d), ack: !d.silent && ((human && !reaction) || !d.quiet) },
       // The answer is out, the limbs not yet run: the marks come off, a polite silence leaving its ack. Awaited only
       // for limbs (one reaction per account per message): a mark waiting for the mouth's copy must not hold the turn.
       async answered({ turnKey, limbs, silence }) {
