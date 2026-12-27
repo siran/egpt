@@ -16,7 +16,7 @@ import { todayView } from './today.js';
 import { notesView, noteView } from './notes.js';
 import { linksView } from './links.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
-import { h, clearError, showError, inSettings, desktop } from './dom.js';
+import { h, clearError, showError, inSettings, desktop, tabbed } from './dom.js';
 import { WIDE, isWide, splitter, deskInput } from './wide.js';
 import { t, lang } from './i18n.js';
 import { applyTheme } from './theme.js';
@@ -51,7 +51,7 @@ const routes = [
   [/^#\/file\/([^/]+)\/([^/]+)$/, (m) => folderFileView(decodeURIComponent(m[1]), decodeURIComponent(m[2]))],
   [/^#\/new\/(.+)$/, (m) => newChatView(decodeURIComponent(m[1]))],
   [/^#\/new$/, () => newChatView(null)],
-  [/^#\/status$/, () => statusView()],
+  [/^#\/status$/, () => tabbed(statusView())],
   [/^#\/devices$/, () => devicesView()],
   [/^#\/saved$/, () => savedView()],
 ];

@@ -1,6 +1,6 @@
 // links.js — #/links: every link of the daily links notes (linklog.js), one row per link, newest first, as the phone app's
 // Links tab shows them; a link pasted here is written into today's note, a note typed under a link into its line.
-import { h, header, showError } from './dom.js';
+import { h, header, showError, tabbed } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { notes } from './notes-store.js';
@@ -102,9 +102,9 @@ export function linksView() {
       : [h('p', { class: 'muted pad' }, groups.length ? t('No link matches.') : t('No links yet. Paste one above, or share it to eGPT from the phone.'))]));
   }
   const stop = notes.watch(() => draw(), () => list.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.'))));
-  return {
+  return tabbed({
     el,
     back: () => { if (picking.back()) return true; if (editing) { editing = null; draw(true); return true; } return false; },
     dispose() { gone = true; stop(); picking.dispose(); },
-  };
+  });
 }

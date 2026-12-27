@@ -35,6 +35,28 @@ export function face({ of, pic, group, person, letter } = {}, el = h('span', { c
 // The Android app, which has its own Notes and Links tabs: its bridge. The desktop shell's marks itself (__egptDesktop).
 export const inAndroid = () => !!window.egptNative && !window.__egptDesktop;
 
+// The strip under the Chats list, and narrow under each of its pages (a .view.tabbed); none in the Android app, which has its own.
+export function tabStrip() {
+  const tab = (href, label, inside = label, cls = null) => ({ href, a: h('a', { class: cls, href, 'aria-label': label, title: label }, inside) });
+  const tabs = [tab('#/', t('Chats'), t('Chats'), 'tchats'), tab('#/notes', t('Notes')), tab('#/links', t('Links')), tab('#/status', t('Settings'), icon('settings'), 'tset')];
+  const el = h('nav', { class: 'tabstrip', 'aria-label': t('Pages') }, tabs.map((x) => x.a));
+  const mark = () => {
+    const at = globalThis.location?.hash || '#/', on = tabs.find((x) => x.href === at) ?? tabs[at.startsWith('#/note/') ? 1 : 0];
+    for (const { a } of tabs) if (a === on.a) a.setAttribute('aria-current', 'page'); else a.removeAttribute?.('aria-current');
+  };
+  mark();
+  window.addEventListener('hashchange', mark);
+  return { el, dispose: () => window.removeEventListener('hashchange', mark) };
+}
+// A page of the strip: { el, dispose } with it.
+export function tabbed(v) {
+  if (inAndroid()) return v;
+  const strip = tabStrip();
+  v.el.classList.add('tabbed');
+  v.el.append(strip.el);
+  return { ...v, strip: strip.el, dispose() { strip.dispose(); v.dispose(); } };
+}
+
 // The wide layout (app.js) with a mouse.
 export const desktop = () => !!document.getElementById('view')?.classList?.contains('wide') && window.matchMedia('(pointer: fine)').matches;
 

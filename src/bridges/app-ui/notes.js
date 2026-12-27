@@ -2,7 +2,7 @@
 // pictures) or edited. Saved as typed with base_rev; a note changed elsewhere meanwhile keeps both: the node makes a copy of
 // what was typed and the editor goes on in that copy. What the node has not taken is a draft in localStorage (egpt-mynote:<id>).
 import { api, MAX_FILE_BYTES } from './api.js';
-import { h, header, whenShort, showError, size } from './dom.js';
+import { h, header, whenShort, showError, size, tabbed } from './dom.js';
 import { t, locale } from './i18n.js';
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
@@ -65,7 +65,7 @@ export function notesView() {
       shown.length ? null : h('p', { class: 'muted pad' }, q ? t('No note matches.') : t('No notes yet.'))].filter(Boolean));
   }
   const stop = notes.watch(draw, gone403(list));
-  return { el, dispose() { stop(); } };
+  return tabbed({ el, dispose() { stop(); } });
 }
 
 export function noteView(id) {
