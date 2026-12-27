@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG_SCHEMA } from '../config/config-schema.mjs';
-import { OPTIONS, GROUPS, NOT_YET } from '../config/config-catalog.mjs';
+import { OPTIONS, GROUPS, NOT_YET, LISTS } from '../config/config-catalog.mjs';
 import { parseTranscriptionConfig } from '../src/transcription-service.mjs';
 import { POSTS_BACK_DELAY_MS } from '../src/incoming-media.mjs';
 import { LIVENESS_EVERY_MS, LIVENESS_BACKGROUND_EVERY_MS, LIVENESS_BACKGROUND_CHANGE_MS } from '../src/spine/liveness.mjs';
@@ -21,6 +21,8 @@ import { logLine } from '../src/tools/template.mjs';
 import { INGEST_ASK } from '../src/spine/ingest.mjs';
 import { MIN_DISK_FREE } from '../src/tools/syncthing.mjs';
 import { PASS_MS } from '../src/spine/knowledge.mjs';
+import { DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT } from '../src/conversations-state.mjs';
+import { DEFAULT_ALLOW_NEW_INPUT } from '../src/spine/brainpool.mjs';
 import { SPLIT_PLACEHOLDER_DEFAULT, SPLIT_OPENER_DEFAULT, GROUP_TITLE_DEFAULT, SIDE_GROUP_PREFIX, SEND_ORIGIN_TEMPLATE_DEFAULT, SEND_ORIGIN_DEFAULT, SEND_POST_BACK_FROM_DEFAULT } from '../src/spine/commands.mjs';
 
 const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
@@ -197,7 +199,7 @@ const CODE = {
 
 describe('the catalogue', () => {
   it('every top-level key of CONFIG_SCHEMA is catalogued or listed as not yet, never both, and nothing else is', () => {
-    const catalogued = new Set(OPTIONS.map((o) => o.path.split('.')[0]));
+    const catalogued = new Set([...OPTIONS.map((o) => o.path.split('.')[0]), ...LISTS.map((l) => l.path[0])]);
     const keys = Object.keys(CONFIG_SCHEMA);
     expect(keys.filter((k) => !catalogued.has(k) && !(k in NOT_YET))).toEqual([]);
     expect(keys.filter((k) => catalogued.has(k) && k in NOT_YET)).toEqual([]);
@@ -215,6 +217,44 @@ describe('the catalogue', () => {
     expect(option('dispatch.auto_default_mode').choices).toEqual(AUTO_MODES);
     expect(option('background_agents.model').choices).toEqual([...SUBAGENT_MODELS, 'inherit']);
     expect(option('language').choices.map((l) => `${l}.yaml`).sort()).toEqual(readdirSync(new URL('../config/locales/', import.meta.url)).sort());
+  });
+
+  it('named maps: every field has both languages, a known type and group; a default of the engines and agents agrees with the code', () => {
+    const types = ['switch', 'choice', 'number', 'text', 'list', 'picks'];
+    const [transcription, voice, agents] = LISTS;
+    const fields = [...LISTS.flatMap((l) => l.fields), ...LISTS.flatMap((l) => Object.values(l.engines?.types ?? {}).flat())];
+    for (const l of LISTS) expect(GROUPS.map((g) => g.id)).toContain(l.group);
+    for (const f of fields) {
+      expect(types, f.path).toContain(f.type);
+      for (const x of [f.label.en, f.label.es, f.help.en, f.help.es]) expect(x?.trim(), f.path).toBeTruthy();
+      expect(/token|key|secret|password|^account$|^allowed_users$/i.test(f.path.split('.').pop()) && !f.secret && !f.personal, f.path).toBe(false);
+    }
+    const pipeline = 'src/transcription-pipeline.mjs', ecs = 'src/tools/whisper-ecs.mjs', say = 'src/synthesis-pipeline.mjs';
+    const says = (file, words) => expect(source(file).includes(words), `${file} no longer says ${words}`).toBe(true);
+    const defaults = (list) => Object.fromEntries(list.filter((f) => f.default != null).map((f) => [f.path, f.default]));
+    const engines = transcription.engines.types;
+    expect(defaults(engines['whisper-server-remote'])).toEqual({ connect_timeout_ms: 3000, timeout_ms: 120000, cooldown_ms: 30000 });
+    says(pipeline, 'eng.connect_timeout_ms ?? 3000'); says(pipeline, 'eng.timeout_ms ?? 120_000'); says(pipeline, 'eng.cooldown_ms ?? 30_000');
+    expect(defaults(engines['whisper-server-local'])).toEqual({ host: '127.0.0.1', port: 8089, anti_repetition: true, timeout_ms: 120000 });
+    says('src/tools/whisper-server.mjs', "host = '127.0.0.1',"); says('src/tools/whisper-server.mjs', 'port = 8089,'); says(pipeline, 'eng.anti_repetition !== false');
+    expect(defaults(engines['whisper-server-ecs'])).toEqual({ port: 8089, wake_timeout_ms: 240000, idle_stop_ms: 1200000, cooldown_ms: 600000, poll_ms: 5000, connect_timeout_ms: 3000, timeout_ms: 120000 });
+    for (const w of ['eng.port ?? 8089', 'eng.wake_timeout_ms ?? 240_000', 'eng.idle_stop_ms ?? 1_200_000', 'eng.poll_ms ?? 5_000', 'eng.connect_timeout_ms ?? 3_000', 'eng.cooldown_ms ?? 600_000']) says(ecs, w);
+    expect(defaults(engines.synced)).toEqual({ wait_s: 120, poll_ms: 2000, ask: false, keep_h: 168 });
+    says(pipeline, 'eng.wait_s ?? 120'); says(pipeline, 'eng.poll_ms ?? 2000'); says(pipeline, 'eng.ask === true'); says(pipeline, 'eng.keep_h ?? 168');
+    expect(defaults(engines['whisper-cli'])).toEqual({ command: 'whisper-cli', ffmpeg_command: 'ffmpeg', anti_repetition: true });
+    expect(defaults(voice.engines.types['piper-server-remote'])).toEqual({ connect_timeout_ms: 3000, timeout_ms: 20000, cooldown_ms: 30000 });
+    says(say, 'eng.connect_timeout_ms ?? 3000'); says(say, 'eng.timeout_ms ?? 20_000'); says(say, 'eng.cooldown_ms ?? 30_000');
+    expect(Object.keys(engines).filter((type) => !source(pipeline).includes(`eng.type === '${type}'`))).toEqual([]);
+    expect(defaults(agents.fields)).toEqual({
+      body_emoji: '🐶', 'configuration.model': DETERMINISTIC_MODEL, 'configuration.effort': DETERMINISTIC_EFFORT, heartbeats: true,
+      'conversation_defaults.allowed_users_inheritance': true, 'conversation_defaults.access_level': 'sandbox',
+      'conversation_defaults.allow_new_input': DEFAULT_ALLOW_NEW_INPUT, public: false, silent: false, 'configuration.dangerously_skip_permissions': false,
+    });
+    says(boot, "a.body_emoji : '🐶'");
+    says('src/spine/config-resolver.mjs', 'heartbeats === false');
+    says('src/spine/router.mjs', 'cd?.allowed_users_inheritance === false');
+    says(brainpool, "conversation_defaults?.access_level ?? 'sandbox'");
+    says(boot, 'public === true'); says(gating, 'silent === true'); says(brainpool, 'def?.dangerously_skip_permissions === true');
   });
 
   it('whatever /config redacts by name is secret or personal here', () => {

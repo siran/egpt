@@ -52,7 +52,7 @@ export function changedKeys(prev = {}, next = {}) {
 
 /** Does writing `path` (a /config set target) touch a restart-only key? */
 export function isRestartKey(path) {
-  const seg = String(path ?? '').split('.');
+  const seg = Array.isArray(path) ? path : String(path ?? '').split('.');
   return RESTART_KEYS.some((p) => {
     const ps = p.split('.');
     const n = Math.min(ps.length, seg.length);

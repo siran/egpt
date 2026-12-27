@@ -4,9 +4,13 @@
 // checks each against the code. Whether a change needs a restart is not typed here: config-swap.mjs isRestartKey says it.
 // A later part adds groups by adding entries and taking their keys out of NOT_YET.
 import { SYSTEM_MESSAGES, languagePack } from '../src/tools/template.mjs';
+import { AUTO_MODES } from '../src/auto-mode.mjs';
+import { ACCESS_LEVELS } from '../src/spine/permission-levels.mjs';
+import { isLocalAgent } from '../src/spine/router.mjs';
 
 export const GROUPS = [
   { id: 'voice', title: { en: 'Voice and transcription', es: 'Voz y transcripción' } },
+  { id: 'agents', title: { en: 'Beings', es: 'Asistentes' } },
   { id: 'thinking', title: { en: 'Thinking train and dispatch', es: 'Señales de «pensando» y reparto' } },
   { id: 'replies', title: { en: 'Replies and channels', es: 'Respuestas y canales' } },
   { id: 'messages', title: { en: 'System messages', es: 'Mensajes del sistema' } },
@@ -266,11 +270,134 @@ const machine = [
 const GROUPED = { voice, thinking, replies, messages, compaction, node, updates, safety, sessions, posts, sync, machine };
 export const OPTIONS = Object.entries(GROUPED).flatMap(([group, list]) => list.map((x) => ({ group, ...x })));
 
+// ── NAMED MAPS: entries whose names are the operator's own (LISTS). A field's path is relative to its entry
+// (`agents.*.name` is the field `name` of the list at `agents`); its `when(entry, name)` says where it applies, and its
+// `choices(config, entry)` may read the entry. Engines sit inside a profile and take their fields from `type`.
+const isBlock = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+const enginesOf = (skip) => (entry) => Object.entries(entry ?? {}).filter(([k, v]) => !skip.includes(k) && isBlock(v)).map(([k]) => k);
+const engineList = (path, def, label, help, skip, more = {}) => o(path, 'picks', def, label, help, { choices: (cfg, entry) => enginesOf(skip)(entry), ...more });
+const connectFields = (timeout) => [
+  o('endpoint', 'text', null, ['Server address', 'Dirección del servidor'], ['e.g. http://192.0.2.5:23390', 'p. ej. http://192.0.2.5:23390']),
+  o('token', 'text', null, ['Shared secret', 'Secreto compartido'], ['The same on both machines.', 'El mismo en las dos máquinas.'], secret),
+  o('connect_timeout_ms', 'number', 3000, ['Give up connecting after', 'Dejar de conectar tras'], ['How fast a dead server is skipped.', 'Lo rápido que se salta un servidor caído.'], { ...ms, int: true, min: 1 }),
+  o('timeout_ms', 'number', timeout, ['Wait for the answer', 'Esperar la respuesta'], ['The longest it may stay silent.', 'El tiempo máximo que puede estar callado.'], { ...ms, int: true, min: 1 }),
+  o('cooldown_ms', 'number', 30000, ['Skip after a failure for', 'Saltar tras un fallo durante'], ['Before it is tried again.', 'Antes de probarlo otra vez.'], { ...ms, int: true, min: 0 }),
+];
+const language = () => o('language', 'text', null, ['Spoken language', 'Idioma hablado'], ['Two-letter code, e.g. es.', 'Código de dos letras, p. ej. es.']);
+const audioCtx = () => o('audio_ctx', 'choice', null, ['Shorter window for short notes', 'Ventana corta para notas cortas'], ['auto: faster on short notes. Unset: the full window.', 'auto: más rápido en notas cortas. Sin valor: la ventana completa.'], { choices: ['auto'] });
+const antiRepetition = () => o('anti_repetition', 'switch', true, ['Stop repeated phrases', 'Evitar frases repetidas'], ['Passes the flags against loops.', 'Pasa las opciones contra bucles.']);
+const extraArgs = () => o('extra_args', 'list', null, ['Extra arguments', 'Argumentos extra'], ['One per line.', 'Uno por línea.'], cut);
+const program = (def, label) => o('command', 'text', def, label, ['The program this node runs.', 'El programa que ejecuta este nodo.'], cut);
+const decodeBudget = () => o('timeout_ms', 'number', 120000, ['Longest decode', 'Decodificación máxima'], ['Per request.', 'Por petición.'], { ...ms, int: true, min: 1 });
+
+const TRANSCRIPTION_ENGINES = {
+  'whisper-server-remote': connectFields(120000),
+  'whisper-server-local': [
+    program(null, ['whisper-server program', 'Programa whisper-server']),
+    o('model', 'text', null, ['Model file', 'Archivo del modelo'], ['The model it loads.', 'El modelo que carga.']),
+    o('host', 'text', '127.0.0.1', ['Listen address', 'Dirección de escucha'], ['Where it listens.', 'Dónde escucha.']),
+    o('port', 'number', 8089, ['Port', 'Puerto'], ['Its port.', 'Su puerto.'], { int: true, min: 1, max: 65535 }),
+    language(), audioCtx(), antiRepetition(), extraArgs(), decodeBudget(),
+  ],
+  'whisper-server-ecs': [
+    o('cluster', 'text', null, ['ECS cluster', 'Clúster ECS'], ['Where the service runs.', 'Donde corre el servicio.']),
+    o('service', 'text', null, ['ECS service', 'Servicio ECS'], ['The service woken for a note.', 'El servicio que se despierta con una nota.']),
+    o('region', 'text', null, ['AWS region', 'Región AWS'], ['e.g. us-east-1.', 'p. ej. us-east-1.']),
+    o('credentials', 'text', null, ['Name of the credentials file', 'Nombre del archivo de credenciales'], ['A file in secrets: key id, then secret.', 'Un archivo en secrets: id de clave y secreto.'], cut),
+    o('port', 'number', 8089, ['Port', 'Puerto'], ['Of whisper-server in the task.', 'El de whisper-server en la tarea.'], { int: true, min: 1, max: 65535 }),
+    o('wake_timeout_ms', 'number', 240000, ['Wait for it to wake', 'Esperar a que despierte'], ['Then the next engine.', 'Después, el siguiente motor.'], { ...ms, int: true, min: 1 }),
+    o('idle_stop_ms', 'number', 1200000, ['Stop after idle for', 'Apagar tras estar parado'], ['No notes for this long: it sleeps.', 'Sin notas este tiempo: se apaga.'], { ...ms, int: true, min: 1 }),
+    o('cooldown_ms', 'number', 600000, ['Skip after a failed wake for', 'Saltar tras un fallo al despertar'], ['Only a quick check meanwhile.', 'Mientras, solo una comprobación rápida.'], { ...ms, int: true, min: 0 }),
+    o('poll_ms', 'number', 5000, ['Check while waking every', 'Comprobar al despertar cada'], ['How often the task is looked at.', 'Cada cuánto se mira la tarea.'], { ...ms, int: true, min: 1 }),
+    o('connect_timeout_ms', 'number', 3000, ['Readiness probe', 'Sondeo de disponibilidad'], ['How long it may take to answer.', 'Cuánto puede tardar en responder.'], { ...ms, int: true, min: 1 }),
+    decodeBudget(), language(), audioCtx(),
+  ],
+  synced: [
+    o('from', 'text', null, ['Node to read from', 'Nodo del que leer'], ['That node’s transcript of the same note.', 'La transcripción de ese nodo de la misma nota.']),
+    o('wait_s', 'number', 120, ['Wait for it', 'Esperarla'], ['Seconds, then the next engine.', 'Segundos; después, el siguiente motor.'], { unit: 's', min: 0 }),
+    o('poll_ms', 'number', 2000, ['Check every', 'Comprobar cada'], ['How often the file is looked at.', 'Cada cuánto se mira el archivo.'], { ...ms, int: true, min: 1 }),
+    o('ask', 'switch', false, ['Ask that node', 'Preguntar a ese nodo'], ['Sends it the audio through the shared knowledge folder.', 'Le envía el audio por la carpeta compartida.']),
+    o('keep_h', 'number', 168, ['Keep a request for', 'Guardar una petición durante'], ['Hours.', 'Horas.'], { unit: 'h', min: 1 }),
+  ],
+  'whisper-cli': [
+    program('whisper-cli', ['whisper program', 'Programa whisper']),
+    o('model_path', 'text', null, ['Model file', 'Archivo del modelo'], ['Needed to transcribe.', 'Necesario para transcribir.']),
+    language(),
+    o('ffmpeg_command', 'text', 'ffmpeg', ['ffmpeg program', 'Programa ffmpeg'], ['Converts the audio first.', 'Convierte antes el audio.'], cut),
+    audioCtx(), antiRepetition(), extraArgs(),
+  ],
+};
+const PROFILE_NOT = ['fallback_order', 'answer_with'];
+
+// What an agent's fields apply to.
+const local = (a, name) => isLocalAgent(name, a);
+const inline = (a, name) => local(a, name) && isBlock(a.configuration);
+const named = (a, name) => local(a, name) && !isBlock(a.configuration);
+const relay = (a, name) => !local(a, name);
+const forLocal = { when: local }, forInline = { when: inline };
+const who = { ...cut, ...forLocal };
+const cd = (key, type, def, label, help, more) => o(`conversation_defaults.${key}`, type, def, label, help, more);
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const AGENT_FIELDS = [
+  o('name', 'text', null, ['Name', 'Nombre'], ['Stamped on its replies. Unset: none.', 'Se pone en sus respuestas. Sin valor: ninguno.'], forLocal),
+  o('body_emoji', 'text', '🐶', ['Emoji', 'Emoji'], ['Opens its replies.', 'Encabeza sus respuestas.'], forLocal),
+  o('mode', 'choice', null, ['Reply mode', 'Modo de respuesta'], ['Unset: the node’s default. “on” and “auto” answer every line everywhere.', 'Sin valor: el del nodo. «on» y «auto» contestan a todo en todas partes.'], { choices: AUTO_MODES, confirm: true }),
+  o('configuration.model', 'text', 'sonnet', ['Model', 'Modelo'], ['e.g. haiku, sonnet, opus.', 'p. ej. haiku, sonnet, opus.'], forInline),
+  o('configuration.effort', 'choice', 'high', ['Effort', 'Esfuerzo'], ['How hard it thinks.', 'Cuánto se esfuerza.'], { choices: EFFORTS, ...forInline }),
+  o('personality', 'text', null, ['Personality', 'Personalidad'], ['Name of its identity file. Unset: the one of its configuration, else egpt.', 'Nombre de su archivo de identidad. Sin valor: el de su configuración, o egpt.'], forLocal),
+  cd('verbose_thinking', 'choice', null, ['Show its thinking', 'Mostrar su razonamiento'], ['Above its answers. text: without the tool lines.', 'Sobre sus respuestas. text: sin las líneas de herramientas.'], { choices: [false, true, 'text'], ...names(['Off', 'On', 'Text'], ['No', 'Sí', 'Texto']), ...forLocal }),
+  o('voice_handles', 'list', null, ['Spoken names', 'Nombres hablados'], ['Wake it from a voice note. One per line.', 'Lo despiertan desde una nota de voz. Uno por línea.'], forLocal),
+  o('heartbeats', 'switch', true, ['Heartbeats where it is the owner', 'Latidos donde es el responsable'], ['Off: those chats load none.', 'Apagado: esos chats no cargan ninguno.'], forLocal),
+  o('agent_signature_open', 'text', null, ['Line above its replies', 'Línea sobre sus respuestas'], ['Unset: the node’s.', 'Sin valor: la del nodo.'], { multiline: true, ...forLocal }),
+  o('agent_signature_close', 'text', null, ['Line below its replies', 'Línea bajo sus respuestas'], ['Unset: the node’s.', 'Sin valor: la del nodo.'], { multiline: true, ...forLocal }),
+  o('background_agents.model', 'choice', null, ['Model of its helpers', 'Modelo de sus ayudantes'], ['Unset: the node’s.', 'Sin valor: el del nodo.'], { choices: ['sonnet', 'opus', 'haiku', 'inherit'], ...forLocal }),
+  o('background_agents.effort', 'choice', null, ['Effort of its helpers', 'Esfuerzo de sus ayudantes'], ['Unset: the node’s.', 'Sin valor: el del nodo.'], { choices: EFFORTS, ...forLocal }),
+  // ── who may command it, and what it may touch ──
+  cd('allowed_users', 'list', null, ['Who else may wake it', 'Quién más puede despertarlo'], ['Ids, one per line; * is anyone. The node’s owners always may.', 'Ids, uno por línea; * es cualquiera. Los dueños del nodo siempre pueden.'], { ...personal, ...who }),
+  cd('allowed_users_inheritance', 'switch', true, ['Join the node’s lists', 'Sumar las listas del nodo'], ['Off: its own list is final.', 'Apagado: su propia lista es la definitiva.'], who),
+  o('handles', 'list', null, ['Names that wake it', 'Nombres que lo despiertan'], ['Without “@”, one per line. Unset: its key.', 'Sin «@», uno por línea. Sin valor: su clave.'], who),
+  cd('access_level', 'choice', 'sandbox', ['What it may do', 'Qué puede hacer'], ['reader < regular < sandbox (everything, boxed) < all (everything, unboxed).', 'reader < regular < sandbox (todo, aislado) < all (todo, sin aislar).'], { choices: ACCESS_LEVELS, ...who }),
+  cd('sandboxed', 'switch', null, ['Run isolated by the system', 'Ejecutar aislado por el sistema'], ['Unset: yes on Windows.', 'Sin valor: sí en Windows.'], who),
+  cd('allow_new_input', 'choice', 'same_sender', ['Who may steer a running turn', 'Quién puede redirigir un turno en curso'], ['none, the same sender, or anyone.', 'Nadie, el mismo remitente o cualquiera.'], { choices: ['none', 'same_sender', 'any'], ...who }),
+  o('public', 'switch', false, ['Public-facing', 'De cara al público'], ['Only its reply text is seen: no train, no stamp, no error line.', 'Solo se ve su respuesta: sin señales, firma ni errores.'], who),
+  o('silent', 'switch', false, ['Invisible moderator', 'Moderador invisible'], ['Wakes on strangers’ lines and never speaks.', 'Despierta con mensajes de desconocidos y nunca habla.'], who),
+  o('actions', 'picks', null, ['Actions it may run', 'Acciones que puede ejecutar'], ['book, email, group, ban; one per line.', 'book, email, group, ban; una por línea.'], { choices: () => ['book', 'email', 'group', 'ban'], ...who }),
+  o('configuration', 'text', null, ['Configuration file', 'Archivo de configuración'], ['Name of a config/agents file: its engine, model and tools.', 'Nombre de un archivo de config/agents: motor, modelo y herramientas.'], { plainName: true, ...cut, when: named }),
+  o('configuration.allowed_tools', 'list', null, ['Tools it may use', 'Herramientas que puede usar'], ['all, or one per line.', 'all, o una por línea.'], { word: 'all', ...cut, ...forInline }),
+  o('configuration.dangerously_skip_permissions', 'switch', false, ['Skip permission checks', 'Saltar las comprobaciones de permisos'], ['It may do anything you may.', 'Puede hacer todo lo que puedas tú.'], { ...cut, ...forInline }),
+  o('use', 'text', null, ['Account it posts from', 'Cuenta desde la que publica'], ['A connection name under beeper.', 'Nombre de una conexión de beeper.'], who),
+  o('relay_channel', 'text', null, ['Chat it forwards to', 'Chat al que reenvía'], ['A relay: chat name or id.', 'Un relé: nombre o id del chat.'], { ...cut, when: relay }),
+  o('to', 'text', null, ['Next hop', 'Siguiente salto'], ['being.node, or unset.', 'asistente.nodo, o sin valor.'], { ...cut, when: relay }),
+];
+
+// reserved: keys of the block that are not entries, and no entry may take.
+export const LISTS = [
+  {
+    id: 'transcription_profiles', group: 'voice', path: ['transcription_service'], title: { en: 'Transcription profiles', es: 'Perfiles de transcripción' },
+    reserved: ['enabled', 'posts_back', 'posts_back_delay_ms', 'listening_reaction', 'use_config', 'echo'], selected: 'use_config',
+    fields: [
+      engineList('fallback_order', null, ['Engines, in order', 'Motores, en orden'], ['One per line; the first transcript wins.', 'Uno por línea; gana la primera transcripción.'], PROFILE_NOT),
+      engineList('answer_with', null, ['Engines used for other nodes', 'Motores para otros nodos'], ['Answers their requests with these. Unset: none.', 'Contesta sus peticiones con estos. Sin valor: ninguno.'], PROFILE_NOT, adv),
+    ],
+    engines: { title: { en: 'Engines', es: 'Motores' }, types: TRANSCRIPTION_ENGINES, refs: PROFILE_NOT },
+  },
+  {
+    id: 'voice_profiles', group: 'voice', path: ['voice_service'], title: { en: 'Voice profiles', es: 'Perfiles de voz' },
+    reserved: ['use_config', 'server'], selected: 'use_config',
+    fields: [
+      o('voice', 'text', null, ['Voice', 'Voz'], ['A voice the synthesizer has.', 'Una voz que tenga el sintetizador.']),
+      engineList('fallback_order', null, ['Engines, in order', 'Motores, en orden'], ['One per line.', 'Uno por línea.'], ['fallback_order']),
+    ],
+    engines: { title: { en: 'Engines', es: 'Motores' }, types: { 'piper-server-remote': connectFields(20000) }, refs: ['fallback_order'] },
+  },
+  { id: 'agents', group: 'agents', path: ['agents'], title: { en: 'Beings', es: 'Asistentes' }, reserved: [], fields: AGENT_FIELDS },
+];
+
 // Top-level keys of CONFIG_SCHEMA no option here covers yet, and why. Each is in exactly one of the two places
 // (tests/config-catalog.test.mjs).
 const part = (note, keys) => Object.fromEntries(keys.split(' ').map((k) => [k, note]));
 export const NOT_YET = {
-  ...part('named maps: agents and who may command them', 'agents conversation_defaults networks remote_beings brains rooms room privileged_browser allowed_paths agents_list closed_chats'),
+  ...part('named maps: agents and who may command them', 'conversation_defaults networks remote_beings brains rooms room privileged_browser allowed_paths agents_list closed_chats'),
   ...part('named maps: accounts and transports', 'limbs beeper beeper_token telegram signal whatsapp shell peer_spine egpt_nodes mesh'),
   ...part('named maps: schedules and outboxes', 'heartbeat heartbeats timelines outbox_targets rclone global_read_paths book email login'),
   ...part('named maps: radio stations', 'radio_service'),
