@@ -8,8 +8,15 @@ import { fold } from './match.js';
 
 const POLL_MS = 3000, GIVE_UP_MS = 5 * 60_000;
 const said = (x) => x?.[lang()] ?? x?.en ?? '';
-const NUMERIC = ['number', 'size', 'duration', 'ttl', 'timezone', 'text'];
+const NUMERIC = ['number', 'size', 'duration', 'ttl', 'frequency', 'timezone', 'text'];
 
+// A map of plain values as lines of "name: value" ("name:" for none yet).
+const pairLines = (v) => Object.entries(v ?? {}).map(([k, x]) => (x == null ? `${k}:` : `${k}: ${x}`)).join('\n');
+const pairsOf = (text, nullable) => Object.fromEntries(text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+  const i = l.indexOf(': ');
+  if (i > 0) return [l.slice(0, i).trim(), l.slice(i + 2).trim()];
+  return l.endsWith(':') ? [l.slice(0, -1).trim(), nullable ? null : ''] : [l, ''];
+}));
 // 300000 ms → "5 min"
 function span(ms) {
   if (!(ms >= 1000)) return '';
@@ -53,7 +60,7 @@ export function configView() {
       row.opt = r.option;
       data.pending = r.pending;
       data.auto_restart = r.auto_restart;
-      row.note = [r.applies === 'restart' ? t('Saved. It needs a restart.') : t('Saved. It applies now.'), 'ok'];
+      row.note = [r.option.outside ? t('Saved.') : r.applies === 'restart' ? t('Saved. It needs a restart.') : t('Saved. It applies now.'), 'ok'];
       draw(row);
       drawBanner();
       if (data.auto_restart && data.pending.length) waitRestart();
@@ -92,6 +99,10 @@ export function configView() {
       input = h('select', { 'aria-label': name, 'data-k': 'input' }, opt.value == null ? h('option', { value: '-1' }, t('none')) : null, opt.choices.map((v, i) => h('option', { value: String(i) }, choiceName(opt, v))));
       input.value = String(opt.choices.indexOf(opt.value));
       read = () => (opt.choices[Number(input.value)] === undefined ? undefined : { value: opt.choices[Number(input.value)] });
+    } else if (opt.type === 'pairs') {
+      input = h('textarea', { 'aria-label': name, 'data-k': 'input', rows: 3, spellcheck: 'false' });
+      input.value = pairLines(opt.value);
+      read = () => ({ value: pairsOf(input.value, opt.nullable) });
     } else if (opt.type === 'list' || opt.multiline) {
       input = h('textarea', { 'aria-label': name, 'data-k': 'input', rows: 3, spellcheck: 'false' });
       input.value = Array.isArray(opt.value) ? opt.value.join('\n') : String(opt.value ?? '');

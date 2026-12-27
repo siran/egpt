@@ -185,3 +185,22 @@ describe('Node settings', () => {
     v.dispose();
   });
 });
+
+describe('plain maps and settings of other programs', () => {
+  it('a map is edited as lines of name: value', async () => {
+    const v = await open();
+    const r = row(v, 'sync.nodes');
+    r.all((e) => e.tagName === 'textarea')[0].value = 'kg: ABC\nnu:\n';
+    await submit(r);
+    await tap(btn(r, 'Change it'));
+    expect(puts.at(-1)).toEqual({ path: 'sync.nodes', value: { kg: 'ABC', nu: null }, was: null });
+    v.dispose();
+  });
+
+  it('a setting another program reads is only said saved', async () => {
+    const v = await open();
+    await tap(btn(row(v, 'wake_up.enabled'), 'Off'));
+    expect(note(row(v, 'wake_up.enabled'))).toBe('Saved.');
+    v.dispose();
+  });
+});

@@ -152,6 +152,14 @@ describe('PUT /app/config', () => {
     expect(await n.on()).toContain('public_commands:\n  # anyone\n  - send   # files\n  - side\n');
   });
 
+  it('a map of plain values keeps the comment of each entry that stays; sync.nodes may hold an id still unknown', async () => {
+    const n = await node({ text: `${YAML_TEXT}sync:\n  nodes:\n    # here\n    kg: null   # me\n    old: null\n` });
+    const r = await n.put({ path: 'sync.nodes', value: { kg: null, nu: null }, was: { kg: null, old: null } });
+    expect(r.status).toBe(200);
+    expect(await n.on()).toContain('  nodes:\n    # here\n    kg: null   # me\n    nu: null\n');
+    expect((await n.put({ path: 'dispatch.stranger_agent', value: { secondary: '' }, was: null })).status).toBe(400);
+  });
+
   it('a secret is replaced, write-only: was is whether it was set, and it is in no answer or log', async () => {
     const n = await node();
     const r = await n.put({ path: 'transcription.server.token', value: 'FAKE-new-secret', was: true });

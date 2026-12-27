@@ -15,6 +15,9 @@ export const GROUPS = [
   { id: 'updates', title: { en: 'Updates and restarts', es: 'Actualizaciones y reinicios' } },
   { id: 'safety', title: { en: 'Safety limits', es: 'Límites de seguridad' } },
   { id: 'sessions', title: { en: 'Sessions and helpers', es: 'Sesiones y ayudantes' } },
+  { id: 'posts', title: { en: 'Signatures, split and messages', es: 'Firmas, split y mensajes' } },
+  { id: 'sync', title: { en: 'Sync between nodes', es: 'Sincronización entre nodos' } },
+  { id: 'machine', title: { en: 'This machine', es: 'Esta máquina' } },
 ];
 
 // o(path, type, default, label [en, es], help [en, es], more)
@@ -25,6 +28,7 @@ const cut = { advanced: true, confirm: true };
 const secret = { secret: true };
 const personal = { personal: true };
 const names = (en, es) => ({ choiceLabels: { en, es } });
+const outside = { outside: true };   // read by a script of its own, not by the spine
 
 const voice = [
   o('transcription_service.enabled', 'switch', true, ['Transcribe voice notes', 'Transcribir notas de voz'], ['Voice notes are heard: transcribed for the beings and the log.', 'Las notas de voz se escuchan: se transcriben para los asistentes y el registro.']),
@@ -47,6 +51,19 @@ const voice = [
   o('transcriptor.enabled', 'switch', false, ['Transcribe for other nodes', 'Transcribir para otros nodos'], ['This machine answers transcription requests.', 'Esta máquina atiende peticiones de transcripción.'], adv),
   o('transcriptor.port', 'number', 23390, ['Transcriber port', 'Puerto del transcriptor'], ['Port the transcriber listens on.', 'Puerto en el que escucha el transcriptor.'], { int: true, min: 1, max: 65535, ...adv }),
   o('transcriptor.bind', 'text', '127.0.0.1', ['Transcriber listen address', 'Dirección de escucha del transcriptor'], ['127.0.0.1: this machine only. Never expose it to the internet.', '127.0.0.1: solo esta máquina. No lo expongas a internet.'], cut),
+  o('transcription.cli.audio_ctx', 'choice', null, ['Shorter window for short notes', 'Ventana corta para notas cortas'], ['auto: faster on short notes. Unset: the full window.', 'auto: más rápido en notas cortas. Sin valor: la ventana completa.'], { choices: ['auto'], ...adv }),
+  o('transcription.cli.anti_repetition', 'switch', true, ['Stop repeated phrases (local)', 'Evitar frases repetidas (local)'], ['Passes whisper the flags against loops.', 'Pasa a whisper las opciones contra bucles.'], adv),
+  o('transcription.cli.extra_args', 'list', null, ['Extra whisper arguments', 'Argumentos extra de whisper'], ['One per line.', 'Uno por línea.'], cut),
+  o('transcriptor.server.enabled', 'switch', false, ['Keep the model loaded', 'Mantener el modelo cargado'], ['The transcriber runs its own whisper-server.', 'El transcriptor ejecuta su propio whisper-server.'], adv),
+  o('transcriptor.server.command', 'text', null, ['whisper-server program', 'Programa whisper-server'], ['Path of the program it starts.', 'Ruta del programa que arranca.'], cut),
+  o('transcriptor.server.model', 'text', null, ['Model it loads', 'Modelo que carga'], ['Unset: the local whisper model file.', 'Sin valor: el archivo del modelo local.'], adv),
+  o('transcriptor.server.host', 'text', '127.0.0.1', ['whisper-server address', 'Dirección de whisper-server'], ['Where it listens.', 'Dónde escucha.'], adv),
+  o('transcriptor.server.port', 'number', 8089, ['whisper-server port', 'Puerto de whisper-server'], ['Its port.', 'Su puerto.'], { int: true, min: 1, max: 65535, ...adv }),
+  o('transcriptor.server.language', 'text', null, ['Spoken language (server)', 'Idioma hablado (servidor)'], ['Unset: the local one’s.', 'Sin valor: el del programa local.'], adv),
+  o('transcriptor.server.extra_args', 'list', null, ['Extra server arguments', 'Argumentos extra del servidor'], ['One per line.', 'Uno por línea.'], cut),
+  o('transcriptor.server.anti_repetition', 'switch', true, ['Stop repeated phrases (server)', 'Evitar frases repetidas (servidor)'], ['Passes the flags against loops.', 'Pasa las opciones contra bucles.'], adv),
+  o('synthesizer.kokoro.python', 'text', null, ['Kokoro’s Python', 'Python de Kokoro'], ['Unset: Piper’s own.', 'Sin valor: el de Piper.'], cut),
+  o('synthesizer.kokoro.dir', 'text', null, ['Kokoro model folder', 'Carpeta del modelo Kokoro'], ['Unset: inside the Piper folder.', 'Sin valor: dentro de la carpeta de Piper.'], adv),
   o('voice_service.use_config', 'choice', null, ['Voice profile', 'Perfil de voz'], ['Which profile of voice_service renders voice replies.', 'Qué perfil de voice_service genera las respuestas habladas.'], { choices: (cfg) => profiles(cfg.voice_service), ...adv }),
   o('synthesizer.enabled', 'switch', false, ['Speak for other nodes', 'Sintetizar voz para otros nodos'], ['This machine renders voice for other nodes.', 'Esta máquina genera voz para otros nodos.'], adv),
   o('synthesizer.engine', 'choice', 'piper', ['Voice engine', 'Motor de voz'], ['The speech engine of this machine’s synthesizer.', 'El motor de habla del sintetizador de esta máquina.'], { choices: ['piper', 'kokoro'], ...adv }),
@@ -71,6 +88,7 @@ const thinking = [
   o('dispatch.auto_default_mode', 'choice', 'mention', ['Default reply mode', 'Modo de respuesta por defecto'], ['For chats and beings that set none. “on”: every being answers every line. “off”: nobody answers.', 'Para chats y asistentes que no fijan otro. «on»: todos contestan a todo. «off»: nadie contesta.'], { choices: ['on', 'auto', 'mute', 'mention-direct', 'mention', 'accum', 'off'], fallback: ['whatsapp.auto_e_default'], ...cut }),
   o('dispatch.auto_paused', 'switch', false, ['Pause all replies', 'Pausar todas las respuestas'], ['No being answers anywhere while this is on.', 'Ningún asistente contesta en ningún sitio mientras esté activo.'], { fallback: ['whatsapp.auto_e_paused'], ...cut }),
   o('dispatch.address_without_at', 'switch', true, ['Call a being without “@”', 'Llamar a un asistente sin «@»'], ['“e hello” at the start of a line calls e.', '«e hola» al principio de un mensaje llama a e.']),
+  o('dispatch.stranger_agent', 'pairs', null, ['Who answers a stranger', 'Quién contesta a un desconocido'], ['One line per connection: connection: agent. e.g. secondary: e', 'Una línea por conexión: conexión: agente. P. ej. secondary: e'], cut),
   o('dispatch.react_without_mouth', 'choice', 'ear', ['Reactions where the second account is absent', 'Reacciones donde falta la segunda cuenta'], ['ear: react from your account. none: no reaction.', 'ear: reacciona desde tu cuenta. none: sin reacción.'], { choices: ['ear', 'none'], ...adv }),
   o('dispatch.own_reaction_ttl_ms', 'number', 60000, ['Remember own reactions for', 'Recordar las reacciones propias'], ['So the node ignores the echo of its own reactions.', 'Para que el nodo ignore el eco de sus reacciones.'], { ...ms, int: true, min: 1, ...adv }),
   o('dispatch.own_reaction_cap', 'number', 500, ['Own reactions remembered', 'Reacciones propias recordadas'], ['The oldest are forgotten first.', 'Se olvidan primero las más antiguas.'], { int: true, min: 1, ...adv }),
@@ -183,10 +201,69 @@ const sessions = [
   o('background_agents.model', 'choice', 'sonnet', ['Model of helper agents', 'Modelo de los agentes ayudantes'], ['inherit: the same as the being.', 'inherit: el mismo del asistente.'], { choices: ['sonnet', 'opus', 'haiku', 'inherit'] }),
   o('background_agents.effort', 'choice', null, ['Effort of helper agents', 'Esfuerzo de los agentes ayudantes'], ['Unset: the CLI’s own default.', 'Sin valor: el propio del CLI.'], { choices: ['low', 'medium', 'high', 'xhigh', 'max'] }),
   o('ingest.ttl_ms', 'number', 600000, ['How long a question stays open', 'Cuánto queda abierta una pregunta'], ['For yes/no questions from the ingest box. 0: forever.', 'Para las preguntas sí/no del buzón de entrada. 0: siempre.'], { ...ms, int: true }),
+  o('warm.idle_ttl', 'ttl', null, ['Close any conversation’s session after', 'Cerrar la sesión de cualquier conversación tras'], ['Beats the times by kind. Unset: none.', 'Manda sobre los tiempos por tipo. Sin valor: ninguno.'], adv),
+  o('warm.keep', 'switch', false, ['Never close sessions', 'No cerrar nunca las sesiones'], ['Here it keeps every conversation. Meant for one conversation.', 'Aquí mantiene todas las conversaciones. Pensado para una sola.'], adv),
+  ...['chatbox', 'conversation', 'sibling', 'resident', 'system'].map((k) => o(`warm.idle_ttl_by_class.${k}`, 'ttl', null, [`Idle time: ${k}`, `Tiempo parado: ${k}`], ['e.g. 30m, 2h, -1. Unset: the general one.', 'p. ej. 30m, 2h, -1. Sin valor: el general.'], adv)),
+  o('ingest.show', 'switch', true, ['Show what arrives in the inbox', 'Mostrar lo que llega al buzón'], ['Posts each ingested item in its chat.', 'Publica en su chat cada cosa que entra.']),
+  o('ingest.ask', 'text', 'received message, dispatch? reply yes / no', ['Inbox question', 'Pregunta del buzón'], ['Asked before an item reaches a being.', 'Se pregunta antes de que llegue a un asistente.']),
+  o('ingest.auto', 'switch', false, ['Dispatch the inbox without asking', 'Repartir el buzón sin preguntar'], ['Whatever is dropped in the ingest box reaches a being at once.', 'Lo que se deje en el buzón llega a un asistente sin más.'], cut),
   o('sandbox_oauth_token', 'text', null, ['Claude token for sandboxed turns', 'Token de Claude para turnos aislados'], ['Unset: the token file in secrets.', 'Sin valor: el archivo de token en secrets.'], { ...secret, ...adv }),
 ];
 
-const GROUPED = { voice, thinking, replies, messages, compaction, node, updates, safety, sessions };
+const posts = [
+  o('bridge_signature_open', 'text', null, ['Node line above a reply', 'Línea del nodo sobre una respuesta'], ['Says which node posted. Unset: nothing.', 'Dice qué nodo publicó. Sin valor: nada.'], { multiline: true }),
+  o('bridge_signature_close', 'text', null, ['Node line below a reply', 'Línea del nodo bajo una respuesta'], ['The last line of what this node posts.', 'La última línea de lo que publica este nodo.'], { multiline: true }),
+  o('agent_signature_open', 'text', null, ['Being line above a reply', 'Línea del asistente sobre una respuesta'], ['A being’s own setting wins.', 'El ajuste propio de un asistente manda.'], { multiline: true }),
+  o('agent_signature_close', 'text', null, ['Being line below a reply', 'Línea del asistente bajo una respuesta'], ['A being’s own setting wins.', 'El ajuste propio de un asistente manda.'], { multiline: true }),
+  o('group_title', 'text', '{group}-{name}', ['Title of a split group', 'Título del grupo de split'], ['Can use {group} {name}.', 'Admite {group} {name}.']),
+  o('group_title_prefix', 'text', 'SI+', ['Prefix of side groups', 'Prefijo de los grupos aparte'], ['Empty: no prefix.', 'Vacío: sin prefijo.']),
+  o('split.placeholder', 'text', '🍴🤖 ...', ['While splitting', 'Mientras se hace el split'], ['Posted while the fork is made. Can use {link}.', 'Se publica mientras se crea. Admite {link}.'], { multiline: true }),
+  o('split.opener', 'text', '🍴 Fork of {group} — a diverging copy: same agents, its own thread from here. Reply /{handle} send to a message to copy it back to the original chat; /{handle} end to close.', ['First message of a split', 'Primer mensaje de un split'], ['Can use {group} {handle}.', 'Admite {group} {handle}.'], { multiline: true }),
+  o('send.post_back_from', 'choice', 'primary', ['/send posts from', '/send publica desde'], ['primary: your account. secondary: the second one.', 'primary: tu cuenta. secondary: la segunda.'], { choices: ['primary', 'secondary'] }),
+  o('send.origin', 'choice', 'auto', ['/send names the side group', '/send nombra el grupo de origen'], ['auto: unless the group is a discreet one.', 'auto: salvo en grupos discretos.'], { choices: ['auto', 'always', 'never'] }),
+  o('send.origin_template', 'text', '↪ from {group}:\n', ['Prefix of a sent message', 'Prefijo de un mensaje enviado'], ['Can use {group}.', 'Admite {group}.'], { multiline: true }),
+  o('msg', 'switch', true, ['Allow /msg', 'Permitir /msg'], ['A being or you can post into another chat.', 'Un asistente o tú podéis escribir en otro chat.']),
+  o('msg_approval', 'switch', true, ['Ask before a being’s /msg', 'Preguntar antes del /msg de un asistente'], ['Off: beings post into other chats without asking you.', 'Apagado: los asistentes escriben en otros chats sin preguntarte.'], cut),
+  o('aliases', 'pairs', null, ['Names in /status counters', 'Nombres en los contadores de /status'], ['One per line: sender id: name.', 'Una por línea: id del remitente: nombre.'], personal),
+];
+
+const sync = [
+  o('sync.enabled', 'switch', false, ['Share folders with other nodes', 'Compartir carpetas con otros nodos'], ['Runs Syncthing. The node name must be in the list of nodes.', 'Ejecuta Syncthing. El nombre del nodo debe estar en la lista.'], adv),
+  o('sync.nodes', 'pairs', null, ['Nodes and their Syncthing ids', 'Nodos y sus ids de Syncthing'], ['One per line: name: device id (empty until known).', 'Uno por línea: nombre: id de dispositivo (vacío si no se sabe).'], { nullable: true, ...cut }),
+  o('sync.addresses', 'pairs', null, ['Where to dial a node', 'Dónde llamar a un nodo'], ['name: tcp://host:22000, one per line.', 'nombre: tcp://equipo:22000, uno por línea.'], adv),
+  o('sync.chats', 'list', null, ['Chats shared', 'Chats compartidos'], ['surface/folder, surface, or all; one per line.', 'surface/carpeta, surface o all; uno por línea.'], cut),
+  o('sync.knowledge', 'switch', true, ['Share handoffs, memory and secrets', 'Compartir relevos, memoria y secretos'], ['Off: they stay on this node.', 'Apagado: se quedan en este nodo.'], adv),
+  o('sync.notes', 'switch', true, ['Share the app’s notes', 'Compartir las notas de la app'], ['Both ways between the nodes.', 'En los dos sentidos entre nodos.']),
+  o('sync.addressed', 'switch', false, ['Send items addressed to a node', 'Enviar cosas dirigidas a un nodo'], ['Every node must run this first.', 'Todos los nodos deben ejecutar antes esta versión.'], adv),
+  o('sync.content', 'choice', 'all', ['What is shared', 'Qué se comparte'], ['all, text (no media), or transcripts only.', 'all (todo), text (sin archivos) o solo transcripts.'], { choices: ['all', 'text', 'transcripts'] }),
+  o('sync.min_disk_free_gb', 'number', 5, ['Stop below this free disk', 'Parar con menos disco libre que'], ['In GB.', 'En GB.'], { unit: 'GB', min: 0, ...adv }),
+  o('sync.knowledge_interval_min', 'number', 15, ['Publish knowledge every', 'Publicar el conocimiento cada'], ['In minutes.', 'En minutos.'], { unit: 'min', min: 0, ...adv }),
+  o('sync.knowledge_max_file_mb', 'number', 1, ['Largest file published', 'Archivo más grande que se publica'], ['In MB.', 'En MB.'], { unit: 'MB', min: 0, ...adv }),
+  o('dir_sync.enabled', 'switch', false, ['Run commands when folders change', 'Ejecutar órdenes al cambiar carpetas'], ['The dir-sync script reads this; restart the script after a change.', 'Lo lee el script dir-sync; reinícialo tras un cambio.'], { ...outside, ...adv }),
+  o('dir_sync.fallback_timer.enabled', 'switch', false, ['Also run on a timer', 'Ejecutar también por reloj'], ['For changes the watcher cannot see.', 'Para cambios que no se detectan.'], { ...outside, ...adv }),
+  o('dir_sync.fallback_timer.minutes', 'number', 30, ['Timer interval', 'Intervalo del reloj'], ['In minutes.', 'En minutos.'], { unit: 'min', int: true, min: 1, ...outside, ...adv }),
+  o('dir_sync.exec', 'text', null, ['Run the commands through', 'Ejecutar las órdenes a través de'], ['e.g. a docker exec prefix. Empty: here.', 'p. ej. un prefijo docker exec. Vacío: aquí.'], { ...outside, ...cut }),
+  o('dir_sync.path_map.from', 'text', null, ['Container path', 'Ruta en el contenedor'], ['Watched at the host path below.', 'Se vigila en la ruta del host de abajo.'], { ...outside, ...adv }),
+  o('dir_sync.path_map.to', 'text', null, ['Host path', 'Ruta en el host'], ['Where that container path really is.', 'Dónde está de verdad esa ruta.'], { ...outside, ...adv }),
+];
+
+const machine = [
+  o('wake_up.enabled', 'switch', true, ['Wake the machine to work', 'Despertar la máquina para trabajar'], ['Re-run setup/register-wake-duty-task.ps1 after a change.', 'Vuelve a ejecutar setup/register-wake-duty-task.ps1 tras un cambio.'], outside),
+  o('wake_up.frequency_minutes', 'number', 30, ['Wake every', 'Despertar cada'], ['Minutes. Re-run the registrar after a change.', 'Minutos. Vuelve a registrar la tarea tras un cambio.'], { unit: 'min', int: true, min: 1, ...outside }),
+  o('ear_probe.every', 'frequency', '30m', ['Test the ear every', 'Probar el oído cada'], ['Sends a test message through Telegram. 0: off.', 'Envía un mensaje de prueba por Telegram. 0: apagado.']),
+  o('ear_probe.timeout', 'frequency', '45s', ['Call it deaf after', 'Darlo por sordo tras'], ['How long the test message may take.', 'Cuánto puede tardar el mensaje de prueba.'], adv),
+  o('ear_probe.telegram.token', 'text', null, ['Probe bot token', 'Token del bot de prueba'], ['A Telegram bot token. Unset: no probe.', 'Un token de bot de Telegram. Sin valor: sin prueba.'], { ...secret, ...adv }),
+  o('ear_probe.telegram.chat_id', 'text', null, ['Probe chat id', 'Id del chat de prueba'], ['A Telegram chat that Beeper bridges.', 'Un chat de Telegram que Beeper enlaza.'], adv),
+  o('chrome.bin', 'text', null, ['Chrome program', 'Programa de Chrome'], ['Unset: the usual place.', 'Sin valor: el sitio habitual.'], cut),
+  o('chrome.profile_dir', 'text', null, ['Profile the beings use', 'Perfil que usan los asistentes'], ['A signed-in Chrome profile folder.', 'Carpeta de un perfil de Chrome con sesión iniciada.'], cut),
+  o('chrome.idle_minutes', 'number', 30, ['Close a screen link after', 'Cerrar un enlace de pantalla tras'], ['Minutes without use. 0 or keep: never.', 'Minutos sin uso. 0 o keep: nunca.'], { unit: 'min', min: 0, word: 'keep' }),
+  o('chrome.close_idle_minutes', 'number', 0, ['Close an idle browser after', 'Cerrar un navegador parado tras'], ['Minutes. 0: never.', 'Minutos. 0: nunca.'], { unit: 'min', min: 0 }),
+  o('chrome.launch_estimate_mb', 'number', 500, ['Memory one browser needs', 'Memoria que necesita un navegador'], ['Used before opening one.', 'Se usa antes de abrir uno.'], { unit: 'MB', int: true, min: 1, ...adv }),
+  o('chrome.memory_margin_mb', 'number', 1024, ['Memory to leave free', 'Memoria que dejar libre'], ['Below it, the idlest browser closes first.', 'Por debajo se cierra antes el navegador más parado.'], { unit: 'MB', int: true, min: 1, ...adv }),
+  o('radio_blocked_senders', 'list', [], ['Blocked from the radio', 'Bloqueados en la radio'], ['Sender ids.', 'Ids de remitentes.'], personal),
+];
+
+const GROUPED = { voice, thinking, replies, messages, compaction, node, updates, safety, sessions, posts, sync, machine };
 export const OPTIONS = Object.entries(GROUPED).flatMap(([group, list]) => list.map((x) => ({ group, ...x })));
 
 // Top-level keys of CONFIG_SCHEMA no option here covers yet, and why. Each is in exactly one of the two places
@@ -196,10 +273,8 @@ export const NOT_YET = {
   ...part('named maps: agents and who may command them', 'agents conversation_defaults networks remote_beings brains rooms room privileged_browser allowed_paths agents_list closed_chats'),
   ...part('named maps: accounts and transports', 'limbs beeper beeper_token telegram signal whatsapp shell peer_spine egpt_nodes mesh'),
   ...part('named maps: schedules and outboxes', 'heartbeat heartbeats timelines outbox_targets rclone global_read_paths book email login'),
-  ...part('signatures, groups and messaging commands', 'bridge_signature_open bridge_signature_close agent_signature_open agent_signature_close group_title group_title_prefix join split send end msg msg_approval aliases emojis'),
-  ...part('sync, probes and machine setup', 'sync dir_sync wake_up ear_probe chrome mirror tools local_llm radio_service radio_blocked_senders'),
-  ...part('shell (terminal) display', 'theme show_prompts unix_paths tz_label'),
+  ...part('named maps: radio stations', 'radio_service'),
   ...part('read per conversation only, never from config.yaml', 'reply_default'),
   ...part('legacy: superseded by transcription_service.echo', 'echo_priority echo_timeout_ms'),
-  ...part('no reader in the code', 'streaming'),
+  ...part('no reader in the code', 'streaming join end emojis mirror tools local_llm theme show_prompts unix_paths tz_label'),
 };

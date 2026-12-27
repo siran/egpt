@@ -10,7 +10,7 @@ import { configTextWith, configTextWithout } from '../tools/config-io.mjs';
 import { languagePack } from '../tools/template.mjs';
 import { parseSize, parseDuration } from '../tools/compact-being.mjs';
 import { parseIdleTtl } from './brainpool.mjs';
-import { resolveTimeZone } from './heartbeat-loader.mjs';
+import { resolveTimeZone, parseFrequency } from './heartbeat-loader.mjs';
 import { isRestartKey, restartKeysChanged } from './config-swap.mjs';
 
 const refuse = (status, error) => Object.assign(new Error(error), { status, refused: true });
@@ -32,6 +32,7 @@ function problem(opt, v, data) {
     case 'switch': return typeof v === 'boolean' ? null : 'true or false';
     case 'choice': { const c = choicesOf(opt, data); return c.includes(v) ? null : `one of: ${c.join(', ') || '(none defined)'}`; }
     case 'number':
+      if (opt.word && v === opt.word) return null;
       if (typeof v !== 'number' || !Number.isFinite(v)) return 'a number';
       if (opt.int && !Number.isInteger(v)) return 'a whole number';
       if (opt.min != null && v < opt.min) return `${opt.min} or more`;
@@ -40,6 +41,8 @@ function problem(opt, v, data) {
     case 'list': return v === opt.word && opt.word ? null : Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim()) ? null : `a list of texts${opt.word ? `, or "${opt.word}"` : ''}`;
     case 'size': return parseSize(v, 1e9, { zero: opt.zero }) != null ? null : 'a share (0.2 or "20%") or tokens ("400k")';
     case 'duration': return parseDuration(v) != null ? null : 'a time such as "2m" or "3h"';
+    case 'frequency': return v === 0 || parseFrequency(v) != null ? null : 'a time such as "30m", or 0';
+    case 'pairs': return isMap(v) && Object.entries(v).every(([k, x]) => k.trim() && ((opt.nullable && x === null) || (typeof x === 'string' && x.trim()))) ? null : 'lines of name: value';
     case 'ttl': return parseIdleTtl(v) != null ? null : 'a time such as "30m", 0 or -1';
     case 'timezone': { let bad = typeof v !== 'string' || !v.trim(); if (!bad) resolveTimeZone(v, { onLog: () => { bad = true; } }); return bad ? 'a time zone such as Europe/Madrid' : null; }
     default: return 'edit it in config.yaml';
@@ -50,6 +53,11 @@ function defaultOf(opt, data) {
   if (!opt.path.startsWith('system_messages.')) return opt.default;
   try { return languagePack(data.language ?? 'en_US')[opt.path.slice('system_messages.'.length)] ?? opt.default; } catch { return opt.default; }
 }
+
+// A value this option cannot show: a block where a value belongs, a list of blocks, a map of maps.
+const misshapen = (opt, raw) => (opt.type === 'switch' ? typeof raw !== 'boolean'
+  : opt.type === 'pairs' ? !isMap(raw) || Object.values(raw).some((x) => x && typeof x === 'object')
+    : isMap(raw) || (Array.isArray(raw) && raw.some((x) => x && typeof x === 'object')));
 
 function view(opt, data) {
   const raw = held(opt, data);
@@ -62,7 +70,7 @@ function view(opt, data) {
     const from = fallback?.find((p) => at(data, p) != null);
     out.value = from ? at(data, from) : out.default;
     if (from) out.inherited = from;
-  } else if ((opt.type === 'switch' && typeof raw !== 'boolean') || isMap(raw) || (Array.isArray(raw) && raw.some((x) => x && typeof x === 'object'))) out.odd = true;   // a block where a value belongs: by hand
+  } else if (misshapen(opt, raw)) out.odd = true;   // a block where a value belongs: by hand
   else out.value = raw;
   return out;
 }

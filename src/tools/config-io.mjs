@@ -133,28 +133,36 @@ export async function writeConfigKey(path, dottedKey, value) {
 // One line of YAML for `value`: a multi-line string is double-quoted (a block scalar's indent would not survive inline).
 const inlineYaml = (value) => (typeof value === 'string' && value.includes('\n') ? JSON.stringify(value) : serializeScalarYaml(value));
 
-// A block list rewritten item by item: an item that stays keeps its own lines, comments above it included.
-function blockListText(node, text, list, scalar) {
-  const col = (() => { const at = node.items[0].range[0]; return text.slice(text.lastIndexOf('\n', at - 1) + 1, at).indexOf('-'); })();
+// A block list or map rewritten entry by entry: one that stays keeps its own lines, comments above it included.
+// `wanted`: [identity, newLine(pad)] in the new order; an old entry is the same when its identity is.
+function blockText(node, text, wanted) {
+  const list = YAML.isSeq(node);
+  const startOf = (item) => (list ? item.range[0] : item.key.range[0]);
+  const lineOf = (at) => text.lastIndexOf('\n', at - 1) + 1;
+  const first = startOf(node.items[0]);
+  const col = list ? text.slice(lineOf(first), first).indexOf('-') : first - lineOf(first);
+  const head = lineOf(first);
   const lines = [];
-  let from = node.range[0] - col;
-  if (from < 0 || text.slice(from, node.range[0]).trim()) from = node.range[0];
+  let from = head;
   for (const item of node.items) {
-    const end = lineEndAt(text, item.range[1] - 1);
-    lines.push({ value: item.toJSON(), chunk: text.slice(from, end).replace(/\r?\n$/, '') });
+    const end = lineEndAt(text, contentEnd(item) - 1);
+    const value = list ? item.toJSON() : [String(item.key.value), item.value?.toJSON() ?? null];
+    lines.push({ value, chunk: text.slice(from, end).replace(/\r?\n$/, '') });
     from = end;
   }
-  const pad = ' '.repeat(col);
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  return { from: node.range[0] - col, to: from, text: list.map((v) => {
-    const i = lines.findIndex((l) => isDeepStrictEqual(l.value, v));
-    return i === -1 ? `${pad}- ${scalar(v)}` : lines.splice(i, 1)[0].chunk;
+  return { from: head, to: from, text: wanted.map(([value, line]) => {
+    const i = lines.findIndex((l) => isDeepStrictEqual(l.value, value));
+    return i === -1 ? line(' '.repeat(col)) : lines.splice(i, 1)[0].chunk;
   }).join(eol) + eol };
 }
 
-/** config.yaml's text with ONE dotted key set to `value`; every other byte as it was. */
+// A key as config-io takes it: 'a.b.c', or its segments (a map key may hold a dot).
+const segmentsOf = (key) => (Array.isArray(key) ? [...key] : key.split('.'));
+
+/** config.yaml's text with ONE key (dotted, or a list of segments) set to `value`; every other byte as it was. */
 export function configTextWith(text, dottedKey, value) {
-  const segments = dottedKey.split('.');
+  const segments = segmentsOf(dottedKey);
   const doc = YAML.parseDocument(text);
   const scalarText = inlineYaml(value);
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
@@ -181,8 +189,13 @@ export function configTextWith(text, dottedKey, value) {
 
   if (pair && remaining.length === 1) {
     const old = pair.value;
-    if (Array.isArray(value) && value.length && YAML.isSeq(old) && !old.flow && old.items.length) {
-      const r = blockListText(old, text, value, inlineYaml);
+    const asList = Array.isArray(value) && YAML.isSeq(old);
+    const asMap = !Array.isArray(value) && value !== null && typeof value === 'object' && isMap(old);
+    if ((asList || asMap) && !old.flow && old.items.length && Object.keys(value).length) {
+      const wanted = asList
+        ? value.map((v) => [v, (pad) => `${pad}- ${inlineYaml(v)}`])
+        : Object.entries(value).map((e) => [e, (pad) => `${pad}${inlineYaml(e[0])}: ${inlineYaml(e[1])}`]);
+      const r = blockText(old, text, wanted);
       return text.slice(0, r.from) + r.text + text.slice(r.to);
     }
     if (!old) return `${text.slice(0, pair.key.range[1])}: ${scalarText}${text.slice(pair.key.range[1])}`;
@@ -207,7 +220,7 @@ export function configTextWith(text, dottedKey, value) {
 
 /** config.yaml's text without one dotted key: its own lines (the comments above it stay). Absent: unchanged. */
 export function configTextWithout(text, dottedKey) {
-  const segments = dottedKey.split('.');
+  const segments = segmentsOf(dottedKey);
   const key = segments.pop();
   const doc = YAML.parseDocument(text);
   const map = segments.length ? doc.getIn(segments, true) : doc.contents;
