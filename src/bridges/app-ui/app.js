@@ -2,8 +2,9 @@
 // #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/view/<chat id>/<file id>
 // a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/saved the saved messages · #/pending its open questions · #/today what waits, what is new and what the beings did · #/work/<chat id>
 // that chat's work queue · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
-// in the reader
-import { chatsView, newChatView } from './chats.js';
+// in the reader · #/goto/<chat id>/<hit> a search result of another node (find.js hitJson): kept for the chat, replaced by it
+import { chatsView, newChatView, chatHref } from './chats.js';
+import { keepGoto } from './find.js';
 import { chatView } from './chat.js';
 import { readerView } from './reader.js';
 import { folderView, folderFileView } from './folder.js';
@@ -12,12 +13,23 @@ import { devicesView } from './devices.js';
 import { savedView } from './saved.js';
 import { todayView } from './today.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
-import { clearError, showError } from './dom.js';
+import { clearError, showError, inSettings } from './dom.js';
 import { t, lang } from './i18n.js';
 import { applyTheme } from './theme.js';
 import { register } from './offline.js';
 
+// Replaced in the history, so Back does not return here. A hit that does not read: the chat alone.
+function gotoView(chatId, raw) {
+  try {
+    const hit = JSON.parse(decodeURIComponent(raw));
+    if (typeof hit?.text === 'string' && Array.isArray(hit.marks)) keepGoto(chatId, hit);
+  } catch { /* malformed */ }
+  location.replace(chatHref(chatId));
+  return { el: document.createElement('section'), dispose() {} };
+}
+
 const routes = [
+  [/^#\/goto\/([^/]+)(?:\/(.*))?$/, (m) => gotoView(decodeURIComponent(m[1]), m[2])],
   [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
   [/^#\/today$/, () => todayView()],
   [/^#\/work\/(.+)$/, (m) => workView(decodeURIComponent(m[1]))],
@@ -48,6 +60,17 @@ function route() {
   document.getElementById('view').replaceChildren(current.el);
   tellViewing();
 }
+
+// Android's Back, asked by the app: true once the page handled it. The view first (current.back: a menu, the viewer, a
+// pane), then a page under the list or a chat goes where it came from; false on a chat's messages and on the list, and
+// with nothing under it in the history (another node's page opened on it: the app goes to the list).
+window.egptBack = () => {
+  if (current?.back?.()) return true;
+  const under = window.navigation?.canGoBack ?? history.length > 1;
+  if (!/^#\/./.test(location.hash) || location.hash.startsWith('#/chat/') || inSettings() || !under) return false;
+  history.back();
+  return true;
+};
 
 // The keyboard: the view is as tall as what is visible, so the composer stays above it.
 const vv = window.visualViewport;

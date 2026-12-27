@@ -18,3 +18,19 @@ export function workBadge(v) {
     text() { const s = said(); return `${s.kids[0].text()} ${s.find((e) => e.className === 'sub').text().split(' · ')[0]}`; },
   };
 }
+// The chats list's ⋮ and its rows (a row's first child is its label).
+export const listMenu = (v) => v.el.all((e) => e.className === 'pressmenu dropdown topmenu')[0];
+export const menuButton = (v) => v.el.all((e) => e.className === 'icon menubtn')[0];
+export function openMenu(v) {
+  if (!listMenu(v).hidden) tap(menuButton(v));
+  tap(menuButton(v));
+  return listMenu(v).kids;
+}
+export const menuItem = (v, label) => openMenu(v).find((b) => b.kids[0]?.text?.() === label);
+export const said = (item) => item.kids[1]?.text() ?? '';
+export const SORT_NAMES = { recent: 'Recent', name: 'A–Z', network: 'Network' };
+export function sortBy(v, k) {
+  tap(menuItem(v, 'Sort'));
+  tap(listMenu(v).kids.find((b) => b.kids[0]?.text?.() === SORT_NAMES[k]));
+}
+export const sortSaid = (v) => Object.keys(SORT_NAMES).find((k) => said(menuItem(v, 'Sort')).startsWith(SORT_NAMES[k]));

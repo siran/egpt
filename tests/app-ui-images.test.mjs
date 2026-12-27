@@ -115,6 +115,20 @@ function pick(v, ...files) {
 const chips = (v) => v.el.find((e) => e.className === 'chips staged');
 const png = (name) => new File(['png'], name, { type: 'image/png' });
 
+describe('Android\'s Back on a chat', () => {
+  it('closes the viewer at once, its history entry popped after, without waiting for popstate; with nothing open, not the page\'s', async () => {
+    const { v, viewer } = await open();
+    expect(v.back()).toBe(false);
+    pick(v, png('foto.png'));
+    click(chips(v).kids[0].find((e) => e.className === 'peek'));
+    history.back = () => { backs++; };   // no popstate
+    expect(v.back()).toBe(true);
+    expect([viewer(), backs]).toEqual([null, 1]);
+    expect(v.back()).toBe(false);
+    v.dispose();
+  });
+});
+
 describe('staged images', () => {
   it('an image\'s chip has its thumbnail; a tap previews it full screen; Close keeps it, Remove drops it and its URL', async () => {
     const { v, viewer, shown } = await open();

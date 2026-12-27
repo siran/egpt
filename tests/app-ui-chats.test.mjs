@@ -3,6 +3,7 @@
 // (accents folded), the pins (on top, in the operator's own order, kept in localStorage); a tap on a conversation with no door makes it;
 // a chat with something new since it was last opened on this phone is marked; the strip of Saved and the beings (of every linked node, in the app); a guest sees its own chats alone, with none of those controls.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { listMenu, menuItem, openMenu, said, sortBy as sortList, sortSaid } from './app-ui-menu.helper.mjs';
 
 class El extends EventTarget {
   constructor(tag) {
@@ -42,7 +43,7 @@ const CONVS = () => [
   { conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: beings('e'), last_ts: 3000, chat: null },
   { conversation: 'whatsapp/alfa', title: 'Alfa', surface: 'whatsapp', beings: beings('e'), last_ts: 7000, chat: null },
 ];
-let nodeBeings, statusDown, nodePins, nodeDown, pinPuts, pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc, focused;
+let work = [], nodeBeings, statusDown, nodePins, nodeDown, pinPuts, pendingQs = [], store, chats, convs, role, fetched, posts, loc, err, doc, focused;
 const node = vi.fn(async (url, init = {}) => {
   fetched.push(url);
   if (url === '/app/pins') {
@@ -53,6 +54,7 @@ const node = vi.fn(async (url, init = {}) => {
   if (init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ id: 'app:e.dddddddddddd' }); }
   if (url === '/app/status') return statusDown ? json({ error: 'boom' }, 500) : json({ you: { name: 'x', role }, beings: nodeBeings });
   if (url === '/app/pending') return json(pendingQs);
+  if (url === '/app/node/work') return json(work);
   if (url === '/app/chats') return json(chats);
   if (url === '/app/conversations') return json(convs);
   return json({ error: 'not found' }, 404);
@@ -62,7 +64,7 @@ beforeEach(() => {
   vi.resetModules();
   node.mockClear();
   store = new Map();
-  nodeBeings = undefined; statusDown = false; focused = null; nodePins = []; nodeDown = false; pinPuts = []; pendingQs = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
+  nodeBeings = undefined; statusDown = false; focused = null; nodePins = []; nodeDown = false; pinPuts = []; pendingQs = []; work = []; chats = CHATS(); convs = CONVS(); role = 'operator'; fetched = []; posts = [];
   err = new El('div');
   const ids = { error: err, disconnected: new El('button') };
   doc = Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] });
@@ -86,56 +88,77 @@ async function show() {
   const names = () => rows().map((r) => `${net(r)}:${r.find((k) => k.className === 'title').text()}`);
   const groups = () => v.el.all((e) => e.className === 'group').map((g) => g.text() || g.find((k) => k['aria-label'])?.['aria-label']);
   const search = v.el.find((e) => e.tagName === 'input');
-  const sorter = v.el.find((e) => e.tagName === 'select');
   const type = async (q) => { search.value = q; search.dispatchEvent(new Event('input')); };
-  const sortBy = (k) => { sorter.value = k; sorter.dispatchEvent(new Event('change')); };
+  const sortBy = (k) => sortList(v, k);
   const pin = (label) => v.el.find((e) => e['aria-label'] === label);
   const tap = (e) => e.dispatchEvent(new Event('click'));
-  // An unpinned row has no pin button: "Pin X" goes through its ⋯ menu.
+  // Pin and Unpin are in a row's options; reordering is in ⋮.
   const click = (label) => {
-    if (!/^Pin /.test(label)) return tap(pin(label));
-    tap(pin(`Options for ${label.slice(4)}`));
-    tap(v.el.find((e) => e.className === 'pressmenu chatmenu').find((e) => e.tagName === 'button' && e.text() === 'Pin'));
+    const [, verb, title] = /^(Pin|Unpin) (.*)$/.exec(label) ?? [];
+    if (label === 'Reorder pinned') return tap(menuItem(v, 'Reorder pinned') ?? menuItem(v, 'Done reordering'));
+    if (!verb) return tap(pin(label));
+    tap(pin(`Options for ${title}`));
+    tap(v.el.find((e) => e.className === 'pressmenu chatmenu').find((e) => e.tagName === 'button' && e.text() === verb));
   };
+  const pinMarks = () => rows().filter((r) => r.find((k) => k.className === 'pinmark')).map((r) => r.find((k) => k.className === 'title').text());
+  const reorderRow = () => { const item = menuItem(v, 'Reorder pinned') ? 'off' : menuItem(v, 'Done reordering') ? 'on' : null; listMenu(v).hidden = true; return item; };
   const marked = () => rows().filter((r) => r.classList.contains('new')).map((r) => r.find((k) => k.className === 'title').text());
   const badge = (title) => rows().find((r) => r.find((k) => k.className === 'title').text() === title).find((k) => k.className.startsWith('unread'));
-  return { v, rows, names, groups, search, sorter, type, sortBy, pin, net, click, marked, badge };
+  return { v, rows, names, groups, search, type, sortBy, pin, net, click, marked, badge, pinMarks, reorderRow };
 }
 
 describe('the chats list', () => {
-  it('the sub-line names who spoke last (`speakers`, newest first), not the beings resident; the residents when none', async () => {
-    convs[1] = { ...convs[1], speakers: [{ name: 'wren', emoji: '🐦' }, { name: 'Maria' }] };
-    const { rows } = await show();
-    const sub = (i) => rows()[i].find((k) => k.className === 'sub').text();
-    expect([sub(0), sub(1)]).toEqual(['🐦 wren · Maria', '🐶 e']);
-    convs[1] = { ...convs[1] };
-    delete convs[1].speakers;
+  it('the second line is the last message, after who said it (not in a chat with that one alone), a file by its kind; none: blank', async () => {
+    convs[0] = { ...convs[0], last: { who: 'Sam', text: 'see you at six' } };
+    convs[1] = { ...convs[1], last: { who: 'An', mine: true, text: 'thanks!' } };
+    convs[2] = { ...convs[2], last: { who: 'Peña Club', text: '0:21', kind: 'audio' } };
+    convs[3] = { ...convs[3], last: { who: 'Pat', text: 'the roof', kind: 'image' } };
+    convs[4] = { ...convs[4], last: { who: 'Pat', text: 'notes.pdf', kind: 'file' } };
+    const { v, rows } = await show();
+    const line = (title, net) => rows().find((r) => r.find((k) => k.className === 'title').text() === title && r.find((k) => k.className === `net ${net}`)).find((k) => k.className === 'sub').text();
+    expect([line('Familia', 'whatsapp'), line('Familia', 'telegram'), line('Peña Club', 'matrix'), line('Zeta', 'other'), line('Alfa', 'whatsapp')])
+      .toEqual(['Sam: see you at six', 'You: thanks!', 'Voice note, 0:21', 'Pat: Photo: the roof', 'Pat: notes.pdf']);
+    expect([line('Maria', 'app'), line('Vieja', 'whatsapp')]).toEqual(['direct message', '\u00a0']);
+    v.dispose();
   });
 
-  it('one row per conversation, named by its own name, its network told by the icon; the beings on it for a sub-line; two old doors, one row; no <being>. prefix', async () => {
+  it('one row per conversation, named by its own name, its network told by the icon; two old doors, one row; no <being>. prefix', async () => {
     const { v, names, rows } = await show();
     expect(names()).toEqual(['telegram:Familia', 'whatsapp:Alfa', 'whatsapp:Familia', 'app:Maria', 'other:Zeta', 'matrix:Peña Club', 'whatsapp:Vieja']);   // e's own chat is in the strip
-    const sub = (i) => rows()[i].find((k) => k.className === 'sub').text();
-    expect([sub(0), sub(2), sub(3), sub(6)]).toEqual(['🐶 e', '🐶 e · 🐦 wren', 'direct message', 'e']);
     expect(rows()[2].href).toBe('#/chat/app%3Awren.bbbbbbbbbbbb');   // the door the node says is the open one
     expect(rows()[0].tagName).toBe('button');   // no door yet: a tap makes it
     expect(fetched.filter((u) => u === '/app/conversations')).toHaveLength(1);
     v.dispose();
   });
 
-  it('the Work button carries the number of open questions; none when zero; a guest has no Work', async () => {
-    const work = (v) => v.el.find((e) => e.tagName === 'a' && e.href === '#/work');
-    let v = await show();
-    expect(work(v.v).text()).toBe('Work');
-    v.v.dispose();
+  it('⋮ carries the number of open questions, none when zero; its menu says it and the running work; a guest has neither', async () => {
+    const badge = (v) => v.el.find((e) => e.className === 'icon menubtn').find((k) => k.className === 'unread n');
+    let r = await show();
+    expect([badge(r.v).hidden, badge(r.v).text(), said(menuItem(r.v, 'Pending')), said(menuItem(r.v, 'Work'))]).toEqual([true, '', '', '']);
+    r.v.dispose();
     pendingQs = [{ id: '1' }, { id: '2' }];
-    v = await show();
-    expect(work(v.v).text()).toBe('Work 2');
-    v.v.dispose();
+    work = [{ id: 'a', state: 'running' }, { id: 'b', state: 'done' }];
+    r = await show();
+    expect([badge(r.v).hidden, badge(r.v).text(), said(menuItem(r.v, 'Pending')), said(menuItem(r.v, 'Work'))]).toEqual([false, '2', '2', '1 running']);
+    r.v.dispose();
     role = 'guest'; fetched = [];
-    v = await show();
-    expect(fetched).not.toContain('/app/pending');
-    v.v.dispose();
+    r = await show();
+    expect(fetched.filter((u) => u === '/app/pending' || u === '/app/node/work')).toEqual([]);
+    expect(openMenu(r.v).map((b) => b.kids[0].text())).toEqual(['Nodes']);
+    r.v.dispose();
+  });
+
+  it('⋮: Today, Work, Pending, Sort, Nodes (its sub line names the node); Reorder pinned only with two pins; each goes to its page', async () => {
+    const { v, click } = await show();
+    expect(openMenu(v).map((b) => b.kids[0].text())).toEqual(['Today', 'Work', 'Pending', 'Sort', 'Nodes']);
+    click('Pin Zeta'); click('Pin Alfa');
+    expect(openMenu(v).map((b) => b.kids[0].text())).toEqual(['Today', 'Work', 'Pending', 'Sort', 'Reorder pinned', 'Nodes']);
+    for (const [label, hash] of [['Today', '#/today'], ['Work', '#/work'], ['Pending', '#/pending'], ['Nodes', '#/status']]) {
+      menuItem(v, label).dispatchEvent(new Event('click'));
+      expect(loc.hash).toBe(hash);
+    }
+    expect(v.el.find((e) => e.className === 'fab').href).toBe('#/new');
+    v.dispose();
   });
 
   it('the icon says the network: title and aria-label with its name', async () => {
@@ -157,7 +180,7 @@ describe('the chats list', () => {
     expect(names()).toEqual(['app:Maria', 'matrix:Peña Club', 'other:Zeta', 'telegram:Familia', 'whatsapp:Alfa', 'whatsapp:Familia', 'whatsapp:Vieja']);
     v.dispose();
     const again = await show();
-    expect(again.sorter.value).toBe('network');
+    expect(sortSaid(again.v)).toBe('network');
     again.v.dispose();
   });
 
@@ -204,16 +227,16 @@ describe('the chats list', () => {
     v.dispose();
   });
 
-  it('a pin: on top, in the chosen order, marked, no limit; its button opens nothing and says what it does; kept for the next visit', async () => {
-    const { v, names, pin, sortBy, groups, rows, click } = await show();
-    expect(pin('Pin Zeta')).toBeNull();   // an unpinned row has only ⋯; its menu pins
+  it('a pin: on top, in the chosen order, marked, no limit; pinned and unpinned in the row\'s options; kept for the next visit', async () => {
+    const { v, names, pin, sortBy, groups, rows, click, pinMarks } = await show();
     expect(pin('Options for Zeta')).toBeTruthy();
+    expect(pinMarks()).toEqual([]);
     click('Pin Zeta');
     click('Pin Vieja');
     expect(names().slice(0, 3)).toEqual(['other:Zeta', 'whatsapp:Vieja', 'telegram:Familia']);
-    expect(pin('Unpin Zeta')['aria-pressed']).toBe('true');
+    expect(pinMarks()).toEqual(['Zeta', 'Vieja']);
     expect(v.el.all((e) => e.className === 'item pinned')).toHaveLength(2);
-    expect(rows()[0].find((e) => e['aria-label'])?.['aria-label']).toBe('Signal');   // the pin button is no part of the row's link
+    expect(rows()[0].find((e) => e['aria-label'])?.['aria-label']).toBe('Signal');
     expect(JSON.parse(store.get('egpt-chats-pins'))).toEqual(['signal/z', 'whatsapp/gone']);
     sortBy('network');
     expect(groups()[0]).toBe('Pinned');
@@ -221,7 +244,7 @@ describe('the chats list', () => {
     v.dispose();
     const again = await show();
     expect(again.names().slice(0, 2)).toEqual(['other:Zeta', 'whatsapp:Vieja']);
-    again.pin('Unpin Zeta').dispatchEvent(new Event('click'));
+    again.click('Unpin Zeta');
     expect(JSON.parse(store.get('egpt-chats-pins'))).toEqual(['whatsapp/gone']);
     again.v.dispose();
   });
@@ -264,7 +287,7 @@ describe('the chats list', () => {
     vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-chats-pins' ? 'not json' : 'sideways'), setItem() {} });
     const bad = await show();
     expect(bad.names()).toHaveLength(7);
-    expect(bad.sorter.value).toBe('recent');
+    expect(sortSaid(bad.v)).toBe('recent');
     bad.v.dispose();
   });
 
@@ -274,7 +297,7 @@ describe('the chats list', () => {
     const { v, names, search } = await show();
     expect(names()).toEqual(['null:E']);
     expect(fetched).not.toContain('/app/conversations');
-    expect(search.parentNode.hidden).toBe(true);
+    expect(search.hidden).toBe(true);
     expect(v.el.all((e) => e.className === 'pin')).toEqual([]);
     expect(v.el.all((e) => e.className.startsWith('net '))).toEqual([]);
     v.dispose();
@@ -294,11 +317,11 @@ describe('the pins, in the operator\'s own order', () => {
     click('Pin Vieja');
     await flush();
     expect(nodePins).toEqual(['signal/z', 'whatsapp/alfa', 'whatsapp/gone']);
-    click('Reorder pinned chats');
+    click('Reorder pinned');
     pin('Move Vieja up').dispatchEvent(new Event('click'));
     await flush();
     expect(nodePins).toEqual(['signal/z', 'whatsapp/gone', 'whatsapp/alfa']);
-    click('Reorder pinned chats');
+    click('Reorder pinned');
     click('Unpin Zeta');
     await flush();
     expect(nodePins).toEqual(['whatsapp/gone', 'whatsapp/alfa']);
@@ -344,17 +367,16 @@ describe('the pins, in the operator\'s own order', () => {
     v.dispose();
   });
 
-  it('the reorder button shows with two pins or more, and is a pressed/unpressed toggle; moves ▲ ▼ are on the pinned rows then, each named by its chat; the first has no up, the last no down', async () => {
-    const { v, pin, click, rows } = await show();
-    expect(pin('Reorder pinned chats')?.hidden).toBe(true);
+  it('⋮ offers reordering with two pins or more, and ends it; moves ▲ ▼ are on the pinned rows then, each named by its chat; the first has no up, the last no down', async () => {
+    const { v, pin, click, rows, reorderRow } = await show();
+    expect(reorderRow()).toBeNull();
     click('Pin Zeta');
-    expect(pin('Reorder pinned chats')?.hidden).toBe(true);
+    expect(reorderRow()).toBeNull();
     click('Pin Vieja'); click('Pin Alfa');
-    const toggle = pin('Reorder pinned chats');
-    expect([toggle.hidden, toggle['aria-pressed']]).toEqual([false, 'false']);
+    expect(reorderRow()).toBe('off');
     expect(pin('Move Zeta up')).toBeNull();
-    click('Reorder pinned chats');
-    expect(pin('Reorder pinned chats')['aria-pressed']).toBe('true');
+    click('Reorder pinned');
+    expect(reorderRow()).toBe('on');
     expect(pin('Move Zeta up').disabled).toBeDefined();
     expect(pin('Move Zeta down').disabled).toBeUndefined();
     expect(pin('Move Alfa down').disabled).toBeDefined();
@@ -362,15 +384,15 @@ describe('the pins, in the operator\'s own order', () => {
     expect(pin('Move Familia up')).toBeNull();   // not a pinned one
     expect(v.el.all((e) => e.className === 'move')).toHaveLength(6);
     expect(rows()[0].find((e) => e['aria-label'])?.['aria-label']).toBe('Signal');   // still no part of the row's link
-    click('Reorder pinned chats');
+    click('Reorder pinned');
     expect(pin('Move Zeta down')).toBeNull();
     v.dispose();
   });
 
   it('a move: the chat goes one place, kept in the stored list, the sort not changing it; the focus stays on that chat\'s move that is still there', async () => {
-    const { v, names, click, sortBy, pin } = await show();
+    const { v, names, click, sortBy, pin, reorderRow } = await show();
     click('Pin Zeta'); click('Pin Vieja'); click('Pin Alfa');
-    click('Reorder pinned chats');
+    click('Reorder pinned');
     click('Move Alfa up');
     expect(topOf(names, 3)).toEqual(['Zeta', 'Alfa', 'Vieja']);
     expect(JSON.parse(store.get(PINS))).toEqual(['signal/z', 'whatsapp/alfa', 'whatsapp/gone']);
@@ -380,7 +402,7 @@ describe('the pins, in the operator\'s own order', () => {
     expect(focused['aria-label']).toBe('Move Alfa down');   // it is first: no up to stay on
     sortBy('name');
     expect(topOf(names, 3)).toEqual(['Alfa', 'Zeta', 'Vieja']);
-    expect(pin('Reorder pinned chats')['aria-pressed']).toBe('true');
+    expect(reorderRow()).toBe('on');
     v.dispose();
     const again = await show();
     expect(topOf(again.names, 3)).toEqual(['Alfa', 'Zeta', 'Vieja']);
@@ -391,7 +413,7 @@ describe('the pins, in the operator\'s own order', () => {
     store.set(PINS, JSON.stringify(['signal/z', 'whatsapp/alfa', 'whatsapp/gone']));
     const { v, names, click, type } = await show();
     await type('e');   // Zeta and Vieja; Alfa has no e
-    click('Reorder pinned chats');
+    click('Reorder pinned');
     click('Move Vieja up');
     expect(topOf(names, 2)).toEqual(['Vieja', 'Zeta']);
     expect(JSON.parse(store.get(PINS))).toEqual(['whatsapp/gone', 'signal/z', 'whatsapp/alfa']);
@@ -399,26 +421,26 @@ describe('the pins, in the operator\'s own order', () => {
   });
 
   it('a pinned chat the node stops listing leaves one: the reorder mode ends and its button goes', async () => {
-    const { v, click, pin } = await show();
+    const { v, click, pin, reorderRow } = await show();
     click('Pin Zeta'); click('Pin Alfa');
-    click('Reorder pinned chats');
+    click('Reorder pinned');
     convs = convs.filter((c) => c.title !== 'Alfa');
     doc.dispatchEvent(new Event('visibilitychange'));
     await flush();
-    expect(pin('Reorder pinned chats').hidden).toBe(true);
+    expect(reorderRow()).toBeNull();
     expect(pin('Move Zeta down')).toBeNull();
     convs = CONVS();
     doc.dispatchEvent(new Event('visibilitychange'));
     await flush();
-    expect(pin('Reorder pinned chats')['aria-pressed']).toBe('false');
+    expect(reorderRow()).toBe('off');
     v.dispose();
   });
 
   it('a guest has no reorder', async () => {
     role = 'guest';
     chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000 }];
-    const { v, pin } = await show();
-    expect(pin('Reorder pinned chats')?.hidden ?? true).toBe(true);
+    const { v, reorderRow } = await show();
+    expect(reorderRow()).toBeNull();
     v.dispose();
   });
 });
@@ -557,7 +579,7 @@ describe('the strip: Saved and the beings, the list\'s first item', () => {
       expect(names().filter((n) => /:(E|meca)$/.test(n))).toEqual([]);
       expect(names()).toContain('app:Maria');   // a DM with a person stays a row
     }
-    expect(pin('Reorder pinned chats').hidden).toBe(true);   // the pinned own chat is no pinned row
+    expect(menuItem(v, 'Reorder pinned')).toBeUndefined();   // the pinned own chat is no pinned row
     v.dispose();
   });
 
@@ -711,23 +733,23 @@ describe('the strip in an app linked to several nodes', () => {
   afterEach(() => { vi.restoreAllMocks(); });
   const strip = (v) => v.el.find((e) => e.classList.contains('strip'));
   const part = (x, c) => x.find((k) => k.className === c)?.text() ?? null;
-  const tiles = (v) => strip(v).kids.map((x) => [part(x, 'label'), part(x, 'where'), part(x, 'since')]);
-  const tileAt = (v, label, where) => strip(v).kids.find((x) => part(x, 'label') === label && part(x, 'where') === where);
+  const tiles = (v) => strip(v).kids.map((x) => [part(x, 'label'), part(x, 'where')]);
+  const tileAt = (v, label, where = null) => strip(v).kids.find((x) => part(x, 'label') === label && part(x, 'where') === where);
   const changed = (list) => { answer = typeof list === 'string' ? list : JSON.stringify(list); window.dispatchEvent(new Event('egpt-beings')); };
-  const PLAIN = [['E', null, null], ['meca', null, null]];
+  const PLAIN = [['E', null], ['meca', null]];
 
   it('this node\'s beings as ever, then the other nodes\' in the app\'s order, each with its node; "here" is not drawn twice', async () => {
     const { v } = await show();
-    expect(tiles(v)).toEqual([['E', 'kg', null], ['meca', 'kg', null], ['wren', 'do', null], ['E', 'do', null], ['Nube', 'nu', 'last seen 21:05']]);
-    expect([tileAt(v, 'E', 'kg').href, strip(v).className]).toEqual(['#/chat/app%3Aegpt', 'strip named']);
-    expect(fetched.filter((u) => !['/app/status', '/app/chats', '/app/conversations', '/app/pending', '/app/pins', '/app/notes?since=0'].includes(u))).toEqual([]);
+    expect(tiles(v)).toEqual([['E', 'kg'], ['meca', null], ['wren', null], ['E', 'do'], ['Nube', null]]);   // a node only where two have the name
+    expect(tileAt(v, 'E', 'kg').href).toBe('#/chat/app%3Aegpt');
+    expect(fetched.filter((u) => !['/app/status', '/app/chats', '/app/conversations', '/app/pending', '/app/node/work', '/app/pins', '/app/notes?since=0'].includes(u))).toEqual([]);
     v.dispose();
   });
 
   it('a tap on another node\'s being asks the app for it, and makes nothing here', async () => {
     const { v } = await show();
     tileAt(v, 'E', 'do').dispatchEvent(new Event('click'));
-    tileAt(v, 'Nube', 'nu').dispatchEvent(new Event('click'));
+    tileAt(v, 'Nube').dispatchEvent(new Event('click'));
     await flush();
     expect(openBeing.mock.calls).toEqual([['n2', 'e'], ['n3', 'n']]);
     expect(posts).toEqual([]);
@@ -736,9 +758,9 @@ describe('the strip in an app linked to several nodes', () => {
 
   it('a node not answering: dimmed, its name and since when as the title; one not known yet is not', async () => {
     const { v } = await show();
-    const down = tileAt(v, 'Nube', 'nu');
+    const down = tileAt(v, 'Nube');
     expect([down.tagName, down.className, down.title, down['aria-label']]).toEqual(['button', 'tile down', 'Nube · nu, last seen 21:05', 'Nube · nu, last seen 21:05']);
-    expect([tileAt(v, 'wren', 'do').className, tileAt(v, 'wren', 'do').title]).toEqual(['tile', undefined]);
+    expect([tileAt(v, 'wren').className, tileAt(v, 'wren').title]).toEqual(['tile', undefined]);
     v.dispose();
   });
 
@@ -749,8 +771,8 @@ describe('the strip in an app linked to several nodes', () => {
     list[2] = { ...list[2], seen: 0 };
     answer = JSON.stringify(list);
     const { v } = await show();
-    expect(part(tileAt(v, 'wren', 'do'), 'since')).toBe(`visto ${new Date(BEFORE).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}`);
-    expect([part(tileAt(v, 'Nube', 'nu'), 'since'), tileAt(v, 'Nube', 'nu').title]).toEqual([null, 'Nube · nu']);
+    expect(tileAt(v, 'wren').title).toBe(`wren · do, visto ${new Date(BEFORE).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}`);
+    expect(tileAt(v, 'Nube').title).toBe('Nube · nu');
     v.dispose();
   });
 
@@ -794,7 +816,7 @@ describe('the strip in an app linked to several nodes', () => {
     const list = LINKED();
     list[2].up = true;
     changed(list);
-    expect([strip(v), el.scrollLeft, tileAt(v, 'Nube', 'nu').className]).toEqual([el, 90, 'tile']);
+    expect([strip(v), el.scrollLeft, tileAt(v, 'Nube').className]).toEqual([el, 90, 'tile']);
     changed('');
     expect(tiles(v)).toEqual(PLAIN);
     v.dispose();

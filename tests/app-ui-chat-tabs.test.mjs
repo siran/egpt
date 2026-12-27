@@ -86,6 +86,19 @@ const shownPane = (v) => v.el['data-tab'] ?? 'chat';
 const sub = (v) => v.el.find((e) => e.className === 'chatlines').kids[1];
 const icons = (v) => menuRows(v).map((b) => b.find((e) => e.tagName === 'svg')['data-icon']);
 
+describe('Android\'s Back on a chat', () => {
+  it('closes the dropdown, then returns from a pane to the messages (no popstate needed), then is the app\'s', async () => {
+    const { v, tab } = await open();
+    tab('Media');
+    click(chatName(v));
+    expect([v.back(), dropdown(v).hidden, shownPane(v)]).toEqual([true, true, 'media']);
+    const popped = vi.spyOn(history, 'back').mockImplementation(() => {});
+    expect([v.back(), shownPane(v), popped.mock.calls.length]).toEqual([true, 'chat', 1]);
+    expect(v.back()).toBe(false);
+    v.dispose();
+  });
+});
+
 describe('the header\'s name and its dropdown', () => {
   it('one row: back, the name (avatar, network, title, chevron) as one button, the live dot; no tabs, nothing asked of the node', async () => {
     const { v } = await open();

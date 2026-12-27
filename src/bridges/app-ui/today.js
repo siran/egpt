@@ -7,7 +7,7 @@ import { api } from './api.js';
 import { h, header, dayKey, refreshing, showError } from './dom.js';
 import { t, locale } from './i18n.js';
 import { loadSeen, firstUse, freshCount, markSeen } from './unread.js';
-import { itemsOf, chatRow, doorOf } from './chats.js';
+import { itemsOf, chatRow, doorOf, nodeSwitch } from './chats.js';
 import { archiveStore } from './archive.js';
 import { pendingView, liveList, taskStore, taskRow, byRank } from './work.js';
 
@@ -67,7 +67,7 @@ export function todayView() {
   const stopWork = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (l) => { tasks.read(l); draw(); }, '?node_work=1');
   const timer = setInterval(draw, 30_000);   // running minutes
 
-  const el = h('section', { class: 'view today' }, header([t('Today'), ' ', h('span', { class: 'tag' }, date)], { back: '#/' }),
+  const el = h('section', { class: 'view today' }, header([nodeSwitch() ?? t('Today'), ' ', h('span', { class: 'tag' }, date)], { back: '#/' }),
     h('div', { class: 'scroll' }, h('div', { class: 'cards' }, waiting.el, fresh.el, did.el)));
   return { el, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clearInterval(timer); } };
 }

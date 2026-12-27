@@ -6,7 +6,7 @@
 // newer post ends its item. v0.7: the Work view is the node's, grouped by chat across surfaces, running first, live over
 // /app/events?node_work=1 ({node_work}); its Heartbeats tab lists every beat with Pause/Resume and Run now (confirmed). Never markup.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { workBadge, choose, chatName, dropdown, menuRow } from './app-ui-menu.helper.mjs';
+import { menuItem, workBadge, choose, chatName, dropdown, menuRow } from './app-ui-menu.helper.mjs';
 
 class El extends EventTarget {
   constructor(tag) {
@@ -272,12 +272,13 @@ describe('a chat\'s work queue', () => {
     v.dispose();
   });
 
-  it('the Chats header links to it', async () => {
+  it('the chats list\'s ⋮ goes to it', async () => {
     routes['/app/chats'] = [];
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     const v = chatsView();
     await flush();
-    expect(v.el.find((e) => e.tagName === 'a' && e.kids.includes('Work')).href).toBe('#/work');
+    menuItem(v, 'Work').dispatchEvent(new Event('click'));
+    expect(location.hash).toBe('#/work');
     v.dispose();
   });
 });

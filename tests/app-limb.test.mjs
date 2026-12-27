@@ -321,7 +321,7 @@ describe('chats', () => {
       const { message } = await (await fetch(`${one.url}chats/app:egpt/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text: 'antes' }) })).json();
       await one.b.stop();
       const two = await start();
-      expect(await (await fetch(`${two.url}chats`, { headers: auth })).json()).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: message.ts, conversation: null }]);
+      expect(await (await fetch(`${two.url}chats`, { headers: auth })).json()).toEqual([{ id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', last_ts: message.ts, conversation: null, last: { who: 'operator', mine: true, text: 'antes' } }]);
       expect((await (await fetch(`${two.url}chats/app:egpt/messages`, { headers: auth })).json()).messages).toEqual([message]);
       await two.b.stop();
     } finally { await devices.flush(); await rm(dir, { recursive: true, force: true }); }
@@ -934,6 +934,21 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
   ];
   const inOf = async (call, conversation = 'whatsapp/grp@g.us') => (await (await call('GET', 'conversations')).json()).find((c) => c.conversation === conversation);
 
+  it.each([
+    ['a person', 'Maria@[Familia].wa (09:00) #m1: **buenos** días, [mira](https://x.test)\n- uno', { who: 'Maria', text: 'buenos días, mira uno' }],
+    ['the operator', 'An@[Familia].wa (09:00) #a1: gracias', { who: 'An', mine: true, text: 'gracias' }],
+    ['a being: not its actions, this node\'s frame or a stream', 'E@[Familia].wa (09:00): listo\n\nRodz@[Familia].wa (09:01) #m2: 🐶 E: listo<kg>\n\nE@[Familia].wa (09:02): (streaming) pensa\n\nE@[Familia].wa (09:03): /react #m1 ☀️', { who: 'E', text: 'listo' }],
+    ['a photo with words', 'Maria@[Familia].wa (09:00) #m1: el techo\n(image roof.jpg) [saved: media/roof.jpg]', { who: 'Maria', text: 'el techo', kind: 'image' }],
+    ['a file alone', 'Maria@[Familia].wa (09:00) #m1: (document notes.pdf) [saved: media/notes.pdf]', { who: 'Maria', text: 'notes.pdf', kind: 'file' }],
+    ['a long line, cut', `Maria@[Familia].wa (09:00) #m1: ${'a'.repeat(300)}`, { who: 'Maria', text: `${'a'.repeat(119)}…` }],
+  ])('GET /app/conversations: `last`, the newest line, %s', async (_, said, last) => {
+    const h = host();
+    h.files.set(FAM, `${said}\n\n`);
+    const { call, pair } = await limb(h);
+    await pair();
+    expect((await inOf(call)).last).toEqual(last);
+  });
+
   it('GET /app/conversations: `in`, the times of its transcript\'s lines from others — people and beings; not the operator\'s, this node\'s own frame, a stream, a withheld reply, a reaction, an edit, a reply that is only an action, a voice note\'s transcription; no key with none; the host\'s transcript path never shown', async () => {
     const h = host();
     h.files.set(FAM, `${SAID.join('\n\n')}\n\n`);
@@ -941,9 +956,8 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     await pair();
     const rows = await (await call('GET', 'conversations')).json();
     expect(rows[0]).toMatchObject({ conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1), at(9, 8)] });
-    expect(rows[0].speakers.map((x) => x.name)).toEqual(['Roger', 'e', 'Maria']);   // newest first, distinct; a being of this node by handle
-    expect(rows[0].speakers[1].emoji).toBeTruthy();
-    expect(rows[1]).not.toHaveProperty('speakers');
+    expect(rows[0].last).toEqual({ who: 'Roger', text: '0:35', kind: 'audio' });   // a voice note by its length, not its transcription's line
+    expect(rows[1]).not.toHaveProperty('last');
     expect(rows[0]).not.toHaveProperty('transcript');
     expect(rows[1]).not.toHaveProperty('in');   // no transcript yet
     expect(rows[1]).not.toHaveProperty('transcript');
@@ -1235,7 +1249,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       h.doors.set(id, { ...h.doors.get(id), title: 'Familia Pérez' });   // the group renamed meanwhile
       const two = await start();
       const listed = await (await fetch(`${two.url}chats`, { headers: auth })).json();
-      expect(listed).toEqual([{ id, title: 'Familia Pérez', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1)], speakers: [{ name: 'Maria' }] }]);
+      expect(listed).toEqual([{ id, title: 'Familia Pérez', being: 'e', emoji: '🐶', surface: 'whatsapp', last_ts: expect.any(Number), conversation: 'whatsapp/grp@g.us', in: [at(9, 0), at(9, 1)], last: { who: 'Maria', text: expect.any(String) } }]);
       const msgs = (await (await fetch(`${two.url}chats/${encodeURIComponent(id)}/messages`, { headers: auth })).json()).messages;
       expect(msgs.map((m) => m.text)).toEqual(['antes', 'mientras tanto']);
       await two.b.stop();
@@ -1882,7 +1896,7 @@ describe('web UI (v0.4)', () => {
     }
     const sw = await L.byCookie('GET', 'ui/sw.js');
     expect([sw.status, sw.headers.get('content-type')]).toEqual([200, 'text/javascript; charset=utf-8']);
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat-tabs.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'find.js', 'folder.js', 'i18n.js', 'icons.js', 'markdown.js', 'match.js', 'net.js', 'offline.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'archive.js', 'chat-tabs.js', 'chat.js', 'chats.js', 'composer.js', 'devices.js', 'dom.js', 'find.js', 'folder.js', 'i18n.js', 'icons.js', 'markdown.js', 'match.js', 'net.js', 'nodes.js', 'offline.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'viewer.js', 'voice.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {

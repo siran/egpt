@@ -463,8 +463,7 @@ describe('the node refusing or never answering: what the phone has', () => {
     node(async (url) => { await held; return answers(url); });
     v = await list();
     expect(shown(v.el)).toContain('Loading…');
-    const sorter = all(v.el, (e) => e.tagName === 'select')[0];
-    sorter.dispatchEvent(new Event('change'));
+    window.dispatchEvent(new Event('egpt-count'));   // drawn again with nothing yet
     expect(shown(v.el)).not.toContain('No chats yet.');
     await vi.advanceTimersByTimeAsync(8000);
     expect(shown(v.el)).toContain(NOTHING);
@@ -526,15 +525,15 @@ describe('the node refusing or never answering: what the phone has', () => {
   });
 
   // What the phone kept of the list: COPIES, and the two counts.
-  const keepList = () => store.set('egpt-chats-cache', JSON.stringify({ chats: COPIES['/app/chats'], convs: COPIES['/app/conversations'], guest: false, beings: [], counts: { saved: 1, work: 2 } }));
+  const keepList = () => store.set('egpt-chats-cache', JSON.stringify({ chats: COPIES['/app/chats'], convs: COPIES['/app/conversations'], guest: false, beings: [], counts: { saved: 1, pending: 2 } }));
 
-  it('the list kept on the phone paints whole in one go: the Saved tile and the number on Work with it', async () => {
+  it('the list kept on the phone paints whole in one go: the Saved tile and the number on ⋮ with it', async () => {
     keepList();
     saved({});
     node(never);
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     const v = chatsView();   // no flush: the first frame
-    expect(shown(v.el)).toContain('Work 2');
+    expect(shown(all(v.el, (e) => e.className === 'icon menubtn')[0]).trim()).toContain('2');
     expect(all(v.el, (e) => e.className === 'tile saved')).toHaveLength(1);
     expect(shown(v.el)).toContain('Huerta');
     v.dispose();

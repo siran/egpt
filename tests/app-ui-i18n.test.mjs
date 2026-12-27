@@ -2,6 +2,7 @@
 // localStorage choice, else the phone's navigator.language, else English), t() with interpolation and the 1 / many plural, the
 // dictionary that has an entry for every literal given to t() in the page's files, and one real view in both languages.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { openMenu } from './app-ui-menu.helper.mjs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -146,21 +147,21 @@ describe('the dictionary', () => {
 });
 
 describe('a real view in both languages', () => {
-  it('the chats list: Buscar / Nuevo chat / Estado / Trabajos in Spanish, the English words in English', async () => {
+  it('the chats list: Buscar / Nuevo chat / Servidores / Trabajos in Spanish, the English words in English', async () => {
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     const words = async (lang) => {
       store.set('egpt-lang', lang);
       const v = chatsView();
       await flush();
-      const out = { buttons: v.el.all((e) => e.tagName === 'a').map((e) => e.text()), placeholder: v.el.all((e) => e.tagName === 'input')[0].placeholder, empty: v.el.text() };
+      const out = { buttons: openMenu(v).map((b) => b.kids[0].text()), fab: v.el.all((e) => e.className === 'fab')[0]['aria-label'], placeholder: v.el.all((e) => e.tagName === 'input')[0].placeholder, empty: v.el.text() };
       v.dispose();
       return out;
     };
     const es = await words('es'), en = await words('en');
-    expect(es.buttons).toEqual(expect.arrayContaining(['Trabajos', 'Estado', 'Nuevo chat']));
+    expect([...es.buttons, es.fab]).toEqual(expect.arrayContaining(['Trabajos', 'Servidores', 'Nuevo chat']));
     expect(es.placeholder).toBe('Buscar');
     expect(es.empty).toContain('Aún no hay chats.');
-    expect(en.buttons).toEqual(expect.arrayContaining(['Work', 'Status', 'New chat']));
+    expect([...en.buttons, en.fab]).toEqual(expect.arrayContaining(['Work', 'Nodes', 'New chat']));
     expect(en.placeholder).toBe('Search chats');
     expect(en.empty).toContain('No chats yet.');
   });

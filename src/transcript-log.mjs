@@ -503,12 +503,18 @@ export function voiceTranscriptionForAudio(text, audioHash) {
 const _HEAD = new RegExp(String.raw`^(\[\s*)?(@?)([^@\n]+?)@\[[^\]]*\]\.\S+\s+${_TS}(?:\s+#([^\s:]+))?(?:\s+re\s+#\S+)?:[ \t]?`);
 const _TAGS = [['(streaming) ', 'streaming'], ['(not surfaced) ', 'withheld']];
 const _zoneFormats = new Map();
+const _zoneOffsets = new Map();   // zone and quarter hour → its offset: asking Intl for every line of 350 chats is a second
 function _zoneOffset(t, timeZone) {
   if (!timeZone) return 0;
+  const key = `${timeZone} ${Math.floor(t / 900_000)}`, had = _zoneOffsets.get(key);
+  if (had !== undefined) return had;
   try {
     if (!_zoneFormats.has(timeZone)) _zoneFormats.set(timeZone, new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }));
     const p = Object.fromEntries(_zoneFormats.get(timeZone).formatToParts(t).map((x) => [x.type, x.value]));
-    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(t / 60_000) * 60_000;
+    const offset = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(t / 60_000) * 60_000;
+    if (_zoneOffsets.size > 50_000) _zoneOffsets.clear();
+    _zoneOffsets.set(key, offset);
+    return offset;
   } catch { return 0; }
 }
 const _epochOf = (day, minute, timeZone) => { const wall = day * 86_400_000 + minute * 60_000; return wall - _zoneOffset(wall - _zoneOffset(wall, timeZone), timeZone); };
