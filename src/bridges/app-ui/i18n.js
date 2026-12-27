@@ -79,6 +79,7 @@ export const ES = {
   "Links": "Enlaces",
   "Settings": "Ajustes",
   "Pages": "Páginas",
+  "The node is not answering.": "El nodo no responde.",
   "Send with": "Enviar con",
   "Load more": "Cargar más",
   "Photo": "Foto",

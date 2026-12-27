@@ -112,10 +112,13 @@ export function refreshing(ms, load) {
 }
 
 // The page's error line: shown until tapped or replaced.
+let lost = false;   // the line on screen says the node did not answer
 export function showError(e) {
-  if (e?.status === 0 && isOffline()) return;   // the cloud in the header says it
+  if (e?.lost && isOffline()) return;   // the cloud in the header says it
+  lost = !!e?.lost;
   const bar = document.getElementById('error');
   bar.textContent = e?.message ?? String(e);
   bar.hidden = false;
 }
+export const clearLost = () => { if (lost) clearError(); };   // the node is back
 export const clearError = () => { document.getElementById('error').hidden = true; };

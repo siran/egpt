@@ -16,7 +16,7 @@ import { todayView } from './today.js';
 import { notesView, noteView } from './notes.js';
 import { linksView } from './links.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
-import { h, clearError, showError, inSettings, desktop, tabbed } from './dom.js';
+import { h, clearError, clearLost, showError, inSettings, desktop, tabbed } from './dom.js';
 import { WIDE, isWide, splitter, deskInput } from './wide.js';
 import { t, lang } from './i18n.js';
 import { applyTheme } from './theme.js';
@@ -171,6 +171,7 @@ if (update) {
   update.addEventListener('click', reload);
 }
 window.addEventListener('unhandledrejection', (e) => showError(e.reason));
+window.addEventListener('egpt-back', clearLost);
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', tellViewing);
 route();

@@ -328,6 +328,26 @@ describe('the page offline', () => {
     expect(fetch).toHaveBeenCalledWith('/app/status', expect.objectContaining({ headers: { 'X-Egpt-Live': '1' } }));
   });
 
+  it('a gateway\'s 502 (the node restarting) is no answer: the cloud, no banner, back by itself in seconds; the node\'s own 502 says why', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Bad Gateway', { status: 502, headers: { 'Content-Type': 'text/plain' } })));
+    const { api } = await import('../src/bridges/app-ui/api.js');
+    const { header, showError, clearLost } = await import('../src/bridges/app-ui/dom.js');
+    const cloud = header('Chats').find((e) => e.className === 'offline'), bar = document.getElementById('error');
+    bar.hidden = true;
+    await api('chats').catch(showError);
+    expect([cloud.hidden, bar.hidden]).toEqual([false, true]);
+    const backs = vi.fn();
+    win.addEventListener('egpt-back', backs);
+    fetch.mockImplementation(async () => json({}));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect([cloud.hidden, backs.mock.calls.length]).toEqual([true, 1]);
+    fetch.mockImplementation(async () => json({ error: 'not reacted: no' }, 502));
+    await api('x').catch(showError);
+    expect([bar.hidden, bar.textContent]).toEqual([false, 'HTTP 502 — not reacted: no']);
+    clearLost();
+    expect(bar.hidden).toBe(false);
+  });
+
   it('without a worker a failure is only an error: no cloud, no polling', async () => {
     vi.stubGlobal('navigator', {});
     net.cached = false;
