@@ -87,6 +87,8 @@ export const ES = {
   "Chat options": "Opciones del chat",
   "{name}: chat options": "{name}: opciones del chat",
   "Chats": "Chats",
+  "Choose a chat": "Elige un chat",
+  "Resize the list": "Cambiar el ancho de la lista",
   "Check again": "Comprobar de nuevo",
   "Close": "Cerrar",
   "Previous": "Anterior",

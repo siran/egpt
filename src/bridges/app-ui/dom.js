@@ -31,6 +31,9 @@ export function face({ of, pic, group } = {}, el = h('span', { class: 'avatar fa
   return el;
 }
 
+// The wide layout (app.js) with a mouse.
+export const desktop = () => !!document.getElementById('view')?.classList?.contains('wide') && window.matchMedia('(pointer: fine)').matches;
+
 // The app's Settings opened this page (egptNative.inSettings): its Back is the app's (closePage), not a hash.
 export const inSettings = () => { try { return window.egptNative?.inSettings?.() === true; } catch { return false; } };
 const toSettings = (e) => { if (inSettings()) { e.preventDefault(); window.egptNative.closePage(); } };

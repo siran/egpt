@@ -436,3 +436,22 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .upbar { display: block; width: 100%; height: 4px; border: 0; accent-color: var(--accent); }
 .sentmedia .upbar { position: absolute; left: 8px; right: 8px; bottom: 8px; width: calc(100% - 16px); }
 .upbar[hidden] { display: none; }
+
+/* wide (wide.js): the list | its draggable edge | what the hash names */
+/* by width too: a window just narrowed is not squeezed into the columns before app.js takes the list away */
+/* one column narrow: crossing the limit changes the columns alone, so a chat scrolled up keeps its place */
+#view { display: grid; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 900px) { #view.wide { grid-template-columns: var(--list-w, 340px) 5px minmax(0, 1fr); grid-template-rows: var(--app-h, 100dvh); } }
+.splitter { background: var(--border); cursor: col-resize; touch-action: none; }
+.splitter:hover, .splitter:active { background: var(--accent); }
+.view.choose { align-items: center; justify-content: center; }
+/* a way back to the list leads nowhere beside it; a pane's arrow goes to the messages */
+#view.wide > .view:not(.chats) > .bar a.back[href="#/"] { display: none; }
+#view.wide > .view.chat:is([data-tab="media"], [data-tab="links"]) > .bar a.back { display: inline-flex; }
+#view.wide .chat-scroll > *, #view.wide > .view.chat > .composer > * { max-width: 720px; margin-inline: auto; }
+#view.wide .chats .chatmenu { position: absolute; }
+#view.wide .row.open { background: var(--code); box-shadow: inset 3px 0 0 var(--accent); }
+@media (hover: hover) {
+  #view.wide .row:hover { background: var(--code); }
+  #view.wide .item:hover .opts { display: inline-flex; align-items: center; justify-content: center; right: 8px; bottom: 6px; width: 30px; height: 24px; clip-path: none; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); }
+}

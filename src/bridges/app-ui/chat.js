@@ -28,7 +28,7 @@
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
 import { queueSend, queuedFor, unqueue, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
-import { h, header, hhmm, dayKey, dayLabel, size, showError, face } from './dom.js';
+import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop } from './dom.js';
 import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 import { readable, readerHref, remember } from './reader.js';
@@ -122,9 +122,9 @@ export function chatView(chatId) {
   let replying = null;   // the message the next text answers
   const voice = voiceSupported() ? recorder({ onVoice: (file) => deliver({ file, text: '', id: newId(), voice: true }) }) : null;
   const replyStrip = h('div', { class: 'ref replystrip', hidden: true });
-  // A tap opens the gallery; a hold, the sheet with the camera and the files too.
+  // A tap opens the gallery; a hold, the sheet with the camera and the files too. A desktop's click: the file picker.
   const attachBtn = h('button', { type: 'button', class: 'icon', 'aria-label': t('Attach a file'), title: t('Attach a file'), 'aria-haspopup': 'true',
-    onclick: () => (attach.el.hidden ? gallery.click() : attach.close()) }, icon('paperclip'));
+    onclick: () => (attach.el.hidden ? (desktop() ? picker : gallery).click() : attach.close()) }, icon('paperclip'));
   const attachHold = press();
   attachHold.hold(attachBtn, { open: () => openAttach() });
   const attach = rowMenu({ cls: 'attachmenu', toggle: attachBtn, label: t('Attach a file') });
@@ -527,12 +527,18 @@ export function chatView(chatId) {
     release(f);
     drawChips();
   }
-  for (const from of [gallery, camera, picker]) from.addEventListener('change', () => {
-    for (const f of from.files) { staged.push(f); if (from === picker) asFile.add(f); if (isImage(f.type)) thumbs.set(f, URL.createObjectURL(f)); }
-    from.value = '';
+  function stage(files, asIs) {
+    for (const f of files) { staged.push(f); if (asIs) asFile.add(f); if (isImage(f.type)) thumbs.set(f, URL.createObjectURL(f)); }
     drawChips();
     box.input.focus();
-  });
+  }
+  for (const from of [gallery, camera, picker]) from.addEventListener('change', () => { stage(from.files, from === picker); from.value = ''; });
+  // Dropped or pasted (wide.js): as through File. The messages come back first, where the chips are.
+  const stageDropped = (files) => {
+    if (chat.read_only) return;
+    if (shownPane !== 'chat') history.back();
+    stage(files, true);
+  };
 
   function view(items, at, more) {
     if (viewer || at < 0) return;
@@ -772,6 +778,7 @@ export function chatView(chatId) {
     chatId,
     back,
     onResize: keep,
+    stage: stageDropped,
     dispose() {
       keepScroll();
       gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);

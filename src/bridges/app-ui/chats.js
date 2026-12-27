@@ -154,6 +154,9 @@ export function chatsView() {
   const finder = searcher({ onChange: () => draw(), enabled: () => !guest, away: messagesOfNodes });   // the messages the box also looks in (find.js)
   // items: this node's rows; rows: every node's, as last drawn; shown: the pinned keys on screen, in order.
   let guest = false, items = [], rows = [], last = null, gone = false, busy = false, ordering = false, shown = [], nodeName = null;
+  // Wide (app.js, select): the chat open beside the list, whether its messages are what is shown, and the drawn rows.
+  let selected = null, openShown = false;
+  const drawnRows = [];   // [element, row]
   const heard = new Map(), silentNodes = new Set();   // node → its { chats, convs, pending, running, items } as last answered
   const dataOf = (node) => {
     if (!heard.has(node)) {
@@ -330,9 +333,19 @@ export function chatsView() {
     const [here, other] = dir === 'up' ? ['up', 'down'] : ['down', 'up'];
     [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
   }
+  // The open chat's row: its own, or its conversation's when the chat is another door of it.
+  const isOpen = (i) => selected != null && (i.chat === selected || i.key === (kept?.chats.find((c) => c.id === selected)?.conversation ?? selected));
+  function markOpen() {
+    for (const [el, i] of drawnRows) {
+      const on = isOpen(i);
+      el.classList.toggle('open', on);
+      if (on) el.setAttribute('aria-current', 'true'); else el.removeAttribute?.('aria-current');
+    }
+  }
   const row = (i, { up = false, down = false } = {}) => {
     const on = pins.has(i.key);
     const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), beings: speaking, node: nodeOf(i), open });
+    drawnRows.push([main, i]);
     if (guest) return main;
     holding.hold(main, { open: () => options(i, main) });
     if (i.at) main.addEventListener('click', (e) => { if (!e.defaultPrevented) markRow(i); });   // seen on every node that has it
@@ -380,12 +393,15 @@ export function chatsView() {
     let label = null;
     ordering &&= rows.filter((i) => pins.has(i.key)).length > 1;
     remember();
+    const open = openShown && !document.hidden ? rows.find(isOpen) : null;   // the chat being read is seen
+    if (open && freshOf(marks, open)) { markRow(open); Object.assign(marks, loadSeen()); }
     // A redraw that shows nothing else is none: the rows stay (a tap on one is not lost).
     const showing = JSON.stringify([search.value, sort, guest, viewing, ordering, silent, last === null, [...pins], [...folded], beings, savedCount(), linked, dayKey(Date.now()),
       rows.map((i) => [i, archived(i), freshOf(marks, i)]), finder.state]);
     if (showing === drawn) return;
     drawn = showing;
     movers.clear();
+    drawnRows.length = 0;
     shown = top.map((i) => i.key);
     const nodes = [
       ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, icon('chevron-left'), ' ', t('Chats'))))] : []),
@@ -405,6 +421,7 @@ export function chatsView() {
     const messages = messageNodes(search.value.trim()), filtered = drawFilters(search.value.trim());
     if (!nodes.length && !messages.length) nodes.push(last === null ? h('p', { class: 'muted pad' }, silent ? t('Nothing saved on this phone yet. The node is not answering.') : t('Loading…')) : rows.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
     list.replaceChildren(...(filtered ? [] : nodes), ...messages);   // filtered: only the messages
+    markOpen();
   }
   function remember() {
     const { filter, facets } = finder.state;
@@ -482,7 +499,7 @@ export function chatsView() {
   // the page shown again and the network back. A stream the browser gave up on is opened again later.
   let es = null, soon = null, retry = null;
   const later = () => { clearTimeout(soon); soon = setTimeout(load, 300); };
-  const onShow = () => { if (!document.hidden) { clearTimeout(soon); load(); readNodes(true); if (!es) connect(); } };
+  const onShow = () => { if (!document.hidden) { clearTimeout(soon); if (last) draw(); load(); readNodes(true); if (!es) connect(); } };
   // The app showing this page again (egpt-shown: its WebView was only hidden, so no visibilitychange): read again, and the
   // chat read on another node meanwhile is seen.
   const onShown = async () => {
@@ -523,7 +540,16 @@ export function chatsView() {
     else return false;
     return true;
   };
-  return { el, back, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
+  // The chat the right pane is about (null: none); read: its messages are shown. A chat not listed yet: the list is read.
+  function select(id, read) {
+    selected = id;
+    openShown = read;
+    Object.assign(marks, loadSeen());
+    if (last) draw();
+    markOpen();
+    if (id && kept && !kept.chats.some((c) => c.id === id)) later();
+  }
+  return { el, back, select, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
 }
 
 const PEOPLE_PAUSE_MS = 400, FOUND_MAX = 8, RECENT_MAX = 10;

@@ -35,7 +35,7 @@ export function archiveStore() {
 export function rowMenu({ cls = 'chatmenu', toggle = null, onClose, label = t('Chat options') } = {}) {
   let back = null;
   const el = h('div', { class: `pressmenu ${cls}`, role: 'group', 'aria-label': label, hidden: true,
-    onkeydown: (e) => { if (e.key === 'Escape') close(true); } });
+    onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); close(true); } } });
   const outside = (e) => { if (!el.contains(e.target) && !toggle?.contains(e.target)) close(); };
   function close(refocus = false) {
     el.hidden = true;

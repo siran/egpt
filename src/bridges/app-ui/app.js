@@ -3,6 +3,7 @@
 // a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/saved the saved messages · #/pending its open questions · #/today what waits, what is new and what the beings did · #/work/<chat id>
 // that chat's work queue · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
 // in the reader · #/goto/<chat id>/<hit> a search result of another node (find.js hitJson): kept for the chat, replaced by it
+// One view at a time; on a wide screen (wide.js) two: the list stays on the left, the hash names the one on the right.
 import { chatsView, newChatView, chatHref } from './chats.js';
 import { keepGoto } from './find.js';
 import { chatView } from './chat.js';
@@ -13,7 +14,8 @@ import { devicesView } from './devices.js';
 import { savedView } from './saved.js';
 import { todayView } from './today.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
-import { clearError, showError, inSettings } from './dom.js';
+import { h, clearError, showError, inSettings, desktop } from './dom.js';
+import { WIDE, isWide, splitter, deskInput } from './wide.js';
 import { t, lang } from './i18n.js';
 import { applyTheme } from './theme.js';
 import { register } from './offline.js';
@@ -48,25 +50,90 @@ const routes = [
   [/^#\/saved$/, () => savedView()],
 ];
 
-let current = null;
+let current = null;   // the routed view; narrow, the only one
+let list = null;      // the chats list beside it, while wide
+let edge = null;      // the list's draggable edge
+const view = () => document.getElementById('view');
 // The chat on screen, for the app (egptNative.viewing: it holds back that chat's notifications); null on any other view
 // (the reader too) or a hidden page.
 const tellViewing = () => window.egptNative?.viewing?.((!document.hidden && current?.chatId) || null);
+
+// Wide, from chat to chat the history entry is replaced: Back from any of them leaves it, as from the list.
+function listView() {
+  const v = chatsView();
+  v.el.addEventListener('click', (e) => {
+    const row = list && e.target?.closest?.('a.row');
+    if (!row || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || !location.hash.startsWith('#/chat/')) return;
+    e.preventDefault();
+    location.replace(row.getAttribute('href'));
+  });
+  v.isList = true;
+  return v;
+}
+const choose = () => ({ el: h('section', { class: 'view choose' }, h('p', { class: 'empty' }, t('Choose a chat'))), isEmpty: true, dispose() {} });
+const fallback = () => (list ? choose() : listView());
+
+// The list's open row: the chat the hash is about. Its lines are seen only while its messages are the view.
+function markOpen() {
+  const at = /^#\/(chat|work|view|folder|file)\/([^/]+)/.exec(location.hash);
+  list?.select?.(at ? decodeURIComponent(at[2]) : null, at?.[1] === 'chat');
+}
+// Wide with a mouse, a chat opened takes the typing; a phone's keyboard is never raised.
+function focusBox() {
+  if (list && current.chatId && desktop()) current.el.querySelector?.('.composer textarea')?.focus({ preventScroll: true });
+}
+
+// Across the limit (a resize, a turn) the routed view stays where it is in the page: it is neither rebuilt nor moved.
+function arrange() {
+  const wide = isWide();
+  if (wide === !!list) return;
+  const root = view();
+  root.classList.toggle('wide', wide);
+  if (wide) {
+    edge ??= splitter(root);
+    edge.restore();
+    if (current.isList) {
+      list = current;
+      current = choose();
+      root.append(edge.el, current.el);
+    } else {
+      list = listView();
+      root.prepend(list.el, edge.el);
+    }
+  } else {
+    edge.el.remove();
+    if (current.isEmpty) {
+      current.el.remove();
+      current = list;
+    } else {
+      list.dispose();
+      list.el.remove();
+    }
+    list = null;
+  }
+  markOpen();
+  current.onResize?.();
+}
+
 function route() {
-  current?.dispose?.();
+  const old = current;
+  old?.dispose?.();
   clearError();
   const hit = routes.find(([re]) => re.test(location.hash));
-  try { current = hit ? hit[1](hit[0].exec(location.hash)) : chatsView(); }
-  catch (e) { showError(e); current = chatsView(); }
-  document.getElementById('view').replaceChildren(current.el);
+  try { current = hit ? hit[1](hit[0].exec(location.hash)) : fallback(); }
+  catch (e) { showError(e); current = fallback(); }
+  if (list) old.el.replaceWith(current.el);
+  else view().replaceChildren(current.el);
+  markOpen();
   tellViewing();
+  focusBox();
 }
 
 // Android's Back, asked by the app: true once the page handled it. The view first (current.back: a menu, the viewer, a
-// pane), then a page under the list or a chat goes where it came from; false on a chat's messages and on the list, and
-// with nothing under it in the history (another node's page opened on it: the app goes to the list).
+// pane), then the list's beside it, then a page under the list or a chat goes where it came from; false on a chat's messages
+// and on the list, and with nothing under it in the history (another node's page opened on it: the app goes to the list).
 window.egptBack = () => {
-  if (current?.back?.()) return true;
+  if (current?.back?.() || list?.back()) return true;
   const under = window.navigation?.canGoBack ?? history.length > 1;
   if (!/^#\/./.test(location.hash) || location.hash.startsWith('#/chat/') || inSettings() || !under) return false;
   history.back();
@@ -88,7 +155,7 @@ if (document.documentElement) document.documentElement.lang = lang();
 document.getElementById('disconnected').textContent = t('Disconnected, tap to reconnect');
 document.getElementById('error').addEventListener('click', clearError);
 // A reload only on a tap, the view disposed first (a chat saves its draft).
-const reload = () => { current?.dispose?.(); location.reload(); };
+const reload = () => { current?.dispose?.(); list?.dispose(); location.reload(); };
 // The session not renewed (api.js).
 document.getElementById('disconnected').addEventListener('click', reload);
 // The node serves a newer UI (offline.js).
@@ -101,6 +168,11 @@ window.addEventListener('unhandledrejection', (e) => showError(e.reason));
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', tellViewing);
 route();
+arrange();
+focusBox();
+window.addEventListener('resize', arrange);
+window.matchMedia?.(WIDE).addEventListener?.('change', arrange);
+deskInput(() => (list ? { list, current } : null));
 if (vv) fit();
 register();
 resumeUploads();   // what a page that closed left unsent

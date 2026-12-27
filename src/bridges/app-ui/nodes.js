@@ -11,14 +11,17 @@ export function linkedNodes() {
   } catch { return []; }
 }
 
-// The one list is one node's page (listNode): on another's, the app is asked to show it. True when asked.
-export function toListNode() {
+// The one list is one node's page (listNode): whether this is another's.
+export function onOtherNode() {
   try {
     const n = window.egptNative, list = n?.listNode?.(), here = linkedNodes().find((x) => x.here)?.node;
-    if (!list || !here || list === here || typeof n.toList !== 'function') return false;
-    n.toList();
-    return true;
+    return !!list && !!here && list !== here && typeof n.toList === 'function';
   } catch { return false; }
+}
+// On another's, the app is asked to show the list's. True when asked.
+export function toListNode() {
+  if (!onOtherNode()) return false;
+  try { window.egptNative.toList(); return true; } catch { return false; }
 }
 
 // Whether the app can read and open other nodes' chats.
