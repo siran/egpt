@@ -9,6 +9,7 @@ import { t } from './i18n.js';
 const PROBE_MS = 10_000;
 export const WAIT_MS = 8000;   // with nothing to show, how long before a view says so
 const QUEUE_DAYS = 7;
+const CHECK_MS = 2000, ASK_EVERY = 18, ANYWAY_MS = 180_000;   // a newer version: looked for, asked again (past sw.js's RETRY_MS), offered regardless
 let offline = false, synced = 0, probing = null;
 
 export const isOffline = () => offline;
@@ -40,11 +41,43 @@ export function offlineBadge() {
 }
 
 // The node's UI (X-Egpt-Ui) against the one this page runs (index.html's meta): another one shows the "New version"
-// pill (app.js). No meta or no header: no check.
+// pill (app.js), with a worker only once its set is whole on the phone, so that one tap brings it. Meanwhile the node is
+// asked again, which has the worker (sw.js) retry a set it could not finish; after ANYWAY_MS the pill shows anyway.
+// No meta or no header: no check.
+let wanted = null, waiting = null;   // the node's version as last said; the wait for its set
 function noteUi(r) {
   const running = document.querySelector?.('meta[name="egpt-ui"]')?.content, served = r.headers?.get?.('x-egpt-ui');
-  if (running && served) document.getElementById('update').hidden = served === running;
+  if (!running || !served || served === wanted) return;
+  wanted = served;
+  clearInterval(waiting);
+  const pill = document.getElementById('update');
+  pill.hidden = true;
+  if (served === running) return;
+  if (!globalThis.navigator?.serviceWorker?.controller || typeof caches === 'undefined') { pill.hidden = false; return; }
+  let ticks = 0;
+  const check = async () => {
+    const ready = ticks * CHECK_MS >= ANYWAY_MS || await downloaded(served);
+    if (wanted !== served) return;   // another deploy since
+    if (ready) { clearInterval(waiting); pill.hidden = false; }
+  };
+  waiting = setInterval(() => {
+    if (++ticks % ASK_EVERY === 0) askNode().then(noteUi, () => {});
+    check();
+  }, CHECK_MS);
+  check();
 }
+// Whether a tap would open `version`: its set is complete, or the phone has no complete set at all (the node's page then).
+async function downloaded(version) {
+  const complete = (name) => caches.match('/app/ui/__complete', { cacheName: name });
+  try {
+    if (await complete(`egpt-shell-${version}`)) return true;
+    for (const name of await caches.keys()) if (name.startsWith('egpt-shell-') && await complete(name)) return false;
+  } catch { /* no cache storage */ }
+  return true;
+}
+// A read the worker cannot stand in for (X-Egpt-Live): only the node itself answers it. Timed out: the asks of a node
+// that never answers must not pile up on the connections.
+const askNode = () => fetch('/app/status', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Egpt-Live': '1' }, signal: AbortSignal.timeout(PROBE_MS) });
 
 // The node answered (a response), or did not (noteLost). Only the probe says it is back: the views read again then, and
 // an answer of those reads must not set them reading once more, on and on.
@@ -65,11 +98,10 @@ function goOffline(at) {
   window.addEventListener('online', probe);
 }
 
-// A read the worker cannot stand in for (X-Egpt-Live): ok only if the node itself answered.
+// Ok only if the node itself answered.
 async function probe() {
   try {
-    // Timed out: probes of a node that never answers must not pile up on the connections.
-    const r = await fetch('/app/status', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Egpt-Live': '1' }, signal: AbortSignal.timeout(PROBE_MS) });
+    const r = await askNode();
     if (r.ok) { noteUi(r); return back(); }
     if (r.status === 401) window.egptNative?.renewSession?.();
   } catch { /* still no answer */ }
