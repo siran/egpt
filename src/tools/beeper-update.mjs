@@ -192,6 +192,7 @@ export function resultDetails({ result: r = {} }) {
 export const resultLine = (node, { from, to, result }) => `🔄 ${node} · Beeper ${from} → ${to}${resultDetails({ result })}`;
 
 const installerArgs = (installer, sha512) => (installer ? ['-Installer', installer, '-Sha512', sha512] : []);
+const onlyArgs = (only) => (only ? ['-Only', only] : []);   // one connection's service, the app untouched
 const toolArgv = (repoRoot, home, extra) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(repoRoot, 'src', 'tools', 'beeper-update.ps1'), '-NoElevate', '-EgptHome', home, ...extra];
 export const lastJson = (text) => {
   for (const line of String(text ?? '').split(/\r?\n/).reverse()) {
@@ -202,10 +203,10 @@ export const lastJson = (text) => {
 };
 
 // The plan, touching nothing: { ok, flow, ... } or { ok: false, step, error, remedy }.
-export function runToolDry({ repoRoot, home = EGPT_HOME, restartOnly = false, installer = null, sha512 = null, spawn = nodeSpawn, timeoutMs = 120_000 } = {}) {
+export function runToolDry({ repoRoot, home = EGPT_HOME, restartOnly = false, only = null, installer = null, sha512 = null, spawn = nodeSpawn, timeoutMs = 120_000 } = {}) {
   return new Promise((resolve) => {
     let out = '';
-    const child = spawn('powershell.exe', toolArgv(repoRoot, home, ['-DryRun', ...(restartOnly ? ['-RestartOnly'] : []), ...installerArgs(installer, sha512)]), { windowsHide: true });
+    const child = spawn('powershell.exe', toolArgv(repoRoot, home, ['-DryRun', ...(restartOnly ? ['-RestartOnly'] : []), ...onlyArgs(only), ...installerArgs(installer, sha512)]), { windowsHide: true });
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, timeoutMs);
     child.stdout?.on('data', (b) => { out += b; });
     child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, step: 'tool', error: e?.message ?? String(e) }); });
@@ -217,11 +218,11 @@ export function runToolDry({ repoRoot, home = EGPT_HOME, restartOnly = false, in
 // depends on this process); resolves with its JSON line once it exits.
 // closeAppOnly: only close the open app (WM_CLOSE, waitSec; still there: its process tree ended) → { quit: true } or the close-app refusal.
 // installer + sha512: install that file (eGPT's own download), not Beeper's pending one.
-export function runTool({ repoRoot, home = EGPT_HOME, restartOnly = false, closeAppOnly = false, waitSec = CLOSE_TRY_SEC, relaunchApp = false, installer = null, sha512 = null, spawn = nodeSpawn, readFileImpl = readFile, capMs = TOOL_CAP_MS } = {}) {
-  const logPath = join(home, 'config', 'logs', 'beeper-update.log');
+export function runTool({ repoRoot, home = EGPT_HOME, restartOnly = false, only = null, closeAppOnly = false, waitSec = CLOSE_TRY_SEC, relaunchApp = false, installer = null, sha512 = null, spawn = nodeSpawn, readFileImpl = readFile, capMs = TOOL_CAP_MS } = {}) {
+  const logPath = join(home, 'config', 'logs', only ? 'beeper-repair.log' : 'beeper-update.log');
   mkdirSync(join(home, 'config', 'logs'), { recursive: true });
   const fd = openSync(logPath, 'w');
-  const extra = closeAppOnly ? ['-CloseAppOnly', '-WaitSec', String(waitSec)] : [...(restartOnly ? ['-RestartOnly'] : []), ...(relaunchApp ? ['-RelaunchApp'] : []), ...installerArgs(installer, sha512)];
+  const extra = closeAppOnly ? ['-CloseAppOnly', '-WaitSec', String(waitSec)] : [...(restartOnly ? ['-RestartOnly'] : []), ...onlyArgs(only), ...(relaunchApp ? ['-RelaunchApp'] : []), ...installerArgs(installer, sha512)];
   return new Promise((resolve) => {
     let child;
     try { child = spawn('powershell.exe', toolArgv(repoRoot, home, extra), { stdio: ['ignore', fd, fd], windowsHide: true }); }
@@ -465,6 +466,56 @@ export async function runMac({
   }
 }
 
+// A Beeper that is up without its chats (beeper.mjs onDeaf) is restarted, one install at a time.
+const REPAIR_PAUSES_MS = [3 * 60_000, 15 * 60_000, 3_600_000];   // before the 2nd, 3rd and every later try
+const HEALTHY_MS = 3_600_000;       // this long on a ready websocket, and the next fault starts afresh
+const BACK_WAIT_MS = 60_000;        // longest a restarted Beeper has to take the websocket
+const beeperCalled = (name) => ({ secondary: "the agents' Beeper", primary: 'your Beeper' }[name] ?? `the Beeper of connection '${name}'`);
+
+export function createBeeperRepair({
+  node = () => '?',
+  restart = async () => ({ available: false, why: null }),   // createBeeperUpdate's restartInstall
+  say = async () => {},
+  now = Date.now,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.()),
+} = {}) {
+  const seen = new Map();   // connection → { tries, lastAt, told, readyAt, running, back }
+  const of = (name) => seen.get(name) ?? seen.set(name, { tries: 0, lastAt: 0, told: false, readyAt: null, running: false, back: null }).get(name);
+  const line = (name, verb, rest) => say(`⚠️ ${node()} · ${beeperCalled(name)} ${verb} up without its chats · ${rest}`);
+
+  function heard(name) {
+    const s = of(name);
+    s.readyAt = now();
+    s.back?.(true);
+  }
+
+  async function deaf(name, { since, hold } = {}) {
+    const s = of(name);
+    if (s.running) return;
+    if (s.readyAt != null && since - s.readyAt >= HEALTHY_MS) { s.tries = 0; s.told = false; }
+    s.readyAt = null;
+    if (s.tries && now() - s.lastAt < REPAIR_PAUSES_MS[Math.min(s.tries, REPAIR_PAUSES_MS.length) - 1]) return;
+    s.running = true;
+    try {
+      // The operator's own window is never closed by this.
+      const at = now();
+      const back = new Promise((r) => { s.back = r; });
+      const r = name === 'primary' ? { available: false, why: null } : await restart(name, hold);
+      if (r.busy) return;
+      if (r.available === false) {
+        if (!s.told) { s.told = true; await line(name, 'is', `not restarted by me${r.why ? ` (${r.why})` : ''} — restart it`); }
+        return;
+      }
+      s.tries += 1;
+      s.lastAt = at;
+      const ok = r.ok && await Promise.race([back, sleep(BACK_WAIT_MS).then(() => false)]);
+      await line(name, 'was', `restarted · ${ok ? '✓' : `✗ ${r.why ?? 'still without them'}`}`);
+    } finally { s.running = false; s.back = null; }
+  }
+
+  return { deaf, heard };
+}
+
 export function createBeeperUpdate({
   getConfig = () => ({}),
   platform = process.platform,
@@ -498,7 +549,7 @@ export function createBeeperUpdate({
   let busy = null;   // { kind: 'update' | 'hold', done: Promise, release }: an accepted /update beeper until its line is posted, or a handover hold
   let downloading = false;
   let holdTimer = null;
-  const busyReason = () => (busy?.kind === 'hold' ? 'a Beeper handover is under way' : 'a Beeper update is already under way');
+  const busyReason = () => ({ hold: 'a Beeper handover is under way', repair: 'a Beeper restart is under way' }[busy?.kind] ?? 'a Beeper update is already under way');
   const refuse = (reason) => ({ started: false, reason, text: `${node()} · ${reason}` });
 
   const load = async () => {
@@ -606,6 +657,26 @@ export function createBeeperUpdate({
     return true;
   }
 
+  // Restarts one connection's Beeper service, the app untouched. holdBridge(on) = that bridge's restart state.
+  // → { ok, why } tried | { available: false, why } no such restart here | { busy: true } not now.
+  async function restartInstall(connection, holdBridge = async () => {}) {
+    if (platform !== 'win32') return { available: false, why: null };
+    if (busy || downloading || restartPending()) return { busy: true };
+    let release;
+    busy = { kind: 'repair', done: new Promise((r) => { release = r; }), release };
+    try {
+      const plan = await dryRun({ restartOnly: true, only: connection });
+      if (!plan?.ok) return { available: false, why: refusalText(plan) };
+      try {
+        await holdBridge(true);
+        const r = await run({ restartOnly: true, only: connection });
+        if (r?.step === 'busy') return { busy: true };
+        return r?.ok ? { ok: true } : { ok: false, why: refusalText(r) };
+      } finally { await holdBridge(false); }
+    } catch (e) { return { ok: false, why: e?.message ?? String(e) }; }
+    finally { busy = null; release(); }
+  }
+
   // What the operator could apply now: { from, to, hint } (hint = the command), else null. Changes nothing.
   async function pending() {
     if (autoUpdateMethod(cfg(), platform).method === 'none') return null;
@@ -647,7 +718,7 @@ export function createBeeperUpdate({
   }
 
   return {
-    tick, check, hold, pending,
+    tick, check, hold, pending, restartInstall,
     update: async (progress) => (await start(progress)).text,
     busy: () => !!busy,
     idle: () => busy?.done ?? Promise.resolve(),

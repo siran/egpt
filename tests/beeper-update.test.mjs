@@ -1073,6 +1073,12 @@ describe.skipIf(process.platform !== 'win32')('beeper-update.ps1 -DryRun on a re
     expect(plan(state())).toEqual({ ok: true, dryRun: true, flow: 'services', from: '4.3.176', to: '4.3.209', install: true, stop: ['egpt-beeper-primary', 'egpt-beeper-secondary'], closeApp: true, start: ['egpt-beeper-primary', 'egpt-beeper-secondary'], relaunchApp: true });
   });
 
+  it('-Only: that service alone restarts, the app untouched, only its permission asked', { timeout: 60_000 }, () => {
+    const s = state({ services: [svc('egpt-beeper-primary', true, false), svc('egpt-beeper-secondary', true, true)] });
+    expect(plan(s, ['-Only', 'secondary'])).toEqual({ ok: true, dryRun: true, flow: 'services', from: '4.3.176', to: '4.3.176', install: false, stop: ['egpt-beeper-secondary'], closeApp: false, start: ['egpt-beeper-secondary'], relaunchApp: false });
+    expect(plan(state({ services: [] }), ['-Only', 'secondary'])).toMatchObject({ ok: false, step: 'service', error: 'no running service egpt-beeper-secondary' });
+  });
+
   it('app-only flow: no Beeper service → no stop/start and no permission check', { timeout: 30_000 }, () => {
     expect(plan(state({ services: [] }))).toEqual({ ok: true, dryRun: true, flow: 'app', from: '4.3.176', to: '4.3.209', install: true, stop: [], closeApp: true, start: [], relaunchApp: true });
     // A service that is installed but not running is left alone, and its permission is never asked.

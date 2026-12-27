@@ -39,8 +39,9 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
     const human = humanTurn(ev);
     let placed = marks ?? [];
     let out = null, row = null, opening = null, working = false, ahead = 0, running = false, replied = false;
-    // A turn whose stimulus carries no mark (a background wake, some reactions): the ⏳ stands in once the model uses a
-    // tool or has run AMBIENT_OPEN_MS. Not at once: a posted bubble cannot be taken back, and the turn may end silent.
+    // A turn whose stimulus carries no mark (a background wake, some reactions, a person's unaddressed line that
+    // refused it): the ⏳ stands in once the model uses a tool or has run AMBIENT_OPEN_MS. Not at once: a posted
+    // bubble cannot be taken back, and the turn may end silent.
     let standIn = false;
     const reaction = ev.kind === 'reaction';
     // A reaction's msgId is its target. Only a being's own message is marked: a mark on anyone else's can reach another
@@ -62,10 +63,10 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
       row(ahead > 0 && !running ? 'queued' : 'working');
     }
 
-    // The mark did not go on: a person's line gets the ⏳ and is from here a bubble line, like the chat's next ones.
+    // The mark did not go on: a person's addressed line gets the ⏳ and is from here a bubble line, like the chat's next ones.
     function refused() {
       if (replied || working || !out?.allowBubble) return;
-      if (reaction) return stand();
+      if (reaction || (human && d.unaddressed)) return stand();
       if (d.quiet || !out.allowBubble()) return;
       d.emoji = false;
       out.begin();
@@ -77,7 +78,11 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
       if (d.replyChatId != null || !markable) return placed;
       const m = !d.emoji ? (d.unaddressed && !reaction ? turns.receipt?.(to, ev) : null)
         : (human || ev.relay?.kind === 'friend') && ev.msgId != null ? turns.train?.(to, ev) : null;
-      if (m) { placed = [m]; m.refused?.then(refused); }
+      if (m) {
+        placed = [m];
+        if (m.refused) m.refused.then(refused);
+        else m.landed?.then((ok) => { if (!ok) refused(); });
+      }
       return placed;
     }
 

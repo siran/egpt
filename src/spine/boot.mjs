@@ -30,7 +30,7 @@ import { readSecret, SHELL_TOKEN_FILE, appPluginTokenFile } from '../secrets.mjs
 // The mouth link: the peer spine that holds the other Beeper account.
 import { peerSpineFrom, createMouthReceiver, speakThroughPeer, startPeerStream, reactThroughPeer, findChatByKey, findChatByLastMessage, findMessageByKey } from '../shell/peer-mouth.mjs';
 import { crossAccountChatKey, LISTENING_REACTION, _msgTimestampMs } from '../bridges/beeper.mjs';
-import { createBeeperUpdate, holdLine } from '../tools/beeper-update.mjs';
+import { createBeeperUpdate, createBeeperRepair, holdLine } from '../tools/beeper-update.mjs';
 import { createEgptUpdate } from '../tools/egpt-update.mjs';
 import { createSandboxPinReleaser } from './sandbox-pins.mjs';
 import { createLateTranscripts } from './late-transcripts.mjs';
@@ -2116,6 +2116,13 @@ ${more}`, 'utf8');
         : Reflect.get(t, k, t)),
     });
   };
+  // A Beeper that is up without its chats (beeper.mjs onDeaf): beeperUpdate restarts that install.
+  const beeperRepair = createBeeperRepair({
+    node: () => getConfig()?.node_name ?? '?',
+    restart: async (name, hold) => (await beeperUpdate?.restartInstall(name, hold)) ?? { available: false, why: null },
+    say: (text) => { log.line?.(`[beeper-repair] ${text}`); return Promise.resolve(logToGroup(text)).catch(() => {}); },
+    now,
+  });
   // `ear` comes from inboundConnections. A bridge is cached by endpoint, so ears are dialled
   // first; everything else is a mouth, unless it is a per-chat ear.
   const bridgeForEndpoint = async (ep, { ear = false, name = null } = {}) => {
@@ -2130,6 +2137,8 @@ ${more}`, 'utf8');
         // The 🎧 mark is a node line placed by `outbound` (built later, read at call time). The chat is
         // recorded here because the mark precedes the note's arrival stamp.
         outboundFor: (chatId) => { rememberArrival(chatId, name); return outbound(null, chatId); },
+        onDeaf: (e) => beeperRepair.deaf(name ?? 'default', e),
+        onHeard: () => beeperRepair.heard(name ?? 'default'),
         earIdentities };   // exempt from "a reaction by a mouth is ours"
       const port = sendGuard.wrap(await createBeeperBridgePort(opts, startBridge ? { start: startBridge } : {}));
       if (ep.networks?.length) log.line?.(`[bridge] connection ${name ? `'${name}' ` : ''}hears only accounts starting ${JSON.stringify(ep.networks)} (networks:) — every other network on it is dropped on arrival; sending is unaffected`);

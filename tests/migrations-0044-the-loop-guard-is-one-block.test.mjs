@@ -2,9 +2,10 @@
 // of the pre-0044 keys (src/loop-guard.mjs loopGuardConfig / inboundOverrideOf) and the rename's own check: no "lasso" left outside this file, the migration
 // and the legacy-key constant.
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as YAML from 'yaml';
 import { loopGuardConfig, inboundOverrideOf, legacyEntryCount, LEGACY_BLOCKS } from '../src/loop-guard.mjs';
@@ -303,28 +304,11 @@ describe('boot() on old per-conversation guard: entries', () => {
 });
 
 describe('the rename is complete', () => {
-  const REPO = fileURLToPath(new URL('..', import.meta.url));
-  const SKIP_DIRS = new Set(['node_modules', '.git']);
-  const TEXT = /\.(mjs|js|cjs|json|md|ya?ml|cmd|ps1|psm1|sh|txt|html|css)$/i;
   const ALLOWED = new Set(['migrations/0044-the-loop-guard-is-one-block.mjs', 'tests/migrations-0044-the-loop-guard-is-one-block.test.mjs']);
-  const walk = (dir) => readdirSync(dir).flatMap((n) => {
-    const p = join(dir, n);
-    const st = statSync(p);
-    if (st.isDirectory()) return SKIP_DIRS.has(n) ? [] : walk(p);
-    return TEXT.test(n) && !/\.disposable\.md$/i.test(n) ? [p] : [];   // gitignored scratch notes are history, not code
-  });
 
-  it('no "lasso" outside 0044 and the legacy-key constant', () => {
-    const hits = [];
-    for (const p of walk(REPO)) {
-      const rel = relative(REPO, p).split(sep).join('/');
-      if (ALLOWED.has(rel)) continue;
-      readFileSync(p, 'utf8').split('\n').forEach((line, i) => {
-        if (!/lasso/i.test(line)) return;
-        if (rel === 'src/loop-guard.mjs' && line.startsWith('export const LEGACY_BLOCKS = ')) return;
-        hits.push(`${rel}:${i + 1}: ${line.trim()}`);
-      });
-    }
-    expect(hits).toEqual([]);
+  it('no "lasso" in a tracked file outside 0044 and the legacy-key constant', () => {
+    const found = execFileSync('git', ['grep', '-inI', 'lasso'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' }).split('\n').filter(Boolean);
+    expect(found.length).toBeGreaterThan(0);   // 0044 itself: the search ran
+    expect(found.filter((l) => !ALLOWED.has(l.split(':')[0]) && !/^src\/loop-guard\.mjs:\d+:export const LEGACY_BLOCKS = /.test(l))).toEqual([]);
   });
 });
