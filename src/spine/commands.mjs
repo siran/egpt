@@ -2033,7 +2033,7 @@ export function createCommands({
     if (!force) {
       const contents = await roomContents(room);
       if (contents.length) {
-        await send?.(ev.chatId, `room ${slug} has content — ${contents.join(', ')} — ${hintOf('rooms', ev)} ${slug} delete force to remove anyway`);
+        await send?.(ev.chatId, `room ${slug} has content — ${contents.join(', ')} — ${hintOf('rooms', ev)} delete force ${slug} to remove anyway`);
         return;
       }
     }

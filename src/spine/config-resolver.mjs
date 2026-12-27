@@ -325,7 +325,7 @@ export function createConfigResolver({
     await _write(paths.conversations,
       '# conversations.readonly.yaml — spine-written. DO NOT EDIT.\n' +
       '# Every conversation + room the spine walked, and the values ITS OWN rungs supplied:\n' +
-      '#   config/conversations.yaml (the entry)  <  <entity>/config.yaml   — nearest wins.\n' +
+      '#   config/conversations.yaml (the entry)  <  config/rooms.yaml (a room)   — nearest wins.\n' +
       '# `source:` names the file each value was read from. Keys resolved purely from the\n' +
       '# node rung are NOT repeated here — they are in config.readonly.yaml. A change takes\n' +
       '# effect automatically on the next inbound message (or at boot/restart); this file is\n' +

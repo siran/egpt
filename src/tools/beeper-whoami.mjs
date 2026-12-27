@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { hostname, networkInterfaces } from 'node:os';
 import { readConfigSync, beeperBlockOf } from './config-io.mjs';
 
-const DEFAULT_PORTS = [23373, 23374, 23375 - 1];  // candidate Beeper ports
+const DEFAULT_PORTS = [23373, 23374];  // candidate Beeper ports
 const TIMEOUT_MS = 6000;
 
 // The connections in config.yaml: `beeper.<name>` with a token, `use` excluded. No base_url
