@@ -53,8 +53,9 @@ export function previewOf({ who, mine = false, text = '', path = null, kind = nu
 
 // beingOf: the limb's (handle or key → { key, name }); fileAt(chat, path): { abs, rel, size } or { why } in the door's folder;
 // mediaNames(chat): the names in its folder's media/; mediaIndex(chat): this node's media index there, '' when none;
-// platformIdOf(chat, id): the platform's id of a message shown by its display id (msg-id.mjs), or null.
-export function createDoorMirror({ panels, beingOf, operator, botName = () => null, node, mimeOf, fileAt, mediaNames = async () => [], mediaIndex = async () => '', platformIdOf = () => null, timeZone = null, now = () => Date.now() }) {
+// platformIdOf(chat, id): the platform's id of a message shown by its display id (msg-id.mjs), or null;
+// signsOf(being key or name): the visible signs that close its posts, outermost first.
+export function createDoorMirror({ panels, beingOf, operator, botName = () => null, node, mimeOf, fileAt, mediaNames = async () => [], mediaIndex = async () => '', platformIdOf = () => null, signsOf = () => [], timeZone = null, now = () => Date.now() }) {
   const keyOf = (label) => { const b = beingOf(label) ?? beingOf(label.toLowerCase()); return b && b.name === label ? b.key : null; };
   const isOperator = (name) => name.toLowerCase() === operator.toLowerCase();
   const unique = (chat, base) => { let id = base; for (let k = 2; chat.log.some((m) => m.id === id); k++) id = `${base}.${k}`; return id; };
@@ -190,6 +191,11 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     const b = name && beingOf(name.toLowerCase());
     return name && (framed || (b?.name === name && b.emoji === emoji)) ? { who: name, text: t.slice(stamp.length) } : null;
   }
+  // A being's text without the signs that close its posts.
+  const unsigned = (text, being) => signsOf(being).reduce((t, sign) => {
+    const s = stripInvisible(String(sign ?? '')).trim();
+    return s && t.endsWith(s) ? t.slice(0, -s.length).trimEnd() : t;
+  }, stripInvisible(text).trimEnd());
   // The newest line a person or a being said, the operator's too, as a list previews it (previewOf), or null.
   function lastLine(entries) {
     const lasted = new Map();   // a voice note's id → its seconds, as its transcription line says them
@@ -211,7 +217,8 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
         text = body.split('\n').filter((l) => { const f = !path && MEDIA_LINE.exec(l.trim()); if (f) path = f[3]; return !f; }).join('\n');
       }
       const said = !keyOf(e.sender) && !who.mine ? spoken(e.sender, text, FRAME.test(e.body)) : null;
-      const last = previewOf({ ...who, text, path, ...said });
+      const being = keyOf(e.sender) ?? said?.who;
+      const last = previewOf({ ...who, path, ...said, text: being ? unsigned(said?.text ?? text, being) : said?.text ?? text });
       if (last) return last;
     }
     return null;

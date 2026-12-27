@@ -3,15 +3,16 @@
 // network's icon, its last message under it. In an app linked to several nodes it is every node's, one list (nodes.js), on
 // one node's page. Searched, sorted (recent, A–Z, network) and pinned (localStorage and the node; the pinned stay on top in
 // the order the operator gave them, moved up and down in a reorder mode). The search and its chips are still there on return
-// (sessionStorage). On top: the search and ⋮ (Today, Work, Pending, sort, reorder, Nodes); a + starts a chat. An operator's
-// first item is a strip: Saved, then every node's beings, each one's own chat (made by a tap when it has none; another
-// node's by egptNative.openBeing); no row of theirs below it unless searched. A being's node is under its name only when
-// another node has one of that name; one of a node not answering is dimmed. A chat with lines from others since it was last
-// opened on this phone is marked: its title bold, a dot or the number (unread.js; a node's `in`). A conversation opens its
-// door, made by POST /app/chats {conversation} when it has none. New chat: a being (GET /app/status), then its own chat or a
-// door into one of its conversations (GET /app/conversations?being=), made by POST /app/chats; or a person or a group (GET
-// /app/people); or a DM contact (GET /app/contacts, v1.0). A guest's being is its own chat at once: a guest has no doors. An
-// operator's picker also has the recent chats, and under the person search the ones that led to opening someone (localStorage).
+// (sessionStorage). On top: the search and ⋮ (Today, Work, Pending, Saved, sort, reorder, Nodes); a + starts a chat. The
+// beings' own chats, every linked node's, are rows like any other (avatar the being's emoji; none until something was said
+// there); the node follows the name only when another node has a being of it, and a row of a node not answering is dimmed.
+// A chat with lines from others since it was last opened on this phone is marked: its title bold, a dot or the number
+// (unread.js; a node's `in`). A conversation opens its door, made by POST /app/chats {conversation} when it has none. New
+// chat: a being (GET /app/status, then every linked node's), then its own chat or a door into one of its conversations (GET
+// /app/conversations?being=), made by POST /app/chats — another node's opens its own chat there (egptNative.openBeing); or a
+// person or a group (GET /app/people); or a DM contact (GET /app/contacts, v1.0). A guest's being is its own chat at once: a
+// guest has no doors. An operator's picker also has the recent chats, and under the person search the ones that led to
+// opening someone (localStorage).
 import { api, BASE } from './api.js';
 import { h, header, whenShort, dayKey, showError, face } from './dom.js';
 import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
@@ -19,7 +20,7 @@ import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
 import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow } from './unread.js';
 import { searcher, hitRow, filterChips, openAt, hitJson, MIN_CHARS } from './find.js';
-import { saved, savedTile } from './saved.js';
+import { saved } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
 import { isOffline, unanswered, savedCopy, offlineBadge, WAIT_MS } from './offline.js';
@@ -75,17 +76,18 @@ export function lineOf(i, beings = []) {
 export async function doorOf(i) { const c = await api('chats', { method: 'POST', body: { conversation: i.conversation } }); return chatHref(c.id); }
 
 // A chat's row, a link to it (a button when it has none here: open(i)): avatar, name, last message, time and unread mark.
-// tag: the "archived" label, shown in a search.
-export function chatRow(i, marks, { guest = false, tag = false, pinned = false, beings = [], open } = {}) {
+// tag: the "archived" label, shown in a search. node: a being's own chat's (ofNode).
+export function chatRow(i, marks, { guest = false, tag = false, pinned = false, beings = [], node = {}, open } = {}) {
   const n = freshOf(marks, i);
   const body = [i.face ? face(i.face) : h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
     h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
+      node.where ? h('span', { class: 'where' }, node.where) : null,
       tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, lineOf(i, beings))),
     h('span', { class: 'side' },
       h('span', { class: 'when' }, pinned ? h('span', { class: 'pinmark', role: 'img', 'aria-label': t('Pinned') }, icon('pin')) : null, h('span', { class: 'time' }, whenShort(i.last_ts))),
       unreadMark(n))];
-  const cls = `row${n ? ' new' : ''}`;
-  return i.chat ? h('a', { class: cls, href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', class: cls, onclick: () => open(i) }, ...body);
+  const attrs = { class: `row${n ? ' new' : ''}${node.down ? ' down' : ''}`, title: node.title };
+  return i.chat ? h('a', { ...attrs, href: chatHref(i.chat) }, ...body) : h('button', { type: 'button', ...attrs, onclick: () => open(i) }, ...body);
 }
 
 // The app's node selector (egptNative), drawn in place of the title: the name, a button for the node list when there are
@@ -106,15 +108,22 @@ const sayNode = () => { if (nodeTitle()) window.egptNative.headerHasNode?.(true)
 sayNode();
 window.addEventListener?.('load', sayNode);
 
-// What a tile adds for its node (at; none: nothing): its name under the being's when another node has one so named. A node
-// not answering (up false): dimmed, since when, all of it as the title.
-function ofNode(name, at, fresh, named) {
-  if (!at) return { cls: '', attrs: {}, lines: [] };
-  const node = at.name || at.node, down = at.up === false;
-  const since = down && at.seen ? t('last seen {time}', { time: whenShort(at.seen) }) : null;
-  const title = down ? [`${name} · ${node}`, since].filter(Boolean).join(', ') : null;
-  return { cls: down ? ' down' : '', attrs: { title, 'aria-label': title && fresh ? `${title}, ${t('New')}` : title },
-    lines: named ? [h('span', { class: 'where' }, node)] : [] };
+const nameOfBeing = (b) => b.name || b.handle;
+// This node's beings, then every other linked node's, each with its node (at; none while one node is linked).
+function beingsOfNodes(mine) {
+  const linked = linkedNodes();
+  if (linked.length < 2) return mine.map((b) => ({ ...b, at: null }));
+  const here = linked.find((n) => n.here);
+  return [...mine.map((b) => ({ ...b, at: here })),
+    ...linked.filter((n) => !n.here).flatMap((n) => n.beings.filter((b) => typeof b?.handle === 'string').map((b) => ({ ...b, at: n })))];
+}
+// What a being's row adds for its node (at; none: nothing): the node's name when another node has a being of that name
+// (all: beingsOfNodes); not answering (down): dimmed, its node and since when as the title.
+function ofNode(name, at, all, down = at?.up === false) {
+  if (!at) return {};
+  const node = at.name || at.node;
+  return { where: all.some((b) => nameOfBeing(b) === name && b.at?.node !== at.node) ? node : null, down,
+    title: down ? [`${name} · ${node}`, at.seen ? t('last seen {time}', { time: whenShort(at.seen) }) : null].filter(Boolean).join(', ') : null };
 }
 
 // A page of another node than the list's: the app was asked for that one (nodes.js), nothing is drawn here.
@@ -131,7 +140,7 @@ export function chatsView() {
   const menu = rowMenu(), holding = press();   // the row menu (a hold) and its hold; archived chats: archive.js
   const el = h('section', { class: 'view chats' },
     h('header', { class: 'bar top' }, search, offlineBadge(), more, top.el),
-    filters, h('div', { class: 'scroll', onscroll: (e) => { holding.stop(); quickReturn(e.currentTarget.scrollTop); } }, list),
+    filters, h('div', { class: 'scroll', onscroll: holding.stop }, list),
     h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const pins = stored(PINS_KEY, pinsOf, new Set());
@@ -156,19 +165,11 @@ export function chatsView() {
   const down = (n) => n.up === false || silentNodes.has(n.node);
   const hereDown = () => isOffline() || linkedNodes().find((n) => n.here)?.up === false;
   const movers = new Map();   // `<key> up|down` → { button, off }, of this draw
-  const strip = h('div', { class: 'strip', onscroll: holding.stop });
   let silent = false;   // nothing to show and the node does not answer
-  const counts = { saved: 0, pending: 0, running: 0 };   // this node's, as last known: the Saved tile and ⋮, before the node says
+  const counts = { saved: 0, pending: 0, running: 0 };   // this node's, as last known, for ⋮ before the node says
   const savedCount = () => (saved.loaded ? saved.count() : counts.saved);
   let known = false;   // whose page this is (guest or not): from the copy, else once status answers
-  let beings = [], stripAt = 0;   // stripAt: its sideways scroll, lost when the list's children are replaced
-  // The strip goes away with the list and comes back, wherever the list is, as soon as it is scrolled back up.
-  let scrolledTo = 0, hiddenBy = 0;
-  function quickReturn(top) {
-    hiddenBy = Math.min(Math.max(hiddenBy + top - scrolledTo, 0), strip.offsetHeight || 0, Math.max(top, 0));
-    scrolledTo = top;
-    strip.style.top = `${-hiddenBy}px`;
-  }
+  let beings = [];
   const readStatus = () => api('status').then((s) => {
     guest = s?.you?.role === 'guest';
     known = true;
@@ -218,13 +219,14 @@ export function chatsView() {
     const n = window.egptNative, linked = linkedNodes();
     const names = linked.length ? linked.map((x) => x.name || x.node) : [n?.nodeName?.() || nodeName];
     const switching = !reader && n?.pickNode && Number(n.nodeCount?.()) > 1;
-    const pinned = rows.filter((i) => pins.has(i.key) && !(i.own && !archived(i))).length;
-    const work = total('running'), open = total('pending');
+    const pinned = rows.filter((i) => pins.has(i.key)).length;
+    const work = total('running'), open = total('pending'), kept = savedCount();
     top.open(null, [
       ...(guest ? [] : [
         entry(t('Today'), go('#/today')),
         entry(t('Work'), go('#/work'), work ? t('{n} running', { n: work }) : null),
         entry(t('Pending'), go('#/pending'), open ? String(open) : null),
+        ...(kept ? [entry(t('Saved'), go('#/saved'), String(kept))] : []),
         entry(t('Sort'), openSort, [SORTS.find(([k]) => k === sort)[1](), ' ', icon('chevron-right')], { class: 'sep' }),
         ...(pinned < 2 ? [] : [entry(ordering ? t('Done reordering') : t('Reorder pinned'), () => { ordering = !ordering; draw(); })])]),
       entry(t('Nodes'), go('#/status'), names.filter(Boolean).join(' · ') || null, { class: 'sep' }),
@@ -245,7 +247,7 @@ export function chatsView() {
     if (isOffline()) return showError(new Error(t('This chat has not been saved on this phone.')));   // no chat of it yet: nothing of it here
     busy = true;
     try {
-      const href = i.being ? chatHref((await api('chats', { method: 'POST', body: { being: i.being } })).id) : await doorOf(i);
+      const href = await doorOf(i);
       if (!gone) location.assign(href);
     } catch (e) { showError(e); } finally { busy = false; }
   }
@@ -311,9 +313,9 @@ export function chatsView() {
     draw();
   };
   const read = (i) => { markRow(i); Object.assign(marks, loadSeen()); draw(); };
-  const options = (i, from, tile = false) => menu.open(i.title, [...(freshOf(marks, i) ? [[t('Mark as read'), () => read(i)]] : []),
+  const options = (i, from) => menu.open(i.title, [...(freshOf(marks, i) ? [[t('Mark as read'), () => read(i)]] : []),
     ...(archived(i) ? [[t('Unarchive'), () => putAway(i)]]
-      : [...(tile ? [] : [[pins.has(i.key) ? t('Unpin') : t('Pin'), () => toggle(i.key)]]), [t('Archive'), () => putAway(i)]])], from);
+      : [[pins.has(i.key) ? t('Unpin') : t('Pin'), () => toggle(i.key)], [t('Archive'), () => putAway(i)]])], from);
   const view = (archivedOnly) => { viewing = archivedOnly; draw(); list.parentNode.scrollTop = 0; };
   // Place a pinned chat one step, past the pinned chat shown next to it; the others keep their places.
   function move(key, dir) {
@@ -330,7 +332,7 @@ export function chatsView() {
   }
   const row = (i, { up = false, down = false } = {}) => {
     const on = pins.has(i.key);
-    const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), beings: speaking, open });
+    const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), beings: speaking, node: nodeOf(i), open });
     if (guest) return main;
     holding.hold(main, { open: () => options(i, main) });
     if (i.at) main.addEventListener('click', (e) => { if (!e.defaultPrevented) markRow(i); });   // seen on every node that has it
@@ -344,37 +346,13 @@ export function chatsView() {
     return h('div', { class: `item${on ? ' pinned' : ''}` }, main, ordering && on && !archived(i) ? moves() : null,
       ordering ? null : h('button', { type: 'button', class: 'opts', 'aria-label': t('Options for {title}', { title: i.title }), title: t('Options'), onclick: (e) => options(i, e.currentTarget) }, icon('ellipsis')));
   };
-  // A being's tile: its own chat (i), else a button that makes it. at: its node, when the app lists several.
-  const tile = (name, emoji, i, being, at, named) => {
-    const n = i ? freshOf(marks, i) : 0;
-    const { cls, attrs, lines } = ofNode(name, at, n, named);
-    const body = [h('span', { class: 'avatar', 'aria-hidden': 'true' }, emoji || '•'), h('span', { class: 'label' }, name), ...lines, unreadMark(n)];
-    if (!i) return h('button', { type: 'button', class: `tile${cls}`, ...attrs, onclick: () => open({ being }) }, ...body);
-    const el = h('a', { class: `tile${n ? ' new' : ''}${cls}`, ...attrs, href: chatHref(i.chat) }, ...body);
-    holding.hold(el, { open: () => options(i, el, true) });
-    return el;
-  };
-  // Another node's being: the app switches there and opens the chat.
-  const away = (b, name, at, named) => {
-    const { cls, attrs, lines } = ofNode(name, at, 0, named);
-    return h('button', { type: 'button', class: `tile${cls}`, ...attrs, onclick: () => window.egptNative.openBeing(at.node, b.handle) },
-      h('span', { class: 'avatar', 'aria-hidden': 'true' }, b.emoji || '•'), h('span', { class: 'label' }, name), ...lines);
-  };
-  // Saved, the beings in the node's order, then own chats of a being it does not list (an archived own chat has no tile);
-  // then the other nodes' beings, in the app's order.
-  function tiles(nodes) {
-    const own = items.filter((i) => i.own), here = nodes.find((n) => n.here);
-    const all = [
-      ...beings.flatMap((b) => {
-        const i = own.find((x) => x.own === b.handle);
-        return i && archived(i) ? [] : [{ name: b.name || b.handle, at: here, make: (named) => tile(b.name || b.handle, b.emoji, i, b.handle, here, named) }];
-      }),
-      ...own.filter((i) => !archived(i) && !beings.some((b) => b.handle === i.own)).map((i) => ({ name: i.title, at: here, make: (named) => tile(i.title, i.emoji, i, null, here, named) })),
-      ...nodes.filter((n) => !n.here).flatMap((n) => n.beings.filter((b) => typeof b?.handle === 'string').map((b) => ({ name: b.name || b.handle, at: n, make: (named) => away(b, b.name || b.handle, n, named) }))),
-    ];
-    const twice = (x) => all.some((y) => y.name === x.name && y.at?.node !== x.at?.node);
-    return [...(savedCount() ? [savedTile(savedCount())] : []), ...all.map((x) => x.make(twice(x)))];
+  // An own chat's node (ofNode); its name is told apart from the other nodes' beings.
+  function nodeOf(i) {
+    if (!i.own) return {};
+    const at = linkedNodes().find((n) => (i.at?.[0].node ? n.node === i.at[0].node : n.here));
+    return ofNode(i.title, several ? at : null, ofNodes, i.at ? i.at[0].down : at?.up === false);
   }
+  let several = false, ofNodes = [];   // more than one node linked; their beings
   const fold1 = (label) => { if (!folded.delete(label)) folded.add(label); keep(FOLDED_KEY, JSON.stringify([...folded])); draw(); };
   const byRecent = (a, b) => b.last_ts - a.last_ts;
   const ORDER = {
@@ -386,34 +364,31 @@ export function chatsView() {
   let speaking = [];   // the beings of every linked node, for the rows' last lines
   function draw() {
     const q = fold(search.value.trim());
-    speaking = guest ? [] : [...beings, ...linkedNodes().flatMap((n) => n.beings)];
+    const linked = guest ? [] : linkedNodes();
+    speaking = guest ? [] : [...beings, ...linked.flatMap((n) => n.beings)];
+    several = linked.length > 1;
+    ofNodes = beingsOfNodes(beings);
     if (last !== null) for (const n of awayNodes()) if (dataOf(n.node)) firstUseOf(marks, n.node, dataOf(n.node).items);
-    rows = mergeRows(items, awayNodes().map((n) => ({ node: n.node, down: down(n), items: dataOf(n.node)?.items ?? [] })), hereDown());
+    rows = mergeRows(items, awayNodes().map((n) => ({ node: n.node, down: down(n), items: dataOf(n.node)?.items ?? [] })), hereDown())
+      .filter((i) => guest || !i.own || i.last_ts);   // an operator's: a being never talked to is in New chat
     const away = rows.filter((i) => archived(i));   // a search looks in them too, labelled
     if (viewing && !away.length) viewing = false;
-    const inStrip = (i) => !q && !guest && !!i.own && !archived(i);
-    const hits = rows.filter((i) => !inStrip(i) && (q ? fold(i.title).includes(q) : archived(i) === viewing)).sort(ORDER[sort]);
+    const hits = rows.filter((i) => (q ? fold(i.title).includes(q) : archived(i) === viewing)).sort(ORDER[sort]);
     const byKey = new Map(hits.map((i) => [i.key, i]));
     const top = [...pins].flatMap((k) => byKey.get(k) ?? []), rest = hits.filter((i) => !pins.has(i.key));
     const head = (...kids) => h('div', { class: 'group' }, ...kids);
     let label = null;
-    ordering &&= rows.filter((i) => pins.has(i.key) && !inStrip(i)).length > 1;
+    ordering &&= rows.filter((i) => pins.has(i.key)).length > 1;
     remember();
-    const linked = !q && !guest && !viewing ? linkedNodes() : [];
     // A redraw that shows nothing else is none: the rows stay (a tap on one is not lost).
     const showing = JSON.stringify([search.value, sort, guest, viewing, ordering, silent, last === null, [...pins], [...folded], beings, savedCount(), linked, dayKey(Date.now()),
-      rows.map((i) => [i, archived(i), freshOf(marks, i)]), items.filter((i) => i.own).map((i) => [i, freshOf(marks, i)]), finder.state]);
+      rows.map((i) => [i, archived(i), freshOf(marks, i)]), finder.state]);
     if (showing === drawn) return;
     drawn = showing;
     movers.clear();
     shown = top.map((i) => i.key);
-    const several = linked.length > 1;
-    const faces = !q && !guest && !viewing ? tiles(several ? linked : []) : [];
-    if (strip.parentNode) stripAt = strip.scrollLeft;
-    strip.replaceChildren(...faces);
     const nodes = [
       ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, icon('chevron-left'), ' ', t('Chats'))))] : []),
-      ...(faces.length ? [strip] : []),
       ...(sort === 'network' && top.length ? [head(t('Pinned'))] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
       ...rest.flatMap((i) => {
         if (sort !== 'network') return [row(i)];
@@ -430,7 +405,6 @@ export function chatsView() {
     const messages = messageNodes(search.value.trim()), filtered = drawFilters(search.value.trim());
     if (!nodes.length && !messages.length) nodes.push(last === null ? h('p', { class: 'muted pad' }, silent ? t('Nothing saved on this phone yet. The node is not answering.') : t('Loading…')) : rows.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
     list.replaceChildren(...(filtered ? [] : nodes), ...messages);   // filtered: only the messages
-    strip.scrollLeft = stripAt;
   }
   function remember() {
     const { filter, facets } = finder.state;
@@ -627,19 +601,28 @@ export function newChatView(handle) {
   // The picker: the beings, the recent chats, the app's DM contacts. The same again is not redrawn.
   let picked = '', live = false;
   function pick(people) {
-    const now = JSON.stringify([beings, people, guest]);
+    const linked = guest ? [] : linkedNodes();
+    const now = JSON.stringify([beings, people, guest, linked]);
     if (now === picked) return;
     picked = now;
-    const being = (b) => [h('span', { class: 'avatar' }, b.emoji || '•'), h('span', { class: 'grow' }, h('span', { class: 'title' }, b.name || b.handle), h('span', { class: 'sub' }, b.handle))];
+    const all = guest ? beings.map((b) => ({ ...b, at: null })) : beingsOfNodes(beings).filter((b) => !b.at || b.at.here || window.egptNative?.openBeing);
+    const being = (b) => {
+      const { where, down, title } = ofNode(nameOfBeing(b), b.at, all);
+      const inside = [h('span', { class: 'avatar' }, b.emoji || '•'), h('span', { class: 'grow' },
+        h('span', { class: 'name' }, h('span', { class: 'title' }, nameOfBeing(b)), where ? h('span', { class: 'where' }, where) : null), h('span', { class: 'sub' }, b.handle))];
+      const attrs = { class: `row${down ? ' down' : ''}`, title };
+      if (b.at && !b.at.here) return h('button', { type: 'button', ...attrs, onclick: () => window.egptNative.openBeing(b.at.node, b.handle) }, ...inside);
+      return guest
+        ? h('button', { type: 'button', ...attrs, onclick: () => open({ being: b.handle }) }, ...inside)
+        : h('a', { ...attrs, href: `#/new/${encodeURIComponent(b.handle)}` }, ...inside);
+    };
     body.replaceChildren(said(t('Who do you want to talk to?')),
-      ...beings.map((b) => (guest
-        ? h('button', { type: 'button', class: 'row', onclick: () => open({ being: b.handle }) }, ...being(b))
-        : h('a', { class: 'row', href: `#/new/${encodeURIComponent(b.handle)}` }, ...being(b)))),
+      ...all.map(being),
       recent,
       ...people.map((p) => h('button', { type: 'button', class: 'row', onclick: () => open({ person: p.id }) },
         h('span', { class: 'avatar' }, icon('user')),
         h('span', { class: 'grow' }, h('span', { class: 'title' }, p.name), h('span', { class: 'sub' }, t('{id} · direct message', { id: p.id }))))));
-    if (!beings.length && !people.length) body.append(said(t('No one to talk to on this node.')));
+    if (!all.length && !people.length) body.append(said(t('No one to talk to on this node.')));
   }
   // Before the node answers: the chats and beings this phone already has (the Chats list's copy, else the worker's).
   function fromCopy(c) {
@@ -707,5 +690,6 @@ export function newChatView(handle) {
   }
   load();
   window.addEventListener('egpt-back', load);
-  return { el, dispose() { gone = true; clearTimeout(typed); window.removeEventListener('egpt-back', load); } };
+  if (who) window.addEventListener('egpt-beings', load);   // the linked nodes or their beings changed (the app says so)
+  return { el, dispose() { gone = true; clearTimeout(typed); window.removeEventListener('egpt-back', load); window.removeEventListener('egpt-beings', load); } };
 }

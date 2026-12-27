@@ -1,5 +1,5 @@
 // app-ui-i18n.test.mjs — the web UI's language (src/bridges/app-ui/i18n.js): lang() (the app's egptNative.lang, else the page's own
-// localStorage choice, else the phone's navigator.language, else English), t() with interpolation and the 1 / many plural, the
+// localStorage choice, else the phone's navigator.language, else English), t() with interpolation, the
 // dictionary that has an entry for every literal given to t() in the page's files, and one real view in both languages.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { openMenu } from './app-ui-menu.helper.mjs';
@@ -96,20 +96,14 @@ describe('t()', () => {
     expect(t('Not in the dictionary')).toBe('Not in the dictionary');
   });
 
-  it('{vars} are filled, numbers as the language writes them; an unknown {var} stays; the 1 / many plural of the Saved tile', async () => {
+  it('{vars} are filled, numbers as the language writes them; an unknown {var} stays', async () => {
     const { t } = await lib();
-    expect(t('{n} messages', { n: 1234 })).toBe('1,234 messages');
+    expect(t('{n} new', { n: 1234 })).toBe('1,234 new');
     expect(t('Updated {time}', { time: '10:00' })).toBe('Updated 10:00');
     expect(t('Updated {time}', {})).toBe('Updated {time}');
     store.set('egpt-lang', 'es');
-    expect(t('{n} messages', { n: 3 })).toBe('3 mensajes');
-    expect(t('1 message')).toBe('1 mensaje');
+    expect(t('{n} new', { n: 3 })).toBe('3 nuevos');
     expect(t('Updated {time}', { time: '10:00' })).toBe('Actualizado a las 10:00');
-    const { savedTile } = await import('../src/bridges/app-ui/saved.js');
-    const sub = (n) => savedTile(n).title;
-    expect([sub(1), sub(2)]).toEqual(['1 mensaje', '2 mensajes']);
-    store.set('egpt-lang', 'en');
-    expect([sub(1), sub(2)]).toEqual(['1 message', '2 messages']);
   });
 
   it('dates follow the language: Hoy / Today, and the weekday and month of that language', async () => {

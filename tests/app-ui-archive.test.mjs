@@ -164,9 +164,9 @@ describe('the menu of a row', () => {
 describe('archived chats', () => {
   it('Archive takes a chat out of the list, whatever the sort; one row "Archived (n)" ends the list, and only when there is one', async () => {
     const t = await show();
-    expect(t.titles()).toEqual(['Trabajo', 'Alfa', 'Familia', 'Zeta']);
+    expect(t.titles()).toEqual(['Trabajo', 'Alfa', 'Familia', 'Zeta', 'E']);
     t.archive('Alfa');
-    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'Archived (1)']);
+    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'E', 'Archived (1)']);
     expect(JSON.parse(store.get(ARCH))).toEqual(['whatsapp/alfa']);
     for (const k of ['name', 'network']) { sortBy(t.v, k); expect(t.titles()).not.toContain('Alfa'); expect(t.titles().at(-1)).toBe('Archived (1)'); }
     t.archive('Zeta');
@@ -185,11 +185,11 @@ describe('archived chats', () => {
     t.click(t.entry('Unarchive'));
     expect(t.titles()).toEqual(['[chevron-left] Chats', 'Alfa']);
     t.click(t.rowOf('[chevron-left] Chats'));
-    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'Archived (1)']);   // Zeta back where recent puts it
+    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'E', 'Archived (1)']);   // Zeta back where recent puts it
     t.click(t.rowOf('Archived (1)'));
     t.click(t.label('Options for Alfa'));
     t.click(t.entry('Unarchive'));
-    expect(t.titles()).toEqual(['Trabajo', 'Alfa', 'Familia', 'Zeta']);   // none left: the main list, no Archived row
+    expect(t.titles()).toEqual(['Trabajo', 'Alfa', 'Familia', 'Zeta', 'E']);   // none left: the main list, no Archived row
     expect(JSON.parse(store.get(ARCH))).toEqual([]);
     t.v.dispose();
   });
@@ -222,19 +222,19 @@ describe('archived chats', () => {
     t.click(t.rowOf('Archived (1)'));
     t.click(t.label('Options for Zeta'));
     t.click(t.entry('Unarchive'));
-    expect(t.titles()).toEqual(['Alfa', 'Trabajo', 'Familia', 'Zeta']);
+    expect(t.titles()).toEqual(['Alfa', 'Trabajo', 'Familia', 'Zeta', 'E']);
     t.v.dispose();
   });
 
   it('kept on this phone: a new visit finds them; a key of a chat that is gone is not counted and does no harm; a broken value is shown and ignored', async () => {
     store.set(ARCH, JSON.stringify(['whatsapp/alfa', 'whatsapp/gone']));
     let t = await show();
-    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'Archived (1)']);
+    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'E', 'Archived (1)']);
     t.v.dispose();
     for (const bad of ['not json', '{"no":1}']) {
       store.set(ARCH, bad);
       t = await show();
-      expect(t.titles()).toEqual(['Trabajo', 'Alfa', 'Familia', 'Zeta']);
+      expect(t.titles()).toEqual(['Trabajo', 'Alfa', 'Familia', 'Zeta', 'E']);
       expect(document.getElementById('error').textContent).toBeTruthy();
       t.v.dispose();
     }
@@ -242,7 +242,7 @@ describe('archived chats', () => {
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
     t = await show();
     t.archive('Alfa');
-    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'Archived (1)']);   // works for the visit
+    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'E', 'Archived (1)']);   // works for the visit
     t.v.dispose();
   });
 
@@ -266,7 +266,7 @@ describe('what is new in the archived', () => {
     convs.find((c) => c.conversation === 'whatsapp/alfa').in = [100, 200];
     t = await show();
     expect([mark(t).className, mark(t).text(), mark(t)['aria-label']]).toEqual(['unread n', '2', '2 new']);
-    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'Archived (1)']);
+    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'E', 'Archived (1)']);
     t.v.dispose();
     store.set('egpt-chats-count', 'off');
     t = await show();
@@ -286,7 +286,7 @@ describe('searching', () => {
     expect(t.titles()).toEqual(['Zeta']);
     expect(t.v.el.all((e) => e.className === 'archtag')).toEqual([]);
     await t.type('');
-    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'Archived (1)']);
+    expect(t.titles()).toEqual(['Trabajo', 'Familia', 'Zeta', 'E', 'Archived (1)']);
     t.v.dispose();
   });
 

@@ -165,7 +165,7 @@ describe('the counter', () => {
     const { chatsView } = await import('../src/bridges/app-ui/chats.js');
     const v = chatsView();
     await flush();
-    const badge = () => v.el.find((e) => e.className === 'strip').find((e) => /\bunread\b/.test(e.className));
+    const badge = () => v.el.find((e) => e.className === 'list').find((e) => /\bunread\b/.test(e.className));
     expect(badge().text()).toBe('1');
     native = { chatsCount: () => 'off' };
     win.dispatchEvent(new Event('egpt-count'));

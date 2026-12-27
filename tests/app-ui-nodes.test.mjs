@@ -111,9 +111,9 @@ describe('one list for every node', () => {
     expect(rows.map((r) => r.face)).toEqual([expect.objectContaining({ pic: 'here' }), { group: true }]);
   });
 
-  it('a conversation once, by its id; the newest last line and time of all nodes; another node\'s own chats are not rows', async () => {
+  it('a conversation once, by its id; the newest last line and time of all nodes; another node\'s own chats are rows of their own', async () => {
     const t = await show();
-    expect(t.titles()).toEqual(['Family', 'Only there', 'Only here']);
+    expect(t.titles()).toEqual(['Family', 'Only there', 'Only here', 'E']);
     expect(t.part(t.row('Family'), 'sub')).toBe('You: newer line');
     expect(new Set(asked.map(([n, p]) => `${n} ${p}`))).toEqual(new Set(['n2 chats', 'n2 conversations', 'n2 pending', 'n2 node/work']));
     expect(new Set(asked.map((a) => a[2])).size).toBe(asked.length);   // an id per request
@@ -125,7 +125,7 @@ describe('one list for every node', () => {
     nodes[1].up = false;
     silent.add('n2');
     const t = await show({ wait: false });
-    expect(t.titles()).toEqual(['Family', 'Only there', 'Only here']);
+    expect(t.titles()).toEqual(['Family', 'Only there', 'Only here', 'E']);
     t.v.dispose();
   });
 

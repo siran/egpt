@@ -45,24 +45,23 @@ export function nodeReader() {
 }
 
 // One list of this node's rows (chats.js itemsOf) and the other nodes' (others: [{ node, down, items }]): a conversation
-// once; another node's app chats with a person stay its own rows; the beings' own chats are the strip's. A row another node
+// once; another node's app chats (with a person, or a being's own) stay its own rows. A row another node
 // has too says where it is (at: [{ node (null: here), chat, conversation, in, down, seen: its mark's key }]) and where it
 // opens (away: the at of another node; else here): here if up, else another node that is up, else the copy here.
 export function mergeRows(mine, others, hereDown) {
   const rows = new Map(mine.map((i) => [i.key, [{ node: null, item: i, down: hereDown }]]));
   for (const { node, down, items } of others) {
     for (const i of items) {
-      if (i.own) continue;
       const key = i.key.startsWith('app:') ? `${node} ${i.key}` : i.key;
       if (!rows.has(key)) rows.set(key, []);
       // Its picture is that node's own (a text-only nodeRead cannot bring it): the icon.
-      rows.get(key).push({ node, item: { ...i, key, ...(i.face ? { face: { group: i.face.group } } : {}) }, down });
+      rows.get(key).push({ node, mark: `${node} ${i.key}`, item: { ...i, key, ...(i.face ? { face: { group: i.face.group } } : {}) }, down });
     }
   }
   return [...rows.values()].map((sources) => {
     if (sources.length === 1 && !sources[0].node) return sources[0].item;
     const base = sources[0].item, byTime = sources.map((s) => s.item).sort((a, b) => b.last_ts - a.last_ts);
-    const at = sources.map(({ node, item, down }) => ({ node, chat: item.chat, conversation: item.conversation, in: item.in, down, seen: node ? `${node} ${base.key}` : base.key }));
+    const at = sources.map(({ node, mark, item, down }) => ({ node, chat: item.chat, conversation: item.conversation, in: item.in, down, seen: mark ?? base.key }));
     const here = at.find((a) => !a.node), open = here && !here.down ? here : at.find((a) => a.node && !a.down) ?? here ?? at[0];
     return { ...base, last_ts: byTime[0].last_ts, last: byTime.find((i) => i.last)?.last, at, chat: open.node ? null : open.chat, away: open.node ? open : null };
   });

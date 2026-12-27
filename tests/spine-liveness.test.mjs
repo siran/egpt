@@ -65,7 +65,7 @@ function build({ turnWork, stop = { present: false }, mouth = null, timeZone = u
     // how a finished one ended, as its session's CLI said it (boot: the pool's) — completed, unless a test says otherwise
     backgroundOutcome,
     say: async (o) => { said.push(o); return true; },
-    identity: { build: (m) => ({ ...m, line: m.body }), spineEvent: async (surface, chatId) => ({ surface, chatId }) },
+    identity: { build: (m) => ({ ...m, line: m.line ?? m.body }), spineEvent: async (surface, chatId) => ({ surface, chatId }) },
     router: { resolve: (ev) => ({ being: /^@leo\b/.test(ev.body) ? 'leo' : 'egpt', mention: { atEStart: true, atEAnywhere: true } }) },
     gating: { async decide() { return { mode: 'mention', receives: true, mayReply: true, sendToEgpt: 'mode' }; }, surfaces: (d) => d.mayReply },
     sender: createSender({ bridge, peerMouth, publicOf, bodyEmojiOf: () => '🐶', labelOf: () => 'E' }),
@@ -96,10 +96,10 @@ describe('liveness — a turn in flight is node work', () => {
   it('listed as a running "turn" (being, chat, the line, when it began) while it runs; told at its start and end; gone after', async () => {
     const told = [];
     const b = build({ turnWork: (x) => told.push(x) });
-    const done = b.bridge.emit(mention('@e  long   job'));
+    const done = b.bridge.emit({ ...mention('@e  long   job'), line: 'An@[fam].wa (09:00) #m1: @e  long   job' });
     await flush();
     at(3 * min);
-    expect(b.spine.liveTurns()).toEqual([{ id: expect.any(String), kind: 'turn', being: 'egpt', chat: { surface: 'whatsapp', id: CHAT, title: 'fam' }, title: expect.stringContaining('long job'), state: 'running', started_ts: T0, minutes: 3 }]);
+    expect(b.spine.liveTurns()).toEqual([{ id: expect.any(String), kind: 'turn', being: 'egpt', chat: { surface: 'whatsapp', id: CHAT, title: 'fam' }, title: '@e long job', state: 'running', started_ts: T0, minutes: 3 }]);
     expect(told.map((x) => x.state)).toEqual(['running']);
     b.brain.calls[0].release('ok');
     await done;

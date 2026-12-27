@@ -69,8 +69,9 @@ export function createLiveness({ sender, allBackground = null, outcomeOf = null,
   const turns = new Set();     // { out, being, ev, chat, auto, since, last, status }
   let turnSeq = 0;
   // A turn as the node's Work lists it (kind "turn"): its id, being, chat, the line it answers, when it began; onTurn hears it start and end.
+  // Titled by the message alone: ev.line is the whole dispatch line, its header first.
   const turnItem = (x, state = 'running', t = now()) => ({ id: x.id, kind: 'turn', being: x.being, chat: { surface: x.ev.surface ?? null, id: x.ev.chatId ?? null, title: x.ev.chatName ?? null },
-    title: String(x.ev.line ?? x.ev.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'turn', state, started_ts: x.since, minutes: Math.floor((t - x.since) / 60_000), ...(state === 'running' ? {} : { ended_ts: t }) });
+    title: String(x.ev.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'turn', state, started_ts: x.since, minutes: Math.floor((t - x.since) / 60_000), ...(state === 'running' ? {} : { ended_ts: t }) });
   const tellTurn = (x, state) => { try { onTurn(turnItem(x, state)); } catch (e) { note(`liveness: onTurn threw — ${e?.message ?? e}`); } };
   const bg = new Map();        // chatId → { being, ev, chat, auto, reply, last, posted, changed, seen, done, quiet, asks }; `being` posts it
   const chatNames = new Map(); // chatId → the chat's name, for the logging-group line
