@@ -2,7 +2,7 @@
 // operator, every conversation with a being on it (GET /app/conversations), each once, named by its own name with its
 // network's icon, its last message under it. In an app linked to several nodes it is every node's, one list (nodes.js), on
 // one node's page. Searched, sorted (recent, A–Z, network) and pinned (localStorage and the node; the pinned stay on top in
-// the order the operator gave them, moved up and down in a reorder mode). The search and its chips are still there on return
+// the order the operator gave them, moved up and down in a reorder mode; a being too, from New chat, with no chat yet). The search and its chips are still there on return
 // (sessionStorage). On top: the search and ⋮ (Today, Notes, Links, Work, Pending, Saved, sort, reorder, Nodes); a + starts a chat. The
 // beings' own chats, every linked node's, are rows like any other (avatar the being's emoji; none until something was said
 // there); the node follows the name only when another node has a being of it, and a row of a node not answering is dimmed.
@@ -39,6 +39,38 @@ function stored(key, parse, fallback) {
 function keep(key, v) { try { localStorage.setItem(key, v); } catch (e) { showError(e); } }
 const listOf = (what) => (v) => { const a = JSON.parse(v); if (!Array.isArray(a)) throw new Error(`${what}: not a list`); return new Set(a); };
 const pinsOf = listOf('pinned chats'), foldedOf = listOf('folded networks');
+
+// The pins: the node holds them; localStorage is the cache for when it cannot be reached. changed(): others came. Two views'
+// books (the list, New chat beside it) follow each other (egpt-pins).
+function pinBook(changed) {
+  const keys = stored(PINS_KEY, pinsOf, new Set());
+  let edited = false, gone = false;
+  const put = () => api('pins', { method: 'PUT', body: { pins: [...keys] } }).catch(() => {});
+  const set = (list) => { keys.clear(); list.forEach((k) => keys.add(k)); };
+  const onPins = (e) => { if (e.detail !== keys) { edited = true; set(e.detail); changed(); } };
+  window.addEventListener('egpt-pins', onPins);
+  return {
+    keys, set,
+    save() {
+      edited = true;
+      keep(PINS_KEY, JSON.stringify([...keys]));
+      put();
+      window.dispatchEvent(Object.assign(new Event('egpt-pins'), { detail: keys }));
+    },
+    async load() {
+      const remote = (await api('pins').catch(() => null))?.pins;
+      if (gone || !Array.isArray(remote) || edited) return;
+      if (!remote.length) { if (keys.size) put(); return; }   // first time: the phone's go up
+      set(remote);
+      keep(PINS_KEY, JSON.stringify(remote));
+      changed();
+    },
+    dispose() { gone = true; window.removeEventListener('egpt-pins', onPins); },
+  };
+}
+// The pin of a being whose own chat may not exist yet; node: another one's, null here.
+const beingKey = (node, handle) => `${node ? `${node} ` : ''}being:${handle}`;
+const nodeOfBeing = (b) => (b.at && !b.at.here ? b.at.node : null);
 
 // A conversation's face (dom.js), from how the node lists it.
 const faceOf = (c, of) => ({ of, pic: c.pic, group: c.group });
@@ -145,7 +177,11 @@ export function chatsView() {
     filters, h('div', { class: 'scroll', onscroll: holding.stop }, list),
     h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
-  const pins = stored(PINS_KEY, pinsOf, new Set());
+  const book = pinBook(() => { if (!gone && last) draw(); }), pins = book.keys;
+  // The keys a row may be pinned by: its own; a being's own chat's, the being's too.
+  const pinKeys = (i) => (i.own && !i.start ? [i.key, beingKey(i.at?.[0].node ?? null, i.own)] : [i.key]);
+  const pinOf = (i) => pinKeys(i).find((k) => pins.has(k)) ?? null;
+  const unpin = (i) => pinKeys(i).filter((k) => pins.delete(k)).length > 0;
   const folded = stored(FOLDED_KEY, foldedOf, new Set());
   const archive = archiveStore();
   let viewing = false;   // the archived chats are the list
@@ -229,7 +265,7 @@ export function chatsView() {
     const n = window.egptNative, linked = linkedNodes();
     const names = linked.length ? linked.map((x) => x.name || x.node) : [n?.nodeName?.() || nodeName];
     const switching = !reader && n?.pickNode && Number(n.nodeCount?.()) > 1;
-    const pinned = rows.filter((i) => pins.has(i.key)).length;
+    const pinned = rows.filter(pinOf).length;
     const work = total('running'), open = total('pending'), kept = savedCount();
     top.open(null, [
       ...(guest ? [] : [
@@ -253,12 +289,13 @@ export function chatsView() {
   const openThere = ({ node, chat, conversation }) => window.egptNative.openChat(node, chat ?? '', chat ? '' : conversation ?? '');
   let left = null;   // the row last opened on another node: seen up to what came meanwhile, when this page is shown again
   async function open(i) {
+    if (i.start && nodeOfBeing(i.start)) return window.egptNative.openBeing(i.start.at.node, i.start.handle);
     if (i.away) { markRow(i); left = i.key; openThere(i.away); return draw(); }
     if (busy) return;
     if (isOffline()) return showError(new Error(t('This chat has not been saved on this phone.')));   // no chat of it yet: nothing of it here
     busy = true;
     try {
-      const href = await doorOf(i);
+      const href = i.start ? chatHref((await api('chats', { method: 'POST', body: { being: i.start.handle } })).id) : await doorOf(i);
       if (!gone) location.assign(href);
     } catch (e) { showError(e); } finally { busy = false; }
   }
@@ -300,35 +337,18 @@ export function chatsView() {
     filters.scrollLeft = at;
     return live && !!(s.filter.in != null || s.filter.who != null || s.filter.mine);
   }
-  // The node holds the pins; localStorage is the cache for when it cannot be reached.
-  let pinsEdited = false;
-  const savePins = () => {
-    pinsEdited = true;
-    keep(PINS_KEY, JSON.stringify([...pins]));
-    api('pins', { method: 'PUT', body: { pins: [...pins] } }).catch(() => {});
-  };
-  const loadPins = async () => {
-    await seen;
-    if (guest || gone) return;
-    const remote = (await api('pins').catch(() => null))?.pins;
-    if (!Array.isArray(remote) || pinsEdited) return;
-    if (!remote.length) { if (pins.size) api('pins', { method: 'PUT', body: { pins: [...pins] } }).catch(() => {}); return; }   // first time: the phone's go up
-    pins.clear();
-    remote.forEach((k) => pins.add(k));
-    keep(PINS_KEY, JSON.stringify(remote));
-    if (!gone && last) draw();
-  };
+  const loadPins = () => seen.then(() => (guest || gone ? null : book.load()));
   loadPins();
-  const toggle = (key) => { if (!pins.delete(key)) pins.add(key); savePins(); draw(); };
+  const toggle = (i) => { if (!unpin(i)) pins.add(i.key); book.save(); draw(); };
   const archived = (i) => !guest && archive.has(i.key);
   const putAway = (i) => {   // archiving unpins; unarchiving leaves it where the sort puts it
-    if (archive.toggle(i.key) && pins.delete(i.key)) savePins();
+    if (archive.toggle(i.key) && unpin(i)) book.save();
     draw();
   };
   const read = (i) => { markRow(i); Object.assign(marks, loadSeen()); draw(); };
   const options = (i, from) => menu.open(i.title, [...(freshOf(marks, i) ? [[t('Mark as read'), () => read(i)]] : []),
     ...(archived(i) ? [[t('Unarchive'), () => putAway(i)]]
-      : [[pins.has(i.key) ? t('Unpin') : t('Pin'), () => toggle(i.key)], [t('Archive'), () => putAway(i)]])], from);
+      : [[pinOf(i) ? t('Unpin') : t('Pin'), () => toggle(i)], ...(i.start ? [] : [[t('Archive'), () => putAway(i)]])])], from);
   const view = (archivedOnly) => { viewing = archivedOnly; draw(); list.parentNode.scrollTop = 0; };
   // Place a pinned chat one step, past the pinned chat shown next to it; the others keep their places.
   function move(key, dir) {
@@ -336,9 +356,8 @@ export function chatsView() {
     if (nb == null) return;
     const order = [...pins].filter((k) => k !== key);
     order.splice(order.indexOf(nb) + (dir === 'up' ? 0 : 1), 0, key);
-    pins.clear();
-    order.forEach((k) => pins.add(k));
-    savePins();
+    book.set(order);
+    book.save();
     draw();
     const [here, other] = dir === 'up' ? ['up', 'down'] : ['down', 'up'];
     [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
@@ -353,7 +372,7 @@ export function chatsView() {
     }
   }
   const row = (i, { up = false, down = false } = {}) => {
-    const on = pins.has(i.key);
+    const key = pinOf(i), on = key != null;
     const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), beings: speaking, node: nodeOf(i), open });
     drawnRows.push([main, i]);
     if (guest) return main;
@@ -361,8 +380,8 @@ export function chatsView() {
     if (i.at) main.addEventListener('click', (e) => { if (!e.defaultPrevented) markRow(i); });   // seen on every node that has it
     const moves = () => ['up', 'down'].map((dir) => {
       const off = !(dir === 'up' ? up : down);
-      const button = h('button', { type: 'button', class: 'move', 'aria-label': dir === 'up' ? t('Move {title} up', { title: i.title }) : t('Move {title} down', { title: i.title }), title: dir === 'up' ? t('Move up') : t('Move down'), disabled: off, onclick: () => move(i.key, dir) }, icon(dir === 'up' ? 'arrow-up' : 'arrow-down'));
-      movers.set(`${i.key} ${dir}`, { button, off });
+      const button = h('button', { type: 'button', class: 'move', 'aria-label': dir === 'up' ? t('Move {title} up', { title: i.title }) : t('Move {title} down', { title: i.title }), title: dir === 'up' ? t('Move up') : t('Move down'), disabled: off, onclick: () => move(key, dir) }, icon(dir === 'up' ? 'arrow-up' : 'arrow-down'));
+      movers.set(`${key} ${dir}`, { button, off });
       return button;
     });
     // The row's options are a hold; the button is for a keyboard or a screen reader, on screen only while focused.
@@ -372,10 +391,18 @@ export function chatsView() {
   // An own chat's node (ofNode); its name is told apart from the other nodes' beings.
   function nodeOf(i) {
     if (!i.own) return {};
+    if (i.start) return ofNode(i.title, several ? i.start.at : null, ofNodes, !!nodeOfBeing(i.start) && down(i.start.at));
     const at = linkedNodes().find((n) => (i.at?.[0].node ? n.node === i.at[0].node : n.here));
     return ofNode(i.title, several ? at : null, ofNodes, i.at ? i.at[0].down : at?.up === false);
   }
   let several = false, ofNodes = [];   // more than one node linked; their beings
+  // The pinned beings with no own chat yet, as rows (start: the being).
+  function unmet() {
+    const met = new Set(rows.flatMap(pinKeys));
+    return ofNodes.map((b) => [beingKey(nodeOfBeing(b), b.handle), b])
+      .filter(([k, b]) => pins.has(k) && !met.has(k) && (!nodeOfBeing(b) || window.egptNative?.openBeing))
+      .map(([key, b]) => ({ key, title: nameOfBeing(b), surface: 'app', emoji: b.emoji || '•', chat: null, last_ts: 0, own: b.handle, sub: t('{being} · own chat', { being: b.handle }), start: b }));
+  }
   const fold1 = (label) => { if (!folded.delete(label)) folded.add(label); keep(FOLDED_KEY, JSON.stringify([...folded])); draw(); };
   const byRecent = (a, b) => b.last_ts - a.last_ts;
   const ORDER = {
@@ -393,15 +420,16 @@ export function chatsView() {
     ofNodes = beingsOfNodes(beings);
     if (last !== null) for (const n of awayNodes()) if (dataOf(n.node)) firstUseOf(marks, n.node, dataOf(n.node).items);
     rows = mergeRows(items, awayNodes().map((n) => ({ node: n.node, down: down(n), items: dataOf(n.node)?.items ?? [] })), hereDown())
-      .filter((i) => guest || !i.own || i.last_ts);   // an operator's: a being never talked to is in New chat
+      .filter((i) => guest || !i.own || i.last_ts || pinOf(i));   // an operator's: a being never talked to is in New chat, or pinned
+    if (last !== null && !guest) rows.push(...unmet());
     const away = rows.filter((i) => archived(i));   // a search looks in them too, labelled
     if (viewing && !away.length) viewing = false;
     const hits = rows.filter((i) => (q ? fold(i.title).includes(q) : archived(i) === viewing)).sort(ORDER[sort]);
-    const byKey = new Map(hits.map((i) => [i.key, i]));
-    const top = [...pins].flatMap((k) => byKey.get(k) ?? []), rest = hits.filter((i) => !pins.has(i.key));
+    const byPin = new Map(hits.map((i) => [pinOf(i), i]));
+    const top = [...pins].flatMap((k) => byPin.get(k) ?? []), rest = hits.filter((i) => !pinOf(i));
     const head = (...kids) => h('div', { class: 'group' }, ...kids);
     let label = null;
-    ordering &&= rows.filter((i) => pins.has(i.key)).length > 1;
+    ordering &&= rows.filter(pinOf).length > 1;
     remember();
     const open = openShown && !document.hidden ? rows.find(isOpen) : null;   // the chat being read is seen
     if (open && freshOf(marks, open)) { markRow(open); Object.assign(marks, loadSeen()); }
@@ -412,7 +440,7 @@ export function chatsView() {
     drawn = showing;
     movers.clear();
     drawnRows.length = 0;
-    shown = top.map((i) => i.key);
+    shown = top.map(pinOf);
     const nodes = [
       ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, icon('chevron-left'), ' ', t('Chats'))))] : []),
       ...(sort === 'network' && top.length ? [head(t('Pinned'))] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
@@ -559,7 +587,7 @@ export function chatsView() {
     markOpen();
     if (id && kept && !kept.chats.some((c) => c.id === id)) later();
   }
-  return { el, back, select, dispose() { gone = true; clearTimeout(waited); stop(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
+  return { el, back, select, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } };
 }
 
 const PEOPLE_PAUSE_MS = 400, FOUND_MAX = 8, RECENT_MAX = 10;
@@ -635,10 +663,22 @@ export function newChatView(handle) {
   who?.addEventListener('input', () => look(PEOPLE_PAUSE_MS));
 
   // The picker: the beings, the recent chats, the app's DM contacts. The same again is not redrawn.
-  let picked = '', live = false;
+  let picked = '', live = false, persons = [];
+  const book = handle ? null : pinBook(() => { if (picked) pick(persons); });
+  // The key a being's own chat is pinned by in the list, from the lists as last kept there.
+  function ownKey(node, being) {
+    const c = stored(node ? NODE_KEY + node : CACHE_KEY, (v) => JSON.parse(v), null)?.chats?.find((x) => !x.conversation && x.kind !== 'dm' && x.being === being);
+    return c && (node ? `${node} ${c.id}` : c.id);
+  }
+  function pinButton(b) {
+    const keys = [beingKey(nodeOfBeing(b), b.handle), ownKey(nodeOfBeing(b), b.handle)].filter(Boolean), on = keys.some((k) => book.keys.has(k)), label = on ? t('Unpin') : t('Pin');
+    const toggle = () => { if (on) keys.forEach((k) => book.keys.delete(k)); else book.keys.add(keys[0]); book.save(); pick(persons); };
+    return h('button', { type: 'button', class: on ? 'pin on' : 'pin', 'aria-label': `${label}: ${nameOfBeing(b)}`, title: label, 'aria-pressed': String(on), onclick: toggle }, icon('pin'));
+  }
   function pick(people) {
+    persons = people;
     const linked = guest ? [] : linkedNodes();
-    const now = JSON.stringify([beings, people, guest, linked]);
+    const now = JSON.stringify([beings, people, guest, linked, [...book.keys]]);
     if (now === picked) return;
     picked = now;
     const all = guest ? beings.map((b) => ({ ...b, at: null })) : beingsOfNodes(beings).filter((b) => !b.at || b.at.here || window.egptNative?.openBeing);
@@ -653,7 +693,7 @@ export function newChatView(handle) {
         : h('a', { ...attrs, href: `#/new/${encodeURIComponent(b.handle)}` }, ...inside);
     };
     body.replaceChildren(said(t('Who do you want to talk to?')),
-      ...all.map(being),
+      ...all.map((b) => (guest ? being(b) : h('div', { class: 'item' }, being(b), pinButton(b)))),
       recent,
       ...people.map((p) => h('button', { type: 'button', class: 'row', onclick: () => open({ person: p.id }) },
         h('span', { class: 'avatar' }, icon('user')),
@@ -696,6 +736,7 @@ export function newChatView(handle) {
         seek.hidden = !status.people || guest;
         if (guest) { items = []; recent.replaceChildren(); under(); }
         pick(contacts.filter((c) => c.kind === 'person'));
+        if (!guest) book.load();
         return;
       }
       b = beings.find((x) => x.handle === handle) ?? { handle, name: handle, emoji: '' };
@@ -727,5 +768,5 @@ export function newChatView(handle) {
   load();
   window.addEventListener('egpt-back', load);
   if (who) window.addEventListener('egpt-beings', load);   // the linked nodes or their beings changed (the app says so)
-  return { el, dispose() { gone = true; clearTimeout(typed); window.removeEventListener('egpt-back', load); window.removeEventListener('egpt-beings', load); } };
+  return { el, dispose() { gone = true; clearTimeout(typed); book?.dispose(); window.removeEventListener('egpt-back', load); window.removeEventListener('egpt-beings', load); } };
 }

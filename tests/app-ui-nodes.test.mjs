@@ -73,11 +73,12 @@ beforeEach(() => {
   vi.stubGlobal('document', doc);
   vi.stubGlobal('location', loc);
   vi.stubGlobal('history', hist);
-  vi.stubGlobal('fetch', vi.fn(async (url) => {
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
     const path = url.slice('/app/'.length);
     if (path === 'status') return json({ node: 'kg', you: { role: 'operator' }, beings: [{ handle: 'e', name: 'E' }] });
-    if (path === 'chats') return json(here.chats);
+    if (path === 'chats') return json(init?.method === 'POST' ? here.made : here.chats);
     if (path === 'conversations') return json(here.convs);
+    if (path === 'contacts') return json([]);
     if (path === 'pending') return json(pending);
     if (path === 'node/work') return json(work);
     if (path.startsWith('search?')) return json(found.n1);
@@ -207,6 +208,68 @@ describe('one list for every node', () => {
     expect(native.toList).toHaveBeenCalledTimes(1);
     expect(own.titles()).toContain('Only here');
     own.v.dispose();
+  });
+});
+
+describe('a being pinned from New chat', () => {
+  const pick = async () => {
+    const { newChatView } = await import('../src/bridges/app-ui/chats.js');
+    const v = newChatView();
+    await flush();
+    const pin = (name) => v.el.find((e) => e.tagName === 'button' && [`Pin: ${name}`, `Unpin: ${name}`].includes(e['aria-label']));
+    return { v, pin, tap: (e) => e.dispatchEvent(new Event('click', { cancelable: true })) };
+  };
+  beforeEach(() => { nodes[1].beings.push({ handle: 'far', name: 'Far', emoji: '🌿' }); there.n2.chats[0].last_ts = 0; });
+
+  it('never talked to, it is a row on top of the list: a tap opens its chat, grayed while its node is off; unpinned, it is gone', async () => {
+    const p = await pick();
+    p.tap(p.pin('Far'));
+    expect(p.pin('Far')['aria-pressed']).toBe('true');
+    p.v.dispose();
+    const t = await show();
+    expect(t.titles()).toEqual(['Far', 'Family', 'Only there', 'Only here']);
+    t.tap(t.row('Far'));
+    await flush();
+    expect(native.openBeing).toHaveBeenCalledWith('n2', 'far');
+    expect(t.row('Far').className).toBe('row');
+    nodes[1].up = false;
+    win.dispatchEvent(new Event('egpt-beings'));
+    expect(t.titles()[0]).toBe('Far');
+    expect(t.row('Far').className).toBe('row down');
+    const q = await pick();   // beside the list, as on a wide screen
+    q.tap(q.pin('Far'));
+    expect(t.titles()).toEqual(['Family', 'Only there', 'Only here']);
+    q.v.dispose();
+    t.v.dispose();
+  });
+
+  it('once it has a chat, that chat is the pinned row, once; New chat shows it pinned however it was pinned', async () => {
+    const p = await pick();
+    p.tap(p.v.el.all((e) => e['aria-label'] === 'Pin: E')[1]);   // the other node's E
+    p.v.dispose();
+    let t = await show();
+    expect(t.titles()).toEqual(['E', 'Family', 'Only there', 'Only here']);
+    t.v.dispose();
+    there.n2.chats[0].last_ts = 9;
+    t = await show();
+    expect(t.titles()).toEqual(['E', 'Family', 'Only there', 'Only here']);
+    t.v.dispose();
+    store.set('egpt-chats-pins', JSON.stringify(['n2 app:e']));
+    const q = await pick();
+    const [on] = q.v.el.all((e) => e['aria-label'] === 'Unpin: E');
+    q.tap(on);
+    expect(store.get('egpt-chats-pins')).toBe('[]');
+    q.v.dispose();
+  });
+
+  it('this node\'s being with no chat: a tap makes its own chat and opens it', async () => {
+    store.set('egpt-chats-pins', JSON.stringify(['being:e']));
+    const t = await show();
+    here.made = { id: 'app:egpt' };
+    t.tap(t.row('E'));
+    await flush();
+    expect(loc.assign).toHaveBeenCalledWith('#/chat/app%3Aegpt');
+    t.v.dispose();
   });
 });
 
