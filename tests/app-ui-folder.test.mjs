@@ -3,6 +3,7 @@
 // a file the reader reads opens in it (#/file/<chat>/<path>), an image in the viewer, any other through the app. A path of
 // the chat's folder in a being's message is a link once the folder says it is there.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { menuRow, choose } from './app-ui-menu.helper.mjs';
 import { renderMarkdown } from '../src/bridges/app-ui/markdown.js';
 
 class El extends EventTarget {
@@ -130,8 +131,7 @@ async function folder(path = '') {
   return v;
 }
 
-describe('📁 in a chat\'s header', () => {
-  const button = (v) => v.el.find((e) => e['aria-label'] === 'Folder');
+describe('Folder in a chat\'s dropdown', () => {
   async function chat(id) {
     const { chatView } = await import('../src/bridges/app-ui/chat.js');
     const v = chatView(id);
@@ -139,19 +139,21 @@ describe('📁 in a chat\'s header', () => {
     return v;
   }
 
-  it('a being\'s own chat and a door: shown once loaded, opening #/folder/<chat>; not in a DM, not on a guest\'s device', async () => {
+  it('a being\'s own chat and a door: there once loaded, opening #/folder/<chat>; not in a DM, not on a guest\'s device', async () => {
     chats.push({ id: 'app:egpt.0123456789ab', title: 'e.An', being: 'e', emoji: '🐶', conversation: 'whatsapp/an@s.whatsapp.net' });
     const { chatView } = await import('../src/bridges/app-ui/chat.js');
     const early = chatView('app:egpt');
-    expect(button(early).hidden).toBe(true);
+    expect(menuRow(early, 'folder')).toBeUndefined();
     await flush();
-    expect(button(early)).toMatchObject({ hidden: false, href: '#/folder/app%3Aegpt', tagName: 'a' });
-    expect(button(early).text()).toBe('[folder]');
+    expect(menuRow(early, 'folder').text()).toBe('[folder]Folder');
+    choose(early, 'folder');
+    expect(loc.hash).toBe('#/folder/app%3Aegpt');
     early.dispose();
-    expect(button(await chat('app:egpt.0123456789ab'))).toMatchObject({ hidden: false, href: '#/folder/app%3Aegpt.0123456789ab' });
-    expect(button(await chat('app:dm.maria')).hidden).toBe(true);
+    choose(await chat('app:egpt.0123456789ab'), 'folder');
+    expect(loc.hash).toBe('#/folder/app%3Aegpt.0123456789ab');
+    expect(menuRow(await chat('app:dm.maria'), 'folder')).toBeUndefined();
     role = 'guest';
-    expect(button(await chat('app:egpt')).hidden).toBe(true);
+    expect(menuRow(await chat('app:egpt'), 'folder')).toBeUndefined();
     expect(listed).toEqual([]);
   });
 });

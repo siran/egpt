@@ -1,4 +1,4 @@
-// archive.js — chats put away from the Chats list, and the small menu of a row. Nothing changes in the chat, on the node or in
+// archive.js — chats put away from the Chats list, and the small menu of a row (a chat's header dropdown too). Nothing changes in the chat, on the node or in
 // WhatsApp/Telegram: the phone keeps a list of the list's keys (a conversation, else the chat's id) in localStorage,
 // egpt-chats-archived, read and written here alone. A key of a chat no longer listed does no harm and is not counted.
 import { h, showError } from './dom.js';
@@ -30,22 +30,24 @@ export function archiveStore() {
   };
 }
 
-// One menu for the view, over its bottom: a title and buttons; closed by a choice, Escape or a tap outside.
-export function rowMenu() {
+// One menu for the view (over its bottom; cls 'dropdown': under a chat's header): a title, if any, and buttons; closed by a
+// choice, Escape or a tap outside. toggle: the button whose own tap opens and closes it.
+export function rowMenu({ cls = 'chatmenu', toggle = null, onClose } = {}) {
   let back = null;
-  const el = h('div', { class: 'pressmenu chatmenu', role: 'group', 'aria-label': t('Chat options'), hidden: true,
+  const el = h('div', { class: `pressmenu ${cls}`, role: 'group', 'aria-label': t('Chat options'), hidden: true,
     onkeydown: (e) => { if (e.key === 'Escape') close(true); } });
-  const outside = (e) => { if (!el.contains(e.target)) close(); };
+  const outside = (e) => { if (!el.contains(e.target) && !toggle?.contains(e.target)) close(); };
   function close(refocus = false) {
     el.hidden = true;
     document.removeEventListener('pointerdown', outside);
+    onClose?.();
     if (refocus) back?.focus();
   }
-  // entries: [[label, run]]; from: what gets the focus again on Escape.
+  // entries: [[label, run, attributes?]]; from: what gets the focus again on Escape.
   function open(title, entries, from) {
     back = from;
-    const buttons = entries.map(([label, run]) => h('button', { type: 'button', onclick: () => { close(); run(); } }, label));
-    el.replaceChildren(h('div', { class: 'menutitle' }, title), ...buttons);
+    const buttons = entries.map(([label, run, attrs]) => h('button', { type: 'button', ...attrs, onclick: () => { close(); run(); } }, label));
+    el.replaceChildren(...(title == null ? [] : [h('div', { class: 'menutitle' }, title)]), ...buttons);
     el.hidden = false;
     document.addEventListener('pointerdown', outside);
     buttons[0]?.focus();

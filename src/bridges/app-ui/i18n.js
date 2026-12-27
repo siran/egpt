@@ -82,6 +82,7 @@ export const ES = {
   "No media in this chat yet": "Aún no hay archivos en este chat",
   "No links in this chat yet": "Aún no hay enlaces en este chat",
   "Chat options": "Opciones del chat",
+  "{name}: chat options": "{name}: opciones del chat",
   "Chats": "Chats",
   "Check again": "Comprobar de nuevo",
   "Close": "Cerrar",

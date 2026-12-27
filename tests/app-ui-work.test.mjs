@@ -1,11 +1,12 @@
 // app-ui-work.test.mjs — background work in the web UI (src/bridges/app-ui/), on a small fake DOM. A chat hides its work
-// messages; its header's badge (⚙️ n running, its mark for a while once finished) says what runs for it now — the node's
+// messages; its header's Work row, in the name's dropdown (⚙️ n running, its mark for a while once finished) says what runs for it now — the node's
 // registry (GET /app/node/work, live {node_work}), the chat's being's tasks, a pinned being's from any chat — and opens the
 // chat's queue (what runs now, then its posts as posted); a footer under the being's last message says it too, its items
 // on a tap. A device the registry refuses: the work posts of every chat, a running one believed until stale or until a
 // newer post ends its item. v0.7: the Work view is the node's, grouped by chat across surfaces, running first, live over
 // /app/events?node_work=1 ({node_work}); its Heartbeats tab lists every beat with Pause/Resume and Run now (confirmed). Never markup.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { workBadge, choose, chatName, dropdown, menuRow } from './app-ui-menu.helper.mjs';
 
 class El extends EventTarget {
   constructor(tag) {
@@ -88,7 +89,7 @@ describe('a chat', () => {
     const v = chatView('app:egpt');
     await flush();
     const rows = () => v.el.find((e) => e.className === 'messages').kids.filter((k) => /\bmsg\b/.test(k.className));
-    return { v, rows, badge: v.el.find((e) => e.className === 'btn badge'), own: () => byUrl('/app/chats/app%3Aegpt/events?since=' + Math.max(0, ...messages.map((m) => m.seq))), node: () => byUrl('/app/events?node_work=1') };
+    return { v, rows, badge: workBadge(v), own: () => byUrl('/app/chats/app%3Aegpt/events?since=' + Math.max(0, ...messages.map((m) => m.seq))), node: () => byUrl('/app/events?node_work=1') };
   }
   const E = (id, state, extra = {}) => item(id, APP, state, { being: 'e', ...extra });
 
@@ -98,7 +99,8 @@ describe('a chat', () => {
     expect(v.el.text()).not.toContain('status 2');
     expect(badge.hidden).toBe(false);
     expect(badge.text()).toBe('[settings] 2 running');
-    expect(badge.href).toBe('#/work/app%3Aegpt');
+    choose(v, 'settings');
+    expect(location.hash).toBe('#/work/app%3Aegpt');
     v.dispose();
     expect(streams.every((s) => s.readyState === FakeEventSource.CLOSED)).toBe(true);
   });
@@ -166,7 +168,22 @@ describe('a chat', () => {
     v.dispose();
   });
 
-  it('no being message yet: no footer, the badge alone', async () => {
+  it('a dot on the avatar only while something runs; the open dropdown\'s Work row follows the work in place', async () => {
+    const { v, node } = await open([line(1, 'e', 'hola')]);
+    const dot = v.el.find((e) => e.className === 'workdot');
+    expect(dot.hidden).toBe(true);
+    push(node(), { node_work: E('a', 'running', { started_ts: T - 4 * min }) });
+    expect(dot.hidden).toBe(false);
+    expect(chatName(v)['aria-label']).toContain('1 running');
+    const row = menuRow(v, 'settings');
+    expect(row.text()).toBe('[settings]Work1 running · 4 min');
+    push(node(), { node_work: E('a', 'done', { ended_ts: T, minutes: 9 }) });
+    expect(dot.hidden).toBe(true);
+    expect([dropdown(v).hidden, dropdown(v).kids.includes(row), row.text()]).toEqual([false, true, '[check]Workdone']);
+    v.dispose();
+  });
+
+  it('no being message yet: no footer, the Work row alone', async () => {
     const { v, badge } = await open([line(1, 'operator', 'hola'), work(2, 'running', RUN2)], [E('a', 'running')]);
     expect(badge.hidden).toBe(false);
     expect(v.el.find((e) => e.className === 'workfoot')).toBeNull();
@@ -183,7 +200,7 @@ describe('a chat on a device the registry refuses (403): the work posts of every
     const { chatView } = await import('../src/bridges/app-ui/chat.js');
     const v = chatView('app:egpt');
     await flush();
-    return { v, badge: v.el.find((e) => e.className === 'btn badge'), foot: () => v.el.find((e) => e.className === 'workfoot'), all: () => byUrl('/app/events') };
+    return { v, badge: workBadge(v), foot: () => v.el.find((e) => e.className === 'workfoot'), all: () => byUrl('/app/events') };
   }
 
   it('the chat\'s newest post says it, no error shown; a running one is believed 15 minutes, then nothing', async () => {
@@ -794,7 +811,7 @@ describe('a chat says what runs now, from the node\'s registry', () => {
     const v = chatView(chat.id);
     await flush();
     const foot = () => v.el.find((e) => e.className === 'workfoot');
-    return { v, badge: v.el.find((e) => e.className === 'btn badge'), foot, node: () => streams.find((s) => s.url === '/app/events?node_work=1') };
+    return { v, badge: workBadge(v), foot, node: () => streams.find((s) => s.url === '/app/events?node_work=1') };
   }
   const running = (v) => v.el.all((e) => e.className === 'work').filter((r) => r.find((e) => e.className === 'worktext').text().startsWith('[settings]'));
 

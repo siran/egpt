@@ -1,7 +1,9 @@
-// app-ui-chat-tabs.test.mjs — the chat view's Chat · Media · Links tabs (chat-tabs.js) on a small fake DOM: Media is read from
-// /media when its tab is shown (images as a grid that opens the viewer, other files as rows), Links from /links (host, url,
-// opened outside); a full page offers Load more with before=; the chat's own panes hide under another tab.
+// app-ui-chat-tabs.test.mjs — the chat view's header dropdown (chat.js) and its Media and Links panes (chat-tabs.js) on a small
+// fake DOM: the name opens the rows that apply; a pane is a history entry, Back returns to the messages; Media is read from
+// /media when its pane is shown (images as a grid that opens the viewer, other files as rows), Links from /links (host, url,
+// opened outside); a full page offers Load more with before=; the chat's own panes hide under it.
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
+import { chatName, choose, dropdown, menuRows } from './app-ui-menu.helper.mjs';
 
 class El extends EventTarget {
   constructor(tag) {
@@ -40,7 +42,7 @@ const MEDIA = [
   { name: 'budget.xlsx', type: 'document', mime: 'application/octet-stream', ts: 1000, url: '/app/files/Fxls' },
 ];
 const LINKS = [{ url: 'https://example.com/a?b=1', ts: 5000, msg_id: 'm5', from: 'e' }];
-let win, loc, calls, downloads;
+let win, loc, calls, downloads, hist, pushes, replaces;
 const node = vi.fn(async (url) => {
   calls.push(url);
   if (url === '/app/chats') return json([{ id: 'app:egpt', title: 'E', emoji: '🐶' }]);
@@ -60,7 +62,9 @@ beforeEach(() => {
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
   vi.stubGlobal('location', loc);
-  vi.stubGlobal('history', { pushState() {}, back() {} });
+  pushes = 0; replaces = 0;
+  hist = { state: null, pushState(s) { pushes++; this.state = s; }, replaceState(s) { replaces++; this.state = s; }, back() { this.state = null; win.dispatchEvent(new Event('popstate')); } };
+  vi.stubGlobal('history', hist);
   vi.stubGlobal('fetch', node);
   vi.stubGlobal('EventSource', class { close() {} });
   vi.stubGlobal('requestAnimationFrame', (f) => f());
@@ -75,24 +79,85 @@ async function open() {
   const { chatView } = await import('../src/bridges/app-ui/chat.js');
   const v = chatView('app:egpt');
   await flush();
-  const tab = (text) => v.el.find((e) => e.tagName === 'button' && e.kids.includes(text) && e.parentNode?.className === 'chat-tabs');
+  const tab = (name) => choose(v, { Media: 'image', Links: 'external-link', Messages: 'message-square' }[name]);
   return { v, tab };
 }
+const shownPane = (v) => v.el['data-tab'] ?? 'chat';
+const sub = (v) => v.el.find((e) => e.className === 'chatlines').kids[1];
+const icons = (v) => menuRows(v).map((b) => b.find((e) => e.tagName === 'svg')['data-icon']);
 
-describe('chat tabs', () => {
-  it('Chat · Media · Links under the header; nothing is asked of the node until a tab is shown', async () => {
-    const { v, tab } = await open();
-    expect(v.el.find((e) => e.className === 'chat-tabs').kids.map((b) => b.text())).toEqual(['Chat', 'Media', 'Links']);
+describe('the header\'s name and its dropdown', () => {
+  it('one row: back, the name (avatar, network, title, chevron) as one button, the live dot; no tabs, nothing asked of the node', async () => {
+    const { v } = await open();
+    const [bar] = v.el.kids;
+    expect(bar.find((e) => e.tagName === 'h1').kids.map((k) => k.className)).toEqual(['chatname', 'live']);
+    expect(chatName(v)).toMatchObject({ 'aria-haspopup': 'true', 'aria-expanded': 'false', 'aria-label': 'E: chat options' });
+    expect(chatName(v).text()).toContain('E[chevron-down]');
+    expect(v.el.find((e) => e.className === 'chat-tabs' || e.className === 'btn badge')).toBeNull();
     expect(calls.some((c) => /\/(media|links)/.test(c))).toBe(false);
-    click(tab('Media'));
-    expect(v.el.data_tab ?? v.el['data-tab']).toBe('media');
-    click(tab('Chat'));
-    expect(v.el['data-tab']).toBe('chat');
+  });
+
+  it('a tap opens it (only what applies: no Call in a browser, no work), another closes it; Escape too', async () => {
+    const { v } = await open();
+    click(chatName(v));
+    expect([dropdown(v).hidden, chatName(v)['aria-expanded']]).toEqual([false, 'true']);
+    expect(dropdown(v).kids.map((b) => b.text())).toEqual(['[image]Media', '[external-link]Links', '[folder]Folder']);
+    click(chatName(v));
+    expect([dropdown(v).hidden, chatName(v)['aria-expanded']]).toEqual([true, 'false']);
+    click(chatName(v));
+    const esc = new Event('keydown'); esc.key = 'Escape'; dropdown(v).dispatchEvent(esc);
+    expect([dropdown(v).hidden, chatName(v)['aria-expanded']]).toEqual([true, 'false']);
+  });
+
+  it('a redraw of the header leaves the open dropdown and its rows as they were', async () => {
+    const { v } = await open();
+    click(chatName(v));
+    const rows = [...dropdown(v).kids];
+    win.dispatchEvent(new Event('egpt-back'));
+    await flush();
+    expect(dropdown(v).hidden).toBe(false);
+    expect(dropdown(v).kids.every((b, i) => b === rows[i])).toBe(true);
+  });
+
+  it('Media opens in place as a history entry; the header says which; the other pane replaces it; Back returns to the messages at their place', async () => {
+    const { v, tab } = await open();
+    const scroller = v.el.find((e) => e.className === 'scroll chat-scroll');
+    Object.assign(scroller, { scrollHeight: 1000, clientHeight: 300, scrollTop: 120 });
+    scroller.dispatchEvent(new Event('scroll'));
+    tab('Media');
+    expect([shownPane(v), sub(v).text(), sub(v).hidden]).toEqual(['media', 'Media', false]);
+    expect(chatName(v)['aria-label']).toBe('E: chat options, Media');
+    expect(icons(v)).toEqual(['message-square', 'external-link', 'folder']);
+    scroller.scrollTop = 0;   // a hidden box reads 0
+    tab('Links');
+    expect([shownPane(v), icons(v)]).toEqual(['links', ['image', 'message-square', 'folder']]);
+    expect([pushes, replaces]).toEqual([1, 1]);
+    const arrow = v.el.find((e) => e.className === 'icon back');
+    expect(click(arrow).defaultPrevented).toBe(true);
+    expect([shownPane(v), sub(v).hidden, scroller.scrollTop]).toEqual(['chat', true, 120]);
+    expect(click(arrow).defaultPrevented).toBe(false);   // from the messages: to the Chats list
+  });
+
+  it('Messages in the dropdown is Back; the app\'s own Back (popstate) too', async () => {
+    const { v, tab } = await open();
+    tab('Media');
+    tab('Messages');
+    expect(shownPane(v)).toBe('chat');
+    tab('Links');
+    hist.back();
+    expect(shownPane(v)).toBe('chat');
+  });
+
+  it('a chat built again on a pane\'s entry (back from the folder) shows that pane', async () => {
+    hist.state = { pane: 'links', chat: 'app:egpt' };
+    const { v } = await open();
+    expect(shownPane(v)).toBe('links');
+    v.dispose();
   });
 
   it('Media: an image is a cell of the grid (thumbnail only, caption on hold) that opens the viewer', async () => {
     const { v, tab } = await open();
-    click(tab('Media'));
+    tab('Media');
     await flush();
     expect(calls).toContain('/app/chats/app%3Aegpt/media?limit=60');
     const cell = v.el.find((e) => e.className === 'mediacell');
@@ -118,7 +183,7 @@ describe('chat tabs', () => {
       return json([]);
     });
     const { v, tab } = await open();
-    click(tab('Media'));
+    tab('Media');
     await flush();
     click(v.el.all((e) => e.className === 'mediacell')[0]);
     const w = () => v.el.find((e) => e.className === 'viewer');
@@ -144,7 +209,7 @@ describe('chat tabs', () => {
 
   it('Media: a voice note plays inline; a document is a row of icon, type, size; auto names give way to caption, sender, type; real names stay', async () => {
     const { v, tab } = await open();
-    click(tab('Media'));
+    tab('Media');
     await flush();
     const rows = v.el.all((e) => /\bmediarow\b/.test(e.className));
     const [voice, pdf, xls] = rows;
@@ -162,20 +227,20 @@ describe('chat tabs', () => {
   it('Media: with no app, a PDF opens inline in a new tab', async () => {
     delete win.egptNative;
     const { v, tab } = await open();
-    click(tab('Media'));
+    tab('Media');
     await flush();
     const pdf = v.el.find((e) => e.href === '/app/files/Fpdf?view=1');
     expect(pdf).toMatchObject({ target: '_blank' });
   });
 
-  it('the viewer is not hidden by the Media tab (css)', async () => {
+  it('the viewer is not hidden by the Media pane (css)', async () => {
     const css = await (await import('node:fs/promises')).readFile(new URL('../src/bridges/app-ui/app.css', import.meta.url), 'utf8');
-    expect(css).toMatch(/data-tab="media"\] > :not\(\.bar\):not\(\.chat-tabs\):not\(\.tabpane\):not\(\.viewer\)/);
+    expect(css).toMatch(/data-tab="media"\] > :not\(\.bar\):not\(\.tabpane\):not\(\.viewer\)/);
   });
 
   it('Links: host, url and date; a tap opens it outside; a page short of the limit offers no Load more', async () => {
     const { v, tab } = await open();
-    click(tab('Links'));
+    tab('Links');
     await flush();
     const row = v.el.find((e) => e.className === 'filecard linkrow');
     expect(row).toMatchObject({ href: 'https://example.com/a?b=1', target: '_blank', rel: 'noopener noreferrer' });

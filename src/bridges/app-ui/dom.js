@@ -21,8 +21,9 @@ export const inSettings = () => { try { return window.egptNative?.inSettings?.()
 const toSettings = (e) => { if (inSettings()) { e.preventDefault(); window.egptNative.closePage(); } };
 
 // A view's top bar: back link (a hash), title, actions on the right, then the offline cloud (views keep themselves current).
-export const header = (title, { back = null, actions = [] } = {}) => h('header', { class: 'bar' },
-  back ? h('a', { class: 'icon back', href: back, 'aria-label': t('Back'), onclick: toSettings }, icon('chevron-left')) : null,
+// onBack(e): first say on the back link's tap (preventDefault: it stays).
+export const header = (title, { back = null, onBack = null, actions = [] } = {}) => h('header', { class: 'bar' },
+  back ? h('a', { class: 'icon back', href: back, 'aria-label': t('Back'), onclick: (e) => { onBack?.(e); if (!e.defaultPrevented) toSettings(e); } }, icon('chevron-left')) : null,
   h('h1', {}, title),
   h('div', { class: 'actions' }, actions, offlineBadge()));
 

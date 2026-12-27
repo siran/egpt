@@ -124,8 +124,38 @@ export function searcher({ onChange, enabled = () => true }) {
   };
 }
 
+// A text without its markdown's marks, the highlights moved with it: { text, marks }. Code keeps what is inside; a link keeps its
+// label, unless the match is in its address.
+function unmarked(text, marks) {
+  const drop = new Set(), w = text.split('');   // w: what the next pattern sees
+  const fill = (a, b, c) => { for (let i = a; i < b; i++) w[i] = c; };
+  const cut = (a, b) => { fill(a, b, '\u0001'); for (let i = a; i < b; i++) drop.add(i); };
+  const each = (re, f) => { for (const m of w.join('').matchAll(re)) f(m, m.index, m.index + m[0].length); };
+  const around = (re) => each(re, (m, a, b) => { const lead = m[1].length, n = m[2].length; cut(a + lead, a + lead + n); cut(b - n, b); });
+  each(/^[ \t]*(```|~~~).*$/gm, (m, a, b) => cut(a, b));
+  each(/(`+)(.+?)\1/g, (m, a, b) => { const n = m[1].length; fill(a + n, b - n, 'x'); cut(a, a + n); cut(b - n, b); });
+  each(/!?\[([^\]\n]+)\]\([^)\s]+\)/g, (m, a, b) => {
+    const from = a + m[0].indexOf('[') + 1, to = from + m[1].length;
+    if (marks.some(([s, e]) => s < b && e > to)) return fill(a, b, 'x');
+    cut(a, from); cut(to, b);
+  });
+  each(/https?:\/\/[^\s\u0001]+/g, (m, a, b) => fill(a, b, 'x'));
+  each(/^[ \t]*(?:(?:#{1,6}|>|[-*+])[ \t]+)+/gm, (m, a, b) => cut(a, b));
+  around(/()(\*\*)(?=\S).*?\S\*\*/g);
+  around(/(^|\W)(__)(?=\S).*?\S__(?!\w)/g);
+  around(/(^|[^\w*])(\*)(?=[^\s*])(?:[^*\n]*?[^\s*])?\*(?![\w*])/g);
+  around(/(^|\W)(_)(?=[^\s_])(?:[^_\n]*?[^\s_])?_(?!\w)/g);
+  around(/()(~~)(?=\S).*?\S~~/g);
+  const to = [];
+  let out = '';
+  for (let i = 0; i < text.length; i++) { to.push(out.length); if (!drop.has(i)) out += text[i]; }
+  to.push(out.length);
+  return { text: out, marks: marks.map(([s, e]) => [to[s], to[e]]).filter(([s, e]) => s < e) };
+}
+
 // The text from where its first mark is, MARKED: nodes (strings and <mark>); a gap is shown by …
-export function excerpt(text, marks, max = EXCERPT) {
+export function excerpt(raw, rawMarks, max = EXCERPT) {
+  const { text, marks } = unmarked(raw, rawMarks);
   const flat = text.replace(/\s/g, ' ');   // one for one: the marks stay where they are
   const from = Math.max(0, (marks[0]?.[0] ?? 0) - LEAD), end = Math.min(flat.length, from + max);
   const to = marks.find(([s, e]) => s < end && e > end)?.[1] ?? end;   // a mark is never cut

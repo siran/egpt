@@ -76,7 +76,6 @@ button { font: inherit; color: inherit; }
 .btn[hidden] { display: none; }
 .link { border: 0; background: none; color: var(--accent); padding: 0 0 0 10px; cursor: pointer; font-size: 0.85rem; }
 
-.badge { white-space: nowrap; padding: 4px 10px; }
 .work { padding: 8px 0; border-bottom: 1px solid var(--border); }
 .work:last-child { border-bottom: 0; }
 .work .meta { justify-content: flex-start; margin: 0 0 2px; }
@@ -399,12 +398,23 @@ mark { background: #ffe58a; color: #000; border-radius: 2px; }
 .today .tsec .more { display: block; padding: 9px 4px; color: var(--accent); font-size: 0.88rem; font-weight: 600; text-decoration: none; }
 .today .tsec .list2 .more { padding: 9px 16px; }
 
-/* Chat · Media · Links (chat-tabs.js): another tab hides the chat's own panes */
-.chat-tabs { display: flex; gap: 4px; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
-.chat-tabs button { flex: 1; padding: 6px 4px; border: 0; border-radius: 8px; background: none; color: var(--muted, inherit); font: inherit; cursor: pointer; }
-.chat-tabs button.on { background: var(--code); color: var(--text); font-weight: 600; }
-.view.chat[data-tab="media"] > :not(.bar):not(.chat-tabs):not(.tabpane):not(.viewer),
-.view.chat[data-tab="links"] > :not(.bar):not(.chat-tabs):not(.tabpane):not(.viewer) { display: none; }
+/* a chat's header: the name is a button, its dropdown under the bar, over the messages */
+.view.chat > .bar { position: relative; }
+.bar h1 > .chatname { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 48px; margin: -6px 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.avatarbox { position: relative; flex: none; display: inline-flex; }
+.workdot { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border: 2px solid var(--panel); border-radius: 50%; background: var(--accent-2); }
+.workdot[hidden] { display: none; }
+.chatlines { min-width: 0; line-height: 1.2; }
+.chatttl { display: block; overflow: hidden; text-overflow: ellipsis; }
+.chatlines .sub { font-weight: 400; }
+.chatlines .sub[hidden] { display: none; }
+.pressmenu.dropdown { top: calc(100% + 4px); bottom: auto; left: 48px; transform: none; z-index: 5; flex-direction: column; flex-wrap: nowrap; min-width: 220px; max-width: calc(100% - 56px); max-height: calc(var(--app-h, 100dvh) - 80px); border-radius: var(--radius); }
+.dropdown button { display: flex; flex: none; align-items: center; gap: 12px; min-height: 48px; border-radius: 10px; text-align: left; }
+.dropdown .ico { width: 1.25rem; height: 1.25rem; }
+.worksaid { display: flex; align-items: center; gap: 12px; }
+/* Media or Links (chat-tabs.js) takes the chat's own panes' place */
+.view.chat[data-tab="media"] > :not(.bar):not(.tabpane):not(.viewer),
+.view.chat[data-tab="links"] > :not(.bar):not(.tabpane):not(.viewer) { display: none; }
 .tabpane { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px; }
 .tabpane[hidden] { display: none; }
 .mediagrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; }
