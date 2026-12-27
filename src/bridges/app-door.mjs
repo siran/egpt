@@ -198,6 +198,14 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     const s = stripInvisible(String(sign ?? '')).trim();
     return s && t.endsWith(s) ? t.slice(0, -s.length).trimEnd() : t;
   }, stripInvisible(text).trimEnd());
+  // A posted line outside the panel (a media caption), worded as a list words it: { who, mine, being, text }.
+  function worded(sender, line) {
+    const body = String(line).replace(FRAME, '');
+    const said = isOperator(sender) || keyOf(sender) ? null : spoken(sender, body, FRAME.test(line));
+    const being = keyOf(sender) ?? (said && !said.mine ? said.who : null);
+    const text = said?.text ?? body;
+    return { who: said?.who ?? sender, mine: isOperator(sender) || !!said?.mine, being: !!being, text: being ? unsigned(text, being) : text };
+  }
   // The newest line a person or a being said, the operator's too, as a list previews it (previewOf), or null.
   function lastLine(entries) {
     const lasted = new Map();   // a voice note's id → its seconds, as its transcription line says them
@@ -227,6 +235,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
   }
 
   return {
+    worded,
     // What a list says of a transcript: { ts, last }. ts: the times of its lines that are a message from someone else, a
     // person or a being (not the operator's, this node's own, a stage direction, a stream or withheld block, a voice note's
     // second line, a reply of actions alone). last: lastLine.

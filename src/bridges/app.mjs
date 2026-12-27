@@ -110,8 +110,9 @@
 //   POST /app/transcribe (X-Filename, raw audio, up to MAX_FILE_BYTES) → {text, error?}: the node's own transcriber (as a voice note's),
 //                                                    nothing posted to any chat, no model; text '' when it could not (error says why);
 //                                                    501 no transcriber on this node; operator devices only, else 403
-//   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, name?, type?, title?, url?, thumb_url?, from?, caption?, note?}]: that local day's
-//                                                    files, links and changed notes (a diary-* note left out), newest first; operator devices only, else 403
+//   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, msg?: {wid?, ts, who, mine?, text, trunc?}, name?, type?, title?, url?, thumb_url?, from?, caption?, note?}]:
+//                                                    that local day's files, links and changed notes (a diary-* note left out), newest first; chat.id: an app chat's, else
+//                                                    a conversation's; msg: the message it came in; operator devices only, else 403
 //   GET  /app/avatar?conversation=<surface/id>[&person=<name>]&v=<pic> → the conversation's picture, or that of a person in
 //                                                    it (a door's message: name, pic) (app-pics.mjs; jpeg, png, webp or gif, 1 MB at
 //                                                    most, as its chat app has it); 404 none; operator devices only, else 403. An
@@ -198,6 +199,7 @@ import { createAppPlugins, PLUGIN_NAME_RE, PLUGIN_PREFIX } from './app-plugins.m
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf, filesDirOf } from './app-notes.mjs';
 import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID, PHONE_RESULT_BYTES } from './app-phone.mjs';
 import { createDoorMirror, previewOf } from './app-door.mjs';
+import { operatorHeadOf } from './peer-relay.mjs';
 import { createSearch, parseQuery, MIN_CHARS } from './app-search.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
 import { mediaIndexFile } from '../room-core.mjs';
@@ -240,6 +242,7 @@ const UI_META = '<meta name="egpt-ui" content="';   // index.html's, filled by u
 const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
 const FOLDER_IDS_MAX = 10_000;
 const MEDIA_PAGE = 60, MEDIA_PAGE_MAX = 200, CAPTION_MAX = 80;   // a media or links page
+const COPY_MS = 2000, HIT_TEXT_MAX = 2000;   // the diary: two accounts' stamps of one message apart; the text a jump carries
 const RESOLVE_MAX = 40, RESOLVE_LEN = 300;   // POST /app/folder/resolve: candidates answered, and the longest
 const BARE_DIRS = ['', 'desktop', 'files', 'media', 'handoffs'];   // where a bare file name is looked for, in a folder
 
@@ -1235,13 +1238,30 @@ export async function startAppBridge({
     for (const n of (await readdir(join(dir, 'media')).catch(() => [])).filter((x) => /^index(\.[^.]+)?\.md$/.test(x))) {
       for (const e of parseMediaIndex(await readFile(join(dir, 'media', n), 'utf8').catch(() => ''))) if (!entries.has(e.name)) entries.set(e.name, e);
     }
-    return [...entries.values()];
+    return oneCopy([...entries.values()]);
+  }
+  // One entry per message: an account that hears it again (the node's bot) files the same bytes, a moment apart, under its
+  // own sender's name. The operator's own copy is kept.
+  function oneCopy(entries) {
+    const rank = (e) => (e.from.toLowerCase() === operator.toLowerCase() ? 0 : operatorHeadOf({ operator_name: operator }, e.caption) == null ? 1 : 2);
+    const kept = new Map(), out = [];
+    for (const e of entries.sort((a, b) => rank(a) - rank(b))) {
+      const same = /-(image|video|audio|document|voice)-([^-]+\.\w+)$/.exec(e.name)?.[0];
+      const times = kept.get(same) ?? [];
+      if (same && times.some((ts) => Math.abs(ts - e.ts) <= COPY_MS)) continue;
+      if (same) kept.set(same, [...times, e.ts]);
+      out.push(e);
+    }
+    return out;
   }
   // A media entry's `from` and `caption` (first line, clipped): its index line's, else its message's in the chat's log (by id or wid).
   function labelsOf(e, chat) {
     const m = (!e.from || !e.caption) && e.msgId != null && chat ? chat.log.find((x) => x.kind !== 'work' && (x.id === e.msgId || x.wid === e.msgId)) : null;
-    const from = e.from || (typeof m?.from === 'string' ? m.from : '');
-    const line = String(e.caption || m?.text || '').split('\n').map((x) => x.trim().replace(/\s+/g, ' ')).find(Boolean) ?? '';
+    const sender = e.from || (typeof m?.from === 'string' ? m.from : '');
+    const first = String(e.caption || m?.text || '').split('\n').map((x) => x.trim().replace(/\s+/g, ' ')).find(Boolean) ?? '';
+    const said = mirror.worded(sender, first);
+    const from = said.who;
+    const line = said.being && said.text ? `${from}: ${said.text}` : said.text;
     const caption = line.length > CAPTION_MAX ? `${line.slice(0, CAPTION_MAX - 1)}…` : line;
     return { ...(from ? { from } : {}), ...(caption ? { caption } : {}) };
   }
@@ -1257,7 +1277,16 @@ export async function startAppBridge({
     const from = Date.UTC(+dm[1], +dm[2] - 1, +dm[3]) - tz * 60_000, to = from + 86_400_000;
     if (new Date(from + tz * 60_000).toISOString().slice(0, 10) !== day) return json(res, 400, { error: 'not a date' });
     const out = [], dirs = new Set();
-    const folder = async (id, title, chat = null) => {
+    // What a tap needs to show the message, as a search result: m, the chat's own copy of it, when it holds one.
+    const msgOf = (m, wid, ts, sender, words) => {
+      const said = mirror.worded(sender, words);
+      const text = String(m ? m.text : said.text);
+      const by = m ? (m.name ?? m.being ?? m.from) : said.who, mine = m ? m.from === 'operator' : said.mine;
+      const id = m?.wid ?? wid;
+      return { ...(id != null ? { wid: String(id) } : {}), ts: m?.ts ?? ts, who: by, ...(mine ? { mine } : {}), text: text.slice(0, HIT_TEXT_MAX), ...(text.length > HIT_TEXT_MAX ? { trunc: true } : {}) };
+    };
+    // at: the chat's id on its platform, which the display ids are kept by.
+    const folder = async (id, title, chat = null, at = null) => {
       const conv = await folderFor(id, who);
       if (!conv || dirs.has(conv.dir)) return;
       dirs.add(conv.dir);
@@ -1266,7 +1295,9 @@ export async function startAppBridge({
         const f = (await inFolder(conv.dir, `media/${e.name}`)).st?.isFile();
         if (!f) continue;
         const url = mediaUrl(folderFileId(conv.id, `media/${e.name}`));
-        out.push({ ts: e.ts, kind: e.kind === 'audio' ? 'voice' : 'media', chat: { id, title }, name: e.name, type: e.kind, url, ...(/^image\//.test(mimeOf(e.name)) ? { thumb_url: url } : {}), ...labelsOf(e, chat) });
+        const wid = e.msgId == null ? null : msgIds ? msgIds.displayOf(at, e.msgId) : e.msgId;
+        const m = chat?.log.find((x) => x.kind !== 'work' && ((x.file?.path != null && basename(x.file.path) === e.name) || (wid != null && x.wid === wid)));
+        out.push({ ts: e.ts, kind: e.kind === 'audio' ? 'voice' : 'media', chat: { id, title }, msg: msgOf(m, wid, e.ts, e.from, e.caption), name: e.name, type: e.kind, url, ...(/^image\//.test(mimeOf(e.name)) ? { thumb_url: url } : {}), ...labelsOf(e, chat) });
       }
     };
     for (const c of chats.values()) {
@@ -1274,10 +1305,13 @@ export async function startAppBridge({
       const door = await doorNow(c);
       if (c.door && !door) continue;
       const title = cardFor(c, door, who).title;
-      for (const l of linksIn(c, to, from).values()) out.push({ ts: l.ts, kind: 'link', chat: { id: c.chatId, title }, title: l.url, url: l.url });
-      if ((c.log.at(-1)?.ts ?? 0) >= from) await folder(c.chatId, title, c);
+      for (const l of linksIn(c, to, from).values()) {
+        const m = c.log.find((x) => x.id === l.msg_id);
+        out.push({ ts: l.ts, kind: 'link', chat: { id: c.chatId, title }, msg: msgOf(m, null, l.ts, String(l.from), ''), title: l.url, url: l.url });
+      }
+      if ((c.log.at(-1)?.ts ?? 0) >= from) await folder(c.chatId, title, c, c.to);
     }
-    for (const c of await conversations(null)) if ((c.last_ts ?? 0) >= from) await folder(c.conversation, c.title);
+    for (const c of await conversations(null)) if ((c.last_ts ?? 0) >= from) await folder(c.conversation, c.title, null, c.conversation.slice(c.conversation.indexOf('/') + 1));
     if (notes) {
       for (const n of (await notes.list(0)).notes) {
         if (!n.deleted && !n.id.startsWith('diary-') && n.updated >= from && n.updated < to) out.push({ ts: n.updated, kind: 'note', title: n.title || n.id, note: n.id });
