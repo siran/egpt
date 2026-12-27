@@ -2,9 +2,10 @@
 // the human saw no sign the line was received (operator 2026-11-03: "we agreed to react as soon as sent.
 // then reaction is removed. polite silence then can be kept, or the response"). The bridge's ✍️ goes on
 // the line at arrival and comes off when the turn ends, whatever its outcome. Not on an addressed line
-// (its ⏳ is the receipt), a bot's line, a side-group reply, or a reaction.
+// (its ⏳ is the receipt), a bot's line, a side-group reply, or a reaction. A line that refuses the ✍️ gets
+// the stand-in instead: the ⏳ on a tool use or after ten seconds, and the app doors' working row.
 // dispatch.thinking_train: bubble — this file's subject is the ⏳ bubble (the emoji train: tests/emoji-thinking-train.test.mjs).
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createRouter } from '../src/spine/router.mjs';
 import { createGating } from '../src/spine/gating.mjs';
 import { createSpine } from '../src/spine/spine.mjs';
@@ -40,12 +41,13 @@ function fakeBridge({ reactThrows = false } = {}) {
 }
 
 // `sideGroupFor`: the chats whose reply goes elsewhere ('!s' a side group).
-function build({ mode = 'on', work, reactThrows = false, turnTimeoutMs = 0 } = {}) {
+function build({ mode = 'on', work, reactThrows = false, turnTimeoutMs = 0, train = 'bubble' } = {}) {
   const agents = { egpt: { configuration: 'egpt', handles: ['e', 'egpt'], default: true, mode } };
-  const config = { conversation_defaults: { allowed_users: ['u-1'] }, agents, dispatch: { thinking_train: 'bubble' } };
+  const config = { conversation_defaults: { allowed_users: ['u-1'] }, agents, dispatch: { thinking_train: train } };
   const bridge = fakeBridge({ reactThrows });
   const brain = { calls: [], async turn(being, ev, onPartial) { brain.calls.push(ev.body); return work(onPartial, ev); } };
-  const transcript = { entries: [], async log(ev, r) { this.entries.push({ ev, reply: r }); } };
+  const rows = [];
+  const transcript = { entries: [], async log(ev, r) { this.entries.push({ ev, reply: r }); }, async turn(ev, row) { rows.push(row.state); } };
   const notes = [];
   const onLog = (s) => notes.push(s);
   const sideGroupFor = async (ev) => (ev.chatId === '!s' ? '!side' : null);
@@ -61,7 +63,7 @@ function build({ mode = 'on', work, reactThrows = false, turnTimeoutMs = 0 } = {
   });
   spine.start();
   const marks = () => bridge.events.filter(([op, , , emoji]) => (op === 'react' || op === 'unreact') && emoji === '✍️');
-  return { bridge, brain, notes, marks };
+  return { bridge, brain, notes, marks, rows };
 }
 const answers = (text) => async () => ({ text });
 const ON = (id, chat = '!g') => ['react', chat, id, '✍️'];
@@ -202,5 +204,60 @@ describe('gating.decide — unaddressed', () => {
     expect((await gating('on').decide('egpt', ev, { atEAnywhere: true })).unaddressed).toBeUndefined();
     expect((await gating('on').decide('egpt', ev, {}, { bot: true })).unaddressed).toBeUndefined();
     for (const mode of ['auto', 'mention', 'accum']) expect((await gating(mode).decide('egpt', ev, {})).unaddressed).toBeUndefined();
+  });
+});
+
+describe("an unaddressed human line that cannot carry the ✍️ — the ⏳ stands in", () => {
+  for (const train of ['bubble', undefined]) {
+    const name = train ?? 'emoji train';
+
+    it(`${name}: nothing at once, the ⏳ after ten seconds, the doors' row from the refusal`, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const g = gate();
+        const b = build({ train, reactThrows: true, work: async () => { await g.p; return { text: 'Hace calor, sí.' }; } });
+        if (!train) b.bridge.react = () => false;
+        const done = b.bridge.emit(msg('qué calor hace hoy'));
+        await until(() => b.rows.length);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(b.bridge.streams).toEqual([]);
+        expect(b.rows).toEqual(['working']);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
+        g.open();
+        await done;
+        expect(b.bridge.streams[0].finals).toEqual(['Hace calor, sí.']);
+        expect(b.rows).toEqual(['working', 'done']);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it(`${name}: a tool use opens the ⏳`, async () => {
+      const g = gate();
+      let use;
+      const b = build({ train, reactThrows: true, work: async (onPartial) => { use = () => onPartial('', { tool: true }); await g.p; return { text: 'Listo.' }; } });
+      const done = b.bridge.emit(msg('qué calor hace hoy'));
+      await until(() => b.rows.length);
+      expect(b.bridge.streams).toEqual([]);
+      use();
+      await until(() => b.bridge.streams.length);
+      expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
+      g.open();
+      await done;
+    });
+
+    it(`${name}: a quick silence posts nothing`, async () => {
+      const b = build({ train, reactThrows: true, work: answers('…') });
+      await b.bridge.emit(msg('qué calor hace hoy'));
+      await flush();
+      expect(b.bridge.streams).toEqual([]);
+    });
+  }
+
+  it("a ✍️ that lands opens no row and no ⏳", async () => {
+    const b = build({ work: async (onPartial) => { onPartial('', { tool: true }); return { text: 'Hecho.' }; } });
+    await b.bridge.emit(msg('qué calor hace hoy'));
+    await flush();
+    expect(b.rows).toEqual([]);
+    expect(b.bridge.events.map(([op]) => op)).toEqual(['react', 'post', 'unreact']);
   });
 });
