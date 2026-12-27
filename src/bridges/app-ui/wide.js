@@ -36,8 +36,60 @@ export function splitter(view) {
 const CHAT_ROWS = '.list .row:not(.back):not(.archived):not(.more):not(.hit)';
 const hasFiles = (data) => [...(data?.types ?? [])].includes('Files');
 
+// The chats last opened on this device, newest first (localStorage is per node: each serves its own origin).
+const RECENT_KEY = 'egpt-chats-recent', RECENT = 10;
+function recentChats() {
+  try { const v = JSON.parse(localStorage.getItem(RECENT_KEY)); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+export function opened(id) {
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify([id, ...recentChats().filter((x) => x !== id)].slice(0, RECENT))); } catch { /* not kept */ }
+}
+
+// Ctrl+Tab's window switcher: nothing opens until Ctrl is released.
+function switcher(panes) {
+  let held = null;   // { picks, at, el } while Ctrl is down
+  const close = () => { held?.el.remove(); held = null; };
+  const mark = () => held.picks.forEach(({ row }, i) => {
+    row.classList.toggle('on', i === held.at);
+    row.setAttribute('aria-selected', String(i === held.at));
+    if (i === held.at) row.scrollIntoView?.({ block: 'nearest' });
+  });
+  function step(dir) {
+    if (!held) {
+      const at = panes(), on = at.current.chatId;
+      const found = recentChats().map((id) => ({ id, entry: at.list.recentEntry(id) })).filter((x) => x.entry);
+      if (found.length < 2) return;
+      const picks = found.map(({ entry }) => ({ href: entry.href, row: h('div', { class: 'pick', role: 'option' }, entry.kids) }));
+      const el = h('div', { class: 'switcher', role: 'listbox', 'aria-label': t('Recent chats') }, picks.map((p) => p.row));
+      // Off a chat, the first step is onto the last one opened.
+      held = { picks, el, at: found[0].id === on ? 0 : dir > 0 ? -1 : 0 };
+      document.body.append(el);
+    }
+    held.at = (held.at + dir + held.picks.length) % held.picks.length;
+    mark();
+  }
+  window.addEventListener('keyup', (e) => {
+    if (e.key !== 'Control' || !held) return;
+    const { href } = held.picks[held.at];
+    close();
+    if (!panes() || href === location.hash) return;
+    if (location.hash.startsWith('#/chat/')) location.replace(href);
+    else location.assign(href);
+  });
+  window.addEventListener('blur', close);
+  // Before the views' own Escape.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !held) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    close();
+  }, true);
+  return step;
+}
+
 // panes(): { list, current } while wide, else null.
 export function deskInput(panes) {
+  const cycle = switcher(panes);
   const searchOf = (list) => { const s = list.el.querySelector('input.search'); return s && !s.hidden ? s : null; };
   window.addEventListener('keydown', (e) => {
     const at = panes();
@@ -57,6 +109,8 @@ export function deskInput(panes) {
         search.dispatchEvent(new Event('input'));
         search.blur();
       } else return;
+    } else if (e.key === 'Tab' && e.ctrlKey && !e.altKey && !e.metaKey) {
+      cycle(e.shiftKey ? -1 : 1);
     } else if (arrow && e.altKey && !e.ctrlKey && !e.metaKey) {
       const rows = [...list.el.querySelectorAll(CHAT_ROWS)], open = rows.findIndex((r) => r.classList.contains('open'));
       const next = open < 0 ? rows.at(arrow > 0 ? 0 : -1) : rows[open + arrow];

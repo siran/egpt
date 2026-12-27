@@ -58,6 +58,8 @@ const beingKey = (node, handle) => `${node ? `${node} ` : ''}being:${handle}`;
 const nodeOfBeing = (b) => (b.at && !b.at.here ? b.at.node : null);
 
 const faceOf = (c, of) => ({ of, pic: c.pic, group: c.group });
+const pictureOf = (i) => (i.face ? face(i.face) : h('span', { class: 'avatar' }, i.emoji ?? icon('user')));
+const nameOf = (i, guest, ...after) => h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title), ...after);
 
 // Each conversation once, also the newest door of one the node no longer lists.
 export function itemsOf(chats, convs) {
@@ -95,9 +97,8 @@ export async function doorOf(i) { const c = await api('chats', { method: 'POST',
 // With no chat here, a button calling open(i).
 export function chatRow(i, marks, { guest = false, tag = false, pinned = false, beings = [], node = {}, open } = {}) {
   const n = freshOf(marks, i);
-  const body = [i.face ? face(i.face) : h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
-    h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
-      node.where ? h('span', { class: 'where' }, node.where) : null,
+  const body = [pictureOf(i),
+    h('span', { class: 'grow' }, nameOf(i, guest, node.where ? h('span', { class: 'where' }, node.where) : null,
       tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, lineOf(i, beings))),
     h('span', { class: 'side' },
       h('span', { class: 'when' }, pinned ? h('span', { class: 'pinmark', role: 'img', 'aria-label': t('Pinned') }, icon('pin')) : null, h('span', { class: 'time' }, whenShort(i.last_ts))),
@@ -330,7 +331,13 @@ export function chatsView() {
     const [here, other] = dir === 'up' ? ['up', 'down'] : ['down', 'up'];
     [movers.get(`${key} ${here}`), movers.get(`${key} ${other}`)].find((m) => m && !m.off)?.button.focus();
   }
-  const isOpen = (i) => selected != null && (i.chat === selected || i.key === (kept?.chats.find((c) => c.id === selected)?.conversation ?? selected));
+  const isChat = (i, id) => i.chat === id || i.key === (kept?.chats.find((c) => c.id === id)?.conversation ?? id);
+  const isOpen = (i) => selected != null && isChat(i, selected);
+  // This node's chat as the switcher shows it (wide.js); null once it is gone.
+  function recentEntry(id) {
+    const i = items.find((x) => isChat(x, id));
+    return i ? { href: chatHref(id), kids: [pictureOf(i), nameOf(i, guest)] } : null;
+  }
   function markOpen() {
     for (const [el, i] of drawnRows) {
       const on = isOpen(i);
@@ -548,7 +555,7 @@ export function chatsView() {
     markOpen();
     if (id && kept && !kept.chats.some((c) => c.id === id)) later();
   }
-  const v = tabbed({ el, back, select, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
+  const v = tabbed({ el, back, select, recentEntry, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
   if (v.strip) seen.then(() => { v.strip.hidden = guest; });
   return v;
 }

@@ -67,9 +67,9 @@ const CHATS = [
   { id: 'app:egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 3000, in: [3000] },
   { id: 'app:dm.sam', title: 'Sam', kind: 'dm', conversation: null, last_ts: 2000, in: [2000] },
 ];
-let win, loc, store, media, view, picked;
+let win, loc, store, media, view, picked, chats;
 const node = vi.fn(async (url) => {
-  if (url === '/app/chats') return json(CHATS);
+  if (url === '/app/chats') return json(chats);
   if (url === '/app/status') return json({ you: { name: 'x', role: 'operator' }, beings: [] });
   if (url === '/app/conversations' || url === '/app/pending' || url === '/app/node/work' || url === '/app/saved') return json([]);
   if (url.includes('/messages')) return json({ seq: 0, messages: [] });
@@ -78,20 +78,20 @@ const node = vi.fn(async (url) => {
 
 beforeEach(() => {
   vi.resetModules();
-  focused = null; picked = [];
+  focused = null; picked = []; chats = CHATS;
   // A desktop: wide, with a mouse.
   media = { wide: true, fine: true };
   store = new Map([['egpt-chats-seen', JSON.stringify({ init: true, seen: {} })]]);
   view = new El('main');
   const ids = { view, error: new El('div'), disconnected: new El('button') };
   doc = Object.assign(new EventTarget(), {
-    hidden: false, activeElement: null, getElementById: (id) => ids[id] ?? null, getSelection: () => null,
+    hidden: false, activeElement: null, body: new El('body'), getElementById: (id) => ids[id] ?? null, getSelection: () => null,
     createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t),
     querySelector: (sel) => view.querySelector(sel),
   });
   const matchMedia = (q) => ({ get matches() { return q.includes('pointer') ? media.fine : media.wide; }, addEventListener() {} });
   win = Object.assign(new EventTarget(), { matchMedia, screen: { width: 1280, height: 800 } });
-  loc = { hash: '', reload: vi.fn(), assign: vi.fn(), replace: vi.fn((h) => go(h)) };
+  loc = { hash: '', reload: vi.fn(), assign: vi.fn((h) => go(h)), replace: vi.fn((h) => go(h)) };
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', doc);
   vi.stubGlobal('location', loc);
@@ -287,5 +287,102 @@ describe('a desktop', () => {
     expect(send('paste', 'clipboardData', { types: ['Files'], files: [file('b.txt')] })).toBe(true);
     expect(send('paste', 'clipboardData', { types: ['Files', 'text/plain'], files: [file('c.txt')] })).toBe(false);
     expect(chips()).toEqual(['a.txt · 3 B', 'b.txt · 3 B']);
+  });
+});
+
+describe('Ctrl+Tab: the recently opened chats', () => {
+  const THREE = [...CHATS, { id: 'app:wren', title: 'Wren', being: 'wren', emoji: '🐦', conversation: null, last_ts: 1000, in: [1000] }];
+  const EGPT = '#/chat/app%3Aegpt', SAM = '#/chat/app%3Adm.sam', WREN = '#/chat/app%3Awren';
+  // Opened Wren, then Sam, then E: E is on screen.
+  async function three() {
+    chats = THREE;
+    await app(WREN);
+    for (const h of [SAM, EGPT]) { go(h); await flush(); }
+  }
+  const tab = (mods) => key('Tab', { ctrlKey: true, ...mods });
+  const release = async () => { win.dispatchEvent(Object.assign(new Event('keyup'), { key: 'Control' })); await flush(); };
+  const overlay = () => doc.body.querySelector('.switcher');
+  const titles = () => overlay().querySelectorAll('.pick').map((p) => p.querySelector('.title').text());
+  const marked = () => overlay()?.querySelector('.pick.on')?.querySelector('.title').text();
+  const recent = () => JSON.parse(store.get('egpt-chats-recent'));
+
+  it('keeps the order chats were opened in, about ten', async () => {
+    store.set('egpt-chats-recent', JSON.stringify(Array.from({ length: 10 }, (_, i) => `app:old${i}`)));
+    await three();
+    expect(recent().slice(0, 4)).toEqual(['app:egpt', 'app:dm.sam', 'app:wren', 'app:old0']);
+    expect(recent()).toHaveLength(10);
+  });
+
+  it('held: the overlay marks the previous one and nothing opens until Ctrl is released', async () => {
+    await three();
+    expect(tab().defaultPrevented).toBe(true);
+    expect(titles()).toEqual(['E', 'Sam', 'Wren']);
+    expect(marked()).toBe('Sam');
+    expect(overlay().querySelectorAll('.avatar')).toHaveLength(3);
+    expect([loc.hash, recent()[0], row('Sam').classList.contains('new')]).toEqual([EGPT, 'app:egpt', false]);
+    tab();
+    expect(marked()).toBe('Wren');
+    tab();
+    expect(marked()).toBe('E');
+    tab({ shiftKey: true });
+    expect(marked()).toBe('Wren');
+    focused = null;
+    await release();
+    expect([loc.hash, overlay(), focused?.tagName]).toEqual([WREN, null, 'textarea']);
+    expect(recent()).toEqual(['app:wren', 'app:egpt', 'app:dm.sam']);
+  });
+
+  it('once: back and forth between two chats, each draft kept', async () => {
+    await three();
+    right().querySelector('textarea').value = 'half a line';
+    tab(); await release();
+    expect(loc.hash).toBe(SAM);
+    tab(); await release();
+    expect([loc.hash, right().querySelector('textarea').value]).toEqual([EGPT, 'half a line']);
+  });
+
+  it('Shift+Tab goes the other way from the start', async () => {
+    await three();
+    tab({ shiftKey: true });
+    expect(marked()).toBe('Wren');
+  });
+
+  it('Esc and a window that loses focus cancel', async () => {
+    await three();
+    tab();
+    expect(key('Escape', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(overlay()).toBe(null);
+    await release();
+    expect(loc.hash).toBe(EGPT);
+    tab();
+    win.dispatchEvent(new Event('blur'));
+    expect(overlay()).toBe(null);
+    await release();
+    expect(loc.hash).toBe(EGPT);
+  });
+
+  it('a chat that is gone is skipped; off a chat, the first is the last one opened', async () => {
+    store.set('egpt-chats-recent', JSON.stringify(['app:gone', 'app:dm.sam', 'app:wren']));
+    chats = THREE;
+    await app();
+    tab();
+    expect([titles(), marked()]).toEqual([['Sam', 'Wren'], 'Sam']);
+    await release();
+    expect(loc.hash).toBe(SAM);
+  });
+
+  it('one chat or none: nothing', async () => {
+    await app(EGPT);
+    tab();
+    expect(overlay()).toBe(null);
+    await release();
+    expect(loc.hash).toBe(EGPT);
+  });
+
+  it('narrow: nothing', async () => {
+    media.wide = false;
+    await three();
+    expect(tab().defaultPrevented).toBe(false);
+    expect(overlay()).toBe(null);
   });
 });

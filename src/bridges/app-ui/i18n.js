@@ -240,6 +240,7 @@ export const ES = {
   "Script text": "Texto del script",
   "Scripts": "Scripts",
   "Search chats": "Buscar",
+  "Recent chats": "Chats recientes",
   "Search conversations": "Buscar conversaciones",
   "Search failed: {error}": "La búsqueda falló: {error}",
   "Searching…": "Buscando…",

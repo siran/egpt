@@ -637,3 +637,10 @@ button.fab { border: 0; cursor: pointer; }
 .cfg-entry > summary::before { content: "\25B8"; color: var(--muted); }
 .cfg-entry[open] > summary::before { content: "\25BE"; }
 .cfg-ops { padding: 8px 0; }
+
+/* Ctrl+Tab's recent chats (wide.js) */
+.switcher { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 11; width: min(320px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 6px 24px rgb(0 0 0 / 0.35); }
+.pick { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 2px solid transparent; border-radius: 10px; }
+.pick.on { border-color: var(--accent); background: var(--code); }
+.pick.on .avatar { background: var(--panel); }
+.pick .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
