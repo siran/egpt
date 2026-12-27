@@ -21,6 +21,9 @@
 //                                                    secret or personal one only as set: true|false; pending: the changed keys that wait for a restart
 //   PUT  /app/config {path, value | unset: true, was} → {option, pending, auto_restart, applies: now|restart}; 400 not an option or not a value of it;
 //                                                    409 no longer `was`; /app/config is an operator device's alone, else 403; 404 on a node that offers none
+//                                                    path: a dotted string, or segments for an option of a named entry (GET's lists: agents, engines, profiles)
+//   POST /app/config/entries {list, name, type?} · PATCH {path, name, confirm: true} · DELETE {path, confirm: true}
+//                                                    → as GET: an engine or a profile added, renamed (its references with it) or removed; 409 still in use
 //   GET  /app/chats                                  → [{id, title, being, emoji, last_ts, conversation, surface?, read_only?, in?, last?}]; conversation: null but
 //                                                    in a door (surface: its network; title: the conversation's own name); read_only: why a door takes no line;
 //                                                    in: the times (epoch ms, oldest first, at most 10) of the newest lines from others, people or beings (not
@@ -1571,11 +1574,12 @@ export async function startAppBridge({
     return r === 'ok' ? json(res, 200, { ok: true }) : r === 'bad' ? json(res, 400, { error: 'not an answer to that question' }) : json(res, 410, { error: 'already answered or expired' });
   }
   // /app/config: config.yaml's options. serve() lets only an operator device in.
-  async function configCall(req, res, device) {
-    if (req.method !== 'GET' && req.method !== 'PUT') { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
-    const body = req.method === 'PUT' ? await bodyOf(req, res, 65536, {}) : null;
-    if (req.method === 'PUT' && !body) return;
-    try { return json(res, 200, req.method === 'PUT' ? await config.write(body, device) : await config.read()); }
+  async function configCall(req, res, device, entries) {
+    const { method } = req;
+    if (!(entries ? ['POST', 'PATCH', 'DELETE'] : ['GET', 'PUT']).includes(method)) { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
+    const body = method === 'GET' ? null : await bodyOf(req, res, 65536, {});
+    if (method !== 'GET' && !body) return;
+    try { return json(res, 200, entries ? await config.entry(method, body, device) : method === 'PUT' ? await config.write(body, device) : await config.read()); }
     catch (e) {
       if (!e?.refused) log(`config: ${e?.code ?? e?.name ?? 'failed'}`);
       return json(res, e?.refused ? e.status : 500, { error: e?.refused ? e.message : 'config.yaml not read or written' });
@@ -1803,7 +1807,7 @@ export async function startAppBridge({
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
-    if (what === 'config' && id == null && config) return operatorOnly(device) ? configCall(req, res, device) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'config' && (id == null || id === 'entries') && action == null && config) return operatorOnly(device) ? configCall(req, res, device, id != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pending') return operatorOnly(device) ? pendingCall(req, res, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'diary' && id && action == null) return operatorOnly(device) ? diaryCall(req, res, who, id, url) : json(res, 403, { error: 'operator devices only' });

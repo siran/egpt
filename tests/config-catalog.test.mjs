@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG_SCHEMA } from '../config/config-schema.mjs';
-import { OPTIONS, GROUPS, NOT_YET } from '../config/config-catalog.mjs';
+import { OPTIONS, GROUPS, NOT_YET, LISTS } from '../config/config-catalog.mjs';
 import { parseTranscriptionConfig } from '../src/transcription-service.mjs';
 import { POSTS_BACK_DELAY_MS } from '../src/incoming-media.mjs';
 import { LIVENESS_EVERY_MS, LIVENESS_BACKGROUND_EVERY_MS, LIVENESS_BACKGROUND_CHANGE_MS } from '../src/spine/liveness.mjs';
@@ -18,6 +18,12 @@ import { TRANSCRIPTOR_DEFAULT_PORT } from '../src/tools/transcriptor.mjs';
 import { SYNTHESIZER_DEFAULT_PORT } from '../src/tools/synthesizer.mjs';
 import { SUBAGENT_MODELS, DEFAULT_SUBAGENT_MODEL } from '../src/background-agents.mjs';
 import { logLine } from '../src/tools/template.mjs';
+import { INGEST_ASK } from '../src/spine/ingest.mjs';
+import { MIN_DISK_FREE } from '../src/tools/syncthing.mjs';
+import { PASS_MS } from '../src/spine/knowledge.mjs';
+import { DETERMINISTIC_MODEL, DETERMINISTIC_EFFORT } from '../src/conversations-state.mjs';
+import { DEFAULT_ALLOW_NEW_INPUT } from '../src/spine/brainpool.mjs';
+import { SPLIT_PLACEHOLDER_DEFAULT, SPLIT_OPENER_DEFAULT, GROUP_TITLE_DEFAULT, SIDE_GROUP_PREFIX, SEND_ORIGIN_TEMPLATE_DEFAULT, SEND_ORIGIN_DEFAULT, SEND_POST_BACK_FROM_DEFAULT } from '../src/spine/commands.mjs';
 
 const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 const option = (path) => OPTIONS.find((o) => o.path === path);
@@ -25,6 +31,7 @@ const option = (path) => OPTIONS.find((o) => o.path === path);
 // path → how the code says its default: a value taken from the code, or [file, the code's own words for it].
 const boot = 'src/spine/boot.mjs', gating = 'src/spine/gating.mjs', compaction = 'src/spine/compaction.mjs', commands = 'src/spine/commands.mjs';
 const synth = 'src/spine/synthesizer-worker.mjs', worker = 'src/spine/transcriptor-worker.mjs', synthesis = 'src/spine/synthesis.mjs';
+const whisper = 'src/tools/whisper-server.mjs', brainpool = 'src/spine/brainpool.mjs', wake = 'setup/register-wake-duty-task.ps1', dirSync = 'docker/scripts/dir-sync';
 const tx = 'src/spine/transcription.mjs', cli = 'src/tools/transcribe.mjs', lag = LAG_DEFAULTS;
 const CODE = {
   'transcription_service.enabled': () => parseTranscriptionConfig({}).enabled,
@@ -124,11 +131,75 @@ const CODE = {
   'background_agents.effort': ['src/background-agents.mjs', 'export const DEFAULT_SUBAGENT_MODEL'],   // no effort of its own: unset = the CLI's
   'ingest.ttl_ms': () => askTtlMs({}),
   sandbox_oauth_token: ['src/spine/brainpool.mjs', "config?.sandbox_oauth_token ?? ''"],
+  'transcription.cli.audio_ctx': [cli, "audio_ctx === 'auto'"],
+  'transcription.cli.anti_repetition': [cli, 'anti_repetition !== false'],
+  'transcription.cli.extra_args': [cli, 'Array.isArray(extra_args)'],
+  'transcriptor.server.enabled': [worker, 'if (scfg?.enabled)'],
+  'transcriptor.server.command': [worker, 'command: scfg.command,'],
+  'transcriptor.server.model': [worker, 'scfg.model ?? audioCfg.model_path'],
+  'transcriptor.server.host': [worker, "scfg.host || '127.0.0.1'"],
+  'transcriptor.server.port': [whisper, 'port = 8089,'],
+  'transcriptor.server.language': [worker, 'scfg.language ?? audioCfg.language'],
+  'transcriptor.server.extra_args': [worker, 'Array.isArray(scfg.extra_args) ? scfg.extra_args : []'],
+  'transcriptor.server.anti_repetition': [worker, 'scfg.anti_repetition !== false'],
+  'synthesizer.kokoro.python': [synth, 'kcfg.python ?? pythonPath'],
+  'synthesizer.kokoro.dir': [synth, "kcfg.dir ?? join(radioPiper, 'kokoro')"],
+  'dispatch.stranger_agent': ['src/spine/router.mjs', 'const map = config?.dispatch?.stranger_agent;'],
+  'warm.idle_ttl': [brainpool, 'parseIdleTtl(w.idle_ttl)'],
+  'warm.keep': [brainpool, 'w.keep === true'],
+  ...Object.fromEntries(['chatbox', 'conversation', 'sibling', 'resident', 'system'].map((k) => [`warm.idle_ttl_by_class.${k}`, [boot, 'const raw = cfg?.warm?.idle_ttl_by_class ?? {};']])),
+  'ingest.show': [boot, 'cfg.ingest?.show !== false'],
+  'ingest.ask': () => INGEST_ASK,
+  'ingest.auto': [boot, 'cfg.ingest?.auto === true'],
+  bridge_signature_open: [boot, "cfg.bridge_signature_open ?? ''"],
+  bridge_signature_close: [boot, "cfg.bridge_signature_close ?? ''"],
+  agent_signature_open: [boot, "cfg.agent_signature_open ?? ''"],
+  agent_signature_close: [boot, "cfg.agent_signature_close ?? ''"],
+  group_title: () => GROUP_TITLE_DEFAULT,
+  group_title_prefix: () => SIDE_GROUP_PREFIX,
+  'split.placeholder': () => SPLIT_PLACEHOLDER_DEFAULT,
+  'split.opener': () => SPLIT_OPENER_DEFAULT,
+  'send.post_back_from': () => SEND_POST_BACK_FROM_DEFAULT,
+  'send.origin': () => SEND_ORIGIN_DEFAULT,
+  'send.origin_template': () => SEND_ORIGIN_TEMPLATE_DEFAULT,
+  msg: [commands, "if (cfg().msg === false) return refuse("],
+  msg_approval: [boot, 'getConfig()?.msg_approval === false'],
+  aliases: [commands, 'const aliases = cfg().aliases ?? {};'],
+  'sync.enabled': ['src/room-core.mjs', 'if (s?.enabled !== true)'],
+  'sync.nodes': ['src/room-core.mjs', 'const raw = cfg?.sync?.nodes;'],
+  'sync.addresses': ['src/room-core.mjs', 'const a = cfg?.sync?.addresses;'],
+  'sync.chats': [boot, 'sharedChats(cfg.sync?.chats)'],
+  'sync.knowledge': [boot, 'cfg.sync?.knowledge !== false'],
+  'sync.notes': [boot, 'cfg.sync?.notes !== false'],
+  'sync.addressed': [boot, 'cfg.sync?.addressed === true'],
+  'sync.content': [boot, "cfg.sync?.content ?? 'all'"],
+  'sync.min_disk_free_gb': () => MIN_DISK_FREE.value,
+  'sync.knowledge_interval_min': () => PASS_MS / 60_000,
+  'sync.knowledge_max_file_mb': ['src/spine/knowledge.mjs', 'const MAX_FILE = 1024 * 1024;'],
+  'dir_sync.enabled': [dirSync, "d.get('enabled', False)"],
+  'dir_sync.fallback_timer.enabled': [dirSync, "t.get('enabled', False)"],
+  'dir_sync.fallback_timer.minutes': [dirSync, "t.get('minutes', 30)"],
+  'dir_sync.exec': [dirSync, "d.get('exec', '')"],
+  'dir_sync.path_map.from': [dirSync, "m.get('from', '')"],
+  'dir_sync.path_map.to': [dirSync, "m.get('to', '')"],
+  'wake_up.enabled': [wake, '$enabled = $true'],
+  'wake_up.frequency_minutes': [wake, '$freq    = 30'],
+  'ear_probe.every': [boot, "parseFrequency(earCfg.every) ?? 30 * 60_000"],
+  'ear_probe.timeout': [boot, 'parseFrequency(earCfg.timeout) ?? 45_000'],
+  'ear_probe.telegram.token': [boot, 'earTg.token && earTg.chat_id != null'],
+  'ear_probe.telegram.chat_id': [boot, 'chatId: earTg.chat_id'],
+  'chrome.bin': [commands, 'c?.chrome?.bin || null'],
+  'chrome.profile_dir': [commands, 'c?.chrome?.profile_dir || CHROME_BRAIN_PROFILE'],
+  'chrome.idle_minutes': [boot, 'return v == null ? 30 :'],
+  'chrome.close_idle_minutes': [commands, 'Number(cfg()?.chrome?.close_idle_minutes) || 0'],
+  'chrome.launch_estimate_mb': [commands, 'const CHROME_LAUNCH_ESTIMATE_MB = 500;'],
+  'chrome.memory_margin_mb': [commands, 'const CHROME_MEMORY_MARGIN_MB = 1024;'],
+  radio_blocked_senders: [boot, 'Array.isArray(cfg.radio_blocked_senders) ? cfg.radio_blocked_senders : []'],
 };
 
 describe('the catalogue', () => {
   it('every top-level key of CONFIG_SCHEMA is catalogued or listed as not yet, never both, and nothing else is', () => {
-    const catalogued = new Set(OPTIONS.map((o) => o.path.split('.')[0]));
+    const catalogued = new Set([...OPTIONS.map((o) => o.path.split('.')[0]), ...LISTS.map((l) => l.path[0])]);
     const keys = Object.keys(CONFIG_SCHEMA);
     expect(keys.filter((k) => !catalogued.has(k) && !(k in NOT_YET))).toEqual([]);
     expect(keys.filter((k) => catalogued.has(k) && k in NOT_YET)).toEqual([]);
@@ -139,13 +210,51 @@ describe('the catalogue', () => {
     expect(new Set(OPTIONS.map((o) => o.path)).size).toBe(OPTIONS.length);
     for (const o of OPTIONS) {
       expect(GROUPS.map((g) => g.id), o.path).toContain(o.group);
-      expect(['switch', 'choice', 'number', 'text', 'list', 'size', 'duration', 'ttl', 'timezone'], o.path).toContain(o.type);
+      expect(['switch', 'choice', 'number', 'text', 'list', 'size', 'duration', 'ttl', 'timezone', 'frequency', 'pairs'], o.path).toContain(o.type);
       for (const x of [o.label.en, o.label.es, o.help.en, o.help.es]) expect(x?.trim(), o.path).toBeTruthy();
       if (Array.isArray(o.choices) && o.default != null) expect(o.choices, o.path).toContain(o.default);
     }
     expect(option('dispatch.auto_default_mode').choices).toEqual(AUTO_MODES);
     expect(option('background_agents.model').choices).toEqual([...SUBAGENT_MODELS, 'inherit']);
     expect(option('language').choices.map((l) => `${l}.yaml`).sort()).toEqual(readdirSync(new URL('../config/locales/', import.meta.url)).sort());
+  });
+
+  it('named maps: every field has both languages, a known type and group; a default of the engines and agents agrees with the code', () => {
+    const types = ['switch', 'choice', 'number', 'text', 'list', 'picks'];
+    const [transcription, voice, agents] = LISTS;
+    const fields = [...LISTS.flatMap((l) => l.fields), ...LISTS.flatMap((l) => Object.values(l.engines?.types ?? {}).flat())];
+    for (const l of LISTS) expect(GROUPS.map((g) => g.id)).toContain(l.group);
+    for (const f of fields) {
+      expect(types, f.path).toContain(f.type);
+      for (const x of [f.label.en, f.label.es, f.help.en, f.help.es]) expect(x?.trim(), f.path).toBeTruthy();
+      expect(/token|key|secret|password|^account$|^allowed_users$/i.test(f.path.split('.').pop()) && !f.secret && !f.personal, f.path).toBe(false);
+    }
+    const pipeline = 'src/transcription-pipeline.mjs', ecs = 'src/tools/whisper-ecs.mjs', say = 'src/synthesis-pipeline.mjs';
+    const says = (file, words) => expect(source(file).includes(words), `${file} no longer says ${words}`).toBe(true);
+    const defaults = (list) => Object.fromEntries(list.filter((f) => f.default != null).map((f) => [f.path, f.default]));
+    const engines = transcription.engines.types;
+    expect(defaults(engines['whisper-server-remote'])).toEqual({ connect_timeout_ms: 3000, timeout_ms: 120000, cooldown_ms: 30000 });
+    says(pipeline, 'eng.connect_timeout_ms ?? 3000'); says(pipeline, 'eng.timeout_ms ?? 120_000'); says(pipeline, 'eng.cooldown_ms ?? 30_000');
+    expect(defaults(engines['whisper-server-local'])).toEqual({ host: '127.0.0.1', port: 8089, anti_repetition: true, timeout_ms: 120000 });
+    says('src/tools/whisper-server.mjs', "host = '127.0.0.1',"); says('src/tools/whisper-server.mjs', 'port = 8089,'); says(pipeline, 'eng.anti_repetition !== false');
+    expect(defaults(engines['whisper-server-ecs'])).toEqual({ port: 8089, wake_timeout_ms: 240000, idle_stop_ms: 1200000, cooldown_ms: 600000, poll_ms: 5000, connect_timeout_ms: 3000, timeout_ms: 120000 });
+    for (const w of ['eng.port ?? 8089', 'eng.wake_timeout_ms ?? 240_000', 'eng.idle_stop_ms ?? 1_200_000', 'eng.poll_ms ?? 5_000', 'eng.connect_timeout_ms ?? 3_000', 'eng.cooldown_ms ?? 600_000']) says(ecs, w);
+    expect(defaults(engines.synced)).toEqual({ wait_s: 120, poll_ms: 2000, ask: false, keep_h: 168 });
+    says(pipeline, 'eng.wait_s ?? 120'); says(pipeline, 'eng.poll_ms ?? 2000'); says(pipeline, 'eng.ask === true'); says(pipeline, 'eng.keep_h ?? 168');
+    expect(defaults(engines['whisper-cli'])).toEqual({ command: 'whisper-cli', ffmpeg_command: 'ffmpeg', anti_repetition: true });
+    expect(defaults(voice.engines.types['piper-server-remote'])).toEqual({ connect_timeout_ms: 3000, timeout_ms: 20000, cooldown_ms: 30000 });
+    says(say, 'eng.connect_timeout_ms ?? 3000'); says(say, 'eng.timeout_ms ?? 20_000'); says(say, 'eng.cooldown_ms ?? 30_000');
+    expect(Object.keys(engines).filter((type) => !source(pipeline).includes(`eng.type === '${type}'`))).toEqual([]);
+    expect(defaults(agents.fields)).toEqual({
+      body_emoji: '🐶', 'configuration.model': DETERMINISTIC_MODEL, 'configuration.effort': DETERMINISTIC_EFFORT, heartbeats: true,
+      'conversation_defaults.allowed_users_inheritance': true, 'conversation_defaults.access_level': 'sandbox',
+      'conversation_defaults.allow_new_input': DEFAULT_ALLOW_NEW_INPUT, public: false, silent: false, 'configuration.dangerously_skip_permissions': false,
+    });
+    says(boot, "a.body_emoji : '🐶'");
+    says('src/spine/config-resolver.mjs', 'heartbeats === false');
+    says('src/spine/router.mjs', 'cd?.allowed_users_inheritance === false');
+    says(brainpool, "conversation_defaults?.access_level ?? 'sandbox'");
+    says(boot, 'public === true'); says(gating, 'silent === true'); says(brainpool, 'def?.dangerously_skip_permissions === true');
   });
 
   it('whatever /config redacts by name is secret or personal here', () => {

@@ -46,7 +46,7 @@ async function node({ text = YAML_TEXT, config = true, now } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'egpt-app-config-'));
   const file = join(dir, 'config.yaml');
   await writeFile(file, text, 'utf8');
-  const running = YAML.parse(text.startsWith('#') ? text : YAML_TEXT);
+  const running = YAML.parseDocument(text).errors.length ? {} : YAML.parse(text);
   const lines = [], audits = [];
   const port = await freeSafeHttpPort();
   const devices = createAppDevices({ path: join(dir, 'app-devices.json') });
@@ -150,6 +150,14 @@ describe('PUT /app/config', () => {
     const n = await node();
     expect((await n.put({ path: 'public_commands', value: ['send', 'side'], was: ['send', 'end'] })).status).toBe(200);
     expect(await n.on()).toContain('public_commands:\n  # anyone\n  - send   # files\n  - side\n');
+  });
+
+  it('a map of plain values keeps the comment of each entry that stays; sync.nodes may hold an id still unknown', async () => {
+    const n = await node({ text: `${YAML_TEXT}sync:\n  nodes:\n    # here\n    kg: null   # me\n    old: null\n` });
+    const r = await n.put({ path: 'sync.nodes', value: { kg: null, nu: null }, was: { kg: null, old: null } });
+    expect(r.status).toBe(200);
+    expect(await n.on()).toContain('  nodes:\n    # here\n    kg: null   # me\n    nu: null\n');
+    expect((await n.put({ path: 'dispatch.stranger_agent', value: { secondary: '' }, was: null })).status).toBe(400);
   });
 
   it('a secret is replaced, write-only: was is whether it was set, and it is in no answer or log', async () => {
@@ -257,11 +265,146 @@ describe('the config.yaml writer', () => {
   ];
   it('sets into flow maps, empty blocks, CRLF files and over a block scalar', () => {
     for (const [from, key, value, to] of cases) expect(configTextWith(from, key, value), from).toBe(to);
+    // a new key goes under its block's last line, not below the comments that follow the block
+    const nested = 'a:\n  b:\n    c:\n      d: [ x ] # own\n      # inside\n  # e off\n  # e:\n  #   f: 1\nz: 1\n';
+    expect(configTextWith(nested, 'a.b.g', 'v')).toBe(nested.replace('# inside\n', '# inside\n    g: v\n'));
   });
   it('removes one key, flow or block; an absent one changes nothing', () => {
     expect(configTextWithout('a: { x: 1, y: 2 }\n', 'a.x')).toBe('a: { y: 2 }\n');
     expect(configTextWithout('a: { x: 1, y: 2 }\n', 'a.y')).toBe('a: { x: 1 }\n');
     expect(configTextWithout('a:\n  b: 1\nd: 2\n', 'a.b')).toBe('a:\nd: 2\n');
     expect(configTextWithout('a: 1\n', 'b.c')).toBe('a: 1\n');
+  });
+});
+
+const NAMED = `node_name: kg
+transcription_service:
+  use_config: main   # the one in use
+  main:
+    # first the big one
+    fallback_order: [gpu, cli]
+    gpu:   # the GPU box
+      type: whisper-server-remote
+      endpoint: http://192.0.2.5:23390
+      token: FAKE-engine-secret
+    cli:
+      type: whisper-cli
+      model_path: /models/small.bin
+    odd: { type: mystery }
+agents:
+  e:
+    name: E            # label
+    configuration: { type: ccode, model: opus }
+    conversation_defaults: { allowed_users: ["15550001111"], sandboxed: false, access_level: regular }
+  "w.x":
+    configuration: sonnet-high
+  far:
+    relay_channel: Somewhere
+`;
+const sec = (s) => { expect(s).not.toContain('FAKE-engine-secret'); expect(s).not.toContain('15550001111'); };
+const ENGINE = (name, key) => ['transcription_service', 'main', name, key];
+
+describe('named maps', () => {
+  const load = async () => {
+    const n = await node({ text: NAMED });
+    const get = await n.call('GET', 'config');
+    const list = (id) => get.body.lists.find((l) => l.id === id);
+    return { ...n, get, list, entry: (method, body) => n.call(method, 'config/entries', body) };
+  };
+  const of = (item, key) => item.options.find((o) => o.path.join('.').endsWith(key));
+
+  it('GET: profiles, their engines with the fields of their type, agents with those that apply; secrets and ids only as set', async () => {
+    const n = await load();
+    const [profile] = n.list('transcription_profiles').items;
+    expect(profile).toMatchObject({ name: 'main', change: true });
+    expect(of(profile, 'fallback_order')).toMatchObject({ value: ['gpu', 'cli'], choices: ['gpu', 'cli', 'odd'], restart: true });
+    const [gpu, cli, odd] = profile.lists[0].items;
+    expect(of(gpu, 'endpoint').value).toBe('http://192.0.2.5:23390');
+    expect(of(gpu, 'token')).toMatchObject({ set: true, secret: true });
+    expect('value' in of(gpu, 'token')).toBe(false);
+    expect(of(cli, 'model_path').value).toBe('/models/small.bin');
+    expect(odd).toMatchObject({ type: 'mystery', options: [] });
+    const [e, wx, far] = n.list('agents').items;
+    expect(of(e, 'configuration.model')).toMatchObject({ value: 'opus', restart: false });
+    expect(of(e, 'access_level')).toMatchObject({ value: 'regular', advanced: true, confirm: true });
+    expect(of(e, 'allowed_users')).toMatchObject({ set: true, personal: true });
+    expect(wx.options.find((o) => o.path.at(-1) === 'configuration').value).toBe('sonnet-high');
+    expect(wx.options.some((o) => o.path.slice(2).join('.') === 'configuration.model')).toBe(false);
+    expect(far.options.map((o) => o.path.slice(2).join('.'))).toEqual(['mode', 'relay_channel', 'to']);   // a mode gates a relay too
+    expect(n.list('agents').add).toBe(false);
+    sec(n.get.raw);
+  });
+
+  it('PUT by segments writes a field of an entry, a name with a dot included; comments kept', async () => {
+    const n = await load();
+    expect((await n.put({ path: ['agents', 'e', 'name'], value: 'Eve', was: 'E' })).body).toMatchObject({ applies: 'now', option: { value: 'Eve' } });
+    expect((await n.put({ path: ['agents', 'w.x', 'body_emoji'], value: '🐦', was: null })).status).toBe(200);
+    expect(await n.on()).toBe(NAMED.replace('name: E            # label', 'name: Eve            # label').replace('  "w.x":\n    configuration: sonnet-high\n', '  "w.x":\n    configuration: sonnet-high\n    body_emoji: 🐦\n'));
+    expect(n.audits.at(-1)).toEqual(['pixel', 'agents.w.x.body_emoji']);
+  });
+
+  it('a secret of an engine and an agent\'s ids are replaced, never answered', async () => {
+    const n = await load();
+    const a = await n.put({ path: ENGINE('gpu', 'token'), value: 'FAKE-next-secret', was: true });
+    const b = await n.put({ path: ['agents', 'e', 'conversation_defaults', 'allowed_users'], value: ['15550002222'], was: true });
+    expect([a.status, b.status]).toEqual([200, 200]);
+    for (const t of [a.raw, b.raw, n.lines.join('\n')]) { sec(t); expect(t).not.toContain('FAKE-next-secret'); expect(t).not.toContain('15550002222'); }
+    expect(YAML.parse(await n.on()).agents.e.conversation_defaults.allowed_users).toEqual(['15550002222']);
+  });
+
+  it('refused: a path that is no option, a field that does not apply, a wrong value, what boot would not take', async () => {
+    const n = await load();
+    for (const path of [['agents', 'nobody', 'name'], ['agents', 'far', 'name'], ['agents', 'w.x', 'configuration', 'model'], ['agents', 'e', 'configuration.model'], ['agents', '__proto__', 'name'], ENGINE('odd', 'endpoint'), ['transcription_service', 'echo', 'voice']]) {
+      expect((await n.put({ path, value: 'x', was: null })).status, path.join('/')).toBe(400);
+    }
+    expect((await n.put({ path: ENGINE('gpu', 'timeout_ms'), value: 'soon', was: null })).status).toBe(400);
+    expect((await n.put({ path: ['transcription_service', 'main', 'fallback_order'], value: ['nope'], was: ['gpu', 'cli'] })).status).toBe(400);
+    expect((await n.put({ path: ['agents', 'w.x', 'configuration'], value: '../x', was: 'sonnet-high' })).status).toBe(400);
+    const boot = await n.put({ path: ['agents', 'e', 'conversation_defaults', 'access_level'], value: 'sandbox', was: 'regular' });
+    expect([boot.status, boot.body.error]).toEqual([400, expect.stringContaining('dead config')]);
+    expect(await n.on()).toBe(NAMED);
+  });
+
+  it('an engine is added with its type, renamed with the lists that name it, and removed once nothing does', async () => {
+    const n = await load();
+    const added = await n.entry('POST', { list: ['transcription_service', 'main'], name: 'spare', type: 'whisper-cli' });
+    expect(added.status).toBe(200);
+    expect(YAML.parse(await n.on()).transcription_service.main.spare).toEqual({ type: 'whisper-cli' });
+    sec(added.raw);
+    const renamed = await n.entry('PATCH', { path: ['transcription_service', 'main', 'gpu'], name: 'box', confirm: true });
+    expect(renamed.status).toBe(200);
+    const after = await n.on();
+    expect(after).toContain('    fallback_order: [box, cli]');
+    expect(after).toContain('    box:   # the GPU box\n');
+    const used = await n.entry('DELETE', { path: ['transcription_service', 'main', 'box'], confirm: true });
+    expect([used.status, used.body.error]).toEqual([409, expect.stringContaining('main.fallback_order')]);
+    expect((await n.entry('DELETE', { path: ['transcription_service', 'main', 'spare'], confirm: true })).status).toBe(200);
+    expect(await n.on()).toBe(after.replace(/    spare:\n      type: whisper-cli\n/, ''));
+    expect(n.audits.map((a) => a[1])).toEqual(['add transcription_service.main.spare', 'rename transcription_service.main.gpu → box', 'remove transcription_service.main.spare']);
+  });
+
+  it('a profile likewise: renamed with use_config, the one in use not removed; a new voice profile makes its block', async () => {
+    const n = await load();
+    expect((await n.entry('DELETE', { path: ['transcription_service', 'main'], confirm: true })).status).toBe(409);
+    expect((await n.entry('PATCH', { path: ['transcription_service', 'main'], name: 'home', confirm: true })).status).toBe(200);
+    expect(await n.on()).toContain('  use_config: home   # the one in use\n  home:\n    # first the big one\n');
+    expect((await n.entry('POST', { list: ['voice_service'], name: 'here' })).status).toBe(200);
+    expect(YAML.parse(await n.on()).voice_service).toEqual({ here: { fallback_order: [] } });
+  });
+
+  it('agents are not added, renamed or removed here; names and confirms are asked for', async () => {
+    const n = await load();
+    const cases = [
+      ['POST', { list: ['agents'], name: 'x' }, 400], ['DELETE', { path: ['agents', 'e'], confirm: true }, 400], ['PATCH', { path: ['agents', 'e'], name: 'x', confirm: true }, 400],
+      ['DELETE', { path: ['transcription_service', 'main', 'cli'] }, 400], ['POST', { list: ['transcription_service', 'main'], name: 'a b', type: 'whisper-cli' }, 400],
+      ['POST', { list: ['transcription_service', 'main'], name: 'true', type: 'whisper-cli' }, 400], ['POST', { list: ['transcription_service', 'main'], name: 'answer_with', type: 'whisper-cli' }, 400],
+      ['POST', { list: ['transcription_service'], name: 'echo' }, 400], ['POST', { list: ['transcription_service', 'main'], name: 'gpu', type: 'whisper-cli' }, 409],
+      ['POST', { list: ['transcription_service', 'main'], name: 'new', type: 'nope' }, 400], ['DELETE', { path: ['transcription_service', 'main', 'gone'], confirm: true }, 409],
+    ];
+    for (const [method, body, status] of cases) expect((await n.entry(method, body)).status, `${method} ${JSON.stringify(body)}`).toBe(status);
+    expect((await n.call('GET', 'config/entries')).status).toBe(405);
+    await n.pair(n.devices.issue(null, { guest: 'Maria' }).code);
+    expect((await n.entry('POST', { list: ['voice_service'], name: 'x' })).status).toBe(403);
+    expect(await n.on()).toBe(NAMED);
   });
 });
