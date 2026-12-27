@@ -40,7 +40,8 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
     let placed = marks ?? [];
     let out = null, row = null, opening = null, working = false, ahead = 0, running = false, replied = false;
     // A turn whose stimulus carries no mark (a background wake, some reactions, a person's unaddressed line that
-    // refused it): the ⏳ stands in once the model uses a tool or has run AMBIENT_OPEN_MS. Not at once: a posted bubble cannot be taken back, and the turn may end silent.
+    // refused it): the ⏳ stands in once the model uses a tool or has run AMBIENT_OPEN_MS. Not at once: a posted
+    // bubble cannot be taken back, and the turn may end silent.
     let standIn = false;
     const reaction = ev.kind === 'reaction';
     // A reaction's msgId is its target. Only a being's own message is marked: a mark on anyone else's can reach another
