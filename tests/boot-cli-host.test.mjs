@@ -232,6 +232,26 @@ describe('boot — the daemon holds the sessions across a spine restart', () => 
     one.app.stop();
   });
 
+  it('a line taken while the held sessions are being adopted waits, and runs on the adopted claude', async () => {
+    const d = daemon();
+    const one = await d.spine();
+    await one.say('e, hola');
+    await vi.waitFor(() => expect(finals(one.spy)).toHaveLength(1), { timeout: 5000 });
+    one.app.stop();
+    one.pair.drop();
+
+    const two = await d.spine({ holdList: true });
+    const said = two.say('e, sigues ahí?');
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(two.spy.streams).toHaveLength(0);
+    two.releaseList();
+    await said;
+    await vi.waitFor(() => expect(finals(two.spy).some((f) => f.includes('sigues ahí?'))).toBe(true), { timeout: 5000 });
+    expect(d.spawns).toHaveLength(1);
+    expect(d.spawns[0].child.killed).toBe(false);
+    two.app.stop();
+  });
+
   // kg 2026-12-16: wren's task spawned in one chat reported in the chat the thread last ran (a split), after a restart.
   it('one thread across chats: a task finishing after the restart reports to the chat that spawned it, not where the thread last ran', async () => {
     const d = daemon({ agent: { scope: 'agent/egpt' } });

@@ -594,8 +594,9 @@ export function createSpine({
   const RESTART_DRAIN_LOG_MS = 30_000;
   const RESTART_DRAIN_BG_SETTLE_MS = 10_000;   // quiet after background work ends: its wake turn starts once the CLI's own turn on it ends (warm-cli; 2-3 s measured 2026-10-30)
   let restartDrain = null;   // { since, lastLog, timer, done, onWait, background, purpose, noticeAt, bgSeenAt } while an /upgrade or /restart waits
-  function inFlightTurns() {
+  function inFlightTurns(lines = false) {
     const busy = turns.busy();
+    if (lines && !busy.length && intake.size) busy.push(['a line just taken', intake.size]);
     return { busy, n: busy.reduce((sum, [, c]) => sum + c, 0), list: busy.map(([k, c]) => (c > 1 ? `${k} ×${c}` : k)).join(', ') };
   }
   // BACKGROUND WORK (step C, 2026-10-16): a restart kills each warm `claude` THIS spine holds (none
@@ -623,7 +624,7 @@ export function createSpine({
     Promise.resolve().then(() => d.onWait?.(rec)).catch((e) => note(`drain: could not publish the drain state — ${e?.message ?? e}`));
   }
   // `purpose` names what waits in the log lines: /update beeper drains the same way and does not exit.
-  function drainForRestart(done, { onWait = null, force = false, background = true, purpose = 'restarting' } = {}) {
+  function drainForRestart(done, { onWait = null, force = false, background = true, purpose = 'restarting', lines = false } = {}) {
     if (restartDrain) {
       if (!force) { note('drain: already waiting for turns in flight — no second drain'); return 'the drain already under way'; }
       const d = restartDrain;   // the operator's override reaches the drain already waiting
@@ -633,11 +634,11 @@ export function createSpine({
     }
     const since = clock.now();
     if (force) { skipInFlight(since, background); done(); return ''; }
-    const t = inFlightTurns();
+    const t = inFlightTurns(lines);
     const bg = background ? liveBackground(since) : [];
     if (!t.n && !bg.length) { done(); return ''; }
     // NOT unref'd: while it waits, this timer is what keeps the process here to leave with 42/43.
-    restartDrain = { since, lastLog: since, done, onWait, background, purpose, noticeAt: since + RESTART_DRAIN_NOTICE_MS, bgSeenAt: bg.length ? since : null, timer: setIntervalFn(pollRestartDrain, RESTART_DRAIN_POLL_MS) };
+    restartDrain = { since, lastLog: since, done, onWait, background, lines, purpose, noticeAt: since + RESTART_DRAIN_NOTICE_MS, bgSeenAt: bg.length ? since : null, timer: setIntervalFn(pollRestartDrain, RESTART_DRAIN_POLL_MS) };
     note(`drain: waiting for ${whatOf(t, bg)} before ${purpose} — ${whoOf(t, bg)} (no cap — /restart force skips the wait; new messages are still answered)`);
     publishDrain(restartDrain, t, bg);
     return whatOf(t, bg);
@@ -645,7 +646,7 @@ export function createSpine({
   function pollRestartDrain() {
     const d = restartDrain;
     if (!d) return;
-    const t = inFlightTurns();
+    const t = inFlightTurns(d.lines);
     const bg = d.background ? liveBackground(d.since) : [];
     const now = clock.now();
     const waited = now - d.since;
@@ -2055,8 +2056,10 @@ export function createSpine({
   function backlogOf(ev) { return [...(backlogBy.get(guardChannel(ev))?.messages ?? [])]; }
 
   let timer = null;
-  function start() {
-    bridge.onMessage(enqueue);
+  // `after` (boot): what the first line waits for; until then it stays in its limb.
+  function start({ after = null } = {}) {
+    if (after) after.then(() => bridge.onMessage(enqueue));
+    else bridge.onMessage(enqueue);
     if (tickMs > 0) timer = setIntervalFn(() => timed('tick', null, tick), tickMs);
     note(`spine: started (tick ${tickMs}ms)`);
   }
