@@ -462,7 +462,7 @@ describe('an upload whose save failed (v0.7)', () => {
     expect(uploads[1].headers['X-Id']).not.toBe(uploads[0].headers['X-Id']);
     expect(failedCard('d.png').text()).toBe('[alert-triangle]d.pngfailed — sent again');
 
-    const picker = v.el.all((e) => e.tagName === 'input').at(-1);
+    const picker = v.el.all((e) => e.tagName === 'input' && e.type === 'file').at(-1);
     picker.click = vi.fn();
     click(failedCard('d.png'));
     es.onmessage({ data: JSON.stringify(msg(31, { id: 'Fz', name: 'z.png', mime: 'image/png', ready: false, failed: true }, { from: 'operator' })) });

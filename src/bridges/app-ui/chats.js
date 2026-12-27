@@ -171,10 +171,10 @@ export function chatsView() {
   const more = h('button', { type: 'button', class: 'icon menubtn', 'aria-haspopup': 'true', 'aria-expanded': 'false', 'aria-label': t('Menu'), onclick: () => (top.el.hidden ? openTop() : top.close()) }, icon('ellipsis-vertical'), badge);
   const top = rowMenu({ cls: 'dropdown topmenu', toggle: more, onClose: () => more.setAttribute('aria-expanded', 'false') });
   const filters = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter results'), hidden: true });   // outside the list: stays put, keeps its scroll
-  const menu = rowMenu(), holding = press();   // the row menu (a hold) and its hold; archived chats: archive.js
+  const menu = rowMenu({ pane: () => el }), holding = press();   // the row menu (a hold) and its hold; archived chats: archive.js
   const el = h('section', { class: 'view chats' },
     h('header', { class: 'bar top' }, search, offlineBadge(), more, top.el),
-    filters, h('div', { class: 'scroll', onscroll: holding.stop }, list),
+    filters, h('div', { class: 'scroll', onscroll: holding.stop, onwheel: () => menu.close() }, list),
     h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const book = pinBook(() => { if (!gone && last) draw(); }), pins = book.keys;
@@ -346,9 +346,9 @@ export function chatsView() {
     draw();
   };
   const read = (i) => { markRow(i); Object.assign(marks, loadSeen()); draw(); };
-  const options = (i, from) => menu.open(i.title, [...(freshOf(marks, i) ? [[t('Mark as read'), () => read(i)]] : []),
+  const options = (i, from, at) => menu.open(i.title, [...(freshOf(marks, i) ? [[t('Mark as read'), () => read(i)]] : []),
     ...(archived(i) ? [[t('Unarchive'), () => putAway(i)]]
-      : [[pinOf(i) ? t('Unpin') : t('Pin'), () => toggle(i)], ...(i.start ? [] : [[t('Archive'), () => putAway(i)]])])], from);
+      : [[pinOf(i) ? t('Unpin') : t('Pin'), () => toggle(i)], ...(i.start ? [] : [[t('Archive'), () => putAway(i)]])])], from, at);
   const view = (archivedOnly) => { viewing = archivedOnly; draw(); list.parentNode.scrollTop = 0; };
   // Place a pinned chat one step, past the pinned chat shown next to it; the others keep their places.
   function move(key, dir) {
@@ -376,7 +376,7 @@ export function chatsView() {
     const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), beings: speaking, node: nodeOf(i), open });
     drawnRows.push([main, i]);
     if (guest) return main;
-    holding.hold(main, { open: () => options(i, main) });
+    holding.hold(main, { open: (e) => options(i, main, e.clientX || e.clientY ? e : main) });
     if (i.at) main.addEventListener('click', (e) => { if (!e.defaultPrevented) markRow(i); });   // seen on every node that has it
     const moves = () => ['up', 'down'].map((dir) => {
       const off = !(dir === 'up' ? up : down);
