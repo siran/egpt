@@ -46,7 +46,7 @@ import { markSeen } from './unread.js';
 import { takeGoto, findHit, foundCard } from './find.js';
 import { press } from './press.js';
 import { saved, textOf } from './saved.js';
-import { photoQuality, isPhoto, shrinkable } from './photo.js';
+import { photoQuality, shrinkable, howToSend } from './photo.js';
 import * as uploads from './uploads.js';
 
 const GROUP_MS = 5 * 60_000;   // a sender's messages this close share one avatar
@@ -562,7 +562,7 @@ export function chatView(chatId) {
     files.forEach((f) => thumbs.delete(f));
     const quality = photoQuality() === 'original' ? 'original' : isHd() ? 'hd' : 'standard';
     hdNow = null;
-    const how = (f) => (asFile.has(f) ? {} : quality === 'original' ? { document: isPhoto(f.type) } : { photo: shrinkable(f.type) ? quality : null });
+    const how = (f) => howToSend(f.type, quality, asFile.has(f));
     const text = box.take();
     drawChips();
     if (!files.length) {

@@ -13,6 +13,10 @@ export function photoQuality() {
 export const isPhoto = (mime) => /^image\/(jpeg|png|webp|heic|heif|avif)$/.test(mime ?? '');
 export const shrinkable = (mime) => mime === 'image/jpeg' || mime === 'image/webp';   // a PNG keeps its transparency and sharp text
 
+// How a picked or shared file goes at `quality`; asFile (the File picker): as it is.
+export const howToSend = (type, quality, asFile = false) =>
+  (asFile ? {} : quality === 'original' ? { document: isPhoto(type) } : { photo: shrinkable(type) ? quality : null });
+
 // The size that brings the long side to `long`; null: already within it.
 export function fit(width, height, long) {
   const k = long / Math.max(width, height);
