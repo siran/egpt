@@ -196,7 +196,7 @@ describe('📎 and how a photo is sent', () => {
   const hd = (v) => v.el.find((e) => e.className?.startsWith('chip hd'));
   const sendNow = async (v) => { click(v.el.find((e) => e.className === 'send')); await flush(); };
 
-  it('a sheet with Gallery, Camera and File, each opening its own picker', async () => {
+  it('a tap on 📎 opens the gallery; a hold, a sheet with Gallery, Camera and File, each its own picker', async () => {
     const { v } = await open();
     const [gallery, camera, file] = inputs(v);
     expect([gallery.accept, gallery.multiple, camera.accept, camera.capture, file.accept, file.multiple])
@@ -205,8 +205,12 @@ describe('📎 and how a photo is sent', () => {
     for (const i of [gallery, camera, file]) i.click = () => opened.push(i);
     const clip = v.el.find((e) => e.tagName === 'button' && e['aria-label'] === 'Attach a file');
     const sheet = v.el.find((e) => e.className === 'pressmenu attachmenu');
+    click(clip);
+    expect(opened).toEqual([gallery]);
+    expect(sheet.hidden).toBe(true);
+    opened.length = 0;
     for (const name of ['Gallery', 'Camera', 'File']) {
-      click(clip);
+      clip.dispatchEvent(new Event('contextmenu'));   // what the WebView makes of a hold
       expect(sheet.hidden).toBe(false);
       const b = sheet.all((e) => e.tagName === 'button').find((e) => e.text().endsWith(name));
       click(b);

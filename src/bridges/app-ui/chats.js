@@ -55,10 +55,16 @@ export function itemsOf(chats, convs) {
   ];
 }
 
+// A being's line an account carried, "<emoji> <name>: …": the being's. The node knows its own; this one, every linked node's.
+function spokenBy(l, beings) {
+  const b = l.mine ? null : beings.find((x) => x.emoji && x.name && l.text?.startsWith(`${x.emoji} ${x.name}: `));
+  return b ? { ...l, who: b.name, text: l.text.slice(`${b.emoji} ${b.name}: `.length) } : l;
+}
+
 // A row's second line: its last message, after who said it (not in a chat with that one alone); none yet: what it is.
-export function lineOf(i) {
-  const l = i.last;
-  if (!l) return i.sub ?? '\u00a0';
+export function lineOf(i, beings = []) {
+  if (!i.last) return i.sub ?? '\u00a0';
+  const l = spokenBy(i.last, beings);
   const kind = l.kind === 'image' ? t('Photo') : l.kind === 'video' ? t('Video') : l.kind === 'audio' ? t('Voice note') : null;
   const said = l.kind === 'audio' ? [kind, l.text].filter(Boolean).join(', ') : kind ? [kind, l.text].filter(Boolean).join(': ') : l.text || t('File');
   const who = l.mine ? t('You') : l.who === i.title ? null : l.who;
@@ -70,11 +76,11 @@ export async function doorOf(i) { const c = await api('chats', { method: 'POST',
 
 // A chat's row, a link to it (a button when it has none here: open(i)): avatar, name, last message, time and unread mark.
 // tag: the "archived" label, shown in a search.
-export function chatRow(i, marks, { guest = false, tag = false, pinned = false, open } = {}) {
+export function chatRow(i, marks, { guest = false, tag = false, pinned = false, beings = [], open } = {}) {
   const n = freshOf(marks, i);
   const body = [i.face ? face(i.face) : h('span', { class: 'avatar' }, i.emoji ?? icon('user')),
     h('span', { class: 'grow' }, h('span', { class: 'name' }, guest ? null : netIcon(i.surface), h('span', { class: 'title' }, i.title),
-      tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, lineOf(i))),
+      tag ? h('span', { class: 'archtag' }, t('archived')) : null), h('span', { class: 'sub' }, lineOf(i, beings))),
     h('span', { class: 'side' },
       h('span', { class: 'when' }, pinned ? h('span', { class: 'pinmark', role: 'img', 'aria-label': t('Pinned') }, icon('pin')) : null, h('span', { class: 'time' }, whenShort(i.last_ts))),
       unreadMark(n))];
@@ -324,7 +330,7 @@ export function chatsView() {
   }
   const row = (i, { up = false, down = false } = {}) => {
     const on = pins.has(i.key);
-    const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), open });
+    const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), beings: speaking, open });
     if (guest) return main;
     holding.hold(main, { open: () => options(i, main) });
     if (i.at) main.addEventListener('click', (e) => { if (!e.defaultPrevented) markRow(i); });   // seen on every node that has it
@@ -377,8 +383,10 @@ export function chatsView() {
     network: (a, b) => netLabel(a.surface).localeCompare(netLabel(b.surface)) || byRecent(a, b),
   };
   let drawn = '';   // what is on screen
+  let speaking = [];   // the beings of every linked node, for the rows' last lines
   function draw() {
     const q = fold(search.value.trim());
+    speaking = guest ? [] : [...beings, ...linkedNodes().flatMap((n) => n.beings)];
     if (last !== null) for (const n of awayNodes()) if (dataOf(n.node)) firstUseOf(marks, n.node, dataOf(n.node).items);
     rows = mergeRows(items, awayNodes().map((n) => ({ node: n.node, down: down(n), items: dataOf(n.node)?.items ?? [] })), hereDown());
     const away = rows.filter((i) => archived(i));   // a search looks in them too, labelled

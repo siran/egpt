@@ -124,6 +124,13 @@ describe('the chats list', () => {
     v.dispose();
   });
 
+  it('a line an account carried for a being of any linked node is that being\'s', async () => {
+    const { lineOf } = await import('../src/bridges/app-ui/chats.js');
+    const folk = [{ handle: 'tern', name: 'Tern', emoji: '🐤' }];
+    expect(lineOf({ title: 'Plans', last: { who: 'Test Bot', text: '🐤 Tern: three options' } }, folk)).toBe('Tern: three options');
+    expect(lineOf({ title: 'Plans', last: { who: 'Sam', text: '🐤 Robin: three options' } }, folk)).toBe('Sam: 🐤 Robin: three options');
+  });
+
   it('the second line is the last message, after who said it (not in a chat with that one alone), a file by its kind; none: blank', async () => {
     convs[0] = { ...convs[0], last: { who: 'Sam', text: 'see you at six' } };
     convs[1] = { ...convs[1], last: { who: 'An', mine: true, text: 'thanks!' } };
