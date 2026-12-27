@@ -114,6 +114,21 @@ describe('PUT /app/config', () => {
     expect(n.lines.filter((l) => l.startsWith('config:'))).toEqual(['config: set dispatch.thinking_train by pixel']);
   });
 
+  it('the last ten backups are kept', async () => {
+    let t = Date.UTC(2026, 11, 1);
+    const n = await node({ now: () => (t += 1000) });
+    for (let i = 0; i < 12; i++) expect((await n.put({ path: 'dispatch.thinking_train', value: i % 2 ? 'emoji' : 'bubble', was: i % 2 ? 'bubble' : 'emoji' })).status).toBe(200);
+    expect(await beside(n)).toHaveLength(10);
+  });
+
+  it('a switch written as a word reads as what it means, and is changed as one', async () => {
+    const n = await node({ text: `${YAML_TEXT}reply_in_side_group: on\n` });
+    expect(await n.option('reply_in_side_group')).toMatchObject({ set: true, value: true });
+    expect((await n.put({ path: 'reply_in_side_group', value: false, was: true })).body.option).toMatchObject({ value: false });
+    const named = await node({ text: `${YAML_TEXT}reply_in_side_group: Club SI\n` });
+    expect(await named.option('reply_in_side_group')).toMatchObject({ odd: true });
+  });
+
   it('a key that waits for a restart says so, and stays pending for every later answer', async () => {
     const n = await node();
     const r = await n.put({ path: 'transcription_service.listening_reaction', value: 'operator', was: null });

@@ -109,8 +109,7 @@ describe('sessions', () => {
     try {
       const one = await limb(undefined, { stateDir });
       const a = await (await one.post({ text: 'hola' })).json();
-      one.b.stop();
-      await new Promise((r) => setTimeout(r, 50));
+      await one.b.stop();
       const saved = JSON.parse(await readFile(join(stateDir, 'http-sessions.json'), 'utf8'));
       expect(JSON.stringify(saved)).not.toContain(a.session);
       const two = await limb(undefined, { stateDir });

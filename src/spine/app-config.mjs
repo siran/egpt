@@ -1,7 +1,8 @@
 // app-config.mjs — GET/PUT /app/config: config.yaml read and changed one option of config/config-catalog.mjs at a time.
 // A secret or personal value never leaves the node ("set" or not). A write is refused when the file no longer holds what
-// the client saw (`was`); the new text is checked, the old file kept as <file>.bak-app-<stamp>, then renamed into place.
-import { readFile, writeFile, rename, copyFile, realpath, unlink, constants } from 'node:fs/promises';
+// the client saw (`was`); the new text is checked, the old file kept as <file>.bak-app-<stamp> (the last KEEP), then renamed into place.
+import { readFile, writeFile, rename, copyFile, realpath, readdir, unlink, constants } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as YAML from 'yaml';
 import { OPTIONS, GROUPS } from '../../config/config-catalog.mjs';
@@ -17,8 +18,11 @@ const isMap = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 const at = (data, path) => path.split('.').reduce((o, k) => (isMap(o) ? o[k] : undefined), data);
 const hidden = (opt) => !!(opt.secret || opt.personal);
 const isSet = (v) => v != null && v !== '' && !(Array.isArray(v) && !v.length);
-// What the client is shown of the file's value, and sends back as `was`.
-const seen = (opt, data) => (hidden(opt) ? isSet(at(data, opt.path)) : at(data, opt.path) ?? null);
+// The file's value of an option; a switch written as a word (on, no) as the boolean it means.
+const WORDS = { on: true, yes: true, true: true, off: false, no: false, false: false };
+const held = (opt, data) => { const v = at(data, opt.path); return opt.type === 'switch' && typeof v === 'string' ? WORDS[v.trim().toLowerCase()] ?? v : v; };
+// What the client is shown of it, and sends back as `was`.
+const seen = (opt, data) => (hidden(opt) ? isSet(at(data, opt.path)) : held(opt, data) ?? null);
 
 const choicesOf = (opt, data) => (typeof opt.choices === 'function' ? opt.choices(data) : opt.choices);
 
@@ -48,7 +52,7 @@ function defaultOf(opt, data) {
 }
 
 function view(opt, data) {
-  const raw = at(data, opt.path);
+  const raw = held(opt, data);
   const { fallback, choices, default: _, ...shown } = opt;
   const out = { ...shown, restart: isRestartKey(opt.path), set: hidden(opt) ? isSet(raw) : raw != null };
   if (choices) out.choices = choicesOf(opt, data);
@@ -58,7 +62,7 @@ function view(opt, data) {
     const from = fallback?.find((p) => at(data, p) != null);
     out.value = from ? at(data, from) : out.default;
     if (from) out.inherited = from;
-  } else if (isMap(raw) || (Array.isArray(raw) && raw.some((x) => x && typeof x === 'object'))) out.odd = true;   // a block where a value belongs: by hand
+  } else if ((opt.type === 'switch' && typeof raw !== 'boolean') || isMap(raw) || (Array.isArray(raw) && raw.some((x) => x && typeof x === 'object'))) out.odd = true;   // a block where a value belongs: by hand
   else out.value = raw;
   return out;
 }
@@ -89,11 +93,14 @@ function withoutEmpty(data, path) {
 const two = (n) => String(n).padStart(2, '0');
 const stamp = (d) => `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}T${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
 
+const KEEP = 10;
 async function backup(file, now) {
   for (let n = 0; ; n++) {
-    try { return await copyFile(file, `${file}.bak-app-${stamp(new Date(now()))}${n ? `-${n}` : ''}`, constants.COPYFILE_EXCL); }
+    try { await copyFile(file, `${file}.bak-app-${stamp(new Date(now()))}${n ? `-${n}` : ''}`, constants.COPYFILE_EXCL); break; }
     catch (e) { if (e.code !== 'EEXIST') throw e; }
   }
+  const mine = (await readdir(dirname(file))).filter((f) => f.startsWith(`${basename(file)}.bak-app-`)).sort();
+  for (const old of mine.slice(0, -KEEP)) await unlink(join(dirname(file), old)).catch(() => {});
 }
 // Windows refuses a rename while a reader has the target open: a few short tries.
 async function replace(from, to) {
