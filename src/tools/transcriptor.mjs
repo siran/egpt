@@ -56,7 +56,7 @@ export const TRANSCRIPTOR_DEFAULT_PORT = 23390;
 const MAX_BODY_BYTES = 50 * 1024 * 1024;   // the largest file the app takes
 const BEAT_MS = 10_000;
 const SIG_MAX_AGE_MS = 60_000;
-const CLIENT_TIMEOUT_MS = 45_000;          // GPU whisper is seconds; the longest it may stay silent
+const CLIENT_TIMEOUT_MS = 45_000;          // the longest a worker may stay silent
 const MEMORY_FILE = 'transcriptor-decoded.json';   // the worker's decoded transcripts, in the node's state/
 
 // ── signing (shared by client + server; exported for tests) ──────────
