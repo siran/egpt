@@ -39,9 +39,20 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
     const human = humanTurn(ev);
     let placed = marks ?? [];
     let out = null, row = null, opening = null, working = false, ahead = 0, running = false, replied = false;
-    // A marks turn with no line to mark (a background wake): the ⏳ stands in once the model uses a tool or has run
-    // AMBIENT_OPEN_MS. Not at once: a posted bubble cannot be taken back, and the turn may end silent.
+    // A turn whose stimulus carries no mark (a background wake, some reactions): the ⏳ stands in once the model uses a
+    // tool or has run AMBIENT_OPEN_MS. Not at once: a posted bubble cannot be taken back, and the turn may end silent.
     let standIn = false;
+    const reaction = ev.kind === 'reaction';
+    // A reaction's msgId is its target. Only a being's own message is marked: a mark on anyone else's can reach another
+    // node as a person's reaction, wake it there and be answered with a mark.
+    const markable = !reaction || !!ev.mention?.replyToBot;
+    const openLater = () => { opening ??= setTimeoutFn(() => out.begin?.(), AMBIENT_OPEN_MS); };
+    function stand() {
+      standIn = true;
+      out.allowBubble?.();
+      openRow();
+      if (running) openLater();
+    }
 
     // No door row for a turn that opens no ⏳.
     function openRow() {
@@ -53,17 +64,18 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
 
     // The mark did not go on: a person's line gets the ⏳ and is from here a bubble line, like the chat's next ones.
     function refused() {
-      if (replied || working || d.quiet || !out?.allowBubble?.()) return;
+      if (replied || working || !out?.allowBubble) return;
+      if (reaction) return stand();
+      if (d.quiet || !out.allowBubble()) return;
       d.emoji = false;
       out.begin();
       openRow();
     }
 
-    // The emoji train on a human's line, else ✍️ on a human's unaddressed 'on' line. None in a side group or on a
-    // reaction.
+    // The emoji train on a human's line, else ✍️ on a human's unaddressed 'on' line. None in a side group.
     function arrived() {
-      if (d.replyChatId != null || ev.kind === 'reaction') return placed;
-      const m = !d.emoji ? (d.unaddressed ? turns.receipt?.(to, ev) : null)
+      if (d.replyChatId != null || !markable) return placed;
+      const m = !d.emoji ? (d.unaddressed && !reaction ? turns.receipt?.(to, ev) : null)
         : (human || ev.relay?.kind === 'friend') && ev.msgId != null ? turns.train?.(to, ev) : null;
       if (m) { placed = [m]; m.refused?.then(refused); }
       return placed;
@@ -77,9 +89,8 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
         out = open({ queued: ahead > 0, queuedAhead: ahead, ambient: whole(d) || (d.mode === 'on' && !human), whole: !!d.emoji, hideSilence: d.mode === 'on' });
         if (!marks) arrived();
         else for (const m of marks) m.refused?.then(refused);
-        standIn = !!d.emoji && !d.quiet && ev.msgId == null && d.replyChatId == null;
-        if (standIn) out.allowBubble?.();
-        openRow();
+        const bare = reaction ? !(d.emoji && markable) && !d.silent : !!d.emoji && !d.quiet && ev.msgId == null;
+        if (bare && d.replyChatId == null) stand(); else openRow();
         return out;
       },
       // The turn has the conversation: the queued ⏳ and row go live.
@@ -87,7 +98,7 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
         running = true;
         out.activate?.();
         if (queued) row?.('working');
-        if (standIn || (d.mode === 'on' && !human && !whole(d))) opening = setTimeoutFn(() => out.begin?.(), AMBIENT_OPEN_MS);
+        if (standIn || (d.mode === 'on' && !human && !whole(d))) openLater();
       },
       // The line goes to the model.
       working() { for (const m of placed) m.started(); },
@@ -110,7 +121,8 @@ export function createTurnSignals({ turns, transcript, humanTurn, setTimeout: se
       // for limbs (one reaction per account per message): a mark waiting for the mouth's copy must not hold the turn.
       async answered({ turnKey, limbs, silence }) {
         const ack = d.emoji && !limbs && silence ? turns.silenceAck?.() ?? null : null;
-        const off = Promise.all(placed.map((m) => m.off(limbs, ack)));
+        // No ack left on a reaction's target: it would read as the being liking that message.
+        const off = Promise.all(placed.map((m) => m.off(limbs, reaction ? null : ack)));
         if (ack && placed.length) await turns.answerSilence?.(turnKey, to, ack);
         if (limbs) await off;
       },

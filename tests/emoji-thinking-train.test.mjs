@@ -604,7 +604,7 @@ describe('emoji train: none', () => {
     expect(b.marks(m.msgId)).toEqual(TRAIN);
   });
 
-  it("REPRODUCE: a human's reaction runs its turn with no train (its msgId is the target's); a line does", async () => {
+  it("REPRODUCE: a human's reaction to another person's message runs its turn with no train; a line does", async () => {
     const b = build({ mode: 'on', work: answers('…') });
     await b.bridge.emit(msg('[An reacted 👍 to #m0]', { kind: 'reaction', msgId: 'm0' }));
     expect(b.brain.calls).toHaveLength(1);
@@ -906,6 +906,57 @@ describe('a background wake where lines carry marks: no line to mark, so the ⏳
     await flush();
     expect(b.bridge.streams).toEqual([]);
     expect(b.posts()).toEqual([]);
+  });
+});
+
+describe('a reaction that wakes a being gets a sign', () => {
+  const OWN = { kind: 'reaction', msgId: 'mine', mention: { ...mentionStatus('', ['e']), replyToBot: true } };
+  const react = (extra = {}) => msg('[An reacted 👍 to #mine]', { ...OWN, ...extra });
+  const held = (text) => { const g = gate(); return { g, work: async () => { await g.p; return { text }; } }; };
+  const run = async (m, text, opts = {}) => {
+    const w = held(text);
+    const b = build({ mode: 'on', work: w.work, ...opts });
+    const done = b.bridge.emit(m);
+    await until(() => b.brain.calls.length);
+    await flush(); await flush();
+    return { b, end: async () => { w.g.open(); await done; await flush(); b.timers.fire(); await flush(); } };
+  };
+
+  it("on the being's own message: the train runs on it, and a silent turn leaves nothing", async () => {
+    const { b, end } = await run(react(), '…');
+    expect(b.marks('mine')).toEqual(['+👾', '+🤔']);
+    await end();
+    expect(b.marks('mine')).toEqual(TRAIN);
+    expect(b.bridge.streams).toEqual([]);
+  });
+
+  for (const [what, m, opts] of [['a chat that carries no mark', react(), { train: 'bubble' }], ["another person's message", react({ msgId: 'theirs', mention: { replyToBot: false } }), {}]]) {
+    it(`${what}: a long turn opens the ⏳`, async () => {
+      const { b, end } = await run(m, 'Sí.', opts);
+      expect(b.reactions()).toEqual([]);
+      expect(b.bridge.streams).toEqual([]);
+      b.timers.fire();
+      await flush();
+      expect(b.bridge.streams.map((s) => s.init)).toEqual([THINKING]);
+      await end();
+      expect(b.bridge.streams.map((s) => s.finals)).toEqual([['Sí.']]);
+    });
+    it(`${what}: a short silent turn leaves nothing`, async () => {
+      const { b, end } = await run(m, '…', opts);
+      await end();
+      expect(b.bridge.streams).toEqual([]);
+      expect(b.posts()).toEqual([]);
+    });
+  }
+
+  it('the holding account never reacts to the target: with no mouth in the chat nothing is placed', async () => {
+    const bridge = fakeBridge();
+    const turns = createTurns({ brain: {}, bridge, peerMouth: { route: async () => null, mouthIsElsewhere: () => true } });
+    let refused = false;
+    turns.train('egpt', { ...CHAT, ...OWN }).refused.then(() => { refused = true; });
+    await until(() => refused);
+    expect(refused).toBe(true);
+    expect(bridge.events).toEqual([]);
   });
 });
 
