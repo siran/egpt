@@ -5,6 +5,7 @@ import { icon } from './icons.js';
 
 // What sends with a mouse: 'enter' (Shift+Enter: newline) or 'ctrl' (Ctrl/⌘+Enter).
 const SEND_KEY = 'egpt-send-key';
+const MAX_TALL = 160;   // the css max-height
 export const withKeys = () => !!globalThis.matchMedia?.('(pointer: fine)').matches;
 export function sendKey() { try { return localStorage.getItem(SEND_KEY) === 'ctrl' ? 'ctrl' : 'enter'; } catch { return 'enter'; } }
 export function setSendKey(v) { try { localStorage.setItem(SEND_KEY, v); } catch (e) { showError(e); } }
@@ -15,7 +16,16 @@ export function composer({ key, label, onSend, above = null, lead = null }) {
     h('button', { type: 'button', class: 'send', 'aria-label': t('Send'), onpointerdown: (e) => e.preventDefault(), onclick: () => onSend() }, icon('send-horizontal'))));
   const unsent = [];
   let saving = null;
-  const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
+  // As tall as its text; a scrollbar only once that is past MAX_TALL.
+  const grow = () => {
+    input.style.height = 'auto';
+    const tall = input.scrollHeight + input.offsetHeight - input.clientHeight;   // with its borders
+    input.style.height = `${Math.min(tall, MAX_TALL)}px`;
+    input.style.overflowY = tall > MAX_TALL ? 'auto' : 'hidden';
+  };
+  let wide = 0;
+  const sized = globalThis.ResizeObserver && new ResizeObserver(() => { if (input.clientWidth !== wide) { wide = input.clientWidth; grow(); } });
+  sized?.observe(input);
   function save() {
     clearTimeout(saving);
     const v = [...unsent, input.value].filter((s) => s.trim()).join('\n\n');
@@ -52,6 +62,6 @@ export function composer({ key, label, onSend, above = null, lead = null }) {
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
     },
-    dispose() { save(); document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', save); },
+    dispose() { save(); sized?.disconnect(); document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', save); },
   };
 }
