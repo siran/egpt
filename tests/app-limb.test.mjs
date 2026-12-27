@@ -1424,6 +1424,21 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       expect(await hits(call, 'hola')).toEqual([['E', 'hola Maria']]);   // not Rodz's "🐶 E: hola<kg>"
     });
 
+    it('a being\'s own chat is searched too, its results opening that chat at the message', async () => {
+      const h = host(), own = '/t/own.md';
+      h.files.set(own, '[ 2026-12-04 ]\n\nAn@[E].app (09:10) #a7: who marries whom?\n\nE@[E].app (09:11): /reply #a7 A man marries a widow.\n\n');
+      const { call, pair } = await limb({ ...h, ownTranscript: async (id) => (id === 'app:egpt' ? own : null) });
+      await pair();
+      expect(await hits(call, 'marries')).toEqual([]);   // no chat of it yet
+      expect((await (await call('POST', 'chats', { being: 'e' })).json()).id).toBe('app:egpt');
+      const r = await (await find(call, 'marries')).json();
+      expect(r.results.map((x) => [x.conversation, x.chat, x.surface, x.wid, x.text])).toEqual([
+        ['app:egpt', 'app:egpt', 'app', undefined, 'A man marries a widow.'], ['app:egpt', 'app:egpt', 'app', undefined, 'who marries whom?']]);
+      expect(r.results[1].mine).toBe(true);
+      expect(JSON.stringify(r)).not.toContain('/t/');
+      expect(await hits(call, 'marries', '&in=app%3Aegpt')).toHaveLength(2);
+    });
+
     it('the archives of a conversation are searched too, after its live transcript', async () => {
       const { call, h } = await searchable();
       h.files.set('/t/old.md', 'Maria@[Familia].wa (07:00) #o1: buenos días de antes\n\n');

@@ -237,6 +237,16 @@ describe('the search of every node', () => {
     t.v.dispose();
   });
 
+  it('another node\'s app chat opens there', async () => {
+    found.n1 = { results: [], more: false };
+    found.n2 = { results: [{ conversation: 'app:e', chat: 'app:e', title: 'E', surface: 'app', who: 'E', ts: 5, text: 'said there', marks: [[0, 4]] }], more: false };
+    const t = await search('said');
+    t.tap(t.hits()[0]);
+    await flush();
+    expect(native.openChat).toHaveBeenLastCalledWith('n2', 'app:e', '');
+    t.v.dispose();
+  });
+
   it('an app with openHit gets the hit with it, only what keeps a value, its text cut under 8000 characters', async () => {
     native.openHit = vi.fn();
     found.n1 = { results: [], more: false };

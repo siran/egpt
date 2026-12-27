@@ -2836,6 +2836,7 @@ ${more}`, 'utf8');
         if (!await contacts.resolve('app', chatId, { chatName, seed: strangerSeedOf({ surface: 'app', chatId }) })) throw new Error(`${chatId}: no conversation folder`);
       },
       conversations: async (being) => appConversations(await _loadState(), being),
+      ownTranscript: (chatId) => contacts.transcriptPathOf('app', chatId),
       pending: async () => pendingList(),
       answerPending,
       // The door's alias, written as a side room's is (createAliasedSideGroup): under the registry's lock, its own log beside the chat's.
