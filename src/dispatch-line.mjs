@@ -221,6 +221,12 @@ export function limbAction(action = {}) {
   }
 }
 
+// A being's post with the id its chat gave it, written once it is delivered (the being's own line is recorded before, so it
+// has none): `posted #<id> "<first words, or a file's name>"`. For the app's doors; never part of a prompt.
+export const postedAction = ({ id, text } = {}) => `posted #${id} "${[...String(text ?? '').replace(/\s+/g, ' ').trim()].slice(0, 60).join('').trimEnd()}"`;
+export const POSTED = /^posted #(\S+) "(.*)"$/;
+export const isPostedEntry = (block) => /^\[ [^\n]*\(\d{1,2}:\d{2}\): posted #\S+ "[^\n]*" \]$/.test(block);
+
 // The LIVE-FRAME marker. src/spine/sender.mjs `update()` stamps it onto every
 // intermediate frame of a streaming reply (`${partial} ⏳`) and ONLY there — `finish()`
 // posts the settled text without it. It is the one token that separates "this message is

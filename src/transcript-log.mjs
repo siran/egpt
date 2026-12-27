@@ -13,7 +13,7 @@
 // transcript line is defined in this module, so the one function that reads lines back
 // out of transcript.md keys on THAT definition rather than on a copy of it.
 import { renderFrontMatter, stripFrontMatter } from './transcript-meta.mjs';
-import { formatDispatchLine, isDayBoundary, dayBoundary, hhmm, VIA_APP_MARK } from './dispatch-line.mjs';
+import { formatDispatchLine, isDayBoundary, dayBoundary, hhmm, VIA_APP_MARK, isPostedEntry } from './dispatch-line.mjs';
 import { AUDIO_HASH_LEN, VOICE_MARK, VOICE_FACTS, VOICE_ARRIVAL_MARK, VOICE_FAILED_MARK } from './incoming-media.mjs';
 
 /**
@@ -182,7 +182,7 @@ function beingReplyRe(beings) {
  * @returns {{ blocks: string[], truncated: boolean }}
  */
 export function contextSinceLastTurn(text, { being = null, maxChars = RECENT_CONTEXT_MAX_CHARS, exclude = null } = {}) {
-  const blocks = stripFrontMatter(String(text ?? '')).split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+  const blocks = stripFrontMatter(String(text ?? '')).split(/\n{2,}/).map((b) => b.trim()).filter((b) => b && !isPostedEntry(b));
   const own = _ownLabels(being);
   const mine = own.length ? beingReplyRe(own) : null;
   const skip = String(exclude ?? '').trim();
@@ -340,7 +340,7 @@ export function contextNotGiven(text, given, { being = null, maxChars = RECENT_C
   const had = new Set(datedEntries(given).map((e) => e.key));
   if (exclude) had.add(_keyOf(String(exclude).trim()));
   const posted = (t) => { const f = _FRAME_END.exec(t); return !!f && ownNode(f[1]); };
-  const fresh = datedEntries(text).filter((e) => !had.has(e.key) && !mine?.test(e.text) && !posted(e.text));
+  const fresh = datedEntries(text).filter((e) => !had.has(e.key) && !mine?.test(e.text) && !posted(e.text) && !isPostedEntry(e.text));
   let used = 0, from = fresh.length;
   while (from > 0 && used + fresh[from - 1].text.length <= maxChars) used += fresh[--from].text.length;
   return { blocks: fresh.slice(from).map((e) => e.text), truncated: from > 0 };
