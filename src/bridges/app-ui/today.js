@@ -74,5 +74,5 @@ export function todayView({ diaryFirst = false } = {}) {
   if (diary) sections.splice(diaryFirst ? 0 : sections.length, 0, diary.el);
   const el = h('section', { class: 'view today' }, header([nodeSwitch() ?? t('Today'), ' ', h('span', { class: 'tag' }, date)], { back: '#/' }),
     h('div', { class: 'scroll' }, h('div', { class: 'cards' }, sections)));
-  return { el, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clearInterval(timer); diary?.dispose(); } };
+  return { el, back: () => diary?.back() ?? false, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clearInterval(timer); diary?.dispose(); } };
 }

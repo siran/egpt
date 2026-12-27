@@ -31,7 +31,7 @@ const json = (v, status = 200) => new Response(JSON.stringify(v), { status, head
 const flush = async (n = 60) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5)); expect(ok()).toBeTruthy(); };
 
-let dir, node, store, streams, role, native, desktopMark, loc, offline, puts;
+let asked = [], dir, node, store, streams, role, native, desktopMark, loc, offline, puts;
 beforeEach(async () => {
   vi.resetModules();
   dir = await mkdtemp(join(tmpdir(), 'egpt-ui-notes-'));
@@ -55,7 +55,9 @@ beforeEach(async () => {
   }));
   vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
   vi.stubGlobal('EventSource', FakeEventSource);
-  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+  asked = [];
+  const answered = (f) => vi.fn((...a) => { const p = f(...a); asked.push(p.catch(() => {})); return p; });
+  vi.stubGlobal('fetch', answered(async (url, init = {}) => {
     const method = init.method ?? 'GET';
     if (url === '/app/status') return json({ node: 'wren', you: { name: 'x', role }, beings: [] });
     if (url.startsWith('/app/notes')) {
@@ -71,7 +73,9 @@ beforeEach(async () => {
     return json({ error: 'not found' }, 404);
   }));
 });
-afterEach(async () => { await flush(); vi.unstubAllGlobals(); await rm(dir, { recursive: true, force: true }); });
+// A view disposed may still be saving: every write ends before its folder goes.
+const settled = async () => { await flush(); while (asked.length) { await Promise.all(asked.splice(0)); await flush(); } };
+afterEach(async () => { await settled(); vi.unstubAllGlobals(); await rm(dir, { recursive: true, force: true }); });
 
 const UI = '../src/bridges/app-ui/';
 const ID = '00000000-aaaa-4bbb-8ccc-000000000001';
@@ -271,6 +275,26 @@ describe('a note\'s own files and markup', () => {
     for (const bad of ['![x](javascript:alert(1))', `![x](${ID}.files/..)`, `![x](${ID}.files/%2e%2e)`, '![x](/app/devices)', '<img src=x onerror=alert(1)>', `![a" onerror="x](${ID}.files/p.png)`]) {
       expect(noteHtml(bad), bad).not.toMatch(/<img(?![^>]*src="\/app\/notes\/)|<img[^>]*" onerror=|href="javascript/);
     }
+  });
+});
+
+describe('a tap on a file of a note', () => {
+  const tap = (taps, a) => { const e = { target: { closest: () => a }, preventDefault: vi.fn() }; taps.onclick(e); return e.preventDefault.mock.calls.length > 0; };
+  it('a picture opens in the viewer over the view, Back closes it; another file downloads; a web link is left alone', async () => {
+    vi.stubGlobal('history', { pushState() {}, back() {} });
+    const { fileTaps } = await import(`${UI}notes.js`);
+    const host = new El('section'), taps = fileTaps(() => host);
+    const img = { alt: 'p.png' }, picture = { getAttribute: () => `/app/notes/${ID}/files/p.png`, querySelector: () => img };
+    expect(tap(taps, picture)).toBe(true);
+    expect(host.kids).toHaveLength(1);
+    expect(host.find((e) => e.tagName === 'img').src).toBe(`/app/notes/${ID}/files/p.png`);
+    expect(taps.back()).toBe(true);
+    expect(host.kids).toHaveLength(0);
+    expect(taps.back()).toBe(false);
+    const pdf = { querySelector: () => null };
+    expect(tap(taps, pdf)).toBe(false);
+    expect(pdf.download).toBe('');
+    expect(tap(taps, null)).toBe(false);
   });
 });
 

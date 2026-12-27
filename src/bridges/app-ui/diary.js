@@ -1,13 +1,13 @@
 // diary.js — the Diary section of #/today, the phone app's diary screen: one day, its note (diary-YYYY-MM-DD) and the
 // timeline the node builds from that day's files, links and notes (GET /app/diary/<day>).
-import { api } from './api.js';
+import { api, openInApp } from './api.js';
 import { h, hhmm, showError, refreshing } from './dom.js';
 import { t, locale } from './i18n.js';
 import { icon } from './icons.js';
 import { savedCopy } from './offline.js';
 import { openAt } from './find.js';
 import { notes, diaryId } from './notes-store.js';
-import { noteHref, noteHtml } from './notes.js';
+import { noteHref, noteHtml, fileTaps } from './notes.js';
 import { isoDay } from './linklog.js';
 
 const POLL_MS = 60_000;
@@ -34,7 +34,8 @@ const safeUrl = (url) => (/^(https?:\/\/|\/app\/files\/)/i.test(url ?? '') ? url
 export function diarySection() {
   let day = isoDay(new Date()), items = null, stale = false, gone = false, failed = null;
   const title = h('h2', {}, t('Diary'));
-  const note = h('div', { class: 'card diarynote' });
+  const taps = fileTaps(() => el);
+  const note = h('div', { class: 'card diarynote', onclick: taps.onclick });
   const rows = h('div', { class: 'card list2' }, h('p', { class: 'muted' }, t('Loading…')));
   const nav = (name, label, step) => h('button', { type: 'button', class: 'icon', 'aria-label': label, title: label, onclick: () => go(shift(day, step)) }, icon(name));
   const when = h('span', { class: 'diaryday' });
@@ -47,7 +48,9 @@ export function diarySection() {
   }
   function row(i) {
     const url = safeUrl(i.url), thumb = /^\/app\//.test(i.thumb_url ?? '') ? i.thumb_url : null;
-    const own = i.kind === 'note' && i.note ? { href: noteHref(i.note) } : url ? { href: url, target: '_blank', rel: 'noopener noreferrer' } : null;
+    const file = /^\/app\/files\/([^/?#]+)/.exec(url ?? '')?.[1];
+    const own = i.kind === 'note' && i.note ? { href: noteHref(i.note) }
+      : file ? { href: url, target: '_blank', rel: 'noopener', onclick: (e) => openInApp(e, { id: decodeURIComponent(file), name: i.name || i.title || '' }) } : url ? { href: url, target: '_blank', rel: 'noopener noreferrer' } : null;
     const mark = thumb ? h('img', { class: 'thumb', src: thumb, alt: '', loading: 'lazy' }) : icon(ICON[i.kind] ?? ICON[typeOf(i)]);
     const words = h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i)), h('span', { class: 'sub' }, [hhmm(i.ts), i.chat?.title].filter(Boolean).join(' · ')));
     // The row goes to the message; its picture or icon opens the thing itself.
@@ -95,5 +98,5 @@ export function diarySection() {
   const stopNotes = notes.watch(drawNote, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
   go(day);
   const stop = refreshing(POLL_MS, () => { if (day === isoDay(new Date())) load(); });
-  return { el, dispose() { gone = true; stop(); stopNotes(); } };
+  return { el, back: taps.back, dispose() { gone = true; stop(); stopNotes(); taps.dispose(); } };
 }

@@ -9,11 +9,27 @@ import { renderMarkdown } from './markdown.js';
 import { notes, newNoteId, titleOf, isConflict, isPinsNote, diaryDay, noteFile } from './notes-store.js';
 import { hasWords, isoDay } from './linklog.js';
 import { sendTo } from './sendto.js';
+import { imageViewer } from './viewer.js';
 
 const SAVE_DELAY_MS = 800;
 const DRAFT = 'egpt-mynote:';
 export const noteHref = (id) => `#/note/${encodeURIComponent(id)}`;
 export const noteHtml = (body) => renderMarkdown(body, { files: noteFile });
+
+// A tap on a file of a rendered note: a picture in the viewer, over host(); any other downloads. (A new window of the desktop app is the browser, with no session.)
+export function fileTaps(host) {
+  let viewer = null;
+  const onclick = (e) => {
+    const a = e.target.closest?.('a[href^="/app/"]'), img = a?.querySelector('img');
+    if (!a) return;
+    if (!img) { a.download = ''; return; }
+    e.preventDefault();
+    if (viewer) return;
+    viewer = imageViewer([{ src: a.getAttribute('href'), name: img.alt, actions: () => [] }], 0, () => { viewer = null; });
+    host().append(viewer.el);
+  };
+  return { onclick, back: () => (viewer ? (viewer.back(), true) : false), dispose: () => viewer?.dispose() };
+}
 
 const readDraft = (id) => { try { const d = JSON.parse(localStorage.getItem(DRAFT + id)); return typeof d?.text === 'string' ? d : null; } catch { return null; } };
 const writeDraft = (id, d) => { try { if (d) localStorage.setItem(DRAFT + id, JSON.stringify(d)); else localStorage.removeItem(DRAFT + id); } catch (e) { showError(e); } };
@@ -59,7 +75,8 @@ export function noteView(id) {
     onkeydown: (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); } },
     onpaste: (e) => { const files = [...(e.clipboardData?.files ?? [])]; if (files.length && !e.clipboardData.types.includes('text/plain')) { e.preventDefault(); attach(files); } } });
   const picker = h('input', { type: 'file', class: 'hidden', multiple: true, onchange: () => { const files = [...picker.files]; picker.value = ''; attach(files); } });
-  const read = h('article', { class: 'md doc' });
+  const taps = fileTaps(() => el);
+  const read = h('article', { class: 'md doc', onclick: taps.onclick });
   const status = h('p', { class: 'muted small notestatus', role: 'status' });
   const banner = h('div', { class: 'notebanner', role: 'alert', hidden: true });
   const act = (name, label, run) => h('button', { type: 'button', class: 'icon', 'aria-label': label, title: label, onclick: run }, icon(name));
@@ -224,8 +241,8 @@ export function noteView(id) {
   window.addEventListener('egpt-back', onBack);
   return {
     el,
-    back: () => picking.back(),
-    dispose() { save(); gone = true; stop(); picking.dispose(); document.removeEventListener('visibilitychange', flush); window.removeEventListener('egpt-back', onBack); },
+    back: () => taps.back() || picking.back(),
+    dispose() { save(); gone = true; stop(); taps.dispose(); picking.dispose(); document.removeEventListener('visibilitychange', flush); window.removeEventListener('egpt-back', onBack); },
   };
 }
 
