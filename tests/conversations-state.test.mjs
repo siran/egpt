@@ -15,14 +15,14 @@ import {
   emptyState,
   sanitizeSlug,
   findContactByJid,
-  findContactsByName,
+  
   ensureContact,
   conversationPathOf,
   homeDirMsys,
   toMsysPath,
   statsPath,
   statsDir,
-  contactStatsPath,
+  
   sanitizeStatKey,
   unsanitizeStatKey,
   sanitizeStatName,
@@ -36,14 +36,14 @@ import {
   recordMemberStat,
   recentContacts,
   slugDir,
-  slugTranscriptPath,
+  
   rollTranscript,
   stampThreadId,
   seedIdentityLayers,
   skeletonIdentityFiles,
   readIdentityFeed,
   fillCardPlaceholders,
-  isPlaceholderSlug,
+  
   patchContact,
   aliasContact,
   dropContact,
@@ -251,7 +251,6 @@ describe('ensureContact — surface-aware, new contact, multi-JID merge', () => 
   it('a known title produces a named slug, not a placeholder', () => {
     const r = ensureContact(emptyState(), WA, '!room:beeper.local', { pushedName: 'morgan', slugHint: 'morgan' });
     expect(r.slug).toBe('morgan');
-    expect(isPlaceholderSlug(r.slug)).toBe(false);
   });
 });
 
@@ -364,22 +363,6 @@ describe('surfaces are open — path-segment safety (no whitelist)', () => {
   });
 });
 
-describe('isPlaceholderSlug — placeholder vs real names', () => {
-  it('treats contact-<ts> / contact / empty as placeholders', () => {
-    expect(isPlaceholderSlug('contact-2606101622')).toBe(true);
-    expect(isPlaceholderSlug('contact')).toBe(true);
-    expect(isPlaceholderSlug('')).toBe(true);
-    expect(isPlaceholderSlug(null)).toBe(true);
-  });
-  it('treats real names (with or without suffix) as NOT placeholders', () => {
-    expect(isPlaceholderSlug('morgan-2606101622')).toBe(false);
-    expect(isPlaceholderSlug('le_moi-2605211521')).toBe(false);
-    expect(isPlaceholderSlug('morgan')).toBe(false);
-    // a base that merely CONTAINS 'contact' is real (only exact 'contact' is the fallback)
-    expect(isPlaceholderSlug('contactos-2605211521')).toBe(false);
-  });
-});
-
 describe('ensureContact — self-heals a placeholder slug when the title resolves', () => {
   // The Morgan bug (operator 2026-06-14): a chat first seen before its Beeper
   // title resolved got slug 'contact'; later the title was known but the
@@ -399,7 +382,6 @@ describe('ensureContact — self-heals a placeholder slug when the title resolve
     expect(r.renamedTo).toBe('morgan');
     expect(r.slug).toBe('morgan');
     expect(r.changed).toBe(true);
-    expect(isPlaceholderSlug(r.slug)).toBe(false);
     // the registry entry moved to the new slug; the nested thread SURVIVES the
     // rename (operator ruling: a rename is the SAME conversation under a new name).
     expect(r.state.contacts[WA][ROOM].slug).toBe('morgan');
@@ -420,7 +402,6 @@ describe('ensureContact — self-heals a placeholder slug when the title resolve
     const r = ensureContact(state, WA, ROOM, {});   // still no name
     expect(r.renamedFrom).toBe(null);
     expect(r.slug).toBe(placeholderSlug);
-    expect(isPlaceholderSlug(r.slug)).toBe(true);
   });
 
   it('does not collide onto an existing slug', () => {
@@ -587,39 +568,6 @@ describe('patchContact + recordThread (surface-scoped)', () => {
     expect(r.state.system_thread).toBeDefined();
     expect(r.state.system_thread.threadId).toBe('sys-thr-zzz');
     expect(r.state._meta).toEqual({ somethingElseAtRoot: true });
-  });
-});
-
-describe('findContactsByName (cross-surface name search)', () => {
-  const s = {
-    contacts: {
-      whatsapp: {
-        '1@lid': { slug: 'diego-2605200133', pushedName: 'Diego Pruéba (Kilo)' },
-        '2@lid': { aliasOf: '1@lid' },
-        '3@lid': { slug: 'jorge-2605200419', pushedName: 'Jorge' },
-      },
-      telegram: {
-        '100000001': { slug: 'an-self-2605211200', pushedName: 'An (TG)', personality: 'system' },
-      },
-    },
-  };
-  it('matches across all surfaces by default', () => {
-    const r = findContactsByName(s, 'di');
-    const slugs = r.map(x => x.slug);
-    expect(slugs).toContain('diego-2605200133');
-    expect(slugs.length).toBe(1);   // aliases excluded
-  });
-  it('returns surface in each result', () => {
-    const r = findContactsByName(s, 'an');
-    expect(r[0].surface).toBe(TG);
-  });
-  it('respects an explicit surface filter', () => {
-    const r = findContactsByName(s, 'an', WA);
-    expect(r).toEqual([]);                // no WA contact named 'an'
-  });
-  it('returns empty for empty / whitespace term', () => {
-    expect(findContactsByName(s, '')).toEqual([]);
-    expect(findContactsByName(s, '   ')).toEqual([]);
   });
 });
 
@@ -1005,9 +953,9 @@ describe('stats module + msys path helpers', () => {
     }
   });
 
-  it('contactStatsPath resolves to the sanitized-sender-id fallback when no name is known', async () => {
+  it('a contact stats file resolves to the sanitized-sender-id fallback when no name is known', async () => {
     const noFs = { readdir: async () => [], existsSync: () => false, readFile: async () => { throw new Error('ENOENT'); } };
-    expect(await contactStatsPath('whatsapp', '@anaprueba:beeper.com', { io: noFs }))
+    expect((await resolveStatFilename({ dir: statsDir('whatsapp'), idField: 'sender_id', id: '@anaprueba:beeper.com', io: noFs, rename: false })).path)
       .toBe(join(EGPT_HOME, 'state', 'stats', 'whatsapp', '@anaprueba~3abeeper.com.yaml'));
   });
 
@@ -1304,7 +1252,7 @@ describe('human-readable stats filenames (resolveStatFilename + name history)', 
 // transcript.md restarts empty. Runs entirely on an injected in-memory fs — no profile touched.
 describe('rollTranscript — a changed thread starts a new transcript', () => {
   const SURFACE = 'whatsapp', SLUG = 'roll-fixture';
-  const src = slugTranscriptPath(SURFACE, SLUG);
+  const src = Room.forChat(SURFACE, SLUG).transcriptPath;
   const archive = (id) => join(slugDir(SURFACE, SLUG), 'transcripts', `${id}.md`);
   const TEXT = ['---', 'name: Roll', 'chat_id: !room:beeper.com', 'surface: whatsapp', 'slug: roll-fixture',
     'thread_id: THREAD-A', 'persona: egpt', 'notes:', '---', '', 'hola', '', '[@e (14:05)]: hey', '', ''].join('\n');
@@ -1584,7 +1532,7 @@ describe('directives/ — the shared layers are FILED, the identity is only FED'
 // session (brainpool → recordThread) stamps it here.
 describe('stampThreadId — the transcript names the thread it belongs to', () => {
   const SURFACE = 'whatsapp', SLUG = 'stamp-fixture';
-  const src = slugTranscriptPath(SURFACE, SLUG);
+  const src = Room.forChat(SURFACE, SLUG).transcriptPath;
   const HEAD = ['---', 'name: Stamp', 'chat_id: !room:beeper.com', 'surface: whatsapp', 'slug: stamp-fixture',
     'persona: egpt', 'notes:', '---', ''].join('\n');
   const BODY = ['', 'hola', '', '[@egpt (14:05)]: hey', '', ''].join('\n');

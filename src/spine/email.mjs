@@ -10,7 +10,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
 
-export const EMAIL_OUTCOMES = ['sent', 'not-configured', 'failed'];
 const TIMEOUT_MS = 20_000;
 const SES_PATH = '/v2/email/outbound-emails';
 const ATTACH_MAX = 1024 * 1024;   // transcript attachment cap; a longer one sends its tail

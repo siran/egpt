@@ -5,9 +5,7 @@
 // RAW in the transcript (nothing E emitted is ever lost), then EXECUTES against the
 // bridge AFTER the reply is recorded.
 //
-// This is the same shape as the persona-marker / emitted-command machinery
-// (src/emitted-commands.mjs) extended into real limbs: own-line, one action per line,
-// a slash mid-sentence is just prose. The parse is PURE (parseReplyActions); the
+// Own-line, one action per line: a slash mid-sentence is just prose. The parse is PURE (parseReplyActions); the
 // executor (createReplyActions.execute) is the only effectful half.
 //
 // ...PLUS THE MISSING LINE BREAK (operator 2026-09-01, live TWICE that morning in the SPOILER

@@ -15,7 +15,7 @@
 import { describe, it, expect } from 'vitest';
 import { join, relative, sep } from 'node:path';
 import { Room, ConversationRoom, CONVERSATIONS_ROOT } from '../src/room-core.mjs';
-import { slugDir, slugTranscriptPath, sanitizeSlug } from '../src/conversations-state.mjs';
+import { slugDir, sanitizeSlug } from '../src/conversations-state.mjs';
 import { EGPT_HOME } from '../src/egpt-home.mjs';
 
 // The legacy roots derive from EGPT_HOME (the profile), NOT a hardcoded ~/.egpt: under
@@ -39,11 +39,6 @@ describe('ConversationRoom — byte-identical to the legacy slugDir root', () =>
       expect(room).toBeInstanceOf(ConversationRoom);
     });
   }
-  it('transcriptPath matches the legacy slugTranscriptPath', () => {
-    const room = Room.forChat('whatsapp', 'diego');
-    expect(room.transcriptPath).toBe(slugTranscriptPath('whatsapp', 'diego'));
-    expect(room.transcriptPath).toBe(join(room.baseDir(), 'transcript.md'));
-  });
 });
 
 // An operator-named room is not a second KIND of Room — it is a conversation on surface

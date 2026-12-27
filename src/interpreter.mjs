@@ -1,5 +1,5 @@
 // interpreter.mjs — shared input parser and command registry
-// Used by egpt.mjs (shell) and extension/src/tab/App.jsx (browser).
+// Used by src/spine/commands.mjs (the node) and extension/src/tab/App.jsx (browser).
 //
 // The registry is the source of truth for which commands exist on which
 // surface. /help on each surface filters by `surface` so users only see
@@ -242,23 +242,3 @@ export function helpText(brainTypes = [], surface = null) {
   return lines.join('\n');
 }
 
-// HTML-escape user-provided content. Telegram's HTML parse_mode rejects
-// unknown tags, and command usages contain literal <name>, <brain>,
-// <name|path> tokens that look like HTML to the parser.
-const esc = (s) => String(s ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-/** Telegram HTML help. Same content as helpText. */
-export function helpHtml(brainTypes = []) {
-  const lines = ['🤖 <b>egpt help</b>', ''];
-  for (const entry of COMMANDS) {
-    if (entry.section) {
-      lines.push(`\n<b>${esc(entry.section)}</b>`);
-      continue;
-    }
-    const mark = surfaceMark(entry);
-    lines.push(`<code>${esc(entry.usage)}</code> — ${esc(entry.desc)}${mark ? ` <i>${esc(mark.trim())}</i>` : ''}`);
-  }
-  if (brainTypes.length) lines.push('', `Brain types: ${esc(brainTypes.join('  '))}`);
-  return lines.join('\n');
-}

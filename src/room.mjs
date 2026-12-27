@@ -1,4 +1,4 @@
-// room.mjs — pure routing nucleus shared between shell and extension.
+// room.mjs — pure input routing for the browser extension (extension/src/tab/App.jsx); the node does not use it.
 //
 // Given a parsed input plus a snapshot of the room (local sessions and peer
 // sessions seen on the bus), decide what the caller should *do*:

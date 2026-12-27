@@ -4,7 +4,7 @@
 // invariants that live at the turn boundary:
 //
 //   - warm key  `<being>:<engine>:<surface>:<slug>[:<fork>]`  (engine = the conversation's
-//     brain type, ccode by default; matches dispatch.mjs + compact-being + the
+//     brain type, ccode by default; matches compact-being + the
 //     warm-sessions tests — the compactor reseeds the SAME key).
 //   - session-identity guard: we pass the conversation's stored sessionId as
 //     brainOptions.sessionId, which is what arms createWarmPool's re-pin guard
@@ -55,9 +55,7 @@ import { isSandboxPin, sandboxPinKeyOf } from './sandbox-pins.mjs';
 import { resolveBoxAs, boxAsAudit } from './box-as.mjs';
 import { EGPT_HOME } from '../egpt-home.mjs';
 import { mkdir as fsMkdir, readFile as fsReadFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import * as YAML from 'yaml';
 
 // MSYS2/Cygwin "/c/Users/.." → "C:/Users/.." (mirror of warm-cli's normalizeCwd) so an
 // msys-form allowed_paths key becomes a real --add-dir root the CLI can match.
@@ -754,7 +752,6 @@ export function createBrainPool({
   if (typeof loadState !== 'function' || typeof writeState !== 'function') throw new Error('createBrainPool: loadState + writeState are required');
   const alert = (m) => { try { onAlert(m); } catch (e) { onLog(`brainpool: alert failed: ${e?.message ?? e}`); } };
   const mkdir = io.mkdir ?? fsMkdir;
-  const readFile = io.readFile ?? fsReadFile;
   const _loadManifest = loadManifest ?? (() => defaultLoadManifest(getConfig));
 
   // THE ANSWERING AGENT'S OWN IDENTITY, as feed placeholders — what turns the shipped

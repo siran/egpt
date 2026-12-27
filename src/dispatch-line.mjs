@@ -15,9 +15,7 @@
 // this formatter is body-agnostic.
 //
 // Pure + exported so tests/dispatch-line.test.mjs locks the shape (CONTRACT
-// C7.6). egpt-spine.mjs `formatAutoDispatchLine` is a thin wrapper over this, and the
-// function is passed by reference into dispatch.mjs / slash/rules.mjs — so the
-// test guards the REAL formatter every surface uses, not a copy.
+// C7.6). Every surface uses this one formatter (src/spine/identity.mjs).
 
 // A surface tag (egpt's buildWaSurfaceTag) carries the node, but is inconsistent
 // about WHERE the node sits:
@@ -280,7 +278,7 @@ export function isLiveStreamFrame(body) {
 //
 // ONE derivation, used by BOTH halves of the ruling: the EMITTING node diffs the
 // accumulated model text against what it has already logged (spine.mjs's onPartial), and an
-// OBSERVING node diffs a live frame's `-` side against its `+` side (liveFrameIncrement
+// OBSERVING node diffs a live frame's `-` side against its `+` side (liveFrameRecord
 // below). Two sides of the same coin, so they must not be two functions that drift.
 //
 // Common PREFIX + common SUFFIX, returning the middle of `after`. The suffix half is not a
@@ -401,13 +399,6 @@ export function streamRecord(before, after) {
   return `\n    - ${back}\n${inc.startsWith('\n') ? inc.slice(1) : inc}`;
 }
 
-// The increment carried by an edit stage-direction — the inverse of editAction, for the
-// OBSERVING half of the ruling. A peer's streamed reply reaches this node only as edits
-// (`don` runs on DOLLY, so the frames are inbound and this process holds no state naming
-// that message), so its `-`/`+` sides are the only material there is to derive from.
-// Reads BOTH sides but returns only what the `+` side added: the `-` text is never
-// returned, so it can never be written.
-//
 // THE MARKER COMES OFF BOTH SIDES FIRST. It is OUR OWN token — sender.mjs stamps it, this
 // module defines it — not something the model said, and it moves to the end of the text on
 // every frame, so leaving it in writes a `⏳` into the middle of the record at each restart
@@ -423,11 +414,6 @@ function _frameSides(editBody) {
   const side = (mark) => { const l = lines.find((x) => x.startsWith(mark)); return l == null ? '' : _demark(l.slice(mark.length)); };
   return { minus: side('    - '), plus: side('    + ') };
 }
-export function liveFrameIncrement(editBody) {
-  const { minus, plus } = _frameSides(editBody);
-  return streamIncrement(minus, plus);
-}
-
 // The OBSERVING half of the retraction ruling (operator 2026-09-01): the same frame, read for
 // what it took back as well as what it added. Demarking runs FIRST and that is load-bearing:
 // the marker's POSITION moves — the eager placeholder is `⏳ Thinking…` (marker first) and

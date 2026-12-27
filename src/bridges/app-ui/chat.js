@@ -27,7 +27,7 @@
 // Opened, and with each line from another while it is shown, the chat is seen (unread.js): up to the newest line its card, in the chats
 // list, names (`in`); a hidden page marks nothing, and does when shown again.
 import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
-import { queueSend, queuedFor, unqueue, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
+import { queuedFor, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop, isAudio } from './dom.js';
 import { stampOf } from './chats.js';
 import { linkedNodes } from './nodes.js';

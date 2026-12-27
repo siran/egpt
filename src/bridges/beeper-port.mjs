@@ -1,18 +1,7 @@
-// beeper-port.mjs — the real Bridge behind the §2b port (plans/2606291226-SPINE-REWRITE-PLAN.md
-// Phase 2). A thin adapter over startBeeperBridge that exposes ONLY the loop's
-// Bridge interface, so the spine never sees the bridge's larger surface:
-//
-//   Bridge { onMessage(cb); onEdit(cb); onMedia(cb); send(chat, text);
-//            startStream(chat, init) -> { update, finish }; stop() }
-//
-// The adapter's whole job is shape translation + late binding:
-//   - inbound:  real `onIncoming(body, from)`  →  onMessage({ body, from })
-//   - outbound: port `send(chat, text)`        →  real `send(text, { chatId })`   (arg order flips)
-//   - stream:   port `startStream(chat, init)` →  real `startStreamMessage(init, { chatId })`
-//
-// `start` is injected (defaults to the real startBeeperBridge) so the adapter is
-// unit-testable with a fake bridge — no Beeper, no network, no live account
-// (tests/beeper-port.test.mjs). The live echo verify is tests-manual/phase2-echo.mjs.
+// beeper-port.mjs — the Bridge port over a chat bridge: startBeeperBridge by default, or the `start` a limb injects
+// (telegram.mjs, http.mjs, app.mjs) or a test fakes. It turns onIncoming(body, from) into onMessage({ body, from }) and
+// (chat, …) calls into the bridge's (…, { chatId }), applies the persona stamp and signature wrap (persona-wrap.mjs),
+// runs the live reply stream, and forwards the rest. A new bridge method must be forwarded here too.
 import { startBeeperBridge } from './beeper.mjs';
 import { makeWrapPersona } from './persona-wrap.mjs';
 // THE live-frame marker — THE one definition (dispatch-line.mjs, beside its recogniser

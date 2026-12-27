@@ -215,7 +215,6 @@ export function createTimelines({ getConfig, dir, locate = null, reloadBeats = n
     if (basename(from) === TIMELINE_DIR) await rmdir(from).catch(() => {});
   }
   const stateFile = async (name) => join(await folder(name), `timeline-state.${node}.json`);
-  const mapFile = async (name) => join(await folder(name), `timeline-map.${node}.md`);
 
   // ── capture ──
   const operatorNames = (t) => new Set([t.name, operatorNameOf(getConfig?.() ?? {}), ...t.names].map(norm));

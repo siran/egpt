@@ -1,12 +1,12 @@
 // Per-node room file names are ALWAYS ON (operator 2026-12-16; they were opt-in with `sync` on 2026-12-13): every file a node writes for itself in a conversation folder carries its node_name, so two nodes never write one file.
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import * as core from '../src/room-core.mjs';
 import { Room } from '../src/room-core.mjs';
-import { rollTranscript, appendRenameLog } from '../src/conversations-state.mjs';
+import { rollTranscript, renameLogLine } from '../src/conversations-state.mjs';
 import { writeConfigCard } from '../src/spine/being-config-card.mjs';
 import { createMedia } from '../src/spine/media.mjs';
 import { createConfigResolver, readHeartbeatFiles } from '../src/spine/config-resolver.mjs';
@@ -138,7 +138,7 @@ describe('sync off (the default): exactly the legacy names', () => {
         const room = tmpRoom();
         expect(await writeConfigCard(room, 'e', 'e:\n  model: opus\n')).toBe(true);
         expect(existsSync(join(room.directivesDir, 'config.readonly.yaml'))).toBe(true);
-        await appendRenameLog(room, 'old', 'new', 'name changed');
+        appendFileSync(room.renamesLogPath, renameLogLine('old', 'new', 'name changed'), 'utf8');
         expect(readFileSync(join(room.baseDir(), 'renames.log'), 'utf8')).toContain('old  →  new');
       });
 
@@ -213,7 +213,7 @@ describe('sync on — the other per-node files carry the node name', () => {
 
   it('renames.<node>.log', async () => {
     const room = tmpRoom();
-    await appendRenameLog(room, 'old', 'new', 'name changed');
+    appendFileSync(room.renamesLogPath, renameLogLine('old', 'new', 'name changed'), 'utf8');
     expect(readFileSync(join(room.baseDir(), 'renames.kg.log'), 'utf8')).toContain('old  →  new');
   });
 

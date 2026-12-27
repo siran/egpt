@@ -14,7 +14,6 @@
 import { randomUUID } from 'node:crypto';
 import { oneLine, mimeMessage } from './email.mjs';
 
-export const BOOK_OUTCOMES = ['booked', 'busy', 'not-configured', 'failed'];
 const DEFAULT_TZ = 'America/Caracas';
 const DEFAULT_MINUTES = 30;
 const DEFAULT_HOURS = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '08:00', end: '17:00' };

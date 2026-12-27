@@ -2,7 +2,7 @@
 // positives) and the reply gate for each mode.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { AUTO_MODES, mentionHits, mentionHitsAnywhere, mentionStatus, replyAllowed, receives, isAutoMode, DEFAULT_AUTO_MODE, mayEmit, mayEmitChat, isSilenceReply, fanOutDecision } from '../src/auto-mode.mjs';
+import { AUTO_MODES, mentionHits, mentionStatus, replyAllowed, receives, isAutoMode, DEFAULT_AUTO_MODE, mayEmit, mayEmitChat, isSilenceReply } from '../src/auto-mode.mjs';
 
 const EW = ['e', 'egpt'];   // kg's wake set, passed explicitly (no default list)
 
@@ -353,38 +353,6 @@ describe('address_without_at: the bare form is a node-wide SWITCH, default ON', 
   });
 });
 
-// mentionHitsAnywhere — the SPOKEN (voice_handles) counterpart to the bare/@-forms above: a
-// bare-token scan with NO `^` anchor and NO '@' required, reusing the SAME _NOT_GLUED boundary
-// on both sides (operator 2026-08-09, wake-on-spoken-alias). This does not touch the EXISTING
-// bare-form rule (START ONLY, tested above) — it is a separate, opt-in mode for a separate list.
-describe('mentionHitsAnywhere — the spoken (voice_handles) anywhere-match mode', () => {
-  it('matches a bare token ANYWHERE in the string, no @ required', () => {
-    expect(mentionHitsAnywhere('oye perrito estás ahí', ['perrito'])).toEqual([{ token: 'perrito' }]);
-    expect(mentionHitsAnywhere('estás ahí perrito', ['perrito'])).toEqual([{ token: 'perrito' }]);
-  });
-  it('a token GLUED inside a longer word does NOT match (both sides of the boundary)', () => {
-    expect(mentionHitsAnywhere('el carperrito pasó', ['perrito'])).toEqual([]);   // glued on the left
-    expect(mentionHitsAnywhere('el perritolindo pasó', ['perrito'])).toEqual([]); // glued on the right
-  });
-  it('punctuation/whitespace boundaries still fire, mid-string', () => {
-    expect(mentionHitsAnywhere('hola, perrito, vení', ['perrito'])).toEqual([{ token: 'perrito' }]);
-  });
-  it('no match, no tokens, no text → empty, never throws', () => {
-    expect(mentionHitsAnywhere('nada de nada', ['perrito'])).toEqual([]);
-    expect(mentionHitsAnywhere('perrito', [])).toEqual([]);
-    expect(mentionHitsAnywhere('', ['perrito'])).toEqual([]);
-    expect(mentionHitsAnywhere(null, ['perrito'])).toEqual([]);
-  });
-  it('longest-token-first, case-insensitive, multiple hits in text order', () => {
-    expect(mentionHitsAnywhere('Perrito y luego perro', ['perro', 'perrito']))
-      .toEqual([{ token: 'perrito' }, { token: 'perro' }]);
-  });
-  it("REPRODUCE-FIRST: an apostrophe suffix is NOT a boundary — a whisper transcript of `I don't know` does not wake don", () => {
-    expect(mentionHitsAnywhere("I don't know", ['don'])).toEqual([]);
-    expect(mentionHitsAnywhere("that's don's dog", ['don'])).toEqual([]);
-  });
-});
-
 // mentionStatus' opt-in `voiceWake` — the SPOKEN (voice_handles) list, run through THE SAME
 // matcher as an @handle and counted ONLY where a bare handle counts: at the START (operator
 // 2026-09-09). This is the BRIDGE half of the router's c61bab9; before it, the two halves of the
@@ -531,43 +499,27 @@ describe('mention-direct gate is immune to the @e-routing rewrite', () => {
   });
 });
 
-describe('fanOutDecision — single record-always / gate-on-mode chokepoint', () => {
+describe('mayEmit + isSilenceReply — gate on mode, never on the reply body', () => {
   // The operator's rule (2026-06-02): gating is mode + per-turn replyAllowed
   // (from the INCOMING message), NEVER E's reply body — except the 'on'-mode
-  // silence cosmetic. Nothing is dropped; non-sent replies are annotated.
-  it('mute: NEVER fans out, whatever E said — recorded + annotated', () => {
-    expect(fanOutDecision('mute', { replyAllowed: true, reply: 'a long real answer' }))
-      .toEqual({ sent: false, annotation: '(not sent to group. auto: mute)' });
-    expect(fanOutDecision('mute', { reply: '…' }).sent).toBe(false);
+  // silence cosmetic.
+  it('mute: NEVER fans out', () => {
+    expect(mayEmit('mute', { replyAllowed: true })).toBe(false);
+    expect(mayEmit('mute')).toBe(false);
   });
-  it('mention: fan-out follows replyAllowed, the reply BODY is irrelevant', () => {
-    // replyAllowed true → sent, even if the reply is just "…"
-    expect(fanOutDecision('mention', { replyAllowed: true, reply: '…' }))
-      .toEqual({ sent: true, annotation: null });
-    // replyAllowed false → NOT sent, even a long reply → recorded + annotated
-    expect(fanOutDecision('mention', { replyAllowed: false, reply: 'a whole paragraph' }))
-      .toEqual({ sent: false, annotation: '(not sent to group. auto: mention)' });
-  });
-  it('mention-direct: same — body never decides', () => {
-    expect(fanOutDecision('mention-direct', { replyAllowed: true, reply: 'hi' }).sent).toBe(true);
-    expect(fanOutDecision('mention-direct', { replyAllowed: false, reply: 'long reflection' }))
-      .toEqual({ sent: false, annotation: '(not sent to group. auto: mention-direct)' });
+  it('mention / mention-direct: fan-out follows replyAllowed', () => {
+    for (const mode of ['mention', 'mention-direct']) {
+      expect(mayEmit(mode, { replyAllowed: true })).toBe(true);
+      expect(mayEmit(mode, { replyAllowed: false })).toBe(false);
+    }
   });
   it('fails CLOSED for mention modes when replyAllowed is absent (forgotten flag → recorded, not leaked)', () => {
-    expect(fanOutDecision('mention', { reply: 'leak attempt' }))
-      .toEqual({ sent: false, annotation: '(not sent to group. auto: mention)' });
-    expect(fanOutDecision('mention-direct', { reply: 'leak attempt' }).sent).toBe(false);
+    expect(mayEmit('mention')).toBe(false);
+    expect(mayEmit('mention-direct')).toBe(false);
   });
-  it('on: fans out real replies; a pure-silence reply is the ONLY body-aware case (recorded, not pushed)', () => {
-    expect(fanOutDecision('on', { reply: 'hello there' })).toEqual({ sent: true, annotation: null });
-    expect(fanOutDecision('on', { reply: '…' }))
-      .toEqual({ sent: false, annotation: '(not sent to group. auto: on)' });
-    expect(fanOutDecision('on', { reply: '...' }).sent).toBe(false);
-  });
-  it('auto: same as on — real replies fan out, a pure-silence reply is recorded not pushed', () => {
-    expect(fanOutDecision('auto', { reply: 'on it' })).toEqual({ sent: true, annotation: null });
-    expect(fanOutDecision('auto', { reply: '…' }))
-      .toEqual({ sent: false, annotation: '(not sent to group. auto: auto)' });
+  it('on / auto: emit without replyAllowed', () => {
+    expect(mayEmit('on')).toBe(true);
+    expect(mayEmit('auto')).toBe(true);
   });
   it('isSilenceReply only matches pure ellipsis/empty', () => {
     expect(isSilenceReply('…')).toBe(true);

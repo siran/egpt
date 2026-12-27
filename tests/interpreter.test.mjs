@@ -11,7 +11,7 @@ import {
   COMMAND_SET,
   commandSetFor,
   helpText,
-  helpHtml,
+  
 } from '../src/interpreter.mjs';
 
 describe('parseInput', () => {
@@ -150,12 +150,6 @@ describe('help renderers', () => {
 
   it('helpText() appends brain types when provided', () => {
     expect(helpText(['chatgpt-cdp', 'claude-cdp'])).toMatch(/Brain types: chatgpt-cdp/);
-  });
-
-  it('helpHtml() wraps usages in <code> and sections in <b>', () => {
-    const out = helpHtml([]);
-    expect(out).toMatch(/<code>\/&lt;handle&gt; save/);
-    expect(out).toMatch(/<b>ROOM<\/b>/);
   });
 });
 
