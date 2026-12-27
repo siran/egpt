@@ -4,6 +4,7 @@ import { h, header, hhmm, uptime, size, whenShort, showError, clearError, refres
 import { t, lang, setLang, num } from './i18n.js';
 import { theme, setTheme, MODES, DEFAULT_ACCENT, DEFAULT_ACCENT2 } from './theme.js';
 import { photoQuality, setPhotoQuality } from './photo.js';
+import { withKeys, sendKey, setSendKey } from './composer.js';
 
 function appVersion() {
   try { return window.egptNative?.version?.() ?? null; } catch { return null; }
@@ -13,16 +14,18 @@ const card = (title, ...kids) => h('div', { class: 'card' }, h('h2', {}, title),
 // In the Android app its own Settings decide language and theme (egptNative.lang / .theme win), so those rows only show in a plain browser.
 const native = (k) => { try { return typeof window.egptNative?.[k] === 'function'; } catch { return false; } };
 const langRow = () => [h('dt', {}, t('Language')), h('dd', { class: 'langs' }, [['es', 'Español'], ['en', 'English']].map(([l, name]) => h('button', { type: 'button', class: lang() === l ? 'btn primary' : 'btn', 'aria-pressed': String(lang() === l), onclick: () => setLang(l) }, name)))];
-function photoRow() {
+// One of names ({ value: its name }), as buttons.
+function choiceRow(title, names, get, set, data) {
   const box = h('dd', { class: 'wide photoq' });
-  const names = { standard: t('Standard'), hd: 'HD', original: t('Original') };
-  const draw = () => box.replaceChildren(...Object.entries(names).map(([v, name]) => h('button', { type: 'button', class: photoQuality() === v ? 'btn primary' : 'btn', 'data-quality': v, 'aria-pressed': String(photoQuality() === v), onclick: () => { setPhotoQuality(v); draw(); } }, name)));
+  const draw = () => box.replaceChildren(...Object.entries(names).map(([v, name]) => h('button', { type: 'button', class: get() === v ? 'btn primary' : 'btn', [data]: v, 'aria-pressed': String(get() === v), onclick: () => { set(v); draw(); } }, name)));
   draw();
-  return [h('dt', { class: 'wide' }, t('Photo quality')), box];
+  return [h('dt', { class: 'wide' }, title), box];
 }
+const photoRow = () => choiceRow(t('Photo quality'), { standard: t('Standard'), hd: 'HD', original: t('Original') }, photoQuality, setPhotoQuality, 'data-quality');
+const sendRow = () => choiceRow(t('Send with'), { enter: 'Enter', ctrl: 'Ctrl+Enter' }, sendKey, setSendKey, 'data-send');
 const themeRow = () => [h('dt', { class: 'wide' }, t('Theme')), h('dd', { class: 'wide' }, themeBox())];
 const facts = (pairs) => h('dl', { class: 'facts' }, pairs.filter(([, v]) => v != null && v !== '').map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]),
-  native('lang') ? null : langRow(), native('theme') ? null : themeRow(), native('photoQuality') ? null : photoRow());
+  native('lang') ? null : langRow(), native('theme') ? null : themeRow(), native('photoQuality') ? null : photoRow(), withKeys() ? sendRow() : null);
 
 // Theme row: mode, accent, second accent; redraws after each choice.
 const SWATCHES = () => [['#2b67e8', t('Blue')], ['#4f46e5', t('Indigo')], ['#0b7a7d', t('Teal')], ['#23803f', t('Green')], ['#b36b00', t('Amber')], ['#d9611a', t('Orange')], ['#d6336c', t('Rose')], ['#7c3aed', t('Violet')]];

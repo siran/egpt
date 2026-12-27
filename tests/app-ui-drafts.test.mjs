@@ -85,6 +85,20 @@ async function open() {
   return { v, input, type, send, button };
 }
 
+describe('Enter in the box', () => {
+  it('with a mouse it sends, Shift+Enter does not; set to Ctrl+Enter, only that sends; on a phone neither', async () => {
+    const { composer, setSendKey } = await import('../src/bridges/app-ui/composer.js');
+    const onSend = vi.fn(), box = composer({ key: 'k', label: 'x', onSend });
+    const sends = (mods = {}) => { onSend.mockClear(); const e = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', ...mods }); box.input.dispatchEvent(e); expect(e.defaultPrevented).toBe(onSend.mock.calls.length > 0); return onSend.mock.calls.length; };
+    expect([sends(), sends({ ctrlKey: true })]).toEqual([0, 0]);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    expect([sends(), sends({ shiftKey: true }), sends({ ctrlKey: true })]).toEqual([1, 0, 1]);
+    setSendKey('ctrl');
+    expect([sends(), sends({ shiftKey: true }), sends({ ctrlKey: true }), sends({ metaKey: true })]).toEqual([0, 0, 1, 1]);
+    box.dispose();
+  });
+});
+
 describe('drafts', () => {
   it('a chat opens with its draft; typing is saved after 300 ms, at once on hide, pagehide and leaving the chat', async () => {
     store.set(KEY, 'a long message');

@@ -31,7 +31,7 @@ const json = (v, status = 200) => new Response(JSON.stringify(v), { status, head
 const flush = async (n = 60) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5)); expect(ok()).toBeTruthy(); };
 
-let asked = [], dir, node, store, streams, role, native, desktopMark, loc, offline, puts;
+let days, asked = [], dir, node, store, streams, role, native, desktopMark, loc, offline, puts;
 beforeEach(async () => {
   vi.resetModules();
   dir = await mkdtemp(join(tmpdir(), 'egpt-ui-notes-'));
@@ -55,7 +55,7 @@ beforeEach(async () => {
   }));
   vi.stubGlobal('sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} });
   vi.stubGlobal('EventSource', FakeEventSource);
-  asked = [];
+  asked = []; days = {};
   const answered = (f) => vi.fn((...a) => { const p = f(...a); asked.push(p.catch(() => {})); return p; });
   vi.stubGlobal('fetch', answered(async (url, init = {}) => {
     const method = init.method ?? 'GET';
@@ -69,6 +69,8 @@ beforeEach(async () => {
       if (method === 'PUT') { puts.push({ id, ...b }); return json(await node.put(id, { body: b.body, base: b.base_rev }, 'web')); }
       return json(await node.remove(id, b.base_rev, 'web'));
     }
+    const day = /^\/app\/diary\/([\d-]+)/.exec(url)?.[1];
+    if (day) return json(days[day] ?? []);
     if (url === '/app/chats' || url === '/app/conversations' || url === '/app/pending') return json([]);
     return json({ error: 'not found' }, 404);
   }));
@@ -239,7 +241,7 @@ describe('Links', () => {
     const v = linksView();
     await until(() => titles(v).length);
     tap(v.el.find((e) => e.className === 'row'));
-    expect(v.el.all((e) => e.tagName === 'a' && e.href !== '#/')).toEqual([]);
+    expect(v.el.all((e) => e.tagName === 'a' && !e.href.startsWith('#/'))).toEqual([]);
     v.dispose();
   });
 
@@ -298,28 +300,61 @@ describe('a tap on a file of a note', () => {
   });
 });
 
+describe('the diary\'s timeline', () => {
+  it('chips of the day\'s chats narrow it to one, kept on another day; a second tap clears it', async () => {
+    const { diarySection, shift } = await import(`${UI}diary.js`);
+    const { isoDay } = await import(`${UI}linklog.js`);
+    const today = isoDay(new Date()), of = (ts, caption, id, title) => ({ ts, kind: 'media', name: 'a.pdf', caption, ...(id ? { chat: { id, title } } : {}) });
+    days[today] = [of(1, 'one', 'telegram/1', 'Club'), of(2, 'two', 'whatsapp/2', 'Ada'), of(3, 'three', 'telegram/1', 'Club'), of(4, 'loose'), of(5, 'five', 'telegram/3', 'Ada')];
+    days[shift(today, -1)] = [of(1, 'before', 'whatsapp/2', 'Ada')];
+    const v = diarySection();
+    const chips = () => v.el.all((e) => e.className.startsWith('chip') && e.tagName === 'button');
+    const lines = () => v.el.find((e) => e.className === 'card list2').all((e) => e.className === 'title').map((e) => e.text());
+    await until(() => chips().length);
+    expect(chips().map((c) => c.text())).toEqual(['Ada · Telegram', 'Club', 'Ada · WhatsApp']);
+    tap(chips()[1]);
+    expect(lines()).toEqual(['three', 'one']);
+    tap(v.el.find((e) => e['aria-label'] === 'Previous day'));
+    await until(() => v.el.text().includes('Nothing from this chat on this day.'));
+    expect(chips().map((c) => [c.text(), c['aria-pressed']])).toEqual([['Club', 'true'], ['Ada', 'false']]);
+    tap(chips()[0]);
+    expect(lines()).toEqual(['before']);
+    v.dispose();
+  });
+});
+
 describe('where they are', () => {
-  const menu = async () => {
+  const strip = (v) => { const el = v.el.find((e) => e.className === 'tabstrip'); return el && !el.hidden ? el.all((e) => e.tagName === 'a') : null; };
+  const names = async () => {
     const { chatsView } = await import(`${UI}chats.js`);
     const v = chatsView();
     await flush();
-    const names = openMenu(v).map((b) => b.kids[0].text());
+    const out = strip(v)?.map((a) => a['aria-label']) ?? null;
     v.dispose();
-    return names;
+    return out;
   };
-  it('a browser and the desktop app have Notes and Links in ⋮', async () => {
-    expect(await menu()).toEqual(expect.arrayContaining(['Notes', 'Links']));
+  it('a browser and the desktop app have a strip under the list: Chats, Notes, Links and the settings\' gear', async () => {
+    expect(await names()).toEqual(['Chats', 'Notes', 'Links', 'Settings']);
     native = { version: () => '1', download() {} };
     desktopMark = () => {};
-    expect(await menu()).toEqual(expect.arrayContaining(['Notes', 'Links']));
+    expect(await names()).toEqual(['Chats', 'Notes', 'Links', 'Settings']);
+  });
+  it('the strip marks the page it is on, one note too', async () => {
+    const { linksView } = await import(`${UI}links.js`);
+    loc.hash = '#/links';
+    const v = linksView(), on = () => strip(v).filter((a) => a['aria-current']).map((a) => a['aria-label']);
+    expect(on()).toEqual(['Links']);
+    for (const [hash, name] of [['#/note/x', 'Notes'], ['#/status', 'Settings'], ['#/chat/x', 'Chats']]) {
+      loc.hash = hash;
+      window.dispatchEvent(new Event('hashchange'));
+      expect(on()).toEqual([name]);
+    }
+    v.dispose();
   });
   it('the Android app, any version of it, has its own tabs: neither is there', async () => {
     for (const bridge of [{ download() {}, version: () => '0.1' }, { startCall() {}, theme: () => '' }]) {
       native = bridge;
-      const names = await menu();
-      expect(names).toContain('Today');
-      expect(names).not.toEqual(expect.arrayContaining(['Notes']));
-      expect(names).not.toContain('Links');
+      expect(await names()).toBe(null);
     }
   });
   it('Status links the paired devices and offers the photo quality, except in the Android app', async () => {
@@ -338,9 +373,7 @@ describe('where they are', () => {
 
   it('a guest has neither, and the views say so', async () => {
     role = 'guest';
-    const names = await menu();
-    expect(names).not.toContain('Notes');
-    expect(names).not.toContain('Links');
+    expect(await names()).toBe(null);
     const { notesView } = await import(`${UI}notes.js`);
     const v = notesView();
     await until(() => v.el.text().includes('Notes are not available here.'));
