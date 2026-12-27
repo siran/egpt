@@ -6,7 +6,7 @@
 import { icon } from './icons.js';
 import { t } from './i18n.js';
 
-const PROBE_MS = 10_000;
+const PROBE_MS = 10_000, SOON_MS = 3000, SOON_TIMES = 20;   // asked if it is back: soon at first (a restart), then less
 export const WAIT_MS = 8000;   // with nothing to show, how long before a view says so
 const QUEUE_DAYS = 7;
 const CHECK_MS = 2000, ASK_EVERY = 18, ANYWAY_MS = 180_000;   // a newer version: looked for, asked again (past sw.js's RETRY_MS), offered regardless
@@ -95,7 +95,9 @@ function goOffline(at) {
   if (offline) return paint();
   offline = true;
   paint();
-  probing = setInterval(probe, PROBE_MS);
+  let times = 0;
+  const again = () => { probing = setTimeout(async () => { await probe(); if (offline) again(); }, ++times <= SOON_TIMES ? SOON_MS : PROBE_MS); };
+  again();
   window.addEventListener('online', probe);
 }
 
@@ -110,7 +112,7 @@ async function probe() {
 
 function back() {
   if (!offline) return;
-  clearInterval(probing);
+  clearTimeout(probing);
   window.removeEventListener('online', probe);
   offline = false;
   paint();

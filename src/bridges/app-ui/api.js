@@ -1,14 +1,14 @@
 // api.js — calls to this node's /app/ API with the session cookie. Writes carry X-Egpt-App: 1 (the node's CSRF check).
 // An error is an ApiError: its HTTP status (0: no answer) and the body the node sent.
 import { t } from './i18n.js';
-import { noteResponse, noteLost } from './offline.js';
+import { noteResponse, noteLost, unanswered } from './offline.js';
 
 export const BASE = '/app/';
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const RENEW_MS = 10_000;
 
 export class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, lost = false) { super(message); this.status = status; this.lost = lost; }   // lost: the node did not answer
 }
 
 // A 401: the cookie is gone. The app renews it (egptNative.renewSession, then the egpt-session event), one renewal at
@@ -68,7 +68,9 @@ export async function request(path, opts = {}, renewed = false) {
       headers: { ...(method !== 'GET' ? { 'X-Egpt-App': '1' } : {}), ...(body !== undefined && !raw ? { 'Content-Type': 'application/json' } : {}), ...headers },
       ...(body !== undefined ? { body: raw ? body : JSON.stringify(body) } : {}),
     });
-  } catch (e) { noteLost(); throw new ApiError(0, `${t('no answer from the server')} — ${e?.message ?? e}`); }
+  } catch (e) { noteLost(); throw new ApiError(0, `${t('no answer from the server')} — ${e?.message ?? e}`, true); }
+  // A gateway's (the node's own say why, in JSON): the node is not there, as with no answer.
+  if (unanswered(r) && !/json/i.test(r.headers.get('content-type') ?? '')) { noteLost(); throw new ApiError(r.status, t('The node is not answering.'), true); }
   noteResponse(r);
   if (r.status === 401 && !renewed && await renewSession()) { disconnected(false); return request(path, opts, true); }
   if (r.status === 401) disconnected(true);
