@@ -136,6 +136,7 @@ button { font: inherit; color: inherit; }
 .workfoot { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.8rem; }
 .worksum { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workitems { margin: 4px 0 0; padding: 0; list-style: none; }
+.spent { font-variant-numeric: tabular-nums; }
 .tabs { display: flex; gap: 4px; padding: 6px 8px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .tab { padding: 6px 10px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
 .tab.on { background: var(--code); color: var(--text); font-weight: 600; }
@@ -637,3 +638,10 @@ button.fab { border: 0; cursor: pointer; }
 .cfg-entry > summary::before { content: "\25B8"; color: var(--muted); }
 .cfg-entry[open] > summary::before { content: "\25BE"; }
 .cfg-ops { padding: 8px 0; }
+
+/* Ctrl+Tab's recent chats (wide.js) */
+.switcher { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 11; width: min(320px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 6px 24px rgb(0 0 0 / 0.35); }
+.pick { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 2px solid transparent; border-radius: 10px; }
+.pick.on { border-color: var(--accent); background: var(--code); }
+.pick.on .avatar { background: var(--panel); }
+.pick .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

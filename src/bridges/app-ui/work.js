@@ -60,6 +60,35 @@ export function liveList(path, take, put, events = '', refused = null) {
 }
 
 export const minutesOf = (x, t = Date.now()) => (x.state === 'running' && x.started_ts ? Math.floor((t - x.started_ts) / 60_000) : x.minutes ?? 0);
+const two = (n) => String(n).padStart(2, '0');
+// A running task's time: by the second from an exact start, in minutes from one estimated out of a post.
+const exact = (x) => x.state === 'running' && !!x.started_ts && !x.estimated;
+export function spent(x, now = Date.now()) {
+  if (!exact(x)) return t('{n} min', { n: minutesOf(x, now) });
+  const s = Math.max(0, Math.floor((now - x.started_ts) / 1000)), m = Math.floor(s / 60);
+  if (s < 60) return t('{n} s', { n: s });
+  return s < 3600 ? `${m}:${two(s % 60)}` : t('{h} h {m} min', { h: Math.floor(m / 60), m: two(m % 60) });
+}
+// The times on screen: each second only the running ones' text is rewritten. Idle while the page is hidden or none runs.
+export function clocks() {
+  let live = [], timer = null;
+  const arm = () => {
+    if (live.length && !document.hidden) timer ??= setInterval(write, 1000);
+    else { clearInterval(timer); timer = null; }
+  };
+  const write = () => { for (const [el, x] of live) el.replaceChildren(spent(x)); arm(); };
+  const onShow = () => (document.hidden ? arm() : write());
+  document.addEventListener('visibilitychange', onShow);
+  return {
+    clear() { live = []; },   // before a redraw
+    said(x) {
+      const el = h('span', { class: 'spent' }, spent(x));
+      if (exact(x)) { live.push([el, x]); arm(); }
+      return el;
+    },
+    dispose() { live = []; arm(); document.removeEventListener('visibilitychange', onShow); },
+  };
+}
 const rank = (x) => (x.state === 'running' ? [0, -(x.started_ts ?? 0)] : [1, -(x.ended_ts ?? 0)]);
 export const byRank = (a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1];
 export const settled = (list) => (list.every((x) => x.state === 'done') ? 'done' : list.some((x) => x.state === 'failed') ? 'failed' : 'ended');
@@ -86,12 +115,12 @@ export function taskStore() {
 }
 
 // node: the node page's variant.
-export const taskRow = (x, node = false) => {
-  const rest = [x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`, t('{n} min', { n: minutesOf(x) })].filter(Boolean).join(' · ');
+export const taskRow = (x, clock, node = false) => {
+  const said = [node ? null : x.being, x.kind, x.state === 'running' ? null : `${stateWord(x.state)}${x.ended_ts ? ` ${when(x.ended_ts)}` : ''}`].filter(Boolean).map((s) => `${s} · `).join('');
   const now = Date.now(), mark = !node ? '' : x.state === 'failed' ? ' bad' : x.state === 'running' ? (now - (x.started_ts ?? now) > LONG_MS ? ' slow' : '') : now - (x.ended_ts ?? 0) < JUST_MS ? ' fresh' : '';
   return h('div', { class: `work${mark}` },
     h('div', { class: 'worktext' }, markIcon(x.state), ` ${x.title}`),
-    h('div', { class: 'meta' }, node ? [x.being ? [h('b', { class: 'tag being' }, x.being), ' · '] : null, rest] : [x.being, rest].filter(Boolean).join(' · ')));
+    h('div', { class: 'meta' }, node && x.being ? [h('b', { class: 'tag being' }, x.being), ' · '] : null, h('span', {}, said, clock.said(x))));
 };
 
 // now(): { known, all, running, recent }. An operator's device reads the node's registry; where that is refused, the
@@ -117,7 +146,7 @@ export function chatWork(chatOf, changed, { history = false } = {}) {
     if (!last) return [];
     const ended = (title) => [...posts.values()].some((m) => m.seq > last.seq && m.from === last.from && (m.work?.items ?? []).some((i) => i.title === title && i.state !== 'running'));
     return (last.work?.items ?? [])
-      .map((i) => ({ ...i, being: last.from, ...(i.state === 'running' ? { started_ts: last.ts - (i.minutes ?? 0) * 60_000 } : { ended_ts: last.ts }) }))
+      .map((i) => ({ ...i, being: last.from, ...(i.state === 'running' ? { started_ts: last.ts - (i.minutes ?? 0) * 60_000, estimated: true } : { ended_ts: last.ts }) }))
       .filter((x) => (x.state === 'running' ? t - last.ts < STALE_MS && !ended(x.title) : t - last.ts < JUST_MS));
   }
   function now(t = Date.now()) {
@@ -134,11 +163,13 @@ export function workView(only) {
   const el = h('section', { class: 'view' }, header(t('Background work'), { back: chatHref(only) }), h('div', { class: 'scroll' }, body));
   let chat = { id: only }, gone = false;
   const posted = (m) => h('div', { class: 'work' }, h('div', { class: 'meta' }, t('posted {when}', { when: when(m.ts) })), h('div', { class: 'worktext' }, m.text));
+  const clock = clocks();
   function draw() {
     const { known, all } = jobs.now(), past = jobs.history();
+    clock.clear();
     body.replaceChildren(
       h('div', { class: 'card' }, h('h2', {}, h('a', { href: chatHref(only) }, `${chat.emoji || '•'} ${chat.title ?? only}`)),
-        all.length ? all.map((x) => taskRow(x)) : h('p', { class: 'muted' }, known ? t('Nothing running.') : t('Loading…'))),
+        all.length ? all.map((x) => taskRow(x, clock)) : h('p', { class: 'muted' }, known ? t('Nothing running.') : t('Loading…'))),
       ...(past.length ? [h('div', { class: 'card' }, h('h2', {}, t('Posted')), past.map(posted))] : []));
   }
   const jobs = chatWork(() => chat, draw, { history: true });
@@ -146,7 +177,7 @@ export function workView(only) {
   readChat();
   window.addEventListener('egpt-back', readChat);
   const timer = setInterval(draw, 30_000);
-  return { el, dispose() { gone = true; jobs.stop(); clearInterval(timer); window.removeEventListener('egpt-back', readChat); } };
+  return { el, dispose() { gone = true; jobs.stop(); clock.dispose(); clearInterval(timer); window.removeEventListener('egpt-back', readChat); } };
 }
 
 const FILTERS = [['running', () => t('Running')], ['done', () => t('Done')], ['failed', () => t('Failed')], ['all', () => t('All')]], FILTER_KEY = 'egpt-work-filter', SHOWN = 5;
@@ -154,7 +185,7 @@ export function nodeWorkView() {
   const body = h('div', { class: 'cards' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const count = h('span', { class: 'tag' }), bar = h('div', { class: 'chips workbar' });
   const el = h('section', { class: 'view' }, header([nodeTitle() ?? t('Work'), ' ', count], { back: '#/' }), tabs('work'), bar, h('div', { class: 'scroll' }, body));
-  const tasks = taskStore(), opened = new Set(), more = new Set();
+  const tasks = taskStore(), opened = new Set(), more = new Set(), clock = clocks();
   let filter = 'running';
   try { const f = localStorage.getItem(FILTER_KEY); if (FILTERS.some(([k]) => k === f)) filter = f; } catch (e) { showError(e); }
   const pick = (k) => { filter = k; try { localStorage.setItem(FILTER_KEY, k); } catch (e) { showError(e); } draw(); };
@@ -165,7 +196,7 @@ export function nodeWorkView() {
       let j = i;
       const voice = (x) => x.kind === 'transcription' && x.state !== 'failed';
       while (voice(list[i]) && j + 1 < list.length && voice(list[j + 1])) j++;
-      rows.push(j > i ? h('div', { class: 'work' }, h('div', { class: 'worktext' }, markIcon('done'), ` ${t('{n} voice notes', { n: j - i + 1 })}`), h('div', { class: 'meta' }, t('{n} min', { n: list.slice(i, j + 1).reduce((s, x) => s + minutesOf(x), 0) }))) : taskRow(list[i], true));
+      rows.push(j > i ? h('div', { class: 'work' }, h('div', { class: 'worktext' }, markIcon('done'), ` ${t('{n} voice notes', { n: j - i + 1 })}`), h('div', { class: 'meta' }, t('{n} min', { n: list.slice(i, j + 1).reduce((s, x) => s + minutesOf(x), 0) }))) : taskRow(list[i], clock, true));
       i = j;
     }
     return rows;
@@ -175,6 +206,7 @@ export function nodeWorkView() {
   }
   function draw() {
     chips();
+    clock.clear();
     const groups = new Map();
     for (const x of [...tasks.items.values()].sort(byRank)) {
       const k = `${x.chat?.surface}\n${x.chat?.id}`;
@@ -188,7 +220,7 @@ export function nodeWorkView() {
       const run = filter === 'running' || filter === 'all' ? list.filter((x) => x.state === 'running') : [];
       if (!run.length && !fin.length) return null;
       const folded = filter === 'running' && !opened.has(k), rows = folded ? [] : finRows(fin), cut = more.has(k) ? rows : rows.slice(0, SHOWN);
-      return h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), run.map((x) => taskRow(x, true)),
+      return h('div', { class: 'card' }, h('h2', {}, chatTitle(chat)), run.map((x) => taskRow(x, clock, true)),
         filter === 'running' && fin.length ? h('button', { type: 'button', class: 'btn fold', 'aria-expanded': !folded, onclick: () => flip(opened, k) }, icon(folded ? 'chevron-right' : 'chevron-down'), ` ${t('Done')} (${fin.length})`) : null,
         cut, rows.length > cut.length ? h('button', { type: 'button', class: 'btn', onclick: () => flip(more, k) }, t('Show all')) : null);
     }).filter(Boolean);
@@ -197,7 +229,7 @@ export function nodeWorkView() {
   const stop = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (!ev.node_work) return; tasks.tell(ev.node_work); draw(); }, (list) => { tasks.read(list); draw(); }, '?node_work=1');
   chips();
   const timer = setInterval(draw, 30_000);   // running minutes
-  return { el, dispose() { stop(); clearInterval(timer); } };
+  return { el, dispose() { stop(); clock.dispose(); clearInterval(timer); } };
 }
 
 // Only a beat that is a file of its own can be edited, deleted or created (created paused).

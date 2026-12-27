@@ -18,7 +18,7 @@ import { notesView, noteView } from './notes.js';
 import { linksView } from './links.js';
 import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from './work.js';
 import { h, clearError, clearLost, showError, inSettings, desktop, tabbed } from './dom.js';
-import { WIDE, isWide, splitter, deskInput } from './wide.js';
+import { WIDE, isWide, splitter, deskInput, opened } from './wide.js';
 import { t, lang } from './i18n.js';
 import { applyTheme } from './theme.js';
 import { register } from './offline.js';
@@ -132,6 +132,7 @@ function route() {
   catch (e) { showError(e); current = fallback(); }
   if (list) old.el.replaceWith(current.el);
   else view().replaceChildren(current.el);
+  if (current.chatId) opened(current.chatId);
   markOpen();
   tellViewing();
   focusBox();
