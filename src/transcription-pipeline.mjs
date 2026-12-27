@@ -41,7 +41,7 @@ import { join } from 'node:path';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { voiceTranscriptionForAudio } from './transcript-log.mjs';
 import { parseFrontMatter } from './transcript-meta.mjs';
-import { residentWhisperServer } from './tools/whisper-server.mjs';
+import { residentWhisperServer, createTurns } from './tools/whisper-server.mjs';
 import { createDecodeOnce, sha256Hex } from './tools/decode-once.mjs';
 
 export function buildTranscriptionPipeline({
@@ -80,6 +80,7 @@ export function buildTranscriptionPipeline({
   const gpu = new Map();           // ecs name -> { waker, url, transcribe }
   const failReason = new Map();    // engine name -> last failure reason (surfaced to Self on fallback)
   const decodeOnce = createDecodeOnce({ now });
+  const takeCli = createTurns();
   // Local decodes waiting to be reconciled to a worker that was down when they were decoded (operator
   // 2026-09-29). Bounded so an outage cannot grow it without limit; flushed by tryRemote when the worker
   // rung is next reachable, and each entry drops as soon as the worker accepts it (idempotent there).
@@ -163,7 +164,7 @@ export function buildTranscriptionPipeline({
         // default, so large-v3-on-CPU notes longer than that aborted mid-encode →
         // "whisper_full_with_state: failed to encode" + a local→cli flap). Set it
         // generously in config; cli stays the floor for anything still stuck.
-        h.transcribe = makeWhisperServerTranscriber({ url: s.url, ffmpeg: eng.ffmpeg_command, language: eng.language, audio_ctx: eng.audio_ctx, timeoutMs: eng.timeout_ms });
+        h.transcribe = makeWhisperServerTranscriber({ url: s.url, ffmpeg: eng.ffmpeg_command, language: eng.language, audio_ctx: eng.audio_ctx, timeoutMs: eng.timeout_ms, restart: s.restart });
         onLog(`pipeline: local "${eng.name}" resident at ${s.url}`);
       }).catch((e) => { h.starting = false; h.error = e; onLog(`pipeline: local "${eng.name}" spawn failed: ${e?.message ?? e}`); });
     }
@@ -182,18 +183,17 @@ export function buildTranscriptionPipeline({
   // POSTs corrupt its shared state ("failed to encode") and the second waits past its
   // timeout. Chain each note behind the previous so a burst queues instead of colliding.
   async function decodeOn(eng, h, what, audioPath, cfg, log, meta, decodingHere) {
-    const prev = h.tail ?? Promise.resolve();
-    let release;
-    h.tail = new Promise((r) => { release = r; });
+    h.take ??= createTurns();
+    const turn = h.take();
     try {
       await decodingHere();                                      // its place in the queue is taken: queued here is decoding here
-      await prev.catch(() => {});                                // wait our turn (ignore prior outcome)
+      await turn.ready;
       // The transcriber swallows its error (null) but LOGS "transcribe failed — <why>"
       // (we don't change its contract — the worker relies on null-on-error). Tap that
       // line so the actual reason (e.g. a timeout) reaches Self, not just egpt.log.
       let why = null;
       const tap = (m) => { const mm = /transcribe failed — (.+)$/.exec(String(m)); if (mm) why = mm[1]; log(m); };
-      const t = (await h.transcribe(audioPath, cfg, tap, meta)) || null;
+      const t = (await h.transcribe(audioPath, cfg, tap, meta, turn.between)) || null;
       if (t) failReason.delete(eng.name);
       else failReason.set(eng.name, why ?? 'no transcript');
       return t;
@@ -202,7 +202,7 @@ export function buildTranscriptionPipeline({
       onLog(`pipeline: ${what} transcribe failed: ${e?.message ?? e}`);
       return null;
     } finally {
-      release();                                                 // let the next queued note run
+      turn.release();                                            // let the next queued note run
     }
   }
 
@@ -287,8 +287,10 @@ export function buildTranscriptionPipeline({
       return null;
     }
     await decodingHere();
-    try { return (await cli(audioPath, eng, log, meta)) || null; }
+    const turn = takeCli();                                      // one model loaded at a time
+    try { await turn.ready; return (await cli(audioPath, eng, log, meta)) || null; }
     catch (e) { onLog(`pipeline: cli "${eng.name}" failed: ${e?.message ?? e}`); return null; }
+    finally { turn.release(); }
   }
 
   // ONE DECODE PER BYTES (src/tools/decode-once.mjs). Both connections, voice notes and videos all
