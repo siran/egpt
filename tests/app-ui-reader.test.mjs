@@ -249,6 +249,8 @@ describe('the reader', () => {
     go('#/');
     go('#/chat/app%3Aegpt');
     expect(seen).toEqual(['app:egpt', null, 'app:egpt', null, null, 'app:egpt']);
+    win.dispatchEvent(new Event('egpt-shown'));
+    expect(seen.splice(6)).toEqual(['app:egpt']);
     delete win.egptNative.viewing;
     go(`#/view/app%3Aegpt/${FILES.txt.id}`);
     win.egptNative = undefined;

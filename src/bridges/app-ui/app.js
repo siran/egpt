@@ -177,6 +177,7 @@ window.addEventListener('unhandledrejection', (e) => showError(e.reason));
 window.addEventListener('egpt-back', clearLost);
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', tellViewing);
+window.addEventListener('egpt-shown', tellViewing);   // the app comes back to the page: said again, in case one was missed
 route();
 arrange();
 focusBox();
