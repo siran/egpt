@@ -2,6 +2,7 @@
 // sends a coffee look with mode light|dark, so a page not knowing the look still gets one of those.
 
 const KEY = 'egpt-theme';
+const APP_KEY = 'egpt-theme-app';   // what the app last said: it answers "" while it does not know the page yet
 // theirs: the other's bubble, which a picked accent must read on. Full colours are in app.css.
 export const LOOKS = {
   light: { panel: '#ffffff', accent: '#2b67e8' },
@@ -45,7 +46,12 @@ function stored() {
 
 export function theme() {
   let got = null;
-  try { got = parse(window.egptNative?.theme?.()); } catch { }
+  try {
+    const said = window.egptNative?.theme?.();
+    got = parse(said);
+    if (got) localStorage.setItem(APP_KEY, said);
+    else if (said === '') got = parse(localStorage.getItem(APP_KEY));
+  } catch { }
   if (!got) { try { got = stored(); } catch { } }
   return { ...DEFAULTS, ...got };
 }
@@ -108,6 +114,7 @@ export function applyTheme() {
     watching = true;
     try { window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => current && render(current)); } catch { /* no matchMedia */ }
     window.egptThemeChanged = () => applyTheme();
+    for (const e of ['load', 'egpt-shown']) window.addEventListener?.(e, applyTheme);   // asked again, in case the first answer was ""
   }
 }
 
