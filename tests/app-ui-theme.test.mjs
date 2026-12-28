@@ -49,7 +49,7 @@ describe('theme()', () => {
     expect(theme()).toEqual({ ...DEF, mode: 'dark', accent: '#0b7a7d' });
     native = { theme: () => JSON.stringify({ mode: 'light', accent: '#D6336C', accent2: '#4f46e5' }) };
     expect(theme()).toEqual({ mode: 'light', accent: '#d6336c', accent2: '#4f46e5' });
-    native = { theme: () => '' };   // the app has none set: the page's own
+    native = undefined;   // a plain browser: the page's own
     expect(theme().mode).toBe('dark');
   });
 
