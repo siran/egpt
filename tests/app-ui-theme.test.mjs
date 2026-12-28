@@ -49,7 +49,7 @@ describe('theme()', () => {
     expect(theme()).toEqual({ ...DEF, mode: 'dark', accent: '#0b7a7d' });
     native = { theme: () => JSON.stringify({ mode: 'light', accent: '#D6336C', accent2: '#4f46e5' }) };
     expect(theme()).toEqual({ mode: 'light', accent: '#d6336c', accent2: '#4f46e5' });
-    native = { theme: () => '' };   // the app has none set: the page's own
+    native = undefined;   // a plain browser: the page's own
     expect(theme().mode).toBe('dark');
   });
 
@@ -74,13 +74,15 @@ describe('theme()', () => {
     expect(theme()).toEqual(DEF);
   });
 
-  it('"{}" from the app is a real all-default choice and does not fall to localStorage; "" and absent do', async () => {
+  it('"{}" from the app is a real all-default choice and does not fall to localStorage; "" with nothing said before and absent do', async () => {
     const { theme } = await lib();
     store.set('egpt-theme', '{"mode":"dark","accent":"#d6336c"}');
+    native = { theme: () => '' };
+    expect(theme()).toEqual({ ...DEF, mode: 'dark', accent: '#d6336c' });
     native = { theme: () => '{}' };
     expect(theme()).toEqual(DEF);
     native = { theme: () => '' };
-    expect(theme()).toEqual({ ...DEF, mode: 'dark', accent: '#d6336c' });
+    expect(theme(), 'what the app said last').toEqual(DEF);
     native = {};
     expect(theme().mode).toBe('dark');
     native = undefined;
@@ -236,6 +238,21 @@ describe('applyTheme()', () => {
     expect(root.dataset.theme).toBe('light');
   });
 
+  it('an app that does not answer yet: the look it gave last time, and asked again when the page is loaded and shown', async () => {
+    const { applyTheme } = await lib();
+    native = { theme: () => '{"mode":"light","look":"french-toast"}' };
+    applyTheme();
+    native = { theme: () => '' };
+    applyTheme();
+    expect(root.dataset.theme).toBe('french-toast');
+    native = { theme: () => '{"mode":"dark","look":"vienna"}' };
+    window.dispatchEvent(new Event('load'));
+    expect(root.dataset.theme).toBe('vienna');
+    native = { theme: () => '{"mode":"light","look":"arabic"}' };
+    window.dispatchEvent(new Event('egpt-shown'));
+    expect(root.dataset.theme).toBe('arabic');
+  });
+
   it('window.egptThemeChanged() reads egptNative.theme() again and applies it, no reload', async () => {
     const { applyTheme } = await lib();
     native = { theme: () => '{"mode":"light","accent":"#0b7a7d"}' };
@@ -247,7 +264,7 @@ describe('applyTheme()', () => {
     expect(root.dataset.theme).toBe('dark');
     expect(root.vars.get('--accent')).not.toBe('#0b7a7d');
     expect(root.vars.get('--accent-2')).toBeDefined();
-    native = { theme: () => '' };
+    native = { theme: () => '{}' };
     window.egptThemeChanged();
     expect(root.dataset.theme).toBe('light');
     expect([...root.vars.keys()]).toEqual([]);
