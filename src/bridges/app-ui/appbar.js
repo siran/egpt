@@ -37,7 +37,7 @@ export function appBar() {
     document.body.classList.add('appbar-on');
     el.replaceChildren(...v.tabs.map(({ key, label, badge }) =>
       h('button', { type: 'button', role: 'tab', 'aria-selected': String(key === v.on), onclick: () => app.openTab(key) },
-        h('span', { class: 'pill' }, label, badge > 0 ? h('span', { class: 'badge' }, String(badge)) : null))));
+        h('span', { class: 'pill' }, h('span', { class: 'label' }, label), badge > 0 ? h('span', { class: 'badge' }, String(badge)) : null))));
     mark();
   }
   window.addEventListener('egpt-tabs', draw);

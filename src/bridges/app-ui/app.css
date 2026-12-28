@@ -701,10 +701,13 @@ body.appbar-on::after { content: ''; position: fixed; left: 0; right: 0; top: ca
 .appbar { position: fixed; left: 0; right: 0; top: calc(var(--tab-full) - var(--tab-nav) - 52px); z-index: 4; display: flex; height: calc(52px + var(--tab-nav)); padding-bottom: var(--tab-nav); background: var(--tab-bar); user-select: none; -webkit-user-select: none; }
 .appbar[hidden] { display: none; }
 .appbar button { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; font-size: var(--tab-size); line-height: var(--tab-line); letter-spacing: var(--tab-spacing); font-weight: 500; color: var(--tab-ink); }
-.appbar .pill { position: relative; max-width: 100%; padding: 6px 14px; border-radius: 16px; white-space: nowrap; }
+/* the text two thirds of a px down and the chosen pill a px wider each side: as Android lays out the same font */
+.appbar .pill { position: relative; min-width: 0; max-width: 100%; padding: 6px 14px; border-radius: 16px; }
+/* one line, a label too long cut at a letter, as the app's */
+.appbar .label { display: block; height: var(--tab-line); overflow: hidden; word-break: break-all; text-align: start; transform: translateY(0.67px); }
 .appbar button:active .pill { background: color-mix(in srgb, var(--tab-ink) 12%, transparent); }
 .appbar [aria-selected="true"] { font-weight: 700; color: var(--tab-onPill); }
-.appbar [aria-selected="true"] .pill { background: var(--tab-pill); }
+.appbar [aria-selected="true"] .pill { padding-inline: 15px; background: var(--tab-pill); }
 .appbar .badge { position: absolute; left: calc(100% - 26px); top: 4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--tab-badge); color: var(--tab-onBadge); font-size: calc(var(--tab-size) * 11 / 14); line-height: 16px; letter-spacing: 0.5px; font-weight: 500; text-align: center; }
 body.appbar-on .viewer { bottom: auto; height: var(--view-h); }
 body.appbar-on .chatmenu { bottom: calc(100% - var(--view-h) + 16px); }
