@@ -1,7 +1,7 @@
 // notes.js — #/notes and #/note/<id>. A note changed elsewhere while edited keeps both versions; unsaved text is a
 // draft in localStorage.
 import { api, MAX_FILE_BYTES } from './api.js';
-import { h, header, whenShort, showError, size, tabbed, chipRow } from './dom.js';
+import { h, header, whenList, showError, size, tabbed, chipRow, timeCards, tile, searchBox } from './dom.js';
 import { t, locale } from './i18n.js';
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
@@ -41,22 +41,27 @@ const KINDS = [['own', 'Notes'], ['diary', 'Diary'], ['links', 'Links']];
 const kindOf = (id) => (isLinksNote(id) ? 'links' : /^diary-\d{4}-\d{2}-\d{2}/.test(id) ? 'diary' : 'own');
 let query = '', only = null;   // the list as it was left
 
+const KIND_ICON = { own: 'file-text', diary: 'book', links: 'link' };
+
 const gone403 = (box) => () => box.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.')));
 
 export function notesView() {
-  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const list = h('div', { class: 'list cardlist' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search notes'), 'aria-label': t('Search notes'), oninput: () => { query = search.value; draw(); } });
   search.value = query;
   const chips = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter by kind'), hidden: true });
   const fab = h('button', { type: 'button', class: 'fab', 'aria-label': t('New note'), title: t('New note'), onclick: () => { const id = newNoteId(); fresh.add(id); location.assign(noteHref(id)); } }, icon('plus'));
-  const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), h('div', { class: 'findbar' }, search), chips, h('div', { class: 'scroll' }, list), fab);
-  const diary = () => h('a', { class: 'row', href: '#/today/diary' }, h('span', { class: 'avatar' }, icon('file')),
-    h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Diary')), h('span', { class: 'sub' }, new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))));
+  const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), h('div', { class: 'findbar' }, searchBox(search)), chips, h('div', { class: 'scroll' }, list), fab);
+  const diary = () => h('div', { class: 'card list2' }, h('a', { class: 'row', href: '#/today/diary' }, tile(icon('book')),
+    h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Diary')), h('span', { class: 'sub' }, new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))),
+    icon('chevron-right')));
   function row(n, pins) {
-    const pinned = pins.includes(n.id), draft = readDraft(n.id);
-    const said = [n.updated ? whenShort(n.updated) : null, isConflict(n.id) ? t('Conflict copy: both versions were kept') : null, draft ? t('Not saved yet') : null].filter(Boolean).join(' · ');
+    const pinned = pins.includes(n.id), draft = readDraft(n.id), conflict = isConflict(n.id);
+    const said = [conflict ? t('Conflict copy: both versions were kept') : null, draft ? t('Not saved yet') : null].filter(Boolean).join(' · ');
     return h('div', { class: 'item' }, h('a', { class: 'row', href: noteHref(n.id) },
-      h('span', { class: 'grow' }, h('span', { class: 'name' }, isConflict(n.id) ? icon('alert-triangle') : null, h('span', { class: 'title' }, titleOf(draft?.text ?? n.body))), h('span', { class: 'sub' }, said))),
+      conflict ? tile(icon('alert-triangle'), 'warn') : tile(icon(KIND_ICON[kindOf(n.id)])),
+      h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, titleOf(draft?.text ?? n.body)), h('span', { class: 'time' }, whenList(n.updated, !pinned))),
+        said ? h('span', { class: 'sub' }, said) : null)),
     h('button', { type: 'button', class: pinned ? 'pin on' : 'pin', 'aria-label': pinned ? t('Unpin') : t('Pin'), title: pinned ? t('Unpin') : t('Pin'), 'aria-pressed': String(pinned),
       onclick: () => notes.pin(n.id).then(draw, showError) }, icon('pin')));
   }
@@ -68,7 +73,7 @@ export function notesView() {
     const kinds = KINDS.map(([key, label]) => ({ key, label: t(label) }));
     chipRow(chips, kinds.filter((k) => there.has(k.key)), kinds.find((k) => k.key === only) ?? null, (k) => { only = k?.key ?? null; draw(); });
     const shown = every.filter((n) => (!only || kindOf(n.id) === only) && hasWords(readDraft(n.id)?.text ?? n.body, q));
-    list.replaceChildren(...[q ? null : diary(), ...shown.map((n) => row(n, pins)),
+    list.replaceChildren(...[q ? null : diary(), ...timeCards(shown, (n) => n.updated || Date.now(), (n) => row(n, pins), (n) => pins.includes(n.id)),
       shown.length ? null : h('p', { class: 'muted pad' }, q || only ? t('No note matches.') : t('No notes yet.'))].filter(Boolean));
   }
   const stop = notes.watch(draw, gone403(list));

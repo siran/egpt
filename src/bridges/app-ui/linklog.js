@@ -217,13 +217,17 @@ export const bare = (url) => url.replace(/^https?:\/\//i, '');
 export const label = (g) => g.titles[0] ?? bare(g.url);
 const hostOf = (url) => bare(url).split('/')[0].split('?')[0].split('#')[0].replace(/^www\./, '');
 const firstPlus = (values) => { const d = distinct(values); return d.length ? d[0] + (d.length > 1 ? ` +${d.length - 1}` : '') : ''; };
-export function foldedLine(g, today = isoDay(new Date())) {
-  const parts = [g.shares[0]?.source ?? hostOf(g.url), whenIn(g.ts, today)];
+export function foldedLine(g) {
+  const parts = [g.shares[0]?.source ?? hostOf(g.url)];
   if (g.shares.length > 1) parts.push(`\u00d7${g.shares.length}`);
   if (g.sent.length) parts.push(`\u2192 ${firstPlus(g.sent.map((m) => fields(m.rest)[0].join(SEP)))}`);
   if (g.got.length) parts.push(`\u2190 ${firstPlus(g.got.map((m) => fields(m.rest)[0][0] ?? ''))}`);
   return parts.join(SEP);
 }
+const siteOf = (url) => hostOf(url).toLowerCase().replace(/^m\./, '');
+export const isYouTube = (url) => /^(youtu\.be|(.+\.)?youtube\.com)$/.test(siteOf(url));
+// The site's first letter, for the row's tile; nothing is fetched for it.
+export const initial = (url) => siteOf(url).match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? '?';
 export const fold = (s) => String(s).normalize('NFD').replace(/\p{Mn}+/gu, '').toLowerCase();
 export const hasWords = (hay, query) => fold(query).split(' ').filter(Boolean).every((w) => fold(hay).includes(w));
 export const matches = (g, query) => hasWords([...g.titles, g.url, ...g.notes, ...[...g.sent, ...g.got].map((m) => fields(m.rest)[0].join(SEP))].join('\n'), query);

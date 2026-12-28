@@ -1,5 +1,5 @@
 // links.js — #/links: every link of the daily links notes (linklog.js).
-import { h, header, showError, tabbed, chipRow } from './dom.js';
+import { h, header, showError, tabbed, chipRow, whenList, timeCards, tile, searchBox } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { notes } from './notes-store.js';
@@ -29,7 +29,7 @@ let query = '', only = null;   // the list as it was left
 export function linksView() {
   let gone = false, groups = [], open = null, editing = null, first = true, adding = false;
   const picking = sendTo();
-  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const list = h('div', { class: 'list cardlist' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search links'), 'aria-label': t('Search links'), oninput: () => { query = search.value; draw(true); } });
   search.value = query;
   const chips = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter by chat'), hidden: true });
@@ -38,7 +38,7 @@ export function linksView() {
   const say = (text) => { said.textContent = text; said.hidden = !text; };
   const el = h('section', { class: 'view linksv' }, header(t('Links'), { back: '#/' }),
     h('div', { class: 'findbar' }, paste, h('button', { type: 'button', class: 'btn primary', onclick: add }, t('Save'))),
-    h('div', { class: 'findbar' }, search), chips, said, h('div', { class: 'scroll' }, list), picking.el);
+    h('div', { class: 'findbar' }, searchBox(search)), chips, said, h('div', { class: 'scroll' }, list), picking.el);
 
   async function add() {
     const text = paste.value;
@@ -83,7 +83,8 @@ export function linksView() {
     const toggle = () => { open = unfolded ? null : g.url; editing = null; draw(true); };
     return h('div', { class: unfolded ? 'linkrow on' : 'linkrow' },
       h('div', { class: 'item' }, h('button', { type: 'button', class: 'row', 'aria-expanded': String(unfolded), onclick: toggle },
-        h('span', { class: 'grow' }, h('span', { class: 'title' }, log.label(g)),
+        tile(log.isYouTube(g.url) ? icon('play') : log.initial(g.url)),
+        h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, log.label(g)), h('span', { class: 'time' }, whenList(g.ts, true))),
           !unfolded && g.notes.length ? h('span', { class: 'sub' }, g.notes[0]) : null,
           unfolded ? null : h('span', { class: 'sub' }, log.foldedLine(g)))),
       isWeb(g.url) ? openLink(g.url) : null),
@@ -101,7 +102,7 @@ export function linksView() {
     chipRow(chips, log.chatsOf(groups), only, (c) => { only = c; draw(true); });
     const shown = groups.filter((g) => (!only || log.linkChats(g).some((c) => c.key === only.key)) && log.matches(g, search.value));
     if (editing && !shown.some((g) => g.url === editing)) editing = null;
-    list.replaceChildren(...(shown.length ? shown.map(row)
+    list.replaceChildren(...(shown.length ? timeCards(shown, (g) => g.ts, row)
       : [h('p', { class: 'muted pad' }, groups.length ? t('No link matches.') : t('No links yet. Paste one above, or share it to eGPT from the phone.'))]));
   }
   const stop = notes.watch(() => draw(), () => list.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.'))));

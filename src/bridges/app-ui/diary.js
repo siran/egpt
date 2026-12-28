@@ -1,6 +1,6 @@
 // diary.js — the Diary section of #/today.
 import { api, openInApp } from './api.js';
-import { h, hhmm, showError, refreshing } from './dom.js';
+import { h, hhmm, showError, refreshing, tile, searchBox } from './dom.js';
 import { t, locale } from './i18n.js';
 import { icon } from './icons.js';
 import { savedCopy } from './offline.js';
@@ -19,7 +19,7 @@ const tz = (day) => -dateOf(day).getTimezoneOffset();
 const AUTO = /^\d{8}-\d{6}-/, IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|bmp)$/i, VIDEO = /\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i;
 const isImage = (i) => i.kind === 'media' && (!!i.thumb_url || IMAGE.test(i.title ?? i.name ?? ''));
 const typeOf = (i) => (i.kind === 'voice' ? 'voice' : isImage(i) ? 'photo' : VIDEO.test(i.title ?? i.name ?? '') ? 'video' : 'document');
-const ICON = { link: 'external-link', note: 'file', voice: 'mic', photo: 'image', video: 'play', document: 'file' };
+const ICON = { link: 'link', note: 'file-text', voice: 'mic', photo: 'image', video: 'play', document: 'file' };
 // As the phone's DiaryLabel.pick.
 export function labelOf(i) {
   const title = i.title || i.name || '';
@@ -62,7 +62,7 @@ export function diarySection() {
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search the timeline'), 'aria-label': t('Search the timeline'),
     oninput: () => drawRows(), onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); setSearch(false); } } });
   const head = h('div', { class: 'diaryhead' }, h('h3', {}, t('Timeline')), act('search', t('Search the timeline'), () => setSearch(true)));
-  const findbar = h('div', { class: 'diaryhead diaryfind', hidden: true }, search, act('x', t('Close'), () => setSearch(false)));
+  const findbar = h('div', { class: 'diaryhead diaryfind', hidden: true }, searchBox(search), act('x', t('Close'), () => setSearch(false)));
   const el = h('div', { class: 'diary' }, title,
     h('div', { class: 'diarynav' }, nav('chevron-left', t('Previous day'), -1), when, nav('chevron-right', t('Next day'), 1)), note, head, findbar, chips, rows);
   function setSearch(on) {
@@ -83,7 +83,7 @@ export function diarySection() {
     const file = /^\/app\/files\/([^/?#]+)/.exec(url ?? '')?.[1];
     const own = i.kind === 'note' && i.note ? { href: noteHref(i.note) }
       : file ? { href: url, target: '_blank', rel: 'noopener', onclick: (e) => openInApp(e, { id: decodeURIComponent(file), name: i.name || i.title || '' }) } : url ? { href: url, target: '_blank', rel: 'noopener noreferrer' } : null;
-    const mark = thumb ? h('img', { class: 'thumb', src: thumb, alt: '', loading: 'lazy' }) : icon(ICON[i.kind] ?? ICON[typeOf(i)]);
+    const mark = thumb ? h('img', { class: 'thumb', src: thumb, alt: '', loading: 'lazy' }) : tile(icon(ICON[i.kind] ?? ICON[typeOf(i)]));
     const words = h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i)), h('span', { class: 'sub' }, [hhmm(i.ts), i.chat?.title].filter(Boolean).join(' · ')));
     if (i.chat?.id && i.msg) {
       return h('div', { class: 'item' }, own ? h('a', { class: 'pin', ...own, 'aria-label': t('Open') }, mark) : h('span', { class: 'pin' }, mark),
@@ -99,7 +99,7 @@ export function diarySection() {
   function drawChips() {
     const chats = chatsOf(items ?? []);
     if (only && only.key !== NOTES && !chats.some((c) => c.key === only.key)) chats.unshift(only);
-    if (only?.key === NOTES || (items ?? []).some((i) => i.kind === 'note')) chats.unshift({ key: NOTES, label: t('Notes'), mark: 'file' });
+    if (only?.key === NOTES || (items ?? []).some((i) => i.kind === 'note')) chats.unshift({ key: NOTES, label: t('Notes'), mark: 'file-text' });
     chips.hidden = chats.length < 2 && !only;
     chips.replaceChildren(...chats.map((c) => {
       const on = c.key === only?.key;

@@ -257,6 +257,7 @@ export const ES = {
   "This file is not in this chat.": "Este archivo no está en este chat.",
   "This file is not in this folder.": "Este archivo no está en esta carpeta.",
   "Today": "Hoy",
+  "This week": "Esta semana",
   "Waiting for you": "Te esperan",
   "What the beings did": "Lo que han hecho",
   "See all": "Ver todo",
