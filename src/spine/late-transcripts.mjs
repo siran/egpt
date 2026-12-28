@@ -4,9 +4,10 @@
 // A node with a `synced` transcription rung also records the text another node wrote after the rung stopped waiting,
 // or for a note this node only saved (backlog): hourly, it matches the hash of each recent untranscribed note's saved
 // audio against the other node's transcripts of the chat, and once a day reports the ones still without.
-import { readFile, writeFile, mkdir, stat, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { sha256Hex } from '../tools/decode-once.mjs';
+import { replaceFile } from '../tools/replace-file.mjs';
 import { voiceTranscriptBody, voiceFailedBody, transcribeVoiceNote, UNREACHABLE } from '../incoming-media.mjs';
 import { untranscribedNotes, voiceTranscriptionForAudio } from '../transcript-log.mjs';
 import { mediaIndexName } from '../media-save.mjs';
@@ -45,7 +46,7 @@ export function createLateTranscripts({
   const save = (s) => writing = writing.then(async () => {
     await mkdir(dirname(statePath), { recursive: true });
     await writeFile(`${statePath}.tmp`, `${JSON.stringify(s)}\n`, 'utf8');
-    await rename(`${statePath}.tmp`, statePath);
+    await replaceFile(`${statePath}.tmp`, statePath);
   }).catch((e) => onLog(`state not saved: ${e?.message ?? e}`));
 
   // The spine's ingestion point: an outcome line that says the transcriber was unreachable is queued.
