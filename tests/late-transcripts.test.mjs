@@ -13,7 +13,7 @@ import { createGating } from '../src/spine/gating.mjs';
 import { createSpine } from '../src/spine/spine.mjs';
 import { createTranscript } from '../src/spine/transcript.mjs';
 import { buildTranscriptionPipeline } from '../src/transcription-pipeline.mjs';
-import { voiceArrivalBody, voiceFailedBody, voiceTranscriptBody } from '../src/incoming-media.mjs';
+import { voiceArrivalBody, voiceFailedBody, voiceTranscriptBody, UNREACHABLE } from '../src/incoming-media.mjs';
 import { transcriptAppend, untranscribedNotes, bodyForMessageId } from '../src/transcript-log.mjs';
 import { formatDispatchLine } from '../src/dispatch-line.mjs';
 import { mediaIndexLine } from '../src/media-save.mjs';
@@ -192,5 +192,105 @@ describe('the sweep', () => {
     n.theirs(theirText('OGG1', 'uno'), theirText('OGG2', 'dos'));
     await n.after(DAY);
     expect(n.report).toHaveLength(2);
+  });
+});
+
+describe('a note whose transcriber could not be reached', () => {
+  const profile = { fallback_order: ['far'], far: { type: 'whisper-server-remote', endpoint: 'http://192.0.2.1:9', token: 'k', cooldown_ms: 1000 } };
+  const failed = (body) => ({ chatId: CHAT, chatName: 'Fulano', network: 'whatsapp', senderName: 'Fulano', msgKey: '101', displayId: '1220-100000', msgTs: T0, voiceLine: 'outcome', isTranscriptFromVoice: true, body });
+
+  // The worker: up, down (the probe fails) or deaf to the file (422). Its note's arrival and failure go through the spine.
+  async function world() {
+    const root = home(), dir = join(root, 'whatsapp', 'Fulano'), path = join(dir, 'transcript.kg.md'), statePath = join(root, 'state', 'late.json');
+    put(join(dir, 'media', 'x-1.ogg'), 'OGG1');
+    put(join(dir, 'media', mediaIndexFile()), mediaIndexLine({ ts: T0, senderName: 'Fulano', kind: 'audio', msgId: '101', savedName: 'x-1.ogg' }));
+    const clock = { at: T0 }, worker = { up: false, status: null, tries: [] }, turns = [], said = [];
+    const state = patchBeing(ensureContact(emptyState(), 'whatsapp', CHAT, { pushedName: 'Fulano' }).state, 'whatsapp', CHAT, 'e', { mode: 'mention' });
+    let late;
+    const spine = createSpine({
+      bridge: { onMessage() {}, send: (...a) => said.push(a), stop() {} },
+      brain: { async turn(being, ev) { turns.push(ev); return { text: 'ok', being }; } },
+      identity: createIdentity({ now: () => clock.at }), router: { resolve: () => 'e' },
+      gating: createGating({ getConfig: () => ({}), loadState: async () => state, defaultKey: 'e' }),
+      sender: { open() { return { activate() {}, update() {}, fail() {}, async finish() {} }; } },
+      transcript: createTranscript({ contacts: { resolve: async () => 'Fulano', transcriptTarget: async () => ({ slug: 'Fulano', room: { baseDir: () => dir }, path }) }, now: () => new Date(clock.at), io: { appendFile, mkdir, existsSync } }),
+      heartbeats: { runDue() {} }, clock: { now: () => clock.at }, turnTimeoutMs: 0,
+      lateTranscripts: { tick: () => late.tick(), noteVoice: (ev) => late.noteVoice(ev) },
+    });
+    const pipe = buildTranscriptionPipeline({
+      profile, now: () => clock.at,
+      reachable: async () => { worker.tries.push((clock.at - T0) / MIN); return worker.up; },
+      transcribeViaEndpoint: async () => { if (worker.status) throw Object.assign(new Error('worker 422: no transcript'), { status: worker.status }); return 'hola tarde'; },
+    });
+    const make = () => createLateTranscripts({
+      transcribe: pipe.transcribe, transcriptOf: async () => path, platformIdOf: () => '101',
+      deliver: (body, from) => spine.handleInbound({ body, from }), statePath, now: () => clock.at,
+    });
+    late = make();
+    const meta = {};
+    await pipe.transcribe(join(dir, 'media', 'x-1.ogg'), {}, () => {}, meta);
+    await spine.handleInbound({ body: voiceArrivalBody({ durationSec: 4 }), from: { ...failed(''), voiceLine: 'arrival', isTranscriptFromVoice: false } });
+    const body = voiceFailedBody(meta.error ?? 'no transcript');
+    await spine.handleInbound({ body, from: failed(body) });
+    await new Promise((r) => setTimeout(r, 20));
+    worker.tries.length = 0;
+    return {
+      worker, turns, said, statePath, error: meta.error, text: () => readFileSync(path, 'utf8'), restart: () => { late = make(); },
+      until: async (min) => { while (clock.at < T0 + min * MIN) { clock.at += MIN; await late.tick(); } },
+      queued: () => (existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')).retry.length : 0),
+    };
+  }
+
+  it('is tried after 1, 5 and 30 minutes, then hourly; the text is recorded once it answers, waking nobody; kept across a restart', async () => {
+    const w = await world();
+    expect(w.error).toBe(UNREACHABLE);
+    expect(w.queued()).toBe(1);
+    const turns = w.turns.length;
+    await w.until(100);
+    expect(w.worker.tries).toEqual([1, 5, 30, 90]);
+    w.restart();
+    w.worker.up = true;
+    await w.until(149);
+    expect(w.text()).not.toContain('hola tarde');
+    await w.until(150);
+    expect(w.text()).toContain(`[re #1220-100000] (voice transcription, audio ${sha('OGG1').slice(0, 8)}) hola tarde`);
+    expect([w.turns.length, w.said, w.queued()]).toEqual([turns, [], 0]);
+  });
+
+  it('is given up after a day', async () => {
+    const w = await world();
+    await w.until(30 * 60);
+    expect([w.queued(), w.worker.tries.at(-1) <= 25.6 * 60, w.worker.tries.length > 20]).toEqual([0, true, true]);
+  });
+
+  it('a worker that answers it has no text for the file ends the retries', async () => {
+    const w = await world();
+    w.worker.up = true; w.worker.status = 422;
+    await w.until(10);
+    expect([w.worker.tries, w.queued()]).toEqual([[1], 0]);
+  });
+});
+
+describe('which failures say unreachable', () => {
+  const rung = (over) => ({ fallback_order: ['far'], far: { type: 'whisper-server-remote', endpoint: 'http://192.0.2.1:9', token: 'k' }, ...over });
+  const said = async (fail, o = {}) => {
+    const d = home(), meta = {};
+    put(join(d, 'a.ogg'), `OGG ${Math.random()}`);
+    const pipe = buildTranscriptionPipeline({ profile: rung(o.profile), transcribeViaEndpoint: async () => { throw fail; }, cli: async () => null, residentServing: () => null, ...(o.reachable ? { reachable: o.reachable } : {}) });
+    await pipe.transcribe(join(d, 'a.ogg'), {}, () => {}, meta);
+    const again = {};
+    put(join(d, 'b.ogg'), 'OGG b');
+    await pipe.transcribe(join(d, 'b.ogg'), {}, () => {}, again);   // in the cooldown
+    return [meta.error ?? null, again.error ?? null];
+  };
+  it('a probe, a connection or a silence that fails; not a refusal of the file or an error the worker answered', async () => {
+    const both = [UNREACHABLE, UNREACHABLE];
+    expect(await said(new Error('x'), { reachable: async () => false })).toEqual(both);
+    expect(await said(Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }))).toEqual(both);
+    expect(await said(Object.assign(new Error('timeout'), { name: 'TimeoutError' }))).toEqual(both);
+    expect(await said(Object.assign(new Error('connect'), { code: 'ECONNRESET' }), { profile: { fallback_order: ['far', 'cli'], cli: { type: 'whisper-cli' } } })).toEqual(both);
+    expect(await said(Object.assign(new Error('worker 500'), { status: 500 }))).toEqual([null, null]);
+    expect((await said(Object.assign(new Error('worker 422'), { status: 422 })))[0]).toBeNull();
+    expect((await said(Object.assign(new Error('gone'), { code: 'ENOENT' })))[0]).toBeNull();
   });
 });

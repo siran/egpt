@@ -269,6 +269,9 @@ button { font: inherit; color: inherit; }
 .msg.reacted { padding-bottom: 12px; }
 .msg.reacted .bubble { position: relative; }
 .voice audio { display: block; width: 100%; min-width: 220px; max-width: 100%; }
+.voice audio.loading { animation: pulse 1s infinite; }
+.voice:has(audio.loading)::after { content: ''; display: block; width: 14px; height: 14px; margin: 4px 6px; border: 2px solid var(--muted); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .transcript { margin-top: 2px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--code); color: var(--muted); font-size: 0.75rem; cursor: pointer; }
 .reactions { position: absolute; bottom: -13px; right: 8px; display: flex; gap: 2px; }
 .msg.theirs .reactions { right: auto; left: 8px; }

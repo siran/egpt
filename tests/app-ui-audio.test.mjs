@@ -87,6 +87,24 @@ describe('audio in the chat', () => {
     v.dispose();
   });
 
+  it('a small note on screen is fetched before the tap, and a tap with nothing to play yet shows it is loading', async () => {
+    const seen = [];
+    vi.stubGlobal('IntersectionObserver', class { constructor(f) { this.f = f; seen.push(this); } observe(e) { this.el = e; } unobserve() {} disconnect() {} });
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: () => 'blob:1', revokeObjectURL() {} }));
+    routes['/app/files/f1'] = 'OggS';
+    const { v, rows, audio } = await open([voice(1)]);
+    const a = audio(rows()[0]);
+    a.paused = true; a.currentTime = 0; a.readyState = 0;
+    a.dispatchEvent(new Event('play'));
+    expect(a.classList.contains('loading')).toBe(true);
+    a.dispatchEvent(new Event('playing'));
+    expect(a.classList.contains('loading')).toBe(false);
+    seen[0].f([{ target: a, isIntersecting: true }]);
+    await flush();
+    expect([a.preload, a.src]).toEqual(['auto', 'blob:1']);
+    v.dispose();
+  });
+
   it('a voice note transcript is open by default, folds on a tap, and both it and the player survive a redraw', async () => {
     const { v, rows, audio, md, toggle } = await open([voice(1, { text: 'hola mundo', transcript: true })]);
     const a = audio(rows()[0]);

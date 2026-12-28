@@ -130,7 +130,7 @@ export async function transcribeVoiceNote({
   const innerMeta = {};
   try { transcript = await transcribe(localPath, audioCfg, onLog, innerMeta); }
   catch (e) { onLog(`transcribe threw: ${e?.message ?? e}`); if (meta) meta.error = String(e?.message ?? e); }
-  if (!transcript) return null;
+  if (!transcript) { if (meta && innerMeta.error) meta.error = innerMeta.error; return null; }
   if (meta && Number.isFinite(innerMeta.durationSec)) meta.durationSec = innerMeta.durationSec;
   // A whisper repetition loop becomes an "unreliable" marker before anyone reads it.
   const flagged = flagDegenerateTranscript(transcript);
@@ -187,6 +187,7 @@ export function voiceArrivalBody({ durationSec } = {}) {
   const dur = (Number.isFinite(durationSec) && durationSec > 0) ? `, ${Math.round(durationSec)}s` : '';
   return `(voice note${dur} — being transcribed…)`;
 }
+export const UNREACHABLE = 'transcriber unreachable';   // the failure reason that is tried again (late-transcripts)
 export function voiceFailedBody(reason) {
   return `(voice note not transcribed: ${String(reason ?? '').replace(/\s+/g, ' ').trim() || 'unknown'})`;
 }

@@ -134,7 +134,7 @@ export function createSpine({
   background = null,                   // background.mjs: pending voice notes and mirrored agents
   beeperUpdate = null,                 // its 6-hourly check rides the tick (tools/beeper-update.mjs)
   egptUpdate = null,                   // its 6-hourly check rides the tick (tools/egpt-update.mjs)
-  lateTranscripts = null,              // the other node's late voice transcriptions; rides the tick
+  lateTranscripts = null,              // late voice transcriptions; rides the tick
   sandboxPins = null,                  // releases pins whose conversations.yaml sandbox_pin is gone; rides the tick
   warmPool = null,                     // memory-pressure eviction rides the tick
   remindClosed = null,                 // (ev) => Promise — closed_chats' reminder
@@ -537,6 +537,7 @@ export function createSpine({
       catch (e) { note(`ingested: ${e?.message ?? e}`); }
     }
     background?.noteVoice(ev);
+    lateTranscripts?.noteVoice?.(ev);
     // A human voice note in a room joined to a radio airs on the station (createRadioNoteRelay gates the rest).
     // Never awaited, never affects dispatch.
     if (radioRelay && ev.isVoice && !ev.absent && humanTurn(ev)) {
