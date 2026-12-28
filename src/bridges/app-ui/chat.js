@@ -1,6 +1,7 @@
 // chat.js — one chat: its messages, live over SSE, and the composer. A door is its real chat: what is done in it is
 // done there. Work posts are not shown nor trusted: what runs comes from the node's registry (work.js chatWork).
 import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
+import { audioReady } from './audio-ready.js';
 import { queuedFor, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop, isAudio } from './dom.js';
 import { stampOf } from './chats.js';
@@ -151,6 +152,7 @@ export function chatView(chatId) {
   const resent = new Set();
   const pictures = new Map();   // reused by redraws, so no reload
   const audios = new Map();     // reused so playback goes on
+  const fetched = audioReady({ root: scroller });
   const folded = new Set();
   let viewer = null, links = null;
   const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
@@ -186,7 +188,7 @@ export function chatView(chatId) {
     const a = h('a', { class: 'thumb', href: url, download: name, onclick: (e) => { e.preventDefault(); a.open?.(); } }, what);
     return a;
   }
-  function fileView(f, redraw, msgId) {
+  function fileView(f, redraw, msgId, ts) {
     const href = fileUrl(f.id);
     const open = (e) => openInApp(e, f);
     if (f.failed) {
@@ -212,7 +214,7 @@ export function chatView(chatId) {
       return h('div', { class: 'filecard' }, h('span', { class: 'fileicon' }, icon(isImage(f.mime) ? 'image' : 'file')),
         h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, t('processing…'))));
     }
-    if (isAudio(f)) return h('div', { class: 'voice' }, player(f));
+    if (isAudio(f)) return h('div', { class: 'voice' }, player(f, ts));
     if (isImage(f.mime)) {
       if (pictures.has(f.id)) return pictures.get(f.id);
       let tries = 0;
@@ -231,12 +233,18 @@ export function chatView(chatId) {
       h('span', { class: 'grow' }, h('span', { class: 'fname' }, f.name), h('span', { class: 'sub' }, `${size(f.size)} · ${f.mime}`)));
   }
 
-  function player(f) {
+  function player(f, ts) {
     let a = audios.get(f.id);
     if (a) return a;
     a = h('audio', { controls: true, preload: 'none', src: fileUrl(f.id) });
     a.addEventListener('play', () => { stopSpeech(); for (const o of audios.values()) if (o !== a && !o.paused) o.pause(); });
     a.addEventListener('ended', () => playAfter((x) => x.file?.id === f.id));
+    // A tap with nothing to play yet says so until the sound starts.
+    const loading = (on) => { a.classList.toggle('loading', on); a.setAttribute('aria-busy', String(on)); };
+    a.addEventListener('play', () => { if (a.readyState < 3) loading(true); });
+    a.addEventListener('waiting', () => loading(true));
+    for (const type of ['playing', 'pause', 'error']) a.addEventListener(type, () => loading(false));
+    fetched.watch(a, { url: fileUrl(f.id), size: f.size, order: ts });
     audios.set(f.id, a);
     return a;
   }
@@ -455,7 +463,7 @@ export function chatView(chatId) {
     const bubble = h('div', { class: 'bubble' },
       person ? h('div', { class: 'who' }, person) : null,
       q ? h('button', { type: 'button', class: 'quoted', title: t('Go to the quoted message'), onclick: () => jump(q) }, q.from ? h('span', { class: 'qwho' }, nameOf(q.from)) : null, q.text ?? '') : null,
-      m.file ? fileView(m.file, () => fill(el, m), m.id) : null,
+      m.file ? fileView(m.file, () => fill(el, m), m.id, m.ts) : null,
       m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(!folded.has(m.id)),
         onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, t('transcript'), ' ', icon(folded.has(m.id) ? 'chevron-right' : 'chevron-down')) : null,
       m.text && (!m.transcript || !folded.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
@@ -864,6 +872,7 @@ export function chatView(chatId) {
       box.dispose();
       voice?.dispose();
       viewer?.dispose();
+      fetched.dispose();
       tabs.dispose();
       staged.forEach(release);
       unwatch();
