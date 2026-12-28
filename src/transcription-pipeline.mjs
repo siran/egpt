@@ -17,6 +17,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { voiceTranscriptionForAudio } from './transcript-log.mjs';
+import { UNREACHABLE } from './incoming-media.mjs';
 import { parseFrontMatter } from './transcript-meta.mjs';
 import { residentWhisperServer, createTurns } from './tools/whisper-server.mjs';
 import { createDecodeOnce, sha256Hex } from './tools/decode-once.mjs';
@@ -50,6 +51,7 @@ export function buildTranscriptionPipeline({
   const idxOf = (name) => order.indexOf(name);
 
   const breaker = new Map();       // remote name -> downUntil (ms)
+  const cutOff = new Set();        // remote names that could not be reached the last time
   const local = new Map();         // local name -> { server, transcribe, starting, error }
   const gpu = new Map();           // ecs name -> { waker, url, transcribe }
   const failReason = new Map();    // engine name -> last failure reason (surfaced to Self on fallback)
@@ -83,13 +85,15 @@ export function buildTranscriptionPipeline({
     }
   }
 
-  async function tryRemote(eng, audioPath, log, meta, decodingHere) {
+  // heard: what this walk learned: `unreached` a rung not reached, `refused` a reached one that had no text for the file.
+  async function tryRemote(eng, audioPath, log, meta, decodingHere, heard) {
     const downUntil = breaker.get(eng.name);
-    if (downUntil && downUntil > now()) return null;            // cooldown
+    if (downUntil && downUntil > now()) { if (cutOff.has(eng.name)) heard.unreached = true; return null; }   // cooldown
     // Probe first: fail fast on a down endpoint, since timeout_ms must allow a long decode.
     if (reachable && !(await reachable(eng.endpoint, eng.connect_timeout_ms ?? 3000))) {
       breaker.set(eng.name, now() + (eng.cooldown_ms ?? 30_000));
       failReason.set(eng.name, 'unreachable');
+      cutOff.add(eng.name); heard.unreached = true;
       onLog(`pipeline: remote "${eng.name}" unreachable — cooldown ${eng.cooldown_ms ?? 30_000}ms`);
       return null;
     }
@@ -98,16 +102,19 @@ export function buildTranscriptionPipeline({
     try {
       const t = await transcribeViaEndpoint(
         audioPath, { endpoint: eng.endpoint, keyB64: eng.token, timeoutMs: eng.timeout_ms ?? 120_000 }, log, meta);
-      breaker.delete(eng.name); failReason.delete(eng.name);
+      breaker.delete(eng.name); failReason.delete(eng.name); cutOff.delete(eng.name);
       return t || null;
     } catch (e) {
       failReason.set(eng.name, e?.message ?? String(e));
       // 413 (too big) and 422 (no text) are about this file, not the worker: no cooldown.
       if (e?.status === 413 || e?.status === 422) {
+        heard.refused = true;
         onLog(`pipeline: remote "${eng.name}" gave no text for this file (${e.message}) — next rung, no cooldown`);
         return null;
       }
       breaker.set(eng.name, now() + (eng.cooldown_ms ?? 30_000));
+      if (e?.name === 'TimeoutError' || /^E(CONN|HOST|NET|TIMEDOUT|NOTFOUND|AI_|PIPE|ADDR)/.test(e?.code ?? '')) { cutOff.add(eng.name); heard.unreached = true; }
+      else cutOff.delete(eng.name);
       onLog(`pipeline: remote "${eng.name}" failed (${e?.message ?? e}) — cooldown ${eng.cooldown_ms ?? 30_000}ms`);
       return null;
     }
@@ -273,6 +280,7 @@ export function buildTranscriptionPipeline({
       catch (e) { onLog(`pipeline: the decode-start hook threw — ${e?.message ?? e}`); }
     };
     const failedWorkers = [];   // remote rungs that did not answer this note
+    const heard = { unreached: false, refused: false };
     // cfg.only_rungs: a decode for another node: those rungs, never a `synced` one.
     const rungs = cfg?.only_rungs ? engines.filter((e) => e.type !== 'synced' && cfg.only_rungs.includes(e.name)) : [...engines];   // a warming local rung is appended (tryLocal)
     const listed = rungs.length;
@@ -280,7 +288,7 @@ export function buildTranscriptionPipeline({
       for (const [i, eng] of rungs.entries()) {
         let t = null;
         if (eng.type === 'whisper-server-remote') {
-          t = await tryRemote(eng, audioPath, log, meta, decodingHere);
+          t = await tryRemote(eng, audioPath, log, meta, decodingHere, heard);
           if (!t && eng.endpoint) failedWorkers.push({ name: eng.name, endpoint: eng.endpoint, keyB64: eng.token });
         }
         else if (eng.type === 'whisper-server-local') t = await tryLocal(eng, audioPath, cfg, log, meta, decodingHere, i < listed ? rungs : null);
@@ -303,6 +311,7 @@ export function buildTranscriptionPipeline({
           return t;
         }
       }
+      if (meta && heard.unreached && !heard.refused) meta.error = UNREACHABLE;
       return null;
     } finally {
       if (typeof end === 'function') {

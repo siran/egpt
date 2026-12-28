@@ -1627,6 +1627,24 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       const [m] = await said(L.call, 'app:wren');
       expect(m).toMatchObject({ id: message.id, text: 'hola mundo', transcript: true, file: { name: 'voice-2.webm', ready: true } });
     });
+    it('in a being\'s chat: a text that comes late (the transcriber was unreachable) is put on the note, through the port', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'egpt-app-voice-late-'));
+      live.push(() => rm(root, { recursive: true, force: true }));
+      await mkdir(join(root, 'media'), { recursive: true });
+      const onMedia = async (meta) => { const dest = join(root, 'media', meta.fileName); await copyFile(meta.localPath, dest); return dest; };
+      const transcribe = async (path, cfg, log, meta) => { meta.error = 'transcriber unreachable'; return null; };
+      const L = await limb({ folderOf: async () => root, mediaDir: join(root, 'uploads'), transcribe, resolveTranscriptionService: async () => ({ enabled: true }) }, { viaPort: true });
+      L.b.onMedia(onMedia);
+      const token = await L.pair();
+      await L.call('POST', 'chats', { being: 'wren' });
+      const r = await fetch(`${L.base}chats/app:wren/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/webm', 'X-Filename': 'voice-3.webm', 'X-Caption': '', 'X-Voice': '1' }, body: 'opus-bytes' });
+      const { message } = await r.json();
+      await waitUntil(() => expect(L.got).toHaveLength(2));
+      expect(L.got[1].text).toContain('(voice note not transcribed: transcriber unreachable)');
+      L.b.lateText('app:wren', message.id, 'hola tarde');
+      const [m] = await said(L.call, 'app:wren');
+      expect(m).toMatchObject({ id: message.id, text: 'hola tarde', transcript: true });
+    });
   });
 
   // REPRODUCE (kg 2026-12-04, the operator: "the emoji thinking train is not being shown"): the spine's marks and acks are

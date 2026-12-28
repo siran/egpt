@@ -32,7 +32,8 @@ async function beeperPortMethods() {
 }
 
 // Methods that take no chat as their first argument: they pass through, never routed.
-const NOT_CHAT_KEYED = ['onMessage', 'onEdit', 'onMedia', 'renderFrame', 'selfIdentities', 'botIdentity', 'hearFriend', 'listChats', 'listChatsRaw', 'listAccounts', 'searchContacts', 'startChat', 'resolveUserIdByPhone', 'assetBytes', 'chatPhoto', 'userPhoto', 'fileBytes', 'isAlive', 'setBeeperRestart', 'stop'];
+const NOT_CHAT_KEYED = ['onMessage', 'onEdit', 'onMedia', 'renderFrame', 'selfIdentities', 'botIdentity', 'hearFriend', 'listChats', 'listChatsRaw', 'listAccounts', 'searchContacts', 'startChat', 'resolveUserIdByPhone', 'assetBytes', 'chatPhoto', 'userPhoto', 'fileBytes', 'isAlive', 'setBeeperRestart', 'stop',
+  'lateText'];   // the app port's alone, called on it
 
 describe('makeLimbAwareBridge with the shell only — exactly the old makeShellAwareBridge', () => {
   const SHELL = ['send', 'startStream', 'postStatus'];

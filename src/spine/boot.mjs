@@ -34,6 +34,7 @@ import { createBeeperUpdate, createBeeperRepair, holdLine } from '../tools/beepe
 import { createEgptUpdate } from '../tools/egpt-update.mjs';
 import { createSandboxPinReleaser } from './sandbox-pins.mjs';
 import { createLateTranscripts } from './late-transcripts.mjs';
+import { VOICE_MARK } from '../incoming-media.mjs';
 import { createTranscribeAnswerer } from './transcribe-requests.mjs';
 import { htmlToMarkdown } from '../html-to-markdown.mjs';
 import { mergeAudit } from './audit-merge.mjs';
@@ -3250,8 +3251,10 @@ ${more}`, 'utf8');
   let asking = null;   // the tick's pass, while it runs
   // Releases sandbox pins removed from conversations.yaml (real node only).
   const sandboxPins = ingest ? createSandboxPinReleaser({ loadState: _loadState, evictWarm: (being, ev) => brain.evict(being, ev), onLog: (m) => log.line?.(`[sandbox-pins] ${m}`) }) : null;
-  // Only with a `synced` transcription rung: notes its wait missed.
-  const lateTranscripts = tx.syncedFrom.length ? createLateTranscripts({
+  // Texts that come late: a note whose transcriber was unreachable, and what a `synced` rung's wait missed.
+  const lateTranscripts = createLateTranscripts({
+    transcribe: tx.transcribe, audioCfg: tx.cliCfg,
+    transcriptOf: (surface, chatId) => contacts.transcriptPathOf(surface, chatId),
     nodes: tx.syncedFrom, transcriptsOf: tx.transcriptsOf, asked: tx.asked, now, timeZone: transcriptTimeZone,
     statePath: join(EGPT_HOME, 'state', 'late-transcripts.json'),
     chats: async () => {
@@ -3261,10 +3264,13 @@ ${more}`, 'utf8');
     },
     platformIdOf: (chatId, id) => msgIds.resolve(chatId, id),
     pending: (chatId, id) => (background?.transcribing() ?? []).some((t) => t.chatId === chatId && (msgIds.displayOf(chatId, t.msgId) ?? String(t.msgId)) === id),
-    deliver: (body, from) => spineLate.handleInbound({ body, from }),
+    deliver: async (body, from) => {
+      await spineLate.handleInbound({ body, from });
+      if (from.network === 'app') appPort?.lateText(from.chatId, from.msgKey, body.replace(VOICE_MARK, ''));
+    },
     report: async (r) => { const line = logMsg('untranscribed_notes', r); if (line) { log.line?.(`[late-transcripts] ${line}`); await logToGroup(line); } },
     onLog: (m) => log.line?.(`[late-transcripts] ${m}`),
-  }) : null;
+  });
   const spine = createSpine({ notePosted, lateTranscripts, timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
   appLiveTurns = spine.liveTurns;
   // An operator answer in the advice channel re-enters as a turn in the origin chat.

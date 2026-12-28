@@ -201,6 +201,7 @@ export async function createBeeperBridgePort(opts = {}, { start = startBeeperBri
     isAlive: () => real.isAlive(),
     // /update beeper's "Beeper is restarting" state.
     setBeeperRestart: (on) => real.setBeeperRestart?.(on),
+    lateText: (chatId, msgId, text) => real.lateText?.(chatId, msgId, text),
     stop: () => real.stop(),
   };
 }

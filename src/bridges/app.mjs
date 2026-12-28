@@ -1851,8 +1851,17 @@ export async function startAppBridge({
   }, PING_MS);
   ping.unref?.();
 
+  // A text that came after the note's outcome. A door reads it from its transcript.
+  function lateText(chatId, msgId, text) {
+    const chat = chatOf(chatId), m = chat && !chat.door ? chat.log.find((x) => x.id === msgId && x.file) : null;
+    if (!m) return;
+    Object.assign(m, { text, transcript: true });
+    panels.changed(chat, m);
+  }
+
   return {
     startupReady,
+    lateText,
     visibleOnly: true,   // beeper-port.mjs: no invisible frame for the app
     notes: notes ? { list: notes.list, edit: notes.edit, onChange: (fn) => { notesHeard.add(fn); return () => notesHeard.delete(fn); } } : null,
     ping: keepalive,     // seam: a test's in-order barrier on its open streams
