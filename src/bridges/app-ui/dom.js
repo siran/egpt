@@ -90,12 +90,12 @@ export function dayLabel(ts) {
 
 export const whenShort = (ts) => (!ts ? '' : dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
 
-// A list row's time, as the phone's ListTimes.short.
-export function whenList(ts) {
+// A list row's time, as the phone's ListTimes.short. dated: its card's title already says the day.
+export function whenList(ts, dated) {
   if (!ts) return '';
   const d = new Date(ts), today = new Date();
   if (dayKey(ts) === dayKey(today)) return hhmm(ts);
-  if (dayKey(ts) === dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1))) return t('Yesterday');
+  if (dayKey(ts) === dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1))) return dated ? hhmm(ts) : t('Yesterday');
   return d.toLocaleDateString(locale(), { day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
 }
 function groupOf(ts) {

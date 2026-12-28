@@ -60,7 +60,7 @@ export function notesView() {
     const said = [conflict ? t('Conflict copy: both versions were kept') : null, draft ? t('Not saved yet') : null].filter(Boolean).join(' · ');
     return h('div', { class: 'item' }, h('a', { class: 'row', href: noteHref(n.id) },
       conflict ? tile(icon('alert-triangle'), 'warn') : tile(icon(KIND_ICON[kindOf(n.id)])),
-      h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, titleOf(draft?.text ?? n.body)), h('span', { class: 'time' }, whenList(n.updated))),
+      h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, titleOf(draft?.text ?? n.body)), h('span', { class: 'time' }, whenList(n.updated, !pinned))),
         said ? h('span', { class: 'sub' }, said) : null)),
     h('button', { type: 'button', class: pinned ? 'pin on' : 'pin', 'aria-label': pinned ? t('Unpin') : t('Pin'), title: pinned ? t('Unpin') : t('Pin'), 'aria-pressed': String(pinned),
       onclick: () => notes.pin(n.id).then(draw, showError) }, icon('pin')));

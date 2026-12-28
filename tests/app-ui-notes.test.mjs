@@ -387,7 +387,8 @@ describe('a list\'s times', () => {
     try {
       const { whenList, timeCards } = await import(`${UI}dom.js`);
       const at = (y, m, d) => +new Date(y, m - 1, d, 19, 3);
-      expect([at(2026, 12, 27), at(2026, 12, 26), at(2026, 12, 4), at(2025, 12, 4)].map(whenList)).toEqual(['19:03', 'Yesterday', 'Dec 4', 'Dec 4, 2025']);
+      expect([at(2026, 12, 27), at(2026, 12, 26), at(2026, 12, 4), at(2025, 12, 4)].map((ts) => whenList(ts))).toEqual(['19:03', 'Yesterday', 'Dec 4', 'Dec 4, 2025']);
+      expect(whenList(at(2026, 12, 26), true), 'under Yesterday').toBe('19:03');
       const days = [at(2026, 12, 4), at(2026, 12, 27), at(2026, 12, 26), at(2026, 12, 21), at(2026, 12, 20), at(2025, 11, 2)];
       const titles = timeCards(days, (ts) => ts, () => null, (ts) => ts === days[0]).filter((e) => e.className === 'gtitle').map((e) => e.text());
       expect(titles).toEqual(['Pinned', 'Today', 'Yesterday', 'This week', 'December', 'November 2025']);

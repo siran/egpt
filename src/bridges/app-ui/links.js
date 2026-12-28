@@ -84,7 +84,7 @@ export function linksView() {
     return h('div', { class: unfolded ? 'linkrow on' : 'linkrow' },
       h('div', { class: 'item' }, h('button', { type: 'button', class: 'row', 'aria-expanded': String(unfolded), onclick: toggle },
         tile(log.isYouTube(g.url) ? icon('play') : log.initial(g.url)),
-        h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, log.label(g)), h('span', { class: 'time' }, whenList(g.ts))),
+        h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, log.label(g)), h('span', { class: 'time' }, whenList(g.ts, true))),
           !unfolded && g.notes.length ? h('span', { class: 'sub' }, g.notes[0]) : null,
           unfolded ? null : h('span', { class: 'sub' }, log.foldedLine(g)))),
       isWeb(g.url) ? openLink(g.url) : null),
