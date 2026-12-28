@@ -589,7 +589,13 @@ button.fab { border: 0; cursor: pointer; }
 .leftout:not(:empty) { margin-bottom: 6px; }
 .photoq { display: flex; flex-wrap: wrap; gap: 6px; }
 .diary h2 { margin: 6px 4px 8px; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
-.diary h3 { margin: 12px 4px 6px; font-size: 0.9rem; color: var(--muted); }
+.diary h3 { margin: 0; font-size: 0.9rem; color: var(--muted); }
+.diaryhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; margin: 8px 0 2px; padding-left: 4px; }
+.diaryhead[hidden] { display: none; }
+.diaryfind { padding-left: 0; }
+.diaryfind .search { flex: 1; min-width: 0; }
+.diaryfind .search::-webkit-search-cancel-button { display: none; }
+.diary .chips .ico { flex: none; width: 1em; height: 1em; }
 .diarynav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .diaryday { font-weight: 600; text-align: center; }
 .diarynote .more { display: block; padding-top: 6px; color: var(--link); font-weight: 600; text-decoration: none; }

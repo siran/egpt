@@ -9,6 +9,7 @@ import { notes, diaryId } from './notes-store.js';
 import { noteHref, noteHtml, fileTaps } from './notes.js';
 import { isoDay } from './linklog.js';
 import { netLabel } from './net.js';
+import { hasWords } from './linklog.js';
 
 const POLL_MS = 60_000;
 const dateOf = (day) => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d); };
@@ -36,10 +37,19 @@ export function chatsOf(items) {
   const net = (id) => (id?.includes('/') ? netLabel(id.split('/')[0]) : 'App');
   return seen.map((i) => ({ key: chatKey(i), label: seen.some((o) => o !== i && o.chat.title === i.chat.title) ? `${i.chat.title} · ${net(i.chat.id)}` : i.chat.title }));
 }
+// The filter that is no chat: the day's notes alone.
+const NOTES = '\u0001notes';
+// The search over one row: its label, words, chat name and link address; a note's whole text.
+export function rowMatches(i, noteText, query) {
+  const title = i.title || i.name || '';
+  const file = i.kind === 'media' || i.kind === 'voice';
+  return hasWords([labelOf(i), file && AUTO.test(title) ? '' : title, i.caption, i.chat?.title, i.kind === 'link' ? i.url : '', noteText].filter(Boolean).join('\n'), query);
+}
 const safeUrl = (url) => (/^(https?:\/\/|\/app\/files\/)/i.test(url ?? '') ? url : null);
 
 export function diarySection() {
-  let only = null;   // the chat narrowed to, kept from day to day
+  let only = null;   // the chat (or NOTES) narrowed to, kept from day to day, as the search is
+  let searching = false;
   let day = isoDay(new Date()), items = null, stale = false, gone = false, failed = null;
   const title = h('h2', {}, t('Diary'));
   const taps = fileTaps(() => el);
@@ -48,8 +58,21 @@ export function diarySection() {
   const rows = h('div', { class: 'card list2' }, h('p', { class: 'muted' }, t('Loading…')));
   const nav = (name, label, step) => h('button', { type: 'button', class: 'icon', 'aria-label': label, title: label, onclick: () => go(shift(day, step)) }, icon(name));
   const when = h('span', { class: 'diaryday' });
+  const act = (name, label, run) => h('button', { type: 'button', class: 'icon', 'aria-label': label, title: label, onclick: run }, icon(name));
+  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search the timeline'), 'aria-label': t('Search the timeline'),
+    oninput: () => drawRows(), onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); setSearch(false); } } });
+  const head = h('div', { class: 'diaryhead' }, h('h3', {}, t('Timeline')), act('search', t('Search the timeline'), () => setSearch(true)));
+  const findbar = h('div', { class: 'diaryhead diaryfind', hidden: true }, search, act('x', t('Close'), () => setSearch(false)));
   const el = h('div', { class: 'diary' }, title,
-    h('div', { class: 'diarynav' }, nav('chevron-left', t('Previous day'), -1), when, nav('chevron-right', t('Next day'), 1)), note, h('h3', {}, t('Timeline')), chips, rows);
+    h('div', { class: 'diarynav' }, nav('chevron-left', t('Previous day'), -1), when, nav('chevron-right', t('Next day'), 1)), note, head, findbar, chips, rows);
+  function setSearch(on) {
+    searching = on;
+    head.hidden = on;
+    findbar.hidden = !on;
+    if (on) return search.focus();
+    search.value = '';
+    drawRows();
+  }
 
   async function jump(i) {
     const hit = { ...i.msg, marks: [], text: i.msg.text ?? '', title: i.chat.title, ...(i.chat.id.startsWith('app:') ? { chat: i.chat.id } : { conversation: i.chat.id }) };
@@ -75,19 +98,23 @@ export function diarySection() {
   }
   function drawChips() {
     const chats = chatsOf(items ?? []);
-    if (only && !chats.some((c) => c.key === only.key)) chats.unshift(only);
+    if (only && only.key !== NOTES && !chats.some((c) => c.key === only.key)) chats.unshift(only);
+    if (only?.key === NOTES || (items ?? []).some((i) => i.kind === 'note')) chats.unshift({ key: NOTES, label: t('Notes'), mark: 'file' });
     chips.hidden = chats.length < 2 && !only;
     chips.replaceChildren(...chats.map((c) => {
       const on = c.key === only?.key;
-      return h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: () => { only = on ? null : c; drawRows(); } }, h('span', { class: 'label' }, c.label));
+      return h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: () => { only = on ? null : c; drawRows(); } }, c.mark ? icon(c.mark) : null, h('span', { class: 'label' }, c.label));
     }));
   }
   function drawRows() {
     drawChips();
     if (!items) return rows.replaceChildren(h('p', { class: 'muted' }, failed ?? t('Loading…')));
-    const sorted = items.filter((i) => !only || chatKey(i) === only.key).sort((a, b) => b.ts - a.ts);
+    const narrowed = items.filter((i) => !only || (only.key === NOTES ? i.kind === 'note' : chatKey(i) === only.key)).sort((a, b) => b.ts - a.ts);
+    const sorted = narrowed.filter((i) => rowMatches(i, i.kind === 'note' ? notes.get(i.note)?.body : '', search.value));
+    const none = !items.length ? t('Nothing in this day\'s timeline.') : narrowed.length ? t('Nothing matches.')
+      : only.key === NOTES ? t('No notes on this day.') : t('Nothing from this chat on this day.');
     rows.replaceChildren(...(stale ? [h('p', { class: 'muted small' }, t('No connection: this is the saved timeline.'))] : []),
-      ...(sorted.length ? sorted.map(row) : [h('p', { class: 'muted' }, only && items.length ? t('Nothing from this chat on this day.') : t('Nothing in this day\'s timeline.'))]));
+      ...(sorted.length ? sorted.map(row) : [h('p', { class: 'muted' }, none)]));
   }
   async function load() {
     const at = day, path = `diary/${at}?tz=${tz(at)}`;
@@ -113,8 +140,9 @@ export function diarySection() {
     drawRows();
     load();
   }
-  const stopNotes = notes.watch(drawNote, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
+  const stopNotes = notes.watch(() => { drawNote(); if (search.value) drawRows(); }, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
   go(day);
   const stop = refreshing(POLL_MS, () => { if (day === isoDay(new Date())) load(); });
-  return { el, back: taps.back, dispose() { gone = true; stop(); stopNotes(); taps.dispose(); } };
+  const back = () => taps.back() || (searching ? (setSearch(false), true) : false);
+  return { el, back, dispose() { gone = true; stop(); stopNotes(); taps.dispose(); } };
 }
