@@ -95,6 +95,7 @@
 //                                                    X-Batch, X-Batch-Count, X-Batch-Index: one Send of n files, one line to the being
 //   GET  /app/files/<file id>                        → the bytes of a message's file, or of the offered APK
 //   GET  /app/files/<file id>?view=1                 → an HTML file inline, for the reader's sandboxed frame
+//                                                    every file answer (files, folder/file, note files, download): GET or HEAD, one Range (206/416), ETag, private Cache-Control (app-file.mjs)
 //   GET  /app/update?channel=stable|candidate        → {versionName, versionCode, size, file_id} of that channel in apk_dir/latest.json
 //                                                    (flat {versionName, versionCode, file}: stable; or {stable, candidate}); no
 //                                                    channel: stable; 404: none
@@ -187,7 +188,7 @@
 // working: true — a being at work in a door (app-door.mjs): not a message; said again at every read and stream, and it
 // leaves with a frame {seq, id, gone: true}.
 import { readdir, readFile, writeFile, stat, mkdir, unlink, open, realpath, rm, rename } from 'node:fs/promises';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { join, basename, extname, relative, isAbsolute, sep } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
@@ -208,6 +209,7 @@ import { createAppPlugins, PLUGIN_NAME_RE, PLUGIN_PREFIX } from './app-plugins.m
 import { createAppNotes, NOTE_ID_RE, MAX_NOTE_BYTES, outboxOf, filesDirOf } from './app-notes.mjs';
 import { mirrorItemsOf, PHONE_KEY, PHONE_CHAT_ID, PHONE_RESULT_BYTES } from './app-phone.mjs';
 import { createDoorMirror, previewOf } from './app-door.mjs';
+import { sendAppFile } from './app-file.mjs';
 import { operatorHeadOf } from './peer-relay.mjs';
 import { createSearch, parseQuery, MIN_CHARS } from './app-search.mjs';
 import { reactionAction } from '../dispatch-line.mjs';
@@ -276,6 +278,7 @@ const posInt = (v, d) => (Number.isInteger(v) && v > 0 ? v : d);
 const mimeOf = (name) => MIME_BY_EXT[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream';
 const disposition = (name, how = 'attachment') => `${how}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 // '' when absent, null when it does not decode ('+' is a space, as URLEncoder writes it).
+const reads = (req) => req.method === 'GET' || req.method === 'HEAD';
 const headerText = (req, k) => { try { return stripInvisible(decodeURIComponent(String(req.headers[k] ?? '').replace(/\+/g, ' '))); } catch { return null; } };
 const refusal = (status, error, more = {}) => Object.assign(new Error(error), { status, more });
 // null when the headers are absent, false when malformed.
@@ -1158,7 +1161,7 @@ export async function startAppBridge({
       if (!file) continue;
       const f = file.path != null ? await inChat(chat, file.path) : { why: 'not saved' };
       if (f.why) { log(`file ${id}: ${f.why}`); return null; }
-      return { ...f, name: file.name, mime: file.mime };
+      return { ...f, name: file.name, mime: file.mime, kept: /^(audio|video|image)\//.test(file.mime ?? '') };
     }
     const listed = who.role === 'operator' ? folderFiles.get(id) : null;
     if (listed) {
@@ -1172,19 +1175,20 @@ export async function startAppBridge({
     return null;
   }
 
-  async function sendFile(id, res, view, who) {
+  async function sendFile(id, req, res, view, who) {
     const f = FILE_ID_RE.test(id) ? await fileById(id, who) : null;
     if (!f) return json(res, 404, { error: 'no such file' });
-    return serveFile(f, res, view, `file ${id}`);
+    return serveFile(f, req, res, view, `file ${id}`);
   }
 
   // A PDF goes inline without the sandbox CSP, which would stop the browser's viewer.
-  async function serveFile(f, res, view, what) {
+  async function serveFile(f, req, res, view, what) {
     const html = view && (/\.html?$/i.test(f.name) || /^text\/html\b/i.test(f.mime));
     const type = html ? (/<meta[^>]+charset/i.test((await head(f.abs, 1024)).toString('latin1')) ? 'text/html' : 'text/html; charset=utf-8') : f.mime;
     const pdf = view && f.mime === 'application/pdf';
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': f.size, 'Content-Disposition': disposition(f.name, html || pdf ? 'inline' : 'attachment'), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': html ? VIEW_CSP : pdf ? "default-src 'none'" : FILE_CSP });
-    await pipeline(createReadStream(f.abs), res).catch((e) => { if (e?.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(`${what}: ${e?.message ?? e}`); });
+    const headers = { 'Content-Type': type, 'Content-Disposition': disposition(f.name, html || pdf ? 'inline' : 'attachment'), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': html ? VIEW_CSP : pdf ? "default-src 'none'" : FILE_CSP };
+    try { if (!await sendAppFile(req, res, f, headers)) return json(res, 404, { error: 'no such file' }); }
+    catch (e) { log(`${what}: ${e?.message ?? e}`); res.destroy(); }
   }
 
   // { id, dir, title } or null; a scoped being's own chat shows its room.
@@ -1359,11 +1363,11 @@ export async function startAppBridge({
   async function folderCall(req, res, url, who, what, more) {
     if (what === 'resolve' && !more) return resolveCall(req, res, who);
     if (more || (what && what !== 'file')) return json(res, 404, { error: 'not found' });
-    if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+    if (!reads(req)) return json(res, 405, { error: 'method not allowed' });
     const at = await folderAt(url.searchParams.get('conversation'), url.searchParams.get('path'), who);
     if (at.error) return json(res, 404, { error: at.error });
     const { conv, f } = at;
-    if (what === 'file') return f.st.isFile() ? serveFile(folderFileOf(f), res, url.searchParams.get('view') === '1', `folder ${conv.id}`) : json(res, 400, { error: 'not a file' });
+    if (what === 'file') return f.st.isFile() ? serveFile(folderFileOf(f), req, res, url.searchParams.get('view') === '1', `folder ${conv.id}`) : json(res, 400, { error: 'not a file' });
     if (!f.st.isDirectory()) return json(res, 400, { error: 'not a folder' });
     const names = await readdir(f.abs);
     const found = await Promise.all(names.map(async (name) => [name, await inFolder(conv.dir, f.rel ? `${f.rel}/${name}` : name)]));
@@ -1569,11 +1573,11 @@ export async function startAppBridge({
   // A note's file is kept beside it, so it syncs with it.
   async function noteFile(req, res, device, id, name) {
     const dir = join(notesDir, filesDirOf(id));
-    if (req.method === 'GET' && name) {
+    if (reads(req) && name) {
       const clean = basename(name);
       const st = clean === name ? await stat(join(dir, clean)).catch(() => null) : null;
       if (!st?.isFile()) return json(res, 404, { error: 'no such file' });
-      return serveFile({ abs: join(dir, clean), size: st.size, name: clean, mime: mimeOf(clean) }, res, false, `note file ${id}/${clean}`);
+      return serveFile({ abs: join(dir, clean), size: st.size, name: clean, mime: mimeOf(clean) }, req, res, false, `note file ${id}/${clean}`);
     }
     if (req.method !== 'POST' || name) { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
     const given = headerText(req, 'x-filename')?.split(/[\\/]/).pop().trim();
@@ -1719,18 +1723,18 @@ export async function startAppBridge({
     const route = `${req.method} ${what}`;
     if (what === 'pair') return route === 'POST pair' ? pair(req, res) : json(res, 405, { error: 'method not allowed' });
     if (what === 'download') {   // public, BEFORE the device auth on purpose: only the app binary, which holds no secrets (using it still needs pairing)
-      if (route !== 'GET download' || id != null) return json(res, 405, { error: 'method not allowed' });
+      if (!reads(req) || id != null) return json(res, 405, { error: 'method not allowed' });
       const channel = url.searchParams.get('channel') ?? 'candidate';
       if (!CHANNELS.includes(channel)) return json(res, 400, { error: `channel: ${CHANNELS.join(' or ')}` });
       const f = await offered(channel);
-      return f ? serveFile(f, res, false, `download ${channel}`) : json(res, 404, { error: 'no update offered' });
+      return f ? serveFile(f, req, res, false, `download ${channel}`) : json(res, 404, { error: 'no update offered' });
     }
     const bearer = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
     const cookie = bearer == null ? COOKIE_RE.exec(String(req.headers.cookie ?? ''))?.[1] : null;
     const device = bearer != null ? devices.auth(bearer) : devices.session(cookie);
     if (!device) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
     if (!['operator', 'guest'].includes(devices.roleOf(device))) return json(res, 403, { error: 'a connector token works on /mcp only' });
-    if (cookie && req.method !== 'GET' && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
+    if (cookie && !reads(req) && req.headers['x-egpt-app'] !== '1') return json(res, 403, { error: 'a write with the cookie needs the header X-Egpt-App: 1' });
     if (uiVersion) res.setHeader('X-Egpt-Ui', uiVersion);
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
@@ -1762,7 +1766,7 @@ export async function startAppBridge({
     if (what === 'update' && id == null) return route === 'GET update' ? update(res, url.searchParams.get('channel') ?? 'stable') : json(res, 405, { error: 'method not allowed' });
     if (what === 'events' && id == null) return route === 'GET events' ? allEvents(device, req, res, url) : json(res, 405, { error: 'method not allowed' });
     if (what === 'work' && id == null) return route === 'GET work' ? listWork(res, sinceOf(req, url), who) : json(res, 405, { error: 'method not allowed' });
-    if (what === 'files' && id && action == null) return route === 'GET files' ? sendFile(id, res, url.searchParams.get('view') === '1', who) : json(res, 405, { error: 'method not allowed' });
+    if (what === 'files' && id && action == null) return reads(req) ? sendFile(id, req, res, url.searchParams.get('view') === '1', who) : json(res, 405, { error: 'method not allowed' });
     if (what === 'search' && id == null && search) {
       if (route !== 'GET search') return json(res, 405, { error: 'method not allowed' });
       return who.role === 'operator' ? searchCall(res, device, url) : json(res, 403, { error: 'operator devices only' });
