@@ -321,6 +321,93 @@ describe('the diary\'s timeline', () => {
     expect(lines()).toEqual(['before']);
     v.dispose();
   });
+
+  async function dayOf(build) {
+    const { diarySection, shift } = await import(`${UI}diary.js`);
+    const { isoDay } = await import(`${UI}linklog.js`);
+    const today = isoDay(new Date());
+    build(today, shift(today, -1));
+    const v = diarySection();
+    const list = () => v.el.find((e) => e.className === 'card list2');
+    return {
+      v, list,
+      chips: () => v.el.all((e) => e.className.startsWith('chip') && e.tagName === 'button'),
+      lines: () => list().all((e) => e.className === 'title').map((e) => e.text()),
+      box: () => v.el.find((e) => e.tagName === 'input' && e.type === 'search'),
+      bar: () => v.el.find((e) => e.className === 'diaryhead diaryfind'),
+      prev: () => tap(v.el.find((e) => e['aria-label'] === 'Previous day')),
+    };
+  }
+  const club = { id: 'telegram/1', title: 'Club' };
+
+  it('a Notes chip, first, shows the day\'s notes alone; one chat and a note are something to choose between', async () => {
+    const d = await dayOf((today, before) => {
+      days[today] = [{ ts: 2, kind: 'note', title: 'Compras', note: ID }, { ts: 1, kind: 'media', name: 'a.pdf', caption: 'one', chat: club }];
+      days[before] = [{ ts: 1, kind: 'media', name: 'a.pdf', caption: 'before', chat: club }];
+    });
+    await until(() => d.chips().length);
+    expect(d.chips().map((c) => c.text())).toEqual(['Notes', 'Club']);
+    tap(d.chips()[0]);
+    expect(d.lines()).toEqual(['Compras']);
+    expect(d.chips()[0]['aria-pressed']).toBe('true');
+    tap(d.chips()[1]);
+    expect(d.lines()).toEqual(['one']);
+    tap(d.chips()[0]);
+    tap(d.chips()[0]);
+    expect(d.lines()).toEqual(['Compras', 'one']);
+    tap(d.chips()[0]);
+    d.prev();
+    await until(() => d.v.el.text().includes('No notes on this day.'));
+    tap(d.chips()[0]);
+    expect(d.lines()).toEqual(['before']);
+    expect(d.v.el.find((e) => e.className === 'chips').hidden).toBe(true);
+    d.v.dispose();
+  });
+
+  it('the search takes every word, ignoring case and accents, over words, chat, link address and a note\'s whole text; it joins the chip, lasts over days, and closing clears it', async () => {
+    await put(ID, '# Compras\n\nmás azúcar');
+    const d = await dayOf((today, before) => {
+      days[today] = [
+        { ts: 3, kind: 'note', title: 'Compras', note: ID },
+        { ts: 2, kind: 'link', title: 'https://example.com/trenes', url: 'https://example.com/trenes', chat: { id: 'whatsapp/2', title: 'Ada' } },
+        { ts: 1, kind: 'media', name: '20261221-090000-ana-image-m1.jpg', url: '/app/files/abc', caption: 'La estación', chat: club },
+      ];
+      days[before] = [{ ts: 1, kind: 'media', name: 'a.pdf', caption: 'before', chat: club }];
+    });
+    await until(() => d.lines().length === 3);
+    expect(d.bar().hidden).toBe(true);
+    tap(button(d.v, 'Search the timeline'));
+    expect(d.bar().hidden).toBe(false);
+    const found = (q) => { type(d.box(), q); return d.lines(); };
+    expect(found('ESTACION club')).toEqual(['La estación']);
+    expect(found('estacion ada')).toEqual([]);
+    expect(d.list().text()).toContain('Nothing matches.');
+    expect(found('20261221')).toEqual([]);
+    expect(found('abc')).toEqual([]);
+    expect(found('example trenes')).toEqual(['https://example.com/trenes']);
+    await until(() => found('azucar compras').length);
+    expect(d.lines()).toEqual(['Compras']);
+    tap(d.chips().find((c) => c.text() === 'Club'));
+    expect(d.lines()).toEqual([]);
+    expect(found('estacion')).toEqual(['La estación']);
+    d.prev();
+    await until(() => d.v.el.text().includes('Nothing matches.'));
+    expect(d.box().value).toBe('estacion');
+    expect(d.v.back()).toBe(true);
+    expect(d.bar().hidden).toBe(true);
+    expect(d.lines()).toEqual(['before']);
+    expect(d.v.back()).toBe(false);
+    tap(button(d.v, 'Search the timeline'));
+    type(d.box(), 'zzz');
+    press(d.box(), 'Escape');
+    expect(d.lines()).toEqual(['before']);
+    tap(button(d.v, 'Search the timeline'));
+    type(d.box(), 'zzz');
+    tap(button(d.v, 'Close'));
+    expect(d.box().value).toBe('');
+    expect(d.lines()).toEqual(['before']);
+    d.v.dispose();
+  });
 });
 
 describe('where they are', () => {
