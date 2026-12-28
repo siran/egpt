@@ -20,6 +20,7 @@ import { workView, nodeWorkView, heartbeatsView, scriptsView, pendingView } from
 import { h, clearError, clearLost, showError, inSettings, desktop, tabbed } from './dom.js';
 import { WIDE, isWide, splitter, deskInput, opened } from './wide.js';
 import { t, lang } from './i18n.js';
+import { appBar } from './appbar.js';
 import { applyTheme } from './theme.js';
 import { register } from './offline.js';
 import { start as resumeUploads } from './uploads.js';
@@ -61,6 +62,7 @@ const routes = [
 let current = null;   // the routed view; narrow, the only one
 let list = null;      // the chats list beside it, while wide
 let edge = null;      // the list's draggable edge
+let bar = null;       // the Android app's tabs (appbar.js)
 const view = () => document.getElementById('view');
 // The chat on screen, for the app (egptNative.viewing: it holds back that chat's notifications); null on any other view
 // (the reader too) or a hidden page.
@@ -136,6 +138,7 @@ function route() {
   markOpen();
   tellViewing();
   focusBox();
+  bar?.mark();   // the same frame as the view
 }
 
 // Android's Back, asked by the app: true once the page handled it. The view first (current.back: a menu, the viewer, a
@@ -180,6 +183,7 @@ document.addEventListener('visibilitychange', tellViewing);
 window.addEventListener('egpt-shown', tellViewing);   // the app comes back to the page: said again, in case one was missed
 route();
 arrange();
+bar = appBar();
 focusBox();
 window.addEventListener('resize', arrange);
 window.matchMedia?.(WIDE).addEventListener?.('change', arrange);

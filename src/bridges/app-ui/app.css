@@ -88,7 +88,7 @@ button { font: inherit; color: inherit; }
 
 #disconnected:not([hidden]) ~ #update { display: none; }   /* one pill at a time */
 
-.view { display: flex; flex-direction: column; height: var(--app-h, 100dvh); }
+.view { display: flex; flex-direction: column; height: var(--view-h, var(--app-h, 100dvh)); }
 .view.busy { opacity: 0.6; pointer-events: none; }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; overflow-anchor: auto; }
 .godown { position: absolute; right: 10px; bottom: 10px; z-index: 2; width: 42px; height: 42px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--text); font-size: 1.3rem; box-shadow: 0 2px 8px rgba(0,0,0,.25); cursor: pointer; }
@@ -192,7 +192,7 @@ button { font: inherit; color: inherit; }
 .pressmenu.dropdown.topmenu { left: auto; right: 8px; top: calc(100% - 4px); }
 .topmenu button > .sub { flex: none; max-width: 60%; }
 .topmenu button.sep { border-top: 1px solid var(--border); border-radius: 0 0 10px 10px; }
-.fab { position: absolute; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 18px; background: var(--accent); color: var(--accent-text); box-shadow: 0 3px 10px rgb(0 0 0 / 0.35); }
+.fab { position: absolute; right: 16px; bottom: max(16px, var(--sab, env(safe-area-inset-bottom))); z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 18px; background: var(--accent); color: var(--accent-text); box-shadow: 0 3px 10px rgb(0 0 0 / 0.35); }
 .fab .ico { width: 1.6rem; height: 1.6rem; }
 .chats .list { padding-bottom: 88px; }
 .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
@@ -341,7 +341,7 @@ button { font: inherit; color: inherit; }
 .viewer .count { margin: 0 8px; font-size: 0.85em; opacity: 0.8; white-space: nowrap; }
 .stage img { display: block; width: 100%; height: 100%; object-fit: contain; transform-origin: center; will-change: transform; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
 
-.composer { background: var(--panel); border-top: 1px solid var(--border); padding: 6px 8px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+.composer { background: var(--panel); border-top: 1px solid var(--border); padding: 6px 8px; padding-bottom: max(6px, var(--sab, env(safe-area-inset-bottom))); }
 .compose-row { display: flex; align-items: flex-end; gap: 6px; }
 .composer textarea {
   flex: 1; min-width: 0; resize: none; font: inherit; line-height: 1.35; max-height: 160px;
@@ -521,7 +521,7 @@ mark { background: var(--mark); color: #000; border-radius: 2px; }
 /* by width too: a window just narrowed is not squeezed into the columns before app.js takes the list away */
 /* one column narrow: crossing the limit changes the columns alone, so a chat scrolled up keeps its place */
 #view { display: grid; grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 900px) { #view.wide { grid-template-columns: var(--list-w, 340px) 5px minmax(0, 1fr); grid-template-rows: var(--app-h, 100dvh); } }
+@media (min-width: 900px) { #view.wide { grid-template-columns: var(--list-w, 340px) 5px minmax(0, 1fr); grid-template-rows: var(--view-h, var(--app-h, 100dvh)); } }
 .splitter { background: var(--border); cursor: col-resize; touch-action: none; }
 .splitter:hover, .splitter:active { background: var(--accent); }
 .view.choose { align-items: center; justify-content: center; }
@@ -581,7 +581,7 @@ button.fab { border: 0; cursor: pointer; }
 .sendto .row.picked { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .sendto .row[aria-pressed]::before { content: ""; flex: none; box-sizing: border-box; width: 22px; height: 22px; border: 2px solid var(--muted); border-radius: 50%; line-height: 18px; text-align: center; font-weight: 700; }
 .sendto .row.picked::before { content: "✓"; background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-.sendfoot { padding: 8px 12px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--border); }
+.sendfoot { padding: 8px 12px; padding-bottom: max(8px, var(--sab, env(safe-area-inset-bottom))); background: var(--panel); border-top: 1px solid var(--border); }
 .sendfoot[hidden] { display: none; }
 .sendline { display: flex; align-items: center; gap: 12px; }
 .sendline .btn { min-height: 44px; }
@@ -693,3 +693,18 @@ button.fab { border: 0; cursor: pointer; }
 .pick.on { border-color: var(--accent); background: var(--code); }
 .pick.on .avatar { background: var(--panel); }
 .pick .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The Android app's tab bar (appbar.js), the native one's twin. The WebView reaches the window's bottom (--tab-full), over
+   the system's navigation inset (--tab-nav); the bar is pinned from the top, so a keyboard covers it as it does the app's. */
+body.appbar-on { --tab-h: 52px; --sab: 0px; --view-h: min(var(--app-h, 100dvh), calc(var(--tab-full) - var(--tab-nav) - var(--tab-h))); }
+body.appbar-on.appbar-none { --tab-h: 0px; }
+body.appbar-on::after { content: ''; position: fixed; left: 0; right: 0; top: calc(var(--tab-full) - var(--tab-nav)); height: var(--tab-nav); background: var(--tab-back); }
+.appbar { position: fixed; left: 0; right: 0; top: calc(var(--tab-full) - var(--tab-nav) - 52px); z-index: 4; display: flex; height: calc(52px + var(--tab-nav)); padding-bottom: var(--tab-nav); background: var(--tab-bar); user-select: none; -webkit-user-select: none; }
+.appbar[hidden] { display: none; }
+.appbar button { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; font-size: var(--tab-size); line-height: var(--tab-line); letter-spacing: var(--tab-spacing); font-weight: 500; color: var(--tab-ink); }
+.appbar .pill { position: relative; max-width: 100%; padding: 6px 14px; border-radius: 16px; white-space: nowrap; }
+.appbar button:active .pill { background: color-mix(in srgb, var(--tab-ink) 12%, transparent); }
+.appbar [aria-selected="true"] { font-weight: 700; color: var(--tab-onPill); }
+.appbar [aria-selected="true"] .pill { background: var(--tab-pill); }
+.appbar .badge { position: absolute; left: calc(100% - 26px); top: 4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--tab-badge); color: var(--tab-onBadge); font-size: calc(var(--tab-size) * 11 / 14); line-height: 16px; letter-spacing: 0.5px; font-weight: 500; text-align: center; }
+body.appbar-on .viewer { bottom: auto; height: var(--view-h); }
+body.appbar-on .chatmenu { bottom: calc(100% - var(--view-h) + 16px); }
