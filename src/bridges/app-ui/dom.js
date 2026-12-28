@@ -68,6 +68,15 @@ export const header = (title, { back = null, onBack = null, actions = [] } = {})
   h('div', { class: 'actions' }, actions, offlineBadge()));
 
 const pad = (n) => String(n).padStart(2, '0');
+// One choice at a time, tapped again to clear: `chosen` is one of `all` ({ key, label }) or null. A chosen one that is gone keeps its chip.
+export function chipRow(box, all, chosen, pick) {
+  const list = chosen && !all.some((c) => c.key === chosen.key) ? [chosen, ...all] : all;
+  box.hidden = list.length < 2 && !chosen;
+  box.replaceChildren(...list.map((c) => {
+    const on = c.key === chosen?.key;
+    return h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: () => pick(on ? null : c) }, h('span', { class: 'label' }, c.label));
+  }));
+}
 export const hhmm = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 export const dayKey = (ts) => { const d = new Date(ts); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
 

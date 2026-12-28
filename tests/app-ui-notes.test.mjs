@@ -90,6 +90,9 @@ const press = (el, key, mods = {}) => el.dispatchEvent(Object.assign(new Event('
 const tap = (el) => el.dispatchEvent(new Event('click', { cancelable: true }));
 const button = (v, label) => v.el.find((e) => e.tagName === 'button' && (e.text() === label || e['aria-label'] === label));
 const titles = (v) => v.el.all((e) => e.className === 'title').map((e) => e.text());
+const chips = (v) => v.el.all((e) => e.className.split(' ')[0] === 'chip').map((e) => e.text());
+const chip = (v, label) => v.el.find((e) => e.className.split(' ')[0] === 'chip' && e.text() === label);
+const searchBox = (v) => v.el.find((e) => e.type === 'search');
 
 describe('Notes', () => {
   it('the list: pinned first, then newest; links and diary notes shown, the pins note and deleted ones not; searched', async () => {
@@ -105,6 +108,61 @@ describe('Notes', () => {
     expect(titles(v)).toEqual(['Diary', 'Old pinned', '2026-12-20', 'Links 2026-12-20']);
     type(v.el.find((e) => e.tagName === 'input'), 'ALPHA');
     expect(titles(v)).toEqual(['Old pinned']);
+    v.dispose();
+  });
+
+  it('chips by kind, one at a time, with the search; a conflict copy is its original\'s kind; pins stay on top', async () => {
+    await put(ID, '# Mine\nalpha');
+    await put('note-other-1', '# Other\nbeta');
+    await put('diary-2026-12-20', '# 2026-12-20\n');
+    await put('diary-2026-12-21-conflict-web-1', '# Day copy\nalpha');
+    await put('links-2026-12-20-conflict-web-1', '# Links copy\n');
+    await put('app-pins', '# Pinned notes\n\n- note-other-1\n- diary-2026-12-20\n');
+    const { notesView } = await import(`${UI}notes.js`);
+    const v = notesView();
+    await until(() => chips(v).length);
+    expect(chips(v)).toEqual(['Notes', 'Diary', 'Links']);
+    tap(chip(v, 'Diary'));
+    expect(titles(v)).toEqual(['Diary', '2026-12-20', 'Day copy']);
+    expect(chip(v, 'Diary')['aria-pressed']).toBe('true');
+    tap(chip(v, 'Links'));
+    expect(titles(v)).toEqual(['Diary', 'Links copy']);
+    tap(chip(v, 'Notes'));
+    expect(titles(v)).toEqual(['Diary', 'Other', 'Mine']);
+    type(searchBox(v), 'alpha');
+    expect(titles(v)).toEqual(['Mine']);
+    type(searchBox(v), 'zzz');
+    expect(v.el.text()).toContain('No note matches.');
+    type(searchBox(v), 'alpha');
+    v.dispose();
+    const again = notesView();
+    await until(() => titles(again).length);
+    expect(searchBox(again).value).toBe('alpha');
+    expect(titles(again)).toEqual(['Mine']);
+    tap(chip(again, 'Notes'));
+    expect(titles(again)).toEqual(['Day copy', 'Mine']);
+    again.dispose();
+  });
+
+  it('no chips with one kind only; a chosen kind that is gone keeps its chip to be cleared', async () => {
+    await put(ID, 'mine');
+    const { notesView } = await import(`${UI}notes.js`);
+    const v = notesView();
+    await until(() => titles(v).includes('mine'));
+    expect(byClass(v, 'chips').hidden).toBe(true);
+    await put('links-2026-12-20', '# Links 2026-12-20\n');
+    const say = () => streams.at(-1).onmessage({ data: JSON.stringify({ notes_changed: 1 }) });
+    say();
+    await until(() => chips(v).length === 2);
+    tap(chip(v, 'Links'));
+    await node.remove('links-2026-12-20', 1, 'phone');
+    say();
+    await until(() => !titles(v).includes('Links 2026-12-20'));
+    expect(byClass(v, 'chips').hidden).toBe(false);
+    expect(v.el.text()).toContain('No note matches.');
+    tap(chip(v, 'Links'));
+    expect(titles(v)).toEqual(['Diary', 'mine']);
+    expect(byClass(v, 'chips').hidden).toBe(true);
     v.dispose();
   });
 
@@ -233,6 +291,29 @@ describe('Links', () => {
     expect(v.el.text()).toContain('Note: for later');
     expect(v.el.find((e) => e.tagName === 'a' && e.href === 'https://www.example.com/a')).toBeTruthy();
     v.dispose();
+  });
+
+  it('chips by the chat a link came from, with the search; kept when the view is left and opened again', async () => {
+    await put('links-2026-12-20', '# Links 2026-12-20\n- 09:05 https://a.example/\n  - got: 2026-12-20 09:00 · Ada · Garden · whatsapp.1\n  - sent: 2026-12-20 09:10 · Bo · telegram\n- 09:06 https://b.example/\n  - got: 2026-12-20 09:20 · Cora · whatsapp.1\n- 09:07 https://c.example/\n');
+    const { linksView } = await import(`${UI}links.js`);
+    const v = linksView();
+    await until(() => titles(v).length === 3);
+    expect(chips(v)).toEqual(['Cora', 'Bo', 'Garden']);
+    tap(chip(v, 'Garden'));
+    expect(titles(v)).toEqual(['a.example/']);
+    tap(chip(v, 'Bo'));
+    expect(titles(v)).toEqual(['a.example/']);
+    type(searchBox(v), 'b.example');
+    expect(titles(v)).toEqual([]);
+    expect(v.el.text()).toContain('No link matches.');
+    v.dispose();
+    const again = linksView();
+    await until(() => again.el.text().includes('No link matches.'));
+    expect(searchBox(again).value).toBe('b.example');
+    expect(chip(again, 'Bo')['aria-pressed']).toBe('true');
+    tap(chip(again, 'Bo'));
+    expect(titles(again)).toEqual(['b.example/']);
+    again.dispose();
   });
 
   it('only http and https links can be opened', async () => {

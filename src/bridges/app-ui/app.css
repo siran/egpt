@@ -567,9 +567,10 @@ button.fab { border: 0; cursor: pointer; }
 .notebanner { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 16px; background: var(--bad-bg); color: var(--bad); }
 .notebanner[hidden] { display: none; }
 .notebanner a { color: inherit; font-weight: 600; }
+:is(.notesv, .linksv) .list .row .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; overflow-wrap: anywhere; }
 .linkrow { border-bottom: 1px solid var(--border); }
 .linkrow .item { border-bottom: 0; }
-.linkrow.on .row .title { white-space: normal; overflow-wrap: anywhere; }
+.linksv .list .linkrow.on .row .title { -webkit-line-clamp: none; }
 .linkmore { padding: 0 16px 12px; overflow-wrap: anywhere; }
 .linkmore p { margin: 0 0 4px; }
 .linkmore .linktext { white-space: pre-wrap; }

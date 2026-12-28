@@ -1,12 +1,12 @@
 // notes.js — #/notes and #/note/<id>. A note changed elsewhere while edited keeps both versions; unsaved text is a
 // draft in localStorage.
 import { api, MAX_FILE_BYTES } from './api.js';
-import { h, header, whenShort, showError, size, tabbed } from './dom.js';
+import { h, header, whenShort, showError, size, tabbed, chipRow } from './dom.js';
 import { t, locale } from './i18n.js';
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { notes, newNoteId, titleOf, isConflict, isPinsNote, diaryDay, noteFile } from './notes-store.js';
-import { hasWords } from './linklog.js';
+import { hasWords, isLinksNote } from './linklog.js';
 import { sendTo } from './sendto.js';
 import { imageViewer } from './viewer.js';
 
@@ -37,13 +37,19 @@ const fresh = new Set();
 const saving = new Map();   // a view opened during a save reads the draft after it
 const newBody = (id) => (diaryDay(id) ? `# ${diaryDay(id)}\n` : '');
 
+const KINDS = [['own', 'Notes'], ['diary', 'Diary'], ['links', 'Links']];
+const kindOf = (id) => (isLinksNote(id) ? 'links' : /^diary-\d{4}-\d{2}-\d{2}/.test(id) ? 'diary' : 'own');
+let query = '', only = null;   // the list as it was left
+
 const gone403 = (box) => () => box.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.')));
 
 export function notesView() {
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search notes'), 'aria-label': t('Search notes'), oninput: () => draw() });
+  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search notes'), 'aria-label': t('Search notes'), oninput: () => { query = search.value; draw(); } });
+  search.value = query;
+  const chips = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter by kind'), hidden: true });
   const fab = h('button', { type: 'button', class: 'fab', 'aria-label': t('New note'), title: t('New note'), onclick: () => { const id = newNoteId(); fresh.add(id); location.assign(noteHref(id)); } }, icon('plus'));
-  const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), h('div', { class: 'findbar' }, search), h('div', { class: 'scroll' }, list), fab);
+  const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), h('div', { class: 'findbar' }, search), chips, h('div', { class: 'scroll' }, list), fab);
   const diary = () => h('a', { class: 'row', href: '#/today/diary' }, h('span', { class: 'avatar' }, icon('file')),
     h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Diary')), h('span', { class: 'sub' }, new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))));
   function row(n, pins) {
@@ -58,9 +64,12 @@ export function notesView() {
     if (!notes.loaded()) return;
     const all = notes.list(), ids = new Set(all.map((n) => n.id)), pins = notes.pins(), q = search.value;
     const unsaved = draftIds().filter((id) => !ids.has(id) && !isPinsNote(id) && !notes.get(id)).map((id) => ({ id, body: readDraft(id)?.text ?? '' }));
-    const shown = [...unsaved, ...all].filter((n) => hasWords(readDraft(n.id)?.text ?? n.body, q));
+    const every = [...unsaved, ...all], there = new Set(every.map((n) => kindOf(n.id)));
+    const kinds = KINDS.map(([key, label]) => ({ key, label: t(label) }));
+    chipRow(chips, kinds.filter((k) => there.has(k.key)), kinds.find((k) => k.key === only) ?? null, (k) => { only = k?.key ?? null; draw(); });
+    const shown = every.filter((n) => (!only || kindOf(n.id) === only) && hasWords(readDraft(n.id)?.text ?? n.body, q));
     list.replaceChildren(...[q ? null : diary(), ...shown.map((n) => row(n, pins)),
-      shown.length ? null : h('p', { class: 'muted pad' }, q ? t('No note matches.') : t('No notes yet.'))].filter(Boolean));
+      shown.length ? null : h('p', { class: 'muted pad' }, q || only ? t('No note matches.') : t('No notes yet.'))].filter(Boolean));
   }
   const stop = notes.watch(draw, gone403(list));
   return tabbed({ el, dispose() { stop(); } });
