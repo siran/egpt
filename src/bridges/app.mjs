@@ -1085,6 +1085,7 @@ export async function startAppBridge({
         m.file.path = f.rel;
         panels.changed(chat, m);
         saved = entry;
+        await drop();   // gone before anyone hears of the file
         if (!b) deliver(withMediaLines(caption, [saved]), lineOf(chat, who, caption, m));
       } finally {
         await drop();
