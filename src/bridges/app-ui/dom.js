@@ -90,6 +90,35 @@ export function dayLabel(ts) {
 
 export const whenShort = (ts) => (!ts ? '' : dayKey(ts) === dayKey(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
 
+// A list row's time, as the phone's ListTimes.short.
+export function whenList(ts) {
+  if (!ts) return '';
+  const d = new Date(ts), today = new Date();
+  if (dayKey(ts) === dayKey(today)) return hhmm(ts);
+  if (dayKey(ts) === dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1))) return t('Yesterday');
+  return d.toLocaleDateString(locale(), { day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+}
+function groupOf(ts) {
+  const d = new Date(ts), now = new Date();
+  const ago = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86_400_000);
+  if (ago <= 0) return t('Today');
+  if (ago === 1) return t('Yesterday');
+  if (ago < 7) return t('This week');
+  const month = d.toLocaleDateString(locale(), { month: 'long', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  return month.charAt(0).toUpperCase() + month.slice(1);
+}
+// Cards grouped by time, each under its title: `items` in their order, the pinned ones under their own title.
+export function timeCards(items, tsOf, row, pinned = () => false) {
+  const groups = new Map();
+  for (const item of items) {
+    const title = pinned(item) ? t('Pinned') : groupOf(tsOf(item));
+    groups.set(title, [...(groups.get(title) ?? []), item]);
+  }
+  return [...groups].flatMap(([title, list]) => [h('h2', { class: 'gtitle' }, title), h('div', { class: 'card list2' }, list.map(row))]);
+}
+export const tile = (inside, cls) => h('span', { class: cls ? `tile ${cls}` : 'tile' }, inside);
+export const searchBox = (input) => h('label', { class: 'searchbox' }, icon('search'), input);
+
 export const isAudio = (f) => /^audio\//.test(f.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(f.name ?? '');
 
 export function size(n) {

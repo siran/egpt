@@ -80,7 +80,7 @@ const day20 = `# Links 2026-12-20
 const groups = () => log.groupLinks(log.allEntries([{ id: 'links-2026-12-19', body: day19 }, { id: 'links-2026-12-20', body: day20 }]));
 const group = ({ shares = [{ ts: at(20, 0, 10), source: 'YouTube' }], sent = [], got = [], url = 'https://www.example.com/x?y=1' } = {}) =>
   ({ url, ts: shares[0].ts, titles: [], notes: [], shares, sent: sent.map((rest) => ({ at: 1, rest })), got: got.map((rest) => ({ at: 1, rest })) });
-const folded = (g) => log.foldedLine(g, '2026-12-20');
+const folded = (g) => log.foldedLine(g);
 
 describe('LinkGroup and LinkDisplay', () => {
   it('three shares of one link are one row, newest first; an older title; marks united', () => {
@@ -97,13 +97,17 @@ describe('LinkGroup and LinkDisplay', () => {
     expect(log.gotLines(v)).toEqual(['Ada in Cora (Telegram, Dec 19, 23:40)']);
   });
 
+  it('the tile shows the site: a play glyph for YouTube, else its first letter', () => {
+    expect(['https://m.youtube.com/watch?v=x', 'https://youtu.be/x', 'https://notyoutube.com/x'].map(log.isYouTube)).toEqual([true, true, false]);
+    expect([log.initial('https://www.example.com/x'), log.initial('')]).toEqual(['E', '?']);
+  });
+
   it('the folded line', () => {
-    expect(folded(group())).toBe('YouTube · 00:10');
-    expect(folded(group({ shares: [{ ts: at(19, 23, 22), source: 'YouTube' }] }))).toBe('YouTube · Dec 19');
-    expect(folded(group({ shares: [{ ts: at(20, 0, 10), source: null }] }))).toBe('example.com · 00:10');
-    expect(folded(group({ sent: ['Dario · whatsapp.1'], got: ['Ada · Cora · telegram'] }))).toBe('YouTube · 00:10 · → Dario · ← Ada');
-    expect(folded(group({ sent: ['Dario · whatsapp.1', 'Cora · whatsapp.1', 'Other · signal', 'Dario · whatsapp.1'] }))).toBe('YouTube · 00:10 · → Dario +2');
-    expect(folded(group({ got: ['Ada · A · telegram', 'Bo · A · telegram'] }))).toBe('YouTube · 00:10 · ← Ada +1');
+    expect(folded(group())).toBe('YouTube');
+    expect(folded(group({ shares: [{ ts: at(20, 0, 10), source: null }] }))).toBe('example.com');
+    expect(folded(group({ sent: ['Dario · whatsapp.1'], got: ['Ada · Cora · telegram'] }))).toBe('YouTube · → Dario · ← Ada');
+    expect(folded(group({ sent: ['Dario · whatsapp.1', 'Cora · whatsapp.1', 'Other · signal', 'Dario · whatsapp.1'] }))).toBe('YouTube · → Dario +2');
+    expect(folded(group({ got: ['Ada · A · telegram', 'Bo · A · telegram'] }))).toBe('YouTube · ← Ada +1');
     expect(log.label(group({ url: 'https://youtube.com/other' }))).toBe('youtube.com/other');
     expect(['whatsapp.5551234', 'telegram.abc', 'matrix'].map(log.network)).toEqual(['WhatsApp', 'Telegram', 'Matrix']);
   });
