@@ -386,3 +386,60 @@ describe('Ctrl+Tab: the recently opened chats', () => {
     expect(overlay()).toBe(null);
   });
 });
+
+// The Android app's tab bar, drawn by the page (appbar.js) so it comes in the list's own frame.
+describe('the app\'s tabs on the page', () => {
+  const given = (more = {}) => JSON.stringify({
+    tabs: [{ key: 'Notes', label: 'Notas', badge: 0 }, { key: 'Chats', label: 'Chats', badge: 0 }, { key: 'plugin:demo', label: 'Demo', badge: 3 }],
+    on: 'Chats', colors: { bar: '#f3e5cc' }, height: 780, inset: 24, size: 14, line: 20, spacing: 0.1, ...more,
+  });
+  let native;
+  beforeEach(() => {
+    media.wide = false;
+    native = { nodeCount: () => 1, tabs: vi.fn(() => given()), openTab: vi.fn(), barInPage: vi.fn(), drewBar: vi.fn() };
+    win.egptNative = native;
+    win.innerHeight = 780;
+  });
+  afterEach(flush);   // the list's reads end while the page still exists
+  const bar = () => doc.body.kids.find((k) => k.className === 'appbar') ?? null;
+  const tabs = () => bar().querySelectorAll('button');
+
+  it('under the list, gone over an open chat and back within the address change itself', async () => {
+    await app();
+    expect([bar().hidden, tabs().map((b) => b.text()), tabs().map((b) => b['aria-selected'])]).toEqual([false, ['Notas', 'Chats', 'Demo3'], ['false', 'true', 'false']]);
+    expect(native.barInPage).toHaveBeenCalledWith(true);
+    expect(native.drewBar).toHaveBeenCalled();
+    go('#/chat/app%3Aegpt');
+    expect([bar().hidden, doc.body.classList.contains('appbar-none')]).toEqual([true, true]);
+    go('#/');
+    expect([bar().hidden, doc.body.classList.contains('appbar-none')]).toEqual([false, false]);
+    expect(doc.body.vars.get('--tab-full')).toBe('780px');
+  });
+
+  it('a tap asks the app for that tab', async () => {
+    await app();
+    tabs()[0].click();
+    tabs()[2].click();
+    expect(native.openTab.mock.calls).toEqual([['Notes'], ['plugin:demo']]);
+  });
+
+  it('not yet offered: nothing until egpt-tabs, and nothing said; the app\'s own bar is not yet covered while the WebView is short', async () => {
+    native.tabs = vi.fn(() => '');
+    win.innerHeight = 704;
+    await app();
+    expect([bar(), native.barInPage.mock.calls]).toEqual([null, []]);
+    native.tabs = () => given();
+    win.dispatchEvent(new Event('egpt-tabs'));
+    expect(bar().hidden).toBe(false);
+    expect([native.barInPage.mock.calls.length > 0, native.drewBar.mock.calls]).toEqual([true, []]);
+    win.innerHeight = 780;
+    win.dispatchEvent(new Event('resize'));
+    expect(native.drewBar).toHaveBeenCalled();
+  });
+
+  it('an older app (no tabs()): no bar', async () => {
+    win.egptNative = { nodeCount: () => 1 };
+    await app();
+    expect(bar()).toBe(null);
+  });
+});
