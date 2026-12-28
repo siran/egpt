@@ -115,6 +115,21 @@ describe('LinkGroup and LinkDisplay', () => {
   });
 });
 
+describe('a link\'s chats', () => {
+  const g = (got = [], sent = []) => ({ got: got.map((rest, i) => ({ at: at(20, 1, i), rest })), sent: sent.map((rest, i) => ({ at: at(20, 2, i), rest })) });
+
+  it('the group of a got, its sender in a 1:1, the destination of a sent; each once', () => {
+    expect(log.linkChats(g(['Ada · Garden · whatsapp.1', 'Bo · telegram'], ['Garden · whatsapp.2'])).map((c) => c.name)).toEqual(['Garden', 'Bo']);
+    expect(log.chatsOf([g(['Ada · Garden · whatsapp.1'], ['Garden · whatsapp.2'])]).map((c) => c.label)).toEqual(['Garden']);
+    expect(log.linkChats(g())).toEqual([]);
+  });
+
+  it('the one heard last first; the same name on two networks is told apart', () => {
+    const chats = log.chatsOf([g(['Ada · Garden · telegram']), g([], ['Garden · whatsapp.1', 'Bo · signal'])]);
+    expect(chats.map((c) => c.label)).toEqual(['Bo', 'Garden · WhatsApp', 'Garden · Telegram']);
+  });
+});
+
 describe('LinkNoteEdit', () => {
   const url = 'https://example.com/page';
   const d1 = 'links-2026-12-17', d2 = 'links-2026-12-18';

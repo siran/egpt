@@ -349,6 +349,7 @@ export const ES = {
   'Write a note': 'Escribe una nota',
   'No connection: this is the saved timeline.': 'Sin conexión: esta es la línea de tiempo guardada.',
   "Filter by chat": "Filtrar por chat",
+  'Filter by kind': 'Filtrar por tipo',
   "Nothing from this chat on this day.": "Nada de este chat en este día.",
   'No notes on this day.': 'No hay notas este día.',
   'Search the timeline': 'Buscar en la línea de tiempo',

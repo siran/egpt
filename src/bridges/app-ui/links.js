@@ -1,5 +1,5 @@
 // links.js — #/links: every link of the daily links notes (linklog.js).
-import { h, header, showError, tabbed } from './dom.js';
+import { h, header, showError, tabbed, chipRow } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { notes } from './notes-store.js';
@@ -24,17 +24,21 @@ export async function setLinkNote(url, text) {
   for (const id of at.ids) await notes.apply(id, (body) => (body == null ? null : log.setNote(body, at.time, at.url, text)));
 }
 
+let query = '', only = null;   // the list as it was left
+
 export function linksView() {
   let gone = false, groups = [], open = null, editing = null, first = true, adding = false;
   const picking = sendTo();
   const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search links'), 'aria-label': t('Search links'), oninput: () => draw(true) });
+  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search links'), 'aria-label': t('Search links'), oninput: () => { query = search.value; draw(true); } });
+  search.value = query;
+  const chips = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter by chat'), hidden: true });
   const paste = h('input', { type: 'text', class: 'search paste', placeholder: t('Paste a link'), 'aria-label': t('Paste a link'), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } } });
   const said = h('p', { class: 'muted small pad', role: 'status', hidden: true });
   const say = (text) => { said.textContent = text; said.hidden = !text; };
   const el = h('section', { class: 'view linksv' }, header(t('Links'), { back: '#/' }),
     h('div', { class: 'findbar' }, paste, h('button', { type: 'button', class: 'btn primary', onclick: add }, t('Save'))),
-    h('div', { class: 'findbar' }, search), said, h('div', { class: 'scroll' }, list), picking.el);
+    h('div', { class: 'findbar' }, search), chips, said, h('div', { class: 'scroll' }, list), picking.el);
 
   async function add() {
     const text = paste.value;
@@ -94,7 +98,9 @@ export function linksView() {
       if (left) open = editing = left.url;
       first = false;
     }
-    const shown = groups.filter((g) => log.matches(g, search.value));
+    chipRow(chips, log.chatsOf(groups), only, (c) => { only = c; draw(true); });
+    const shown = groups.filter((g) => (!only || log.linkChats(g).some((c) => c.key === only.key)) && log.matches(g, search.value));
+    if (editing && !shown.some((g) => g.url === editing)) editing = null;
     list.replaceChildren(...(shown.length ? shown.map(row)
       : [h('p', { class: 'muted pad' }, groups.length ? t('No link matches.') : t('No links yet. Paste one above, or share it to eGPT from the phone.'))]));
   }

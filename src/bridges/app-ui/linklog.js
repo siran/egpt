@@ -228,6 +228,22 @@ export const fold = (s) => String(s).normalize('NFD').replace(/\p{Mn}+/gu, '').t
 export const hasWords = (hay, query) => fold(query).split(' ').filter(Boolean).every((w) => fold(hay).includes(w));
 export const matches = (g, query) => hasWords([...g.titles, g.url, ...g.notes, ...[...g.sent, ...g.got].map((m) => fields(m.rest)[0].join(SEP))].join('\n'), query);
 
+// The chats a group's links came from or went to: a got: in a group is the group's, in a 1:1 the sender's.
+export function linkChats(g) {
+  const of = (m, got) => {
+    const [names, net] = fields(m.rest), name = (got && names.length >= 2 ? names.slice(1) : names).join(SEP);
+    const on = net ? network(net) : null;
+    return { key: `${name}\n${on ?? ''}`, name, net: on, at: m.at };
+  };
+  const all = [...g.got.map((m) => of(m, true)), ...g.sent.map((m) => of(m, false))].filter((c) => c.name);
+  return distinct(all, (c) => c.key);
+}
+// The one heard last first; two of the same name are told apart by their network.
+export function chatsOf(groups) {
+  const seen = distinct(groups.flatMap(linkChats).sort((a, b) => a.at - b.at), (c) => c.key).sort((a, b) => b.at - a.at);
+  return seen.map((c) => ({ key: c.key, label: c.net && seen.some((o) => o !== c && o.name === c.name) ? `${c.name}${SEP}${c.net}` : c.name }));
+}
+
 // The newest entry with a note, else the newest.
 export function noteTarget(notes, cleanUrl) {
   const found = notes.filter((n) => isLinksNote(n.id)).flatMap((n) => parse(n.id, n.body).filter((e) => clean(e.url) === cleanUrl).map((e) => ({ id: n.id, e })));
