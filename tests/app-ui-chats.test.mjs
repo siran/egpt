@@ -1022,7 +1022,7 @@ describe('the list\'s filters: unread and network', () => {
     unreadIn(WA, [200]); unreadIn(TG, [200, 300]);
   });
 
-  it('the button opens and closes a row of chips; Unread first, then the list\'s networks in the network sort\'s order; whether it is open is kept', async () => {
+  it('the button opens and closes a row of chips; Unread first, then the list\'s networks, most chats first; whether it is open is kept', async () => {
     let { v } = await show();
     expect([button(v).hidden, bar(v).hidden, button(v)['aria-expanded']]).toEqual([false, true, 'false']);
     expect(button(v).find((e) => e['data-icon'] === 'list-filter')).toBeTruthy();
