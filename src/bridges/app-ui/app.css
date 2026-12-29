@@ -455,11 +455,20 @@ mark { background: var(--mark); color: #000; border-radius: 2px; }
 .workbar { padding: 6px 8px; align-items: center; }
 .chip { border: 0; cursor: pointer; font: inherit; font-size: 0.85rem; color: inherit; }
 .chip.on { background: var(--accent); color: var(--accent-text); }
-.chips.searchchips { flex: none; flex-wrap: nowrap; overflow-x: auto; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
-.chips.searchchips[hidden] { display: none; }
-.searchchips .chip { flex: none; max-width: 70%; min-height: 36px; padding: 3px 12px; }
-.searchchips .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.searchchips .chip.on .net { color: inherit; }
+.chips.searchchips, .chips.listchips { flex: none; flex-wrap: nowrap; overflow-x: auto; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.chips.searchchips[hidden], .chips.listchips[hidden] { display: none; }
+:is(.searchchips, .listchips) .chip { flex: none; max-width: 70%; min-height: 36px; padding: 3px 12px; }
+:is(.searchchips, .listchips) .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:is(.searchchips, .listchips) .chip.on .net { color: inherit; }
+/* the list's filters (chats.js): one with the search bar over them; on touch the chips take the row's padding for a 48px target */
+.bar.top .filterbtn { flex: none; width: 40px; height: 40px; }
+.bar.top .filterbtn[hidden] { display: none; }
+.bar.top:has(+ .listchips:not([hidden])) { border-bottom: 0; }
+/* no scrollbar in so slim a row: a swipe, or the wheel (chats.js) */
+.chips.listchips { scrollbar-width: none; }
+.listchips .chip { position: relative; overflow: visible; }
+.listchips .unread.n { margin-right: -6px; }
+@media (pointer: coarse) { .listchips .chip::after { content: ''; position: absolute; inset: -6px 0; } }
 .work .tag.being { font-weight: 700; color: var(--text); }
 .work.bad { border-left: 3px solid var(--bad); padding-left: 8px; background: var(--bad-bg); }
 .work.slow { border-left: 3px solid var(--accent-2); padding-left: 8px; }
@@ -648,7 +657,7 @@ button.fab { border: 0; cursor: pointer; }
 .view:is(.notesv, .linksv) .findbar { border-bottom: 0; }
 .findbar .search.paste { min-height: 40px; padding-inline: 16px; border-radius: 999px; }
 .view:is(.notesv, .linksv) .findbar .btn { min-height: 40px; padding-inline: 16px; }
-.searchchips .chip.on, .diary .chip.on { color: var(--accent-text); }
+:is(.searchchips, .listchips) .chip.on, .diary .chip.on { color: var(--accent-text); }
 
 /* Node settings (config.js) */
 .cfg { max-width: 720px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }

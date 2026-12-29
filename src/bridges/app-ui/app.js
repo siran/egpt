@@ -4,7 +4,7 @@
 // that chat's work queue · #/notes the notes · #/note/<id> one · #/links the links · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
 // in the reader · #/goto/<chat id>/<hit> a search result of another node (find.js hitJson): kept for the chat, replaced by it
 // One view at a time; on a wide screen (wide.js) two: the list stays on the left, the hash names the one on the right.
-import { chatsView, newChatView, chatHref } from './chats.js';
+import { chatsView, newChatView, chatHref, openedChat } from './chats.js';
 import { keepGoto } from './find.js';
 import { chatView } from './chat.js';
 import { readerView } from './reader.js';
@@ -134,7 +134,7 @@ function route() {
   catch (e) { showError(e); current = fallback(); }
   if (list) old.el.replaceWith(current.el);
   else view().replaceChildren(current.el);
-  if (current.chatId) opened(current.chatId);
+  if (current.chatId) { opened(current.chatId); openedChat(current.chatId); }
   markOpen();
   tellViewing();
   focusBox();

@@ -1,6 +1,6 @@
 // chats.js — the chats list and the New-chat picker. Linked to several nodes, the list is every node's, merged (nodes.js).
 import { api, BASE } from './api.js';
-import { h, header, whenShort, dayKey, showError, face, tabbed } from './dom.js';
+import { h, header, whenShort, dayKey, showError, face, tabbed, chipRow } from './dom.js';
 import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
@@ -15,9 +15,16 @@ import { t } from './i18n.js';
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = [['recent', () => t('Recent')], ['name', () => t('A–Z')], ['network', () => t('Network')]];
-const RESTART_MS = 90_000;
+const RESTART_MS = 90_000, FILTER_KEY = 'egpt-chats-filter';
 const SORT_KEY = 'egpt-chats-sort', CACHE_KEY = 'egpt-chats-cache', PINS_KEY = 'egpt-chats-pins', FOLDED_KEY = 'egpt-chats-folded', SEARCH_KEY = 'egpt-chats-search', FOUND_KEY = 'egpt-chats-found', NODE_KEY = 'egpt-chats-node:';
 const REREAD_MS = 15_000, NODES_MS = 30_000;   // other nodes send no event, so they are read at these intervals
+
+// The chosen filters live as long as the page; whether their row is open is kept on the device.
+const picked = { unread: false, net: null };
+// held: the chat opened last. listed: what passed Unread when last drawn; held stays in it.
+let held = null, listed = new Set();
+export function openedChat(id) { if (held?.chat !== id) held = { chat: id }; }
+const hold = (i) => { held = { key: i.key, chat: i.chat }; };
 
 function stored(key, parse, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : parse(v); } catch (e) { showError(e); return fallback; }
@@ -148,10 +155,14 @@ export function chatsView() {
   const more = h('button', { type: 'button', class: 'icon menubtn', 'aria-haspopup': 'true', 'aria-expanded': 'false', 'aria-label': t('Menu'), onclick: () => (top.el.hidden ? openTop() : top.close()) }, icon('ellipsis-vertical'), badge);
   const top = rowMenu({ cls: 'dropdown topmenu', toggle: more, onClose: () => more.setAttribute('aria-expanded', 'false') });
   const filters = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter results'), hidden: true });
+  const filterButton = h('button', { type: 'button', class: 'icon filterbtn', hidden: true, onclick: () => { filterOpen = !filterOpen; keep(FILTER_KEY, filterOpen ? '1' : '0'); draw(); } }, icon('list-filter'));
+  const filterBar = h('div', { class: 'chips listchips', role: 'group', 'aria-label': t('Filter chats'), hidden: true,
+    onwheel: (e) => { if (!e.deltaY || filterBar.scrollWidth <= filterBar.clientWidth) return; e.preventDefault(); filterBar.scrollLeft += e.deltaY; } });
+  let filterOpen = stored(FILTER_KEY, (v) => v === '1', false), filtering = false, canFilter = false;
   const menu = rowMenu({ pane: () => el }), holding = press();
   const el = h('section', { class: 'view chats' },
-    h('header', { class: 'bar top' }, search, offlineBadge(), more, top.el),
-    filters, h('div', { class: 'scroll', onscroll: holding.stop, onwheel: () => menu.close() }, list),
+    h('header', { class: 'bar top' }, search, offlineBadge(), filterButton, more, top.el),
+    filterBar, filters, h('div', { class: 'scroll', onscroll: holding.stop, onwheel: () => menu.close() }, list),
     h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const book = pinBook(() => { if (!gone && last) draw(); }), pins = book.keys;
@@ -261,6 +272,7 @@ export function chatsView() {
   const openThere = ({ node, chat, conversation }) => window.egptNative.openChat(node, chat ?? '', chat ? '' : conversation ?? '');
   let left = null;   // seen up to what came meanwhile, when this page is shown again
   async function open(i) {
+    hold(i);
     if (i.start && nodeOfBeing(i.start)) return window.egptNative.openBeing(i.start.at.node, i.start.handle);
     if (i.away) { markRow(i); left = i.key; openThere(i.away); return draw(); }
     if (busy) return;
@@ -268,6 +280,7 @@ export function chatsView() {
     busy = true;
     try {
       const href = i.start ? chatHref((await api('chats', { method: 'POST', body: { being: i.start.handle } })).id) : await doorOf(i);
+      if (held?.key === i.key) held.chat = decodeURIComponent(href.slice(chatHref('').length));
       if (!gone) location.assign(href);
     } catch (e) { showError(e); } finally { busy = false; }
   }
@@ -349,9 +362,10 @@ export function chatsView() {
     const key = pinOf(i), on = key != null;
     const main = chatRow(i, marks, { guest, tag: archived(i) && !!search.value.trim(), pinned: on && !archived(i), beings: speaking, node: nodeOf(i), open });
     drawnRows.push([main, i]);
+    if (!guest) holding.hold(main, { open: (e) => options(i, main, e.clientX || e.clientY ? e : main) });
+    // After the hold, which prevents the click that ends it. A button holds in open().
+    if (i.chat) main.addEventListener('click', (e) => { if (e.defaultPrevented) return; hold(i); if (i.at && !guest) markRow(i); });
     if (guest) return main;
-    holding.hold(main, { open: (e) => options(i, main, e.clientX || e.clientY ? e : main) });
-    if (i.at) main.addEventListener('click', (e) => { if (!e.defaultPrevented) markRow(i); });
     const moves = () => ['up', 'down'].map((dir) => {
       const off = !(dir === 'up' ? up : down);
       const button = h('button', { type: 'button', class: 'move', 'aria-label': dir === 'up' ? t('Move {title} up', { title: i.title }) : t('Move {title} down', { title: i.title }), title: dir === 'up' ? t('Move up') : t('Move down'), disabled: off, onclick: () => move(key, dir) }, icon(dir === 'up' ? 'arrow-up' : 'arrow-down'));
@@ -383,6 +397,37 @@ export function chatsView() {
     name: (a, b) => fold(a.title).localeCompare(fold(b.title)) || byRecent(a, b),
     network: (a, b) => netLabel(a.surface).localeCompare(netLabel(b.surface)) || byRecent(a, b),
   };
+  const holds = (i) => !!held && (i.key === held.key || (held.chat != null && isChat(i, held.chat)));
+  const onNet = (i) => !picked.net || netLabel(i.surface) === picked.net;
+  const passes = (i) => !filtering || (onNet(i) && (!picked.unread || freshOf(marks, i) > 0 || (listed.has(i.key) && holds(i))));
+  function choose(next) {
+    Object.assign(picked, next);
+    held = null;
+    listed = new Set();
+    list.parentNode.scrollTop = 0;
+    draw();
+  }
+  // nets: netLabel → a surface of it, the one with most chats first.
+  function drawChips(nets) {
+    const on = filterOpen && canFilter, at = filterBar.scrollLeft;
+    if (on) {
+      const count = rows.filter((i) => archived(i) === viewing && onNet(i) && freshOf(marks, i) > 0).length;
+      const chip = (label) => ({ key: label, label, icon: netIcon(nets.get(label) ?? label.toLowerCase()) });
+      const unread = { label: t('Unread'), on: picked.unread, pick: () => choose({ unread: !picked.unread }), tail: count ? h('span', { class: 'unread n' }, count > 99 ? '99+' : String(count)) : null };
+      chipRow(filterBar, [...nets.keys()].map(chip), picked.net ? chip(picked.net) : null, (c) => choose({ net: c?.key ?? null }), [unread]);
+    } else filterBar.replaceChildren();
+    filterBar.hidden = !on;
+    filterBar.scrollLeft = at;
+    const marked = filtering && !filterOpen, label = marked ? t('Filter chats, on') : t('Filter chats');
+    filterButton.hidden = !canFilter;
+    filterButton.className = marked ? 'icon filterbtn on' : 'icon filterbtn';
+    filterButton.setAttribute('aria-label', label);
+    filterButton.setAttribute('title', label);
+    filterButton.setAttribute('aria-expanded', String(on));
+  }
+  const noneLeft = () => h('div', { class: 'empty' },
+    h('p', {}, !picked.net ? t('No unread chats.') : picked.unread ? t('No unread chats on {network}.', { network: picked.net }) : t('No chats on {network}.', { network: picked.net })),
+    h('button', { type: 'button', class: 'btn', onclick: () => choose({ unread: false, net: null }) }, t('Show all')));
   let drawn = '';
   let speaking = [];
   function draw() {
@@ -395,25 +440,35 @@ export function chatsView() {
     rows = mergeRows(items, awayNodes().map((n) => ({ node: n.node, down: down(n), items: dataOf(n.node)?.items ?? [] })), hereDown())
       .filter((i) => guest || !i.own || i.last_ts || pinOf(i));   // a being never talked to is in New chat, unless pinned
     if (last !== null && !guest) rows.push(...unmet());
-    const away = rows.filter((i) => archived(i));
-    if (viewing && !away.length) viewing = false;
-    const hits = rows.filter((i) => (q ? fold(i.title).includes(q) : archived(i) === viewing)).sort(ORDER[sort]);
-    const byPin = new Map(hits.map((i) => [pinOf(i), i]));
-    const top = [...pins].flatMap((k) => byPin.get(k) ?? []), rest = hits.filter((i) => !pinOf(i));
+    if (viewing && !rows.some(archived)) viewing = false;
+    const many = new Map();
+    for (const i of rows) if (archived(i) === viewing) { const n = netLabel(i.surface); many.set(n, [i.surface, (many.get(n)?.[1] ?? 0) + 1]); }
+    const nets = new Map([...many].sort(([a, [, x]], [b, [, y]]) => y - x || a.localeCompare(b)).map(([n, [surface]]) => [n, surface]));
+    // A guest with one network has nothing to choose.
+    canFilter = last !== null && (!guest || new Set(rows.map((i) => netLabel(i.surface))).size > 1);
+    filtering = canFilter && (picked.unread || !!picked.net);
     const head = (...kids) => h('div', { class: 'group' }, ...kids);
     let label = null;
     ordering &&= rows.filter(pinOf).length > 1;
     remember();
     const open = openShown && !document.hidden ? rows.find(isOpen) : null;
     if (open && freshOf(marks, open)) { markRow(open); Object.assign(marks, loadSeen()); }
+    const kin = rows.filter(passes);
+    if (last !== null) listed = new Set(picked.unread ? kin.map((i) => i.key) : []);
+    const away = kin.filter(archived);
+    const named = rows.filter((i) => (q ? fold(i.title).includes(q) : archived(i) === viewing));
+    const hits = named.filter(passes).sort(ORDER[sort]);
+    const byPin = new Map(hits.map((i) => [pinOf(i), i]));
+    const top = [...pins].flatMap((k) => byPin.get(k) ?? []), rest = hits.filter((i) => !pinOf(i));
     // An unchanged redraw is skipped, so a tap on a row is not lost.
-    const showing = JSON.stringify([search.value, sort, guest, viewing, ordering, silent, last === null, [...pins], [...folded], beings, savedCount(), linked, dayKey(Date.now()),
-      rows.map((i) => [i, archived(i), freshOf(marks, i)]), finder.state]);
+    const showing = JSON.stringify([search.value, sort, guest, viewing, ordering, silent, last === null, [...pins], [...folded], beings, savedCount(), linked, dayKey(Date.now()), picked, filterOpen,
+      rows.map((i) => [i, archived(i), freshOf(marks, i), passes(i)]), finder.state]);
     if (showing === drawn) return;
     drawn = showing;
     movers.clear();
     drawnRows.length = 0;
     shown = top.map(pinOf);
+    drawChips(nets);
     const nodes = [
       ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, icon('chevron-left'), ' ', t('Chats'))))] : []),
       ...(sort === 'network' && top.length ? [head(t('Pinned'))] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
@@ -423,7 +478,8 @@ export function chatsView() {
         const heading = now !== label ? [head(h('button', { type: 'button', class: 'fold', 'aria-expanded': String(!closed), onclick: () => fold1(now) }, icon(closed ? 'chevron-right' : 'chevron-down'), netIcon(i.surface), now))] : [];
         label = now;
         return closed ? heading : [...heading, row(i)];
-      })];
+      }),
+      ...(filtering && !hits.length && (!q || named.length) ? [noneLeft()] : [])];
     if (!viewing && !q && away.length) {
       nodes.push(h('button', { type: 'button', class: 'row archived', onclick: () => view(true) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Archived ({n})', { n: away.length }))),
         unreadMark(away.reduce((n, i) => n + freshOf(marks, i), 0))));
@@ -555,7 +611,9 @@ export function chatsView() {
     markOpen();
     if (id && kept && !kept.chats.some((c) => c.id === id)) later();
   }
-  const v = tabbed({ el, back, select, recentEntry, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
+  // Escape (wide.js); false with no filter to clear.
+  const unfilter = () => { if (!filtering) return false; choose({ unread: false, net: null }); return true; };
+  const v = tabbed({ el, back, select, recentEntry, unfilter, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
   if (v.strip) seen.then(() => { v.strip.hidden = guest; });
   return v;
 }

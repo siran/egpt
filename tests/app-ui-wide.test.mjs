@@ -255,6 +255,20 @@ describe('a desktop', () => {
     expect([search.value, doc.activeElement]).toEqual(['', null]);
   });
 
+  it('Esc clears the search, then the list\'s filters', async () => {
+    await app();
+    const search = listEl().querySelector('input.search');
+    const filter = () => listEl().querySelector('.listchips').querySelectorAll('.chip.on').length;
+    listEl().querySelector('.filterbtn').click();
+    listEl().querySelector('.listchips').querySelectorAll('.chip')[0].click();
+    search.value = 'sa';
+    key('Escape', { target: search });
+    expect([search.value, filter()]).toEqual(['', 1]);
+    expect(key('Escape').defaultPrevented).toBe(true);
+    expect(filter()).toBe(0);
+    expect(key('Escape').defaultPrevented).toBe(false);
+  });
+
   it('narrow, none of the keys', async () => {
     media.wide = false;
     await app();

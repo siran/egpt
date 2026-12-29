@@ -997,3 +997,199 @@ describe('the list is live: no reload button, no blank on open', () => {
     v.dispose();
   });
 });
+
+describe('the list\'s filters: unread and network', () => {
+  const OPEN = 'egpt-chats-filter';
+  const byClass = (v, c) => v.el.find((e) => e.className.split(' ').includes(c));
+  const button = (v) => byClass(v, 'filterbtn');
+  const bar = (v) => byClass(v, 'listchips');
+  const chips = (v) => bar(v).all((e) => e.tagName === 'button');
+  const label = (c) => c.find((k) => k.className === 'label').text();
+  const chip = (v, name) => chips(v).find((c) => label(c) === name);
+  const tap = (e) => e.dispatchEvent(new Event('click', { cancelable: true }));
+  const listText = (v) => byClass(v, 'list').text();
+  const showAll = (v) => v.el.find((e) => e.tagName === 'button' && e.text() === 'Show all');
+  const refresh = async () => { doc.dispatchEvent(new Event('visibilitychange')); await flush(); };
+  const unreadIn = (key, ins) => { convs.find((c) => c.conversation === key).in = ins; };
+  async function opened() {
+    const r = await show();
+    tap(button(r.v));
+    return { ...r, pick: (name) => tap(chip(r.v, name)) };
+  }
+  beforeEach(() => {
+    convs.find((c) => c.conversation === TG).title = 'Trabajo';
+    store.set('egpt-chats-seen', JSON.stringify({ init: true, seen: { [WA]: [100, 1], [TG]: [100, 1], 'whatsapp/alfa': [100, 1] } }));
+    unreadIn(WA, [200]); unreadIn(TG, [200, 300]);
+  });
+
+  it('the button opens and closes a row of chips; Unread first, then the list\'s networks, most chats first; whether it is open is kept', async () => {
+    let { v } = await show();
+    expect([button(v).hidden, bar(v).hidden, button(v)['aria-expanded']]).toEqual([false, true, 'false']);
+    expect(button(v).find((e) => e['data-icon'] === 'list-filter')).toBeTruthy();
+    tap(button(v));
+    expect([bar(v).hidden, button(v)['aria-expanded'], store.get(OPEN)]).toEqual([false, 'true', '1']);
+    expect(chips(v).map(label)).toEqual(['Unread', 'WhatsApp', 'App', 'Matrix', 'Signal', 'Telegram']);
+    expect(chip(v, 'Telegram').find((e) => e.className === 'net telegram')).toBeTruthy();
+    expect(chip(v, 'Unread').find((e) => e.className === 'unread n').text()).toBe('2');
+    expect(chip(v, 'WhatsApp').find((e) => e.className === 'unread n')).toBeNull();
+    v.dispose();
+    ({ v } = await show());
+    expect(bar(v).hidden).toBe(false);
+    tap(button(v));
+    expect([bar(v).hidden, store.get(OPEN)]).toEqual([true, '0']);
+    v.dispose();
+  });
+
+  it('Unread combines with one network; tapping again clears; the button is marked only while the row is closed over a chosen filter', async () => {
+    const { v, names, pick } = await opened();
+    pick('Unread');
+    expect(names()).toEqual(['telegram:Trabajo', 'whatsapp:Familia']);
+    pick('WhatsApp');
+    expect(names()).toEqual(['whatsapp:Familia']);
+    expect([chip(v, 'Unread')['aria-pressed'], chip(v, 'WhatsApp')['aria-pressed']]).toEqual(['true', 'true']);
+    pick('Telegram');
+    expect(names()).toEqual(['telegram:Trabajo']);
+    expect(chip(v, 'WhatsApp')['aria-pressed']).toBe('false');
+    expect(button(v).className).toBe('icon filterbtn');
+    tap(button(v));
+    expect([button(v).className, button(v)['aria-label']]).toEqual(['icon filterbtn on', 'Filter chats, on']);
+    tap(button(v));
+    pick('Telegram'); pick('Unread');
+    expect(names()).toHaveLength(8);
+    tap(button(v));
+    expect(button(v).className).toBe('icon filterbtn');
+    v.dispose();
+  });
+
+  it('a chat opened while Unread is on stays until another is opened or the filter changes; new messages bring chats in', async () => {
+    let { v, names, pick, rows } = await opened();
+    pick('Unread');
+    const read = async () => (await import('../src/bridges/app-ui/unread.js')).markSeen(WA, [200]);
+    tap(rows().find((r) => r.href === '#/chat/app%3Awren.bbbbbbbbbbbb'));
+    await read();   // as the chat does
+    await refresh();
+    expect(names()).toEqual(['telegram:Trabajo', 'whatsapp:Familia']);
+    v.dispose();
+    const { openedChat } = await import('../src/bridges/app-ui/chats.js');
+    openedChat('app:wren.bbbbbbbbbbbb');   // the route says the same chat again
+    ({ v, names, rows } = await show());
+    expect(names()).toEqual(['telegram:Trabajo', 'whatsapp:Familia']);
+    unreadIn('whatsapp/alfa', [400]);
+    await refresh();
+    expect(names()).toEqual(['telegram:Trabajo', 'whatsapp:Alfa', 'whatsapp:Familia']);
+    openedChat('app:egpt');
+    await refresh();
+    expect(names()).toEqual(['telegram:Trabajo', 'whatsapp:Alfa']);
+    v.dispose();
+  });
+
+  it('a conversation with no door, opened under Unread, stays too', async () => {
+    const { v, names, pick, rows } = await opened();
+    pick('Unread');
+    tap(rows()[0]);
+    await flush();
+    const { openedChat } = await import('../src/bridges/app-ui/chats.js');
+    openedChat('app:e.dddddddddddd');
+    (await import('../src/bridges/app-ui/unread.js')).markSeen(TG, [200, 300]);
+    convs.find((c) => c.conversation === TG).chat = 'app:e.dddddddddddd';
+    await refresh();
+    expect(names()).toContain('telegram:Trabajo');
+    v.dispose();
+  });
+
+  it('kept while the page lives, cleared when the app starts new', async () => {
+    let { v, names, pick } = await opened();
+    pick('Telegram');
+    v.dispose();
+    ({ v, names } = await show());
+    expect(names()).toEqual(['telegram:Trabajo']);
+    v.dispose();
+    vi.resetModules();
+    ({ v, names } = await show());
+    expect(names()).toHaveLength(8);
+    expect(bar(v).hidden).toBe(false);
+    v.dispose();
+  });
+
+  it('pinned chats obey it; Archived counts what passes; the search combines with it for titles', async () => {
+    store.set('egpt-chats-pins', JSON.stringify(['signal/z', 'whatsapp/alfa']));
+    store.set('egpt-chats-archived', JSON.stringify(['whatsapp/gone', 'matrix/!p']));
+    const { v, names, pick, type, rows } = await opened();
+    const archivedRow = () => rows().find((r) => r.classList.contains('archived'));
+    expect(archivedRow().text()).toBe('Archived (2)');
+    pick('WhatsApp');
+    expect(names().filter((n) => n.startsWith('whatsapp:'))).toEqual(['whatsapp:Alfa', 'whatsapp:Familia']);
+    expect(names()).not.toContain('other:Zeta');
+    expect(archivedRow().find((k) => k.className === 'title').text()).toBe('Archived (1)');
+    await type('fam');
+    expect(names()).toEqual(['whatsapp:Familia']);
+    await type('');
+    v.dispose();
+  });
+
+  it('nothing passes: it says so, with Show all', async () => {
+    convs.forEach((c) => { delete c.in; });
+    const { v, names, pick, type, rows } = await opened();
+    pick('Unread');
+    expect([rows(), listText(v)]).toEqual([[], 'No unread chats.Show all']);
+    pick('Signal');
+    expect(listText(v)).toBe('No unread chats on Signal.Show all');
+    pick('Unread');
+    expect(names()).toEqual(['other:Zeta']);
+    await type('fam');
+    expect(listText(v)).toBe('No chats on Signal.Show all');
+    await type('nada');
+    expect(listText(v)).toBe('No chat matches.');
+    await type('fam');
+    tap(showAll(v));
+    expect(names()).toEqual(['whatsapp:Familia']);
+    v.dispose();
+  });
+
+  it('headings and folding work inside a filter', async () => {
+    const { v, names, groups, pick, sortBy } = await opened();
+    sortBy('network');
+    pick('WhatsApp');
+    expect(groups()).toEqual(['WhatsApp']);
+    tap(v.el.find((e) => e.className === 'fold'));
+    expect([names(), groups()]).toEqual([[], ['WhatsApp']]);
+    expect(showAll(v)).toBeNull();
+    v.dispose();
+  });
+
+  it('a chat unread on another node passes', async () => {
+    window.egptNative = { nodeBeings: () => JSON.stringify([{ node: 'n1', name: 'kg', here: true, up: true, beings: [] }, { node: 'n2', name: 'do', here: false, up: true, beings: [] }]),
+      openChat: vi.fn(), nodeRead: (node, path, id) => setImmediate(() => {
+        const body = path === 'conversations' ? [{ conversation: 'matrix/!far', title: 'Lejos', surface: 'matrix', beings: beings('e'), last_ts: 1, chat: null, in: [500] }] : [];
+        window.dispatchEvent(Object.assign(new Event('egpt-node-read'), { detail: { id, status: 200, body: JSON.stringify(body) } }));
+      }) };
+    store.set('egpt-chats-seen', JSON.stringify({ init: true, nodes: { n2: true }, seen: {} }));
+    convs.forEach((c) => { delete c.in; });
+    const { v, names, pick } = await opened();
+    pick('Unread');
+    expect(names()).toEqual(['matrix:Lejos']);
+    v.dispose();
+  });
+
+  it('a guest has the button only when its chats are on more than one network', async () => {
+    role = 'guest';
+    chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000 }];
+    let { v } = await show();
+    expect([button(v).hidden, bar(v).hidden]).toEqual([true, true]);
+    v.dispose();
+    chats.push({ id: 'app:g.maria.fam', title: 'Fam', being: 'e', conversation: WA, surface: 'whatsapp', last_ts: 1 });
+    ({ v } = await show());
+    expect(button(v).hidden).toBe(false);
+    v.dispose();
+  });
+
+  it('in Spanish', async () => {
+    store.set('egpt-lang', 'es');
+    convs.forEach((c) => { delete c.in; });
+    const { v, pick } = await opened();
+    expect(label(chips(v)[0])).toBe('No leídos');
+    pick('No leídos');
+    expect(listText(v)).toBe('No hay chats sin leer.Ver todos');
+    v.dispose();
+  });
+});
