@@ -407,7 +407,7 @@ export function chatsView() {
     list.parentNode.scrollTop = 0;
     draw();
   }
-  // nets: netLabel → a surface of it, in the network sort's order.
+  // nets: netLabel → a surface of it, the one with most chats first.
   function drawChips(nets) {
     const on = filterOpen && canFilter, at = filterBar.scrollLeft;
     if (on) {
@@ -441,7 +441,9 @@ export function chatsView() {
       .filter((i) => guest || !i.own || i.last_ts || pinOf(i));   // a being never talked to is in New chat, unless pinned
     if (last !== null && !guest) rows.push(...unmet());
     if (viewing && !rows.some(archived)) viewing = false;
-    const nets = new Map(rows.filter((i) => archived(i) === viewing).map((i) => [netLabel(i.surface), i.surface]).sort(([a], [b]) => a.localeCompare(b)));
+    const many = new Map();
+    for (const i of rows) if (archived(i) === viewing) { const n = netLabel(i.surface); many.set(n, [i.surface, (many.get(n)?.[1] ?? 0) + 1]); }
+    const nets = new Map([...many].sort(([a, [, x]], [b, [, y]]) => y - x || a.localeCompare(b)).map(([n, [surface]]) => [n, surface]));
     // A guest with one network has nothing to choose.
     canFilter = last !== null && (!guest || new Set(rows.map((i) => netLabel(i.surface))).size > 1);
     filtering = canFilter && (picked.unread || !!picked.net);

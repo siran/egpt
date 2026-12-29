@@ -1028,7 +1028,7 @@ describe('the list\'s filters: unread and network', () => {
     expect(button(v).find((e) => e['data-icon'] === 'list-filter')).toBeTruthy();
     tap(button(v));
     expect([bar(v).hidden, button(v)['aria-expanded'], store.get(OPEN)]).toEqual([false, 'true', '1']);
-    expect(chips(v).map(label)).toEqual(['Unread', 'App', 'Matrix', 'Signal', 'Telegram', 'WhatsApp']);
+    expect(chips(v).map(label)).toEqual(['Unread', 'WhatsApp', 'App', 'Matrix', 'Signal', 'Telegram']);
     expect(chip(v, 'Telegram').find((e) => e.className === 'net telegram')).toBeTruthy();
     expect(chip(v, 'Unread').find((e) => e.className === 'unread n').text()).toBe('2');
     expect(chip(v, 'WhatsApp').find((e) => e.className === 'unread n')).toBeNull();
