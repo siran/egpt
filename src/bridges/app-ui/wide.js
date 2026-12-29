@@ -108,7 +108,7 @@ export function deskInput(panes) {
         search.value = '';
         search.dispatchEvent(new Event('input'));
         search.blur();
-      } else return;
+      } else if (!list.unfilter?.()) return;
     } else if (e.key === 'Tab' && e.ctrlKey && !e.altKey && !e.metaKey) {
       cycle(e.shiftKey ? -1 : 1);
     } else if (arrow && e.altKey && !e.ctrlKey && !e.metaKey) {
