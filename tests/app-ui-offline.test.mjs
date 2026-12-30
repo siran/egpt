@@ -100,7 +100,7 @@ describe('sw.js, the page\'s files', () => {
     expect([...w.boxes.keys()].filter((k) => k.startsWith('egpt-shell-'))).toEqual(['egpt-shell-B']);
   });
 
-  it('a tap before the new version is complete waits for it', async () => {
+  it('a start is not held back by a newer version still coming: the set in hand at once, the new one at the next opening', async () => {
     const { n, w } = await installed();
     n.v = 'B';
     let release;
@@ -112,10 +112,10 @@ describe('sw.js, the page\'s files', () => {
     let got = null;
     reply.then(async (r) => { got = await r.text(); });
     await flush();
-    expect(got).toBeNull();
+    expect(got).toBe('page A');
     release();
     await flush();
-    expect(got).toBe('page B');
+    expect(await slow.visit()).toBe('page B');
     await whole(slow, 'B');
   });
 
@@ -128,6 +128,7 @@ describe('sw.js, the page\'s files', () => {
     expect(await w.visit()).toBe('page A');
     await whole(w, 'A');
     n.cut = null;
+    expect(await w.visit()).toBe('page A');
     expect(await w.visit()).toBe('page B');
     await whole(w, 'B');
   });
@@ -147,7 +148,9 @@ describe('sw.js, the page\'s files', () => {
     n.cut = '/app/ui/a.js';
     await w.ask('/app/status');
     n.cut = null;
-    expect(await worker(n.fetch, w.boxes).visit()).toBe('page B');
+    const restarted = worker(n.fetch, w.boxes);
+    expect(await restarted.visit()).toBe('page A');
+    expect(await restarted.visit()).toBe('page B');
   });
 
   it('a phone with no copy gets the node\'s page, and keeps a set for the next time', async () => {
@@ -216,7 +219,7 @@ describe('sw.js', () => {
     expect(await w.store.get(`${ORIGIN}/app/chats`).text()).toBe('v1');
   });
 
-  it('a node that never answers: the page and its files come from the copy at once, data after 6 s; a newer version known and not downloaded waits 2 s', async () => {
+  it('a node that never answers: the page and its files come from the copy at once, data after 6 s; a newer version known and not downloaded does not hold it', async () => {
     const { w } = await installed();
     w.store.set(`${ORIGIN}/app/status`, new Response('old'));
     const hang = worker(() => new Promise(() => {}), w.boxes);
@@ -232,10 +235,6 @@ describe('sw.js', () => {
     await (await hang.boxes.get('egpt-shell')).set(`${ORIGIN}/app/ui/__state`, new Response(JSON.stringify({ use: 'egpt-shell-A', latest: 'B' })));
     const again = worker(() => new Promise(() => {}), w.boxes);
     note('newer', again.open('/app/ui/').reply);
-    await flush();
-    await vi.advanceTimersByTimeAsync(1999);
-    expect(got).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(1);
     await flush();
     expect(got[2]).toBe('newer page A');
   });
