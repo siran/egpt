@@ -1746,7 +1746,7 @@ ${more}`, 'utf8');
     .filter(({ on }) => on.length)
     .map(({ r, on }) => ({ conversation: `${r.surface}/${r.jid}`, title: r.pushedName, surface: r.surface,
       beings: on.sort((a, b) => (b === defaultBeingOf(r.entry)) - (a === defaultBeingOf(r.entry))).map((b) => { const { handle, emoji } = appBeingOf(b); return { handle, emoji }; }), last_ts: Math.round(r.recency),
-      transcript: appTranscriptOf(r.surface, r.slug, r.entry) }));
+      transcript: appTranscriptOf(r.surface, r.slug, r.entry), dir: slugDir(r.surface, r.slug) }));
   let appHead = null;
   const appHealth = () => {
     const limbs = { beeper: [...bridgeByEndpoint.values()], telegram: [telegramPort].filter(Boolean), http: [httpPort].filter(Boolean), mcp: [mcpPort].filter(Boolean) };

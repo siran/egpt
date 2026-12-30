@@ -121,6 +121,8 @@
 //   GET  /app/diary/<YYYY-MM-DD>?tz=<min east of UTC> → [{ts, kind: media|voice|link|note, chat?: {id, title}, msg?: {wid?, ts, who, mine?, text, trunc?}, name?, type?, title?, url?, thumb_url?, from?, caption?, note?}]:
 //                                                    that local day's files, links and changed notes (a diary-* note left out), newest first; chat.id: an app chat's, else
 //                                                    a conversation's; msg: the message it came in; operator devices only, else 403
+//   GET  /app/diary/<YYYY-MM>?zone=<IANA zone>        → {month, days: [YYYY-MM-DD, …]}: ascending, the local days of the month (by the zone's rules)
+//                                                    whose timeline is not empty; 400 bad month, unknown or no zone; operator devices only, else 403
 //   GET  /app/avatar?conversation=<surface/id>[&person=<name>]&v=<pic> → the conversation's picture, or that of a person in
 //                                                    it (a door's message: name, pic) (app-pics.mjs; jpeg, png, webp or gif, 1 MB at
 //                                                    most, as its chat app has it); 404 none; operator devices only, else 403. An
@@ -255,6 +257,7 @@ const VIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; 
 const FOLDER_IDS_MAX = 10_000;
 const MEDIA_PAGE = 60, MEDIA_PAGE_MAX = 200, CAPTION_MAX = 80;
 const COPY_MS = 2000, HIT_TEXT_MAX = 2000;   // two accounts' stamps of one message can differ by this much
+const FOLDERS_AT_ONCE = 16;   // media listings read together
 const RESOLVE_MAX = 40, RESOLVE_LEN = 300;
 const BARE_DIRS = ['', 'desktop', 'files', 'media', 'handoffs'];   // where a bare file name is looked for
 
@@ -371,7 +374,7 @@ export async function startAppBridge({
   botName = () => null,
   pics = null,                // app-pics.mjs createAppPics: a conversation's picture; null: no `pic`, /app/avatar 404
   onChat = async () => {},    // awaited by POST /app/chats; makes that being resident
-  conversations = async () => [],   // (being key, or null: every being) → [{ conversation, title, surface, beings, last_ts, transcript (its path) }] a door may open, newest first
+  conversations = async () => [],   // (being key, or null: every being) → [{ conversation, title, surface, beings, last_ts, transcript (its path), dir? (its folder) }] a door may open, newest first
   onDoor = async () => null,  // ({ chatId, being, conversation }) → the door, made if new: { surface, conversation, title }; null: no such conversation
   doorOf = async () => null,  // (chatId) → that door's { surface, conversation, title, transcript (its path), readOnly (why it takes no line, or null) } now, or null: its alias is gone
   transcripts = null,         // { read: async (path) → its text or null, onRecord: (fn({ path, entry } | { path, being, streaming })),
@@ -1230,14 +1233,15 @@ export async function startAppBridge({
     return json(res, 200, items);
   }
   const LINK_RE = /https?:\/\/[^\s<>"'`]+/gi;
-  function linksIn(chat, before, from = -Infinity) {
+  // dayOf: an address is one entry per day.
+  function linksIn(chat, before, from = -Infinity, dayOf = () => 0) {
     const found = new Map();
-    for (const m of panels.since(chat, 0).messages) {
+    for (const m of chat.log) {
       if (m.kind === 'work' || m.working || m.ts >= before || m.ts < from || typeof m.text !== 'string') continue;
       for (const raw of m.text.match(LINK_RE) ?? []) {
-        const u = raw.replace(/[.,;:!?)\]}]+$/, '');
-        if (!/^https?:\/\/[^/.]+\./i.test(u) || (found.get(u)?.ts ?? -1) >= m.ts) continue;
-        found.set(u, { url: u, ts: m.ts, msg_id: m.id, from: m.from });
+        const u = raw.replace(/[.,;:!?)\]}]+$/, ''), key = `${dayOf(m.ts)} ${u}`;
+        if (!/^https?:\/\/[^/.]+\./i.test(u) || (found.get(key)?.ts ?? -1) >= m.ts) continue;
+        found.set(key, { url: u, ts: m.ts, msg_id: m.id, from: m.from === 'being' ? handleOf(m.being ?? chat.being) : m.from });
       }
     }
     return found;
@@ -1246,12 +1250,24 @@ export async function startAppBridge({
     const { before, limit } = pageOf(url);
     return json(res, 200, [...linksIn(chat, before).values()].sort((a, b) => b.ts - a.ts).slice(0, limit));
   }
+  // Kept per folder while its index files stay as they were; their names while the folder does.
+  const indexed = new Map();
   async function mediaEntries(dir) {
+    const media = join(dir, 'media');
+    const at = await stat(media).catch(() => null);
+    if (!at) return [];
+    const was = indexed.get(dir);
+    const names = was?.mtimeMs === at.mtimeMs ? was.names : (await readdir(media).catch(() => [])).filter((x) => /^index(\.[^.]+)?\.md$/.test(x));
+    const stats = await Promise.all(names.map((n) => stat(join(media, n)).catch(() => null)));
+    const key = stats.map((st, i) => `${names[i]} ${st?.mtimeMs} ${st?.size}`).join('\n');
+    if (was?.key === key) { was.mtimeMs = at.mtimeMs; was.names = names; return was.entries; }
     const entries = new Map();
-    for (const n of (await readdir(join(dir, 'media')).catch(() => [])).filter((x) => /^index(\.[^.]+)?\.md$/.test(x))) {
-      for (const e of parseMediaIndex(await readFile(join(dir, 'media', n), 'utf8').catch(() => ''))) if (!entries.has(e.name)) entries.set(e.name, e);
+    for (const n of names) {
+      for (const e of parseMediaIndex(await readFile(join(media, n), 'utf8').catch(() => ''))) if (!entries.has(e.name)) entries.set(e.name, e);
     }
-    return oneCopy([...entries.values()]);
+    const out = oneCopy([...entries.values()]);
+    indexed.set(dir, { mtimeMs: at.mtimeMs, names, key, entries: out });
+    return out;
   }
   // The same bytes filed twice (another account heard them): the operator's copy is kept.
   function oneCopy(entries) {
@@ -1277,14 +1293,9 @@ export async function startAppBridge({
     return { ...(from ? { from } : {}), ...(caption ? { caption } : {}) };
   }
   const mediaUrl = (id) => `/app/files/${encodeURIComponent(id)}`;
-  async function diaryCall(req, res, who, day, url) {
-    if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
-    const dm = /^(\d{4})-(\d\d)-(\d\d)$/.exec(day ?? '');
-    const tz = url.searchParams.has('tz') ? Number(url.searchParams.get('tz')) : 0;
-    if (!dm || !Number.isInteger(tz) || Math.abs(tz) > 14 * 60) return json(res, 400, { error: 'a day YYYY-MM-DD, tz: minutes east of UTC' });
-    const from = Date.UTC(+dm[1], +dm[2] - 1, +dm[3]) - tz * 60_000, to = from + 86_400_000;
-    if (new Date(from + tz * 60_000).toISOString().slice(0, 10) !== day) return json(res, 400, { error: 'not a date' });
-    const out = [], dirs = new Set();
+  // What the timeline holds in [from, to), for a day and for a month: take(ts, make, there) per thing; there() false:
+  // not listed. dayOf(ts): a folder counts on a thing's day only if touched on that day or later.
+  async function gather(who, from, to, dayOf, take) {
     const msgOf = (m, wid, ts, sender, words) => {
       const said = mirror.worded(sender, words);
       const text = String(m ? m.text : said.text);
@@ -1292,38 +1303,81 @@ export async function startAppBridge({
       const id = m?.wid ?? wid;
       return { ...(id != null ? { wid: String(id) } : {}), ts: m?.ts ?? ts, who: by, ...(mine ? { mine } : {}), text: text.slice(0, HIT_TEXT_MAX), ...(text.length > HIT_TEXT_MAX ? { trunc: true } : {}) };
     };
-    // at: the chat's platform id, which display ids are keyed by.
-    const folder = async (id, title, chat = null, at = null) => {
-      const conv = await folderFor(id, who);
-      if (!conv || dirs.has(conv.dir)) return;
-      dirs.add(conv.dir);
-      for (const e of await mediaEntries(conv.dir)) {
-        if (e.ts < from || e.ts >= to) continue;
-        const f = (await inFolder(conv.dir, `media/${e.name}`)).st?.isFile();
-        if (!f) continue;
-        const url = mediaUrl(folderFileId(conv.id, `media/${e.name}`));
-        const wid = e.msgId == null ? null : msgIds ? msgIds.displayOf(at, e.msgId) : e.msgId;
-        const m = chat?.log.find((x) => x.kind !== 'work' && ((x.file?.path != null && basename(x.file.path) === e.name) || (wid != null && x.wid === wid)));
-        out.push({ ts: e.ts, kind: e.kind === 'audio' ? 'voice' : 'media', chat: { id, title }, msg: msgOf(m, wid, e.ts, e.from, e.caption), name: e.name, type: e.kind, url, ...(/^image\//.test(mimeOf(e.name)) ? { thumb_url: url } : {}), ...labelsOf(e, chat) });
-      }
+    const folders = new Map();   // dir → the first that has it, and when any last did
+    // at: the chat's platform id, which display ids are keyed by. dir: the folder, when the list of conversations says it.
+    const folder = async (id, title, last, chat = null, at = null, dir = null) => {
+      if (last < from) return;
+      const conv = dir ? { id, dir } : await folderFor(id, who);
+      if (!conv) return;
+      const had = folders.get(conv.dir);
+      if (had) had.last = Math.max(had.last, last);
+      else folders.set(conv.dir, { conv, title, last, chat, at });
     };
     for (const c of chats.values()) {
       if (!sees(who, c)) continue;
       const door = await doorNow(c);
       if (c.door && !door) continue;
       const title = cardFor(c, door, who).title;
-      for (const l of linksIn(c, to, from).values()) {
-        const m = c.log.find((x) => x.id === l.msg_id);
-        out.push({ ts: l.ts, kind: 'link', chat: { id: c.chatId, title }, msg: msgOf(m, null, l.ts, String(l.from), ''), title: l.url, url: l.url });
+      for (const l of linksIn(c, to, from, dayOf).values()) {
+        await take(l.ts, () => ({ ts: l.ts, kind: 'link', chat: { id: c.chatId, title }, msg: msgOf(c.log.find((x) => x.id === l.msg_id), null, l.ts, String(l.from), ''), title: l.url, url: l.url }));
       }
-      if ((c.log.at(-1)?.ts ?? 0) >= from) await folder(c.chatId, title, c, c.to);
+      await folder(c.chatId, title, c.log.at(-1)?.ts ?? 0, c, c.to);
     }
-    for (const c of await conversations(null)) if ((c.last_ts ?? 0) >= from) await folder(c.conversation, c.title, null, c.conversation.slice(c.conversation.indexOf('/') + 1));
+    for (const c of await conversations(null)) await folder(c.conversation, c.title, c.last_ts ?? 0, null, c.conversation.slice(c.conversation.indexOf('/') + 1), c.dir);
+    const all = [...folders.values()], listed = [];
+    for (let i = 0; i < all.length; i += FOLDERS_AT_ONCE) listed.push(...await Promise.all(all.slice(i, i + FOLDERS_AT_ONCE).map((f) => mediaEntries(f.conv.dir))));
+    for (const [i, { conv, title, last, chat, at }] of all.entries()) {
+      for (const e of listed[i]) {
+        if (e.ts < from || e.ts >= to || dayOf(e.ts) > dayOf(last)) continue;
+        await take(e.ts, () => {
+          const url = mediaUrl(folderFileId(conv.id, `media/${e.name}`));
+          const wid = e.msgId == null ? null : msgIds ? msgIds.displayOf(at, e.msgId) : e.msgId;
+          const m = chat?.log.find((x) => x.kind !== 'work' && ((x.file?.path != null && basename(x.file.path) === e.name) || (wid != null && x.wid === wid)));
+          return { ts: e.ts, kind: e.kind === 'audio' ? 'voice' : 'media', chat: { id: conv.id, title }, msg: msgOf(m, wid, e.ts, e.from, e.caption), name: e.name, type: e.kind, url, ...(/^image\//.test(mimeOf(e.name)) ? { thumb_url: url } : {}), ...labelsOf(e, chat) };
+        }, async () => (await inFolder(conv.dir, `media/${e.name}`)).st?.isFile());
+      }
+    }
     if (notes) {
       for (const n of (await notes.list(0)).notes) {
-        if (!n.deleted && !n.id.startsWith('diary-') && n.updated >= from && n.updated < to) out.push({ ts: n.updated, kind: 'note', title: n.title || n.id, note: n.id });
+        if (!n.deleted && !n.id.startsWith('diary-') && n.updated >= from && n.updated < to) await take(n.updated, () => ({ ts: n.updated, kind: 'note', title: n.title || n.id, note: n.id }));
       }
     }
+  }
+  // Day i of the month is [bounds[i], bounds[i + 1]), by the zone's own rules; null: no such month or zone.
+  function monthBounds(month, zone) {
+    const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+    if (!m || !zone) return null;
+    let format;
+    try { format = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }); } catch { return null; }
+    const days = new Date(Date.UTC(+m[1], +m[2], 0)).getUTCDate();
+    return Array.from({ length: days + 1 }, (_, i) => {
+      const at = Date.UTC(+m[1], +m[2] - 1, i + 1), date = new Date(at).toISOString().slice(0, 10);
+      let lo = (at - 2 * 86_400_000) / 60_000, hi = (at + 2 * 86_400_000) / 60_000;   // the first minute of that date
+      while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if (format.format(mid * 60_000) < date) lo = mid; else hi = mid; }
+      return hi * 60_000;
+    });
+  }
+  async function monthCall(res, who, month, zone) {
+    const bounds = monthBounds(month, zone);
+    if (!bounds) return json(res, 400, { error: 'a month YYYY-MM, zone: an IANA time zone' });
+    const dayOf = (ts) => bounds.findLastIndex((b) => b <= ts);
+    const found = new Set();
+    await gather(who, bounds[0], bounds.at(-1), dayOf, async (ts, make, there) => {
+      const day = dayOf(ts);
+      if (!found.has(day) && (!there || await there())) found.add(day);
+    });
+    return json(res, 200, { month, days: [...found].sort((a, b) => a - b).map((i) => `${month}-${String(i + 1).padStart(2, '0')}`) });
+  }
+  async function diaryCall(req, res, who, day, url) {
+    if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
+    if (/^\d{4}-\d\d$/.test(day)) return monthCall(res, who, day, url.searchParams.get('zone'));
+    const dm = /^(\d{4})-(\d\d)-(\d\d)$/.exec(day ?? '');
+    const tz = url.searchParams.has('tz') ? Number(url.searchParams.get('tz')) : 0;
+    if (!dm || !Number.isInteger(tz) || Math.abs(tz) > 14 * 60) return json(res, 400, { error: 'a day YYYY-MM-DD, tz: minutes east of UTC' });
+    const from = Date.UTC(+dm[1], +dm[2] - 1, +dm[3]) - tz * 60_000, to = from + 86_400_000;
+    if (new Date(from + tz * 60_000).toISOString().slice(0, 10) !== day) return json(res, 400, { error: 'not a date' });
+    const out = [];
+    await gather(who, from, to, () => 0, async (ts, make, there) => { if (!there || await there()) out.push(make()); });
     return json(res, 200, out.sort((a, b) => b.ts - a.ts));
   }
   async function folderAt(id, path, who) {
@@ -1796,10 +1850,10 @@ export async function startAppBridge({
       if (!url.searchParams.has('being')) {
         const open = await openDoors(), all = await conversations(null);
         pics?.refresh(all.map((c) => c.conversation));
-        return json(res, 200, await Promise.all(all.map(async ({ transcript, ...c }) => ({ ...c, ...picOf(c.conversation), chat: open.get(c.conversation)?.chat.chatId ?? null, ...(await inOf(transcript).then((ts) => ({ ...withIn(ts), ...lastOf(transcript) }))) }))));
+        return json(res, 200, await Promise.all(all.map(async ({ transcript, dir, ...c }) => ({ ...c, ...picOf(c.conversation), chat: open.get(c.conversation)?.chat.chatId ?? null, ...(await inOf(transcript).then((ts) => ({ ...withIn(ts), ...lastOf(transcript) }))) }))));
       }
       const b = beingOf(String(url.searchParams.get('being') ?? '').trim());
-      return b ? json(res, 200, (await conversations(b.key)).map(({ transcript, ...c }) => ({ ...c, ...picOf(c.conversation) }))) : json(res, 404, { error: 'no such being on this node' });
+      return b ? json(res, 200, (await conversations(b.key)).map(({ transcript, dir, ...c }) => ({ ...c, ...picOf(c.conversation) }))) : json(res, 404, { error: 'no such being on this node' });
     }
     const reacting = action === 'messages' && more.length === 2 && more[1] === 'reactions';
     if (what !== 'chats' || (more.length && !reacting)) return json(res, 404, { error: 'not found' });
