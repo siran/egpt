@@ -9,7 +9,7 @@ import { saved, isSaved, parseBody, asHit, elsewhere } from './saved.js';
 import { notes, diaryId } from './notes-store.js';
 import { noteHref, noteHtml, fileTaps } from './notes.js';
 import { isoDay, hasWords } from './linklog.js';
-import { netLabel } from './net.js';
+import { chatKey, chatsOf } from './net.js';
 import { calendar, dateOf, fullDay } from './calendar.js';
 
 const POLL_MS = 60_000;
@@ -34,13 +34,6 @@ export function labelOf(i) {
   if (title.trim() && !AUTO.test(title)) return title;
   const type = { photo: t('Photo'), voice: t('Voice note'), video: t('Video'), document: t('Document') }[typeOf(i)];
   return i.from?.trim() ? t('{type} from {name}', { type, name: i.from }) : type;
-}
-// Same-named chats are told apart by network.
-export const chatKey = (i) => i.chat?.id || i.chat?.title || null;
-export function chatsOf(items) {
-  const seen = [...new Map([...items].sort((a, b) => a.ts - b.ts).filter((i) => i.chat?.title?.trim()).map((i) => [chatKey(i), i])).values()].sort((a, b) => b.ts - a.ts);
-  const net = (id) => (id?.includes('/') ? netLabel(id.split('/')[0]) : 'App');
-  return seen.map((i) => ({ key: chatKey(i), label: seen.some((o) => o !== i && o.chat.title === i.chat.title) ? `${i.chat.title} · ${net(i.chat.id)}` : i.chat.title }));
 }
 // The filter that is no chat: the day's notes alone.
 const NOTES = '\u0001notes';
