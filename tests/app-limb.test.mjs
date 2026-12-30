@@ -545,7 +545,8 @@ describe('files (v0.2)', () => {
     await waitUntil(async () => expect((await note()).reactions).toEqual([{ emoji: '🎧', by: 'wren' }]));
     expect((await note()).transcript).toBeUndefined();
     release();
-    await waitUntil(async () => expect(await note()).toMatchObject({ transcript: true, text: 'hola', reactions: [] }));
+    // The file last: its save writes the message log, which the cleanup must not meet half-written.
+    await waitUntil(async () => expect(await note()).toMatchObject({ transcript: true, text: 'hola', reactions: [], file: { ready: true } }));
   });
 
   it('a file\'s id survives a restart: kept in the message log', async () => {
