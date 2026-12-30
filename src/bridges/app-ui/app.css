@@ -506,8 +506,8 @@ mark { background: var(--mark); color: #000; border-radius: 2px; }
 .dropdown .ico { width: 1.25rem; height: 1.25rem; }
 .worksaid { display: flex; align-items: center; gap: 12px; }
 /* Media or Links (chat-tabs.js) takes the chat's own panes' place */
-.view.chat[data-tab="media"] > :not(.bar):not(.tabpane):not(.viewer),
-.view.chat[data-tab="links"] > :not(.bar):not(.tabpane):not(.viewer) { display: none; }
+.view.chat[data-tab="media"] > :not(.bar):not(.tabpane):not(.viewer):not(.savedscrim):not(.savedtoast),
+.view.chat[data-tab="links"] > :not(.bar):not(.tabpane):not(.viewer):not(.savedscrim):not(.savedtoast) { display: none; }
 .tabpane { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px; }
 .tabpane[hidden] { display: none; }
 .mediagrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; }
@@ -727,3 +727,34 @@ body.appbar-on::after { content: ''; position: fixed; left: 0; right: 0; top: ca
 .appbar .badge { position: absolute; left: calc(100% - 26px); top: 4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--tab-badge); color: var(--tab-onBadge); font-size: calc(var(--tab-size) * 11 / 14); line-height: 16px; letter-spacing: 0.5px; font-weight: 500; text-align: center; }
 body.appbar-on .viewer { bottom: auto; height: var(--view-h); }
 body.appbar-on .chatmenu { bottom: calc(100% - var(--view-h) + 16px); }
+
+/* a saved message (chat.js): a star by its time and an edge on the bubble's outer side, in the bubble's own accent */
+.savedmark { display: none; align-self: center; color: var(--accent); }
+.savedmark .ico { fill: currentColor; vertical-align: 0; }
+.msg.saved .savedmark { display: inline-flex; }
+.msg.saved.theirs .bubble { border-left: 3px solid var(--accent); padding-left: 9px; }
+.msg.saved.mine .bubble { border-right: 3px solid var(--accent); padding-right: 9px; }
+/* a solid own bubble's text colour is lost against the page at its rim: the edge stands inside it */
+:root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) .msg.saved.mine:not(.failed) .bubble { position: relative; border-right: 1px solid transparent; padding-right: 13px; }
+:root:is([data-theme="french-toast"], [data-theme="arabic"], [data-theme="vienna"], [data-theme="italian"]) .msg.saved.mine:not(.failed) .bubble::after { content: ''; position: absolute; top: 8px; bottom: 8px; right: 4px; width: 3px; border-radius: 2px; background: var(--accent); }
+/* "Saved messages" of the chat (savedpanel.js), over it, under its header */
+.savedscrim { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; padding: calc(56px + env(safe-area-inset-top)) 8px 8px; background: rgb(0 0 0 / 0.35); }
+.savedscrim[hidden] { display: none; }
+.savedpanel { display: flex; flex-direction: column; width: 100%; max-width: 560px; max-height: 100%; overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 6px 24px rgb(0 0 0 / 0.3); }
+.savedpanel > .bar { flex: none; min-height: 48px; padding: 4px 8px 4px 16px; }
+.savedpanel h2 { flex: 1; margin: 0; font-size: 1rem; }
+.savedlist { flex: 0 1 auto; }
+.savedrow { display: flex; align-items: flex-start; border-bottom: 1px solid var(--border); }
+.savedrow:last-child { border-bottom: 0; }
+.savedbody { flex: 1; min-width: 0; padding: 10px 0 10px 16px; }
+.savedgo { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.savedwho { display: block; margin-bottom: 2px; color: var(--muted); font-size: 0.8rem; }
+.savedwho b { color: var(--link); font-weight: 600; }
+.savedtext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92rem; }
+.savedtext.open { display: block; }
+.savedmore { min-height: 32px; padding: 0 12px 0 0; }
+.savedmore[hidden] { display: none; }
+.savedacts { flex: none; display: flex; padding: 4px 4px 0 2px; }
+.savedacts button { width: 40px; min-width: 40px; height: 40px; color: var(--muted); }
+.savedacts .pin.unsave { color: var(--accent); font-size: 1.1rem; }
+.view.chat > .savedtoast { bottom: 74px; z-index: 7; }

@@ -125,7 +125,7 @@ export const taskRow = (x, clock, node = false) => {
 
 // now(): { known, all, running, recent }. An operator's device reads the node's registry; where that is refused, the
 // chat's work posts, their running items believed until STALE_MS or until a newer post has them finished.
-export function chatWork(chatOf, changed, { history = false } = {}) {
+export function chatWork(chatOf, changed, { history = false, notes = null } = {}) {
   const tasks = taskStore();
   const posts = new Map();
   let from = null, seq = 0, stopPosts = null;   // 'registry' or 'posts', once known
@@ -136,8 +136,9 @@ export function chatWork(chatOf, changed, { history = false } = {}) {
     return true;
   };
   const watchPosts = () => { stopPosts ??= liveList(() => `work?since=${seq}`, (ev) => { if (saw(ev)) changed(); }, (list) => { list.forEach(saw); changed(); }); };
-  const stopTasks = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (ev.node_work) { tasks.tell(ev.node_work); changed(); } },
-    (list) => { from = 'registry'; tasks.read(list); changed(); }, '?node_work=1', () => { from = 'posts'; watchPosts(); changed(); });
+  // notes: told of a change to the node's notes, on the same stream.
+  const stopTasks = liveList(() => { tasks.reading(); return 'node/work'; }, (ev) => { if (ev.notes_changed) notes?.(); if (ev.node_work) { tasks.tell(ev.node_work); changed(); } },
+    (list) => { from = 'registry'; tasks.read(list); changed(); }, notes ? '?node_work=1&notes=1' : '?node_work=1', () => { from = 'posts'; watchPosts(); changed(); });
   if (history) watchPosts();
   const mine = () => [...posts.values()].filter((m) => m.chat === chatOf()?.id).sort((a, b) => b.seq - a.seq);
 

@@ -83,11 +83,18 @@ export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.c
 export const saved = (() => {
   const known = new Map();
   const busy = new Map();
+  const heard = new Set();
+  const tell = () => { for (const f of heard) f(); };
   const s = { can: false, node: null, loaded: false };   // loaded: count() is the node's word
   let since = 0;
   const take = (n) => {
     const p = SAVED_RE.test(n.id) ? parseBody(n.body) : null;   // not a conflict copy, which would be a second row
-    if (p) known.set(n.id, { rev: n.rev, deleted: !!n.deleted, updated: n.updated, ...p });
+    if (p && !(known.get(n.id)?.rev > n.rev)) known.set(n.id, { rev: n.rev, deleted: !!n.deleted, updated: n.updated, ...p });
+  };
+  const read = async () => {
+    const r = await api(`notes?since=${since}`);
+    for (const n of r.notes) take(n);
+    if (Number.isFinite(r.now)) since = r.now;
   };
   const idOf = (chat, m) => savedId(refOf(chat, m, { node: s.node }), textOf(m));
   Object.assign(s, {
@@ -97,14 +104,25 @@ export const saved = (() => {
         const st = await api('status');
         s.node = st?.node ?? null;
         s.can = st?.you?.role === 'operator';
-        if (!s.can) { known.clear(); since = 0; s.loaded = true; return; }
-        const r = await api(`notes?since=${since}`);
-        for (const n of r.notes) take(n);
-        if (Number.isFinite(r.now)) since = r.now;
+        if (!s.can) { known.clear(); since = 0; } else await read();
         s.loaded = true;
-      } catch { s.can = false; known.clear(); since = 0; s.loaded = false; }
+      } catch (e) {
+        s.can = s.loaded = false;
+        if (e?.status === 401 || e?.status === 403) { known.clear(); since = 0; }   // not on a lost connection
+      }
+      tell();
     },
-    has: (chat, m) => known.get(idOf(chat, m))?.deleted === false,
+    // The notes alone, on the node's word that they changed.
+    async refresh() {
+      if (!s.can) return;
+      try { await read(); tell(); } catch { /* the next load */ }
+    },
+    on(fn) { heard.add(fn); return () => heard.delete(fn); },
+    has: (chat, m) => known.size > 0 && known.get(idOf(chat, m))?.deleted === false,
+    is: (chat, m, id) => idOf(chat, m) === id,
+    // A chat's, newest message first: a door's by its conversation, an own chat's by this node's chat.
+    of: (chat) => s.list().filter(({ ref }) => (chat.conversation ? ref.conversation === chat.conversation : !ref.conversation && ref.chat === chat.id && ref.node === s.node))
+      .sort((a, b) => b.ref.ts - a.ref.ts),
     list: () => [...known].filter(([, x]) => !x.deleted).sort((a, b) => b[1].updated - a[1].updated).map(([id, x]) => ({ id, ...x })),
     count: () => s.list().length,
     toggle(chat, m, mine) {
@@ -119,7 +137,7 @@ export const saved = (() => {
         const off = ref ? cur?.deleted === false : true;   // a tap on a saved one unsaves
         const r = off ? await api(`notes/${id}`, { method: 'DELETE', body: { base_rev: cur?.rev ?? 0 } })
           : await api(`notes/${id}`, { method: 'PUT', body: { body: bodyOf(ref, text), base_rev: cur?.rev ?? 0 } });
-        if (r.conflict) await s.load(); else take(r.note);
+        if (r.conflict) await s.load(); else { take(r.note); tell(); }
       })().catch(showError).finally(() => busy.delete(id));
       busy.set(id, p);
       return p;

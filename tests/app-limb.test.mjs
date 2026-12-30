@@ -2014,7 +2014,7 @@ describe('web UI (v0.4)', () => {
     }
     const sw = await L.byCookie('GET', 'ui/sw.js');
     expect([sw.status, sw.headers.get('content-type')]).toEqual([200, 'text/javascript; charset=utf-8']);
-    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'appbar.js', 'archive.js', 'audio-ready.js', 'chat-tabs.js', 'chat.js', 'chats.js', 'composer.js', 'config.js', 'devices.js', 'diary.js', 'dom.js', 'find.js', 'folder.js', 'forward.js', 'i18n.js', 'icons.js', 'linklog.js', 'links.js', 'markdown.js', 'match.js', 'menu.js', 'net.js', 'nodes.js', 'notes-store.js', 'notes.js', 'offline.js', 'photo.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'select.js', 'sendto.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'uploads.js', 'viewer.js', 'voice.js', 'wide.js', 'work.js']);
+    expect([...seen].sort()).toEqual(['api.js', 'app.css', 'app.js', 'appbar.js', 'archive.js', 'audio-ready.js', 'chat-tabs.js', 'chat.js', 'chats.js', 'composer.js', 'config.js', 'devices.js', 'diary.js', 'dom.js', 'find.js', 'folder.js', 'forward.js', 'i18n.js', 'icons.js', 'linklog.js', 'links.js', 'markdown.js', 'match.js', 'menu.js', 'net.js', 'nodes.js', 'notes-store.js', 'notes.js', 'offline.js', 'photo.js', 'press.js', 'quote.js', 'reader.js', 'saved.js', 'savedpanel.js', 'select.js', 'sendto.js', 'status.js', 'theme.js', 'today.js', 'unread.js', 'uploads.js', 'viewer.js', 'voice.js', 'wide.js', 'work.js']);
   });
 
   it('only flat files of the UI folder: ../ (encoded or not), a folder, a dotfile, an unknown type, a link out are 404', async () => {
