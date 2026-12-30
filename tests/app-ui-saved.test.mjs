@@ -1,6 +1,6 @@
 // app-ui-saved.test.mjs — "Saved messages" in the web UI (app-ui/saved.js): a message starred from the long-press menu is a note
 // of the node's notes store (PUT /app/notes/saved-<hash>), its reference a small YAML block at the end of the body (the one-line JSON of older notes is still read). Ids, body
-// round-trip, Saved in the chats list's ⋮ (only with a saved note), the Saved view, save/unsave/save again, a guest.
+// round-trip, Saved in the chats list's ⋮ (only with a saved note), the Saved view (jump, copy, undo, search), save/unsave/save again, a guest.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { menuItem, said } from './app-ui-menu.helper.mjs';
 
@@ -206,12 +206,12 @@ describe('Saved in the chats list\'s ⋮', () => {
     vi.resetModules();
     expect((await show()).item()).toBeUndefined();
   });
-  it('is there with one, its count beside it, and goes to #/saved; nothing above the list', async () => {
+  it('is there with one, its count beside it, and goes to the Saved view; nothing above the list', async () => {
     await savedNote();
     const { v, item } = await show();
     expect(said(item())).toBe('1');
     item().dispatchEvent(new Event('click'));
-    expect(location.hash).toBe('#/saved');
+    expect(location.hash).toBe('#/notes/saved');
     expect(v.el.find((e) => e.className === 'strip')).toBeNull();
   });
   it('a conflict copy of a saved note (<id>-conflict-…) is no second saved message', async () => {
@@ -230,12 +230,16 @@ describe('Saved in the chats list\'s ⋮', () => {
 
 describe('the Saved view', () => {
   async function view() {
-    const { savedView } = await lib();
-    const v = savedView();
+    const { savedSection } = await lib();
+    const v = savedSection();
     await flush();
-    return { v, rows: () => v.el.all((e) => e.classList.contains('hit')) };
+    const rows = () => v.el.all((e) => e.classList.contains('savedrow'));
+    const go = (r) => r.find((e) => e.classList.contains('savedgo'));
+    const texts = () => rows().map((r) => r.find((e) => e.classList.contains('savedtext')).text());
+    const button = (r, label) => r.find((e) => e.tagName === 'button' && e['aria-label'] === label);
+    return { v, rows, go, texts, button };
   }
-  it('lists the saved ones newest first, each a hit row; tombstones and other notes are left out', async () => {
+  it('lists the saved ones newest first, who and the quoted text; tombstones and other notes are left out', async () => {
     await savedNote(chatWa, msg({ wid: 'a', id: 'wa', text: 'primero' }));
     await savedNote(chatWa, msg({ wid: 'b', id: 'wb', text: 'segundo' }));
     notes.set('a-shopping-list', { id: 'a-shopping-list', rev: 1, deleted: false, updated: T + 99, body: '# milk' });
@@ -243,13 +247,13 @@ describe('the Saved view', () => {
     notes.set(dead, { ...notes.get(dead), deleted: true });
     const ids = [...notes.keys()];
     notes.set(ids[1], { ...notes.get(ids[1]), updated: T + 50 });
-    const { rows } = await view();
-    expect(rows().map((r) => r.find((k) => k.className === 'excerpt').text())).toEqual(['segundo', 'primero']);
+    const { texts } = await view();
+    expect(texts()).toEqual(['Maria · “segundo”', 'Maria · “primero”']);
   });
   it('a tap opens the chat at the message: the same plumbing as a search result (the door made, the goto kept)', async () => {
     await savedNote();
-    const { rows } = await view();
-    rows()[0].dispatchEvent(new Event('click'));
+    const { rows, go } = await view();
+    go(rows()[0]).dispatchEvent(new Event('click'));
     await flush();
     expect(calls.find((c) => c.method === 'POST' && c.url === '/app/chats').body).toEqual({ conversation: WA });
     expect(loc.assign).toHaveBeenCalledWith('#/chat/app%3Ae.dddddddddddd');
@@ -264,20 +268,63 @@ describe('the Saved view', () => {
     expect(rows()).toHaveLength(0);
     expect(v.el.text()).toContain('Nothing saved');
   });
+  it('Undo puts it back', async () => {
+    await savedNote();
+    const { v, rows, texts } = await view();
+    v.el.find((e) => e.classList.contains('unsave')).dispatchEvent(new Event('click'));
+    await flush();
+    v.el.find((e) => e.tagName === 'button' && e.text() === 'Undo').dispatchEvent(new Event('click'));
+    await flush();
+    expect(rows()).toHaveLength(1);
+    expect(texts()).toEqual(['Maria · “la casa nueva”']);
+  });
+  it('the copy button copies the message\'s text and says so', async () => {
+    const copied = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { language: 'en-US', clipboard: { writeText: copied } });
+    await savedNote();
+    const { v, rows, button } = await view();
+    button(rows()[0], 'Copy').dispatchEvent(new Event('click'));
+    await flush();
+    expect(copied).toHaveBeenCalledWith('la casa nueva');
+    expect(v.el.text()).toContain('Copied.');
+    expect(loc.assign).not.toHaveBeenCalled();
+  });
+  it('under the day it was saved, whatever the message\'s day; the search takes chat, who and text', async () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 20, 20, 0), toFake: ['Date'] });
+    try {
+      const at = (d) => +new Date(2026, 11, d, 18, 1);
+      const a = await savedNote(chatWa, msg({ wid: 'a', id: 'wa', text: 'una bici', ts: at(2) }));
+      notes.set(a, { ...notes.get(a), updated: at(20) });
+      const b = await savedNote(chatWa, msg({ wid: 'b', id: 'wb', text: 'un tren', ts: at(2), name: 'Robin' }));
+      notes.set(b, { ...notes.get(b), updated: at(19) });
+      const { v, texts } = await view();
+      const heads = () => v.el.all((e) => e.className === 'gtitle').map((e) => e.text());
+      expect(heads()).toEqual(['Today', 'Yesterday']);
+      expect(v.el.all((e) => e.className === 'time').map((e) => e.text())).toEqual(['Dec 2', 'Dec 2']);
+      const search = v.el.find((e) => e.tagName === 'input');
+      const find = (q) => { search.value = q; search.dispatchEvent(new Event('input')); return texts(); };
+      expect(find('ROBIN')).toEqual(['Robin · “un tren”']);
+      expect(find('familia bici')).toEqual(['Maria · “una bici”']);
+      expect(find('zzz')).toEqual([]);
+      expect(v.el.text()).toContain('No saved message matches.');
+      find('');
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 describe('the Saved view, own chat of another node', () => {
   it('is not opened: no door made, no navigation; it says where it is and Unsave still works', async () => {
-    const { saved, savedView } = await lib();
+    const { saved, savedSection } = await lib();
     const own = { id: 'app:wren', title: 'Wren chat', surface: 'app' };
     const ref = { conversation: null, chat: own.id, node: 'NU', wid: 'u1', ts: T, who: 'You', mine: true, title: own.title, surface: 'app' };
     const { bodyOf, savedId } = await lib();
     const id = savedId(ref, 'hola');
     notes.set(id, { id, rev: 1, deleted: false, updated: T, body: bodyOf(ref, 'hola') });
     nodeName = 'kg';
-    const v = savedView();
+    const v = savedSection();
     await flush();
-    const row = v.el.find((e) => e.classList.contains('hit'));
+    const row = v.el.find((e) => e.classList.contains('savedgo'));
+    expect(row.tagName).toBe('div');
     expect(row.text()).toContain('On NU');
     row.dispatchEvent(new Event('click'));
     await flush();

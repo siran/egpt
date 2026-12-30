@@ -119,6 +119,19 @@ const right = () => view.kids.at(-1);
 const row = (title) => listEl().querySelectorAll('.list .row').find((r) => r.querySelector('.title').text() === title);
 const openRows = () => listEl().querySelectorAll('.list .row.open').map((r) => r.querySelector('.title').text());
 const resize = async () => { win.dispatchEvent(new Event('resize')); await flush(); };
+
+describe('old addresses', () => {
+  it('#/saved and #/today/diary are replaced by the Saved and Diary views of Notes', async () => {
+    loc.replace.mockImplementation((h) => { setImmediate(() => go(h)); });   // as a browser's: after this route
+    await app('#/saved');
+    expect(loc.replace).toHaveBeenLastCalledWith('#/notes/saved');
+    expect(view.find((e) => e.role === 'tab' && e['aria-selected'] === 'true').text()).toBe('Saved');
+    go('#/today/diary');
+    await flush();
+    expect(loc.replace).toHaveBeenLastCalledWith('#/notes/diary');
+    expect(view.find((e) => e.role === 'tab' && e['aria-selected'] === 'true').text()).toBe('Diary');
+  });
+});
 const key = (k, { target = view, ...mods } = {}) => {
   const e = Object.assign(new Event('keydown', { cancelable: true }), { key: k, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
   Object.defineProperty(e, 'target', { value: target });

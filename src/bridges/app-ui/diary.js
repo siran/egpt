@@ -1,20 +1,24 @@
-// diary.js — the Diary section of #/today.
+// diary.js — the diary: its month and the chosen day. The Diary view of Notes, and a section of #/today.
 import { api, openInApp } from './api.js';
 import { h, hhmm, showError, refreshing, tile, searchBox } from './dom.js';
-import { t, locale } from './i18n.js';
+import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { savedCopy } from './offline.js';
 import { openAt } from './find.js';
 import { notes, diaryId } from './notes-store.js';
 import { noteHref, noteHtml, fileTaps } from './notes.js';
-import { isoDay } from './linklog.js';
+import { isoDay, hasWords } from './linklog.js';
 import { netLabel } from './net.js';
-import { hasWords } from './linklog.js';
+import { calendar, dateOf, fullDay } from './calendar.js';
 
 const POLL_MS = 60_000;
-const dateOf = (day) => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d); };
-export const shift = (day, step) => { const d = dateOf(day); d.setDate(d.getDate() + step); return isoDay(d); };
 const tz = (day) => -dateOf(day).getTimezoneOffset();
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+// What was written for a day: its note without the `# <date>` heading; '' with none.
+export function writtenOn(day) {
+  const n = notes.get(diaryId(day));
+  return !n || n.deleted ? '' : n.body.replace(new RegExp(`^\\s*# ${day}[ \\t]*(\\r?\\n|$)`), '').trim();
+}
 
 const AUTO = /^\d{8}-\d{6}-/, IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|bmp)$/i, VIDEO = /\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i;
 const isImage = (i) => i.kind === 'media' && (!!i.thumb_url || IMAGE.test(i.title ?? i.name ?? ''));
@@ -47,24 +51,24 @@ export function rowMatches(i, noteText, query) {
 }
 const safeUrl = (url) => (/^(https?:\/\/|\/app\/files\/)/i.test(url ?? '') ? url : null);
 
-export function diarySection() {
+// day: the one shown first. title: the section's heading. onDay(day): another day was chosen.
+export function diarySection({ day: first = isoDay(new Date()), title = true, onDay = () => {} } = {}) {
   let only = null;   // the chat (or NOTES) narrowed to, kept from day to day, as the search is
   let searching = false;
-  let day = isoDay(new Date()), items = null, stale = false, gone = false, failed = null;
-  const title = h('h2', {}, t('Diary'));
+  let day = first, items = null, stale = false, gone = false, failed = null;
+  const months = new Map(), asking = new Set();   // month → the days where something happened
+  const cal = calendar({ pick: (d) => { go(d); onDay(d); }, wrote: (d) => !!writtenOn(d), happened: (d) => !!months.get(d.slice(0, 7))?.has(d), onMonth: loadMonth });
   const taps = fileTaps(() => el);
   const note = h('div', { class: 'card diarynote', onclick: taps.onclick });
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': t('Filter by chat'), hidden: true });
   const rows = h('div', { class: 'card list2' }, h('p', { class: 'muted' }, t('Loading…')));
-  const nav = (name, label, step) => h('button', { type: 'button', class: 'icon', 'aria-label': label, title: label, onclick: () => go(shift(day, step)) }, icon(name));
-  const when = h('span', { class: 'diaryday' });
+  const when = h('h3', { class: 'diaryday' });
   const act = (name, label, run) => h('button', { type: 'button', class: 'icon', 'aria-label': label, title: label, onclick: run }, icon(name));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search the timeline'), 'aria-label': t('Search the timeline'),
     oninput: () => drawRows(), onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); setSearch(false); } } });
   const head = h('div', { class: 'diaryhead' }, h('h3', {}, t('Timeline')), act('search', t('Search the timeline'), () => setSearch(true)));
   const findbar = h('div', { class: 'diaryhead diaryfind', hidden: true }, searchBox(search), act('x', t('Close'), () => setSearch(false)));
-  const el = h('div', { class: 'diary' }, title,
-    h('div', { class: 'diarynav' }, nav('chevron-left', t('Previous day'), -1), when, nav('chevron-right', t('Next day'), 1)), note, head, findbar, chips, rows);
+  const el = h('div', { class: 'diary' }, title ? h('h2', {}, t('Diary')) : null, cal.el, when, note, head, findbar, chips, rows);
   function setSearch(on) {
     searching = on;
     head.hidden = on;
@@ -92,7 +96,7 @@ export function diarySection() {
     return h(own ? 'a' : 'div', { class: 'row', ...own }, h('span', { class: 'pin' }, mark), words);
   }
   function drawNote() {
-    const n = notes.get(diaryId(day)), body = n && !n.deleted ? n.body : '';
+    const body = writtenOn(day);
     const text = body ? h('div', { class: 'md', html: noteHtml(body) }) : h('p', { class: 'muted' }, t('Nothing written for this day.'));
     note.replaceChildren(text, h('a', { class: 'more', href: noteHref(diaryId(day)) }, body ? t('Edit') : t('Write a note')));
   }
@@ -131,18 +135,33 @@ export function diarySection() {
     }
     drawRows();
   }
+  async function loadMonth(month) {
+    if (asking.has(month)) return;
+    asking.add(month);
+    try {
+      const r = await api(`diary/${month}?zone=${encodeURIComponent(zone())}`);
+      if (gone) return;
+      months.set(month, new Set(r.days));
+      cal.draw();
+    } catch (e) { if (!gone) showError(e); } finally { asking.delete(month); }
+  }
   function go(to) {
     day = to;
     items = null;
     failed = null;
-    when.textContent = dateOf(day).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    when.textContent = fullDay(day);
+    cal.show(day);
     drawNote();
     drawRows();
     load();
   }
-  const stopNotes = notes.watch(() => { drawNote(); if (search.value) drawRows(); }, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
+  const stopNotes = notes.watch(() => { cal.draw(); drawNote(); if (search.value) drawRows(); }, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
   go(day);
-  const stop = refreshing(POLL_MS, () => { if (day === isoDay(new Date())) load(); });
+  const stop = refreshing(POLL_MS, () => {
+    const today = isoDay(new Date());
+    if (day === today) load();
+    if (cal.month() === today.slice(0, 7)) loadMonth(cal.month());
+  });
   const back = () => taps.back() || (searching ? (setSearch(false), true) : false);
   return { el, back, dispose() { gone = true; stop(); stopNotes(); taps.dispose(); } };
 }

@@ -266,7 +266,7 @@ export function chatsView() {
         entry(t('Today'), go('#/today')),
         entry(t('Work'), go('#/work'), work ? t('{n} running', { n: work }) : null),
         entry(t('Pending'), go('#/pending'), open ? String(open) : null),
-        ...(kept ? [entry(t('Saved'), go('#/saved'), String(kept))] : []),
+        ...(kept ? [entry(t('Saved'), go('#/notes/saved'), String(kept))] : []),
         ...readRow,
         entry(t('Sort'), openSort, [SORTS.find(([k]) => k === sort)[1](), ' ', icon('chevron-right')], readRow.length ? {} : { class: 'sep' }),
         ...(pinned < 2 ? [] : [entry(ordering ? t('Done reordering') : t('Reorder pinned'), () => { ordering = !ordering; draw(); })])]),

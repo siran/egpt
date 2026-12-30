@@ -1,10 +1,12 @@
 // saved.js — Saved messages, each a note of the node's notes store. Its id hashes conversation and message, never the
 // app's chat id, which differs per node while notes are shared. An older one-line `egpt-saved: {json}` form is read too.
 import { api } from './api.js';
-import { h, header, showError } from './dom.js';
-import { hitRow, openAt } from './find.js';
+import { h, showError, toaster, tile, timeCards, searchBox, whenList, dayKey } from './dom.js';
+import { openAt, unmarked, whoOf } from './find.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
+import { netIcon } from './net.js';
+import { hasWords } from './linklog.js';
 
 export const MARK = 'egpt-saved: ';
 const PREFIX = 'saved-', QUOTE_MAX = 2000, SAVED_RE = /^saved-[0-9a-z]{22}$/;
@@ -76,6 +78,10 @@ export function parseBody(body) {
 // A file with no text still gets a line.
 export const textOf = (m) => m.text || (m.file ? (/^audio\//.test(m.file.mime ?? '') || /\.(ogg|opus|oga|m4a|mp3|aac|wav)$/i.test(m.file.name ?? '') ? '🎤 Voice note' : `📎 ${m.file.name ?? 'File'}`) : '');
 
+export const isSaved = (n) => SAVED_RE.test(n.id) && !!parseBody(n.body);
+// The note's own words for a voice note are English; markdown marks go, a list keeps its bullets.
+const VOICE = textOf({ file: { mime: 'audio/' } });
+export const shownText = (s) => (s === VOICE ? s.replace('Voice note', t('Voice note')) : unmarked(s.replace(/^([ \t]*)[-*+] /gm, '$1• '), []).text);
 // A door's line is found by wid even when edited; an own chat's by time and text.
 export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.conversation && ref.wid ? { wid: ref.wid } : {}), ...(ref.chat ? { chat: ref.chat } : {}), title: ref.title, surface: ref.surface, who: ref.who,
   mine: !!ref.mine, ts: ref.ts, text, marks: [], ...(ref.trunc ? { trunc: true } : {}) });
@@ -146,9 +152,32 @@ export const saved = (() => {
   return s;
 })();
 
-export function savedView() {
-  const list = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const el = h('section', { class: 'view' }, header(t('Saved'), { back: '#/' }), h('div', { class: 'scroll' }, list));
+// A saved message as a row, here and in a chat's panel: inside `main` (tapped when onGo), `more` under it, copy and unsave.
+export function savedRow({ main, onGo = null, more = null, onCopy, onUnsave }) {
+  const button = (name, label, run, cls) => h('button', { type: 'button', class: cls, 'aria-label': label, title: label, onclick: run }, icon(name));
+  return h('div', { class: 'savedrow' },
+    h('div', { class: 'savedbody' }, h(onGo ? 'button' : 'div', { type: onGo ? 'button' : null, class: 'savedgo', onclick: onGo }, main), more),
+    h('div', { class: 'savedacts' }, button('copy', t('Copy'), onCopy, 'icon'), button('star', t('Unsave'), onUnsave, 'pin unsave')));
+}
+
+export const copyText = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, showError) : showError(new Error(t('Copy is not available here'))));
+
+// Unsaves, and offers to put it back.
+export async function unsaveWithUndo(x, toast) {
+  await saved.unsave(x.id);
+  const there = () => saved.list().some((y) => y.id === x.id);
+  if (!there()) toast.say(t('Unsaved.'), { action: [t('Undo'), () => { if (!there()) saved.write(x.id, x.ref, x.text); }] });
+}
+
+let query = '';   // the search as it was left
+
+// The Saved view of Notes: every saved message, under the day it was saved.
+export function savedSection() {
+  const list = h('div', { class: 'list cardlist' }, h('p', { class: 'muted pad' }, t('Loading…')));
+  const search = h('input', { type: 'search', class: 'search', placeholder: t('Search saved'), 'aria-label': t('Search saved'), oninput: () => { query = search.value; draw(); } });
+  search.value = query;
+  const toast = toaster();
+  const el = h('div', { class: 'tabbody' }, h('div', { class: 'findbar' }, searchBox(search)), h('div', { class: 'scroll' }, list), toast.el);
   let gone = false, opening = false;
   // Another node's own chat has the same id here (app:wren): opening it would open the wrong chat.
   const elsewhere = (ref) => !ref.conversation && ref.node && ref.node !== saved.node;
@@ -157,20 +186,28 @@ export function savedView() {
     opening = true;
     try { const id = await openAt(hit); if (!gone) location.assign(`#/chat/${encodeURIComponent(id)}`); } catch (e) { showError(e); } finally { opening = false; }
   }
-  async function unsave(id) { await saved.unsave(id); if (!gone) draw(); }
-  const offNode = (x) => h('div', { class: 'row hit' }, h('span', { class: 'grow' },
-    h('span', { class: 'name' }, h('span', { class: 'title' }, x.ref.title)),
-    h('span', { class: 'sub' }, t('On {node}', { node: x.ref.node })),
-    h('span', { class: 'excerpt' }, x.text)));
+  const row = (x) => {
+    const off = elsewhere(x.ref);
+    const time = whenList(x.ref.ts, dayKey(x.ref.ts) === dayKey(x.updated));   // the hour alone only under its own day
+    return savedRow({
+      main: [tile(netIcon(x.ref.surface)), h('span', { class: 'grow' },
+        h('span', { class: 'name' }, h('span', { class: 'title' }, x.ref.title), h('span', { class: 'time' }, time)),
+        off ? h('span', { class: 'sub' }, t('On {node}', { node: x.ref.node })) : null,
+        h('span', { class: 'savedtext' }, `${whoOf(x.ref)} · “${shownText(x.text)}”`))],
+      onGo: off ? null : () => open(asHit(x.ref, x.text)),
+      onCopy: async () => { if (await copyText(x.text)) toast.say(t('Copied.')); },
+      onUnsave: () => unsaveWithUndo(x, toast),
+    });
+  };
   function draw() {
-    const rows = saved.list();
-    list.replaceChildren(...(rows.length
-      ? rows.map((x) => h('div', { class: 'item' }, elsewhere(x.ref) ? offNode(x) : hitRow(asHit(x.ref, x.text), open),
-        h('button', { type: 'button', class: 'pin unsave', 'aria-label': t('Unsave'), title: t('Unsave'), onclick: () => unsave(x.id) }, icon('star'))))
-      : [h('p', { class: 'muted pad' }, saved.can ? t('Nothing saved yet. Hold a message and choose Save.') : t('Saved messages are not available here.'))]));
+    if (gone) return;
+    const all = saved.list(), shown = all.filter((x) => hasWords([x.ref.title, whoOf(x.ref), shownText(x.text)].join('\n'), search.value));
+    const none = !saved.can ? t('Saved messages are not available here.') : all.length ? t('No saved message matches.') : t('Nothing saved yet. Hold a message and choose Save.');
+    list.replaceChildren(...(shown.length ? timeCards(shown, (x) => x.updated, row) : [h('p', { class: 'muted pad' }, none)]));
   }
-  const load = () => saved.load().then(() => { if (!gone) draw(); });
+  const stop = saved.on(draw);
+  const load = () => saved.load();
   load();
   window.addEventListener('egpt-back', load);
-  return { el, dispose() { gone = true; window.removeEventListener('egpt-back', load); } };
+  return { el, dispose() { gone = true; stop(); toast.hide(); window.removeEventListener('egpt-back', load); } };
 }

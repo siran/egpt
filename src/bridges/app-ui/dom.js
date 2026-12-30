@@ -40,7 +40,7 @@ export function tabStrip() {
   const tabs = [tab('#/', t('Chats'), t('Chats'), 'tchats'), tab('#/notes', t('Notes')), tab('#/links', t('Links')), tab('#/status', t('Settings'), icon('settings'), 'tset')];
   const el = h('nav', { class: 'tabstrip', 'aria-label': t('Pages') }, tabs.map((x) => x.a));
   const mark = () => {
-    const at = globalThis.location?.hash || '#/', on = tabs.find((x) => x.href === at) ?? tabs[at.startsWith('#/note/') ? 1 : 0];
+    const at = globalThis.location?.hash || '#/', on = tabs.find((x) => x.href === at) ?? tabs[/^#\/notes?\//.test(at) ? 1 : 0];
     for (const { a } of tabs) if (a === on.a) a.setAttribute('aria-current', 'page'); else a.removeAttribute?.('aria-current');
   };
   mark();
