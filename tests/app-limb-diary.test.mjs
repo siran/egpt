@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startAppBridge } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
+import { findHit } from '../src/bridges/app-ui/match.js';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
 
 const live = [];
@@ -98,8 +99,8 @@ describe('GET /app/diary/<day>', () => {
     await writeFile(join(L.other, 'media', 'index.kg.md'), entry('2026-12-21 09:00', 'An', 'image', '7', mine, 'mira'));
     const items = await (await L.call('GET', 'diary/2026-12-21?tz=0')).json();
     expect(items.map((i) => [i.name, i.caption])).toEqual([[doc, 'E: eGPT 1.0'], [mine, 'mira']]);
-    expect(items[1].msg).toEqual({ wid: '1221-090000', ts: Date.UTC(2026, 11, 21, 9, 0), who: 'An', mine: true, text: 'mira' });
-    expect(items[0].msg).toEqual({ ts: Date.UTC(2026, 11, 21, 10, 0), who: 'E', text: 'eGPT 1.0' });
+    expect(items[1].msg).toEqual({ file: mine, wid: '1221-090000', ts: Date.UTC(2026, 11, 21, 9, 0), who: 'An', mine: true, text: 'mira' });
+    expect(items[0].msg).toEqual({ file: doc, ts: Date.UTC(2026, 11, 21, 10, 0), who: 'E', text: 'eGPT 1.0' });
   });
 
   it('a link carries the message it is in', async () => {
@@ -109,6 +110,21 @@ describe('GET /app/diary/<day>', () => {
     await L.b.send('mira https://example.com/a', { chatId: 'app:egpt' });
     const [link] = await (await L.call('GET', 'diary/2026-12-21?tz=0')).json();
     expect(link).toMatchObject({ chat: { id: 'app:egpt' }, msg: { ts: NOON, text: 'mira https://example.com/a' } });
+  });
+
+  // The index names no id (sync off) and flattens and cuts the caption: the file says which message it is.
+  it('msg of a voice note whose index says no id finds its message by the file, not by the words', async () => {
+    const L = await diaryLimb();
+    await L.pair();
+    const name = '20261221-090000-ana-audio-m9.ogg', words = `first line\n${'and more words '.repeat(30)}end`;
+    await writeFile(join(L.other, 'media', name), 'x');
+    await writeFile(join(L.other, 'media', 'index.md'), `- 2026-12-21 09:00 · Ana · audio · [${name}](${name}) — ${words.replace(/\s+/g, ' ').slice(0, 200)}\n`);
+    const [item] = await (await L.call('GET', 'diary/2026-12-21?tz=0')).json();
+    expect(item.msg).toMatchObject({ file: name, trunc: true });
+    expect(item.msg).not.toHaveProperty('wid');
+    const held = { wid: '1221-090000', ts: item.msg.ts, from: 'Ana', text: words, file: { name } };
+    expect(findHit([held], item.msg)).toBe(held);
+    expect(findHit([{ ...held, file: undefined }], { ...item.msg, file: undefined })).toMatchObject({ text: words });
   });
 });
 

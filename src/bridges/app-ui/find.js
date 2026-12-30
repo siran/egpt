@@ -5,9 +5,9 @@ import { h, dayLabel, hhmm } from './dom.js';
 import { netIcon } from './net.js';
 import { t } from './i18n.js';
 import { isOffline, unanswered, savedCopy, savedMessages, WAIT_MS } from './offline.js';
-import { MIN_CHARS, fold, parseQuery, marksOf } from './match.js';
+import { MIN_CHARS, fold, parseQuery, marksOf, findHit } from './match.js';
 
-export { MIN_CHARS };
+export { MIN_CHARS, findHit };
 export const PAUSE_MS = 400, PAGE = 20;
 const FACETS_MAX = 12;
 const EXCERPT = 140, LEAD = 40;
@@ -201,15 +201,14 @@ export const whoOf = (hit) => (hit.mine ? t('You') : hit.who);
 
 const personOn = (filter, p) => (p.mine ? filter.mine : filter.who === p.who);
 
-// A speaker named as a chat is (a 1:1) is that chat's chip.
+// chipRow's chips. A speaker named as a chat is (a 1:1) is that chat's chip.
 export function filterChips(finder) {
   const { facets, filter } = finder.state;
   if (!facets) return [];
-  const chip = (on, pick, ...kids) => h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: pick }, ...kids);
   const titles = new Set(facets.chats.map((c) => c.title));
   return [
-    ...facets.chats.map((c) => chip(filter.in === c.conversation, () => finder.pickChat(c.conversation), netIcon(c.surface), h('span', { class: 'label' }, c.title))),
-    ...facets.people.filter((p) => p.mine || !titles.has(p.who)).map((p) => chip(personOn(filter, p), () => finder.pickPerson(p), h('span', { class: 'label' }, whoOf(p)))),
+    ...facets.chats.map((c) => ({ key: `chat:${c.conversation}`, on: filter.in === c.conversation, pick: () => finder.pickChat(c.conversation), icon: netIcon(c.surface), label: c.title })),
+    ...facets.people.filter((p) => p.mine || !titles.has(p.who)).map((p) => ({ key: `who:${p.mine ? '' : p.who}`, on: personOn(filter, p), pick: () => finder.pickPerson(p), label: whoOf(p) })),
   ];
 }
 
@@ -227,8 +226,8 @@ export async function openAt(hit) {
 }
 // A hit as the text another node's page is opened with (egptNative.openHit → #/goto/), cut to stay under HIT_MAX.
 const HIT_MAX = 8000, MARKS_MAX = 50;
-export function hitJson({ wid, ts, who, mine, text, marks, trunc }) {
-  const say = (t, cut) => JSON.stringify({ ...(wid != null ? { wid } : {}), ts, who, ...(mine ? { mine: true } : {}), text: t,
+export function hitJson({ wid, file, ts, who, mine, text, marks, trunc }) {
+  const say = (t, cut) => JSON.stringify({ ...(wid != null ? { wid } : {}), ...(file ? { file } : {}), ts, who, ...(mine ? { mine: true } : {}), text: t,
     marks: (marks ?? []).filter(([, to]) => to <= t.length).slice(0, MARKS_MAX), ...(cut ? { trunc: true } : {}) });
   let t = String(text ?? ''), out = say(t, trunc);
   while (out.length >= HIT_MAX && t) {
@@ -238,7 +237,7 @@ export function hitJson({ wid, ts, who, mine, text, marks, trunc }) {
   return out;
 }
 export function keepGoto(chatId, hit) {
-  try { sessionStorage.setItem(GOTO + chatId, JSON.stringify({ wid: hit.wid ?? null, ts: hit.ts, who: hit.who, mine: !!hit.mine, text: hit.text, marks: hit.marks, trunc: !!hit.trunc })); } catch { /* nothing kept: the chat opens at its end */ }
+  try { sessionStorage.setItem(GOTO + chatId, JSON.stringify({ wid: hit.wid ?? null, ...(hit.file ? { file: hit.file } : {}), ts: hit.ts, who: hit.who, mine: !!hit.mine, text: hit.text, marks: hit.marks, trunc: !!hit.trunc })); } catch { /* nothing kept: the chat opens at its end */ }
 }
 export function takeGoto(chatId) {
   try {
@@ -248,22 +247,13 @@ export function takeGoto(chatId) {
   } catch { return null; }
 }
 
-// By id; with none (a being's line), the same text on the same side within a day: the chat dates it at its start, the
-// transcript at its end.
-export function findHit(messages, g) {
-  if (g.wid) return messages.find((m) => m.wid === g.wid) ?? null;
-  const same = (m) => (m.from === 'operator') === !!g.mine && (g.trunc ? String(m.text).includes(g.text.trim().slice(0, 50)) : String(m.text).trim() === g.text.trim());
-  const off = (m) => Math.abs(m.ts - g.ts);
-  return messages.filter((m) => same(m) && off(m) <= 86_400_000).sort((a, b) => off(a) - off(b))[0] ?? null;
-}
-
 export function foundCard(g, onClose) {
   const flat = g.text, out = [];
   let pos = 0;
   for (const [s, e] of g.marks) out.push(flat.slice(pos, s), h('mark', {}, flat.slice(s, e))), pos = e;
   out.push(flat.slice(pos));
   return h('div', { class: 'found' },
-    h('div', { class: 'sub' }, t('Older than this chat shows · {who} · {when}', { who: whoOf(g), when: whenOf(g) })),
+    h('div', { class: 'sub' }, t('Not found in this chat’s history · {who} · {when}', { who: whoOf(g), when: whenOf(g) })),
     h('p', {}, g.trunc ? '… ' : '', out, g.trunc ? ' …' : ''),
     h('button', { type: 'button', class: 'link', onclick: onClose }, t('Close')));
 }

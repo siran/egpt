@@ -881,7 +881,7 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
       transcripts: {
         read: async (path) => files.get(path) ?? null, onRecord: (fn) => { recorded = fn; },
         stat: async (path) => (files.has(path) ? { size: Buffer.byteLength(files.get(path)), mtimeMs: mtimes.get(path) ?? FILE_AT } : null),
-        bytes: async (path, from) => { reads.push({ path, from }); return files.has(path) ? Buffer.from(files.get(path)).subarray(from) : null; },
+        bytes: async (path, from, length = Infinity) => { reads.push({ path, from }); return files.has(path) ? Buffer.from(files.get(path)).subarray(from, from + length) : null; },
         archives: async (path) => archived[path] ?? [],
       },
       doorSend: async (p) => { sent.push(p); return { id: `s${sent.length}` }; },
@@ -1819,6 +1819,59 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect((await roger())[0].file).toMatchObject({ name: '20261212-125200-roger-audio-v7.ogg' });
     expect((await roger())[1].file).toBeUndefined();
   });
+  describe('GET /app/chats/<id>/history: what the panel no longer holds', () => {
+    const many = (n) => Array.from({ length: n }, (_, i) => `Maria@[Familia].wa (${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}) #m${i}: line ${i}`);
+    async function opened(entries, extra = {}) {
+      const h = host();
+      h.files.set(FAM, `[ 2026-12-04 ]\n\n${entries.join('\n\n')}\n\n`);
+      const l = await limb({ ...h, ...extra });
+      await l.pair();
+      const { id } = await (await l.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+      const path = `chats/${encodeURIComponent(id)}`;
+      const history = async (q) => (await l.call('GET', `${path}/history?${new URLSearchParams(Object.entries(q).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]))}`)).json();
+      return { ...l, h, id, path, history };
+    }
+
+    it('pages back from the oldest held with the panel\'s own ids and live seq untouched; a target the panel holds is named', async () => {
+      const L = await opened(many(700));
+      const before = await (await L.call('GET', `${L.path}/messages`)).json();
+      expect(before.messages[0].wid).toBe('m500');
+      const oldest = before.messages[0];
+      const page = await L.history({ upto: { id: oldest.id, wid: oldest.wid, ts: oldest.ts } });
+      expect([page.messages[0].id, page.messages.at(-1).id, page.messages.length]).toEqual(['wm400', 'wm499', 100]);
+      expect(await L.history({ at: { wid: 'm600', ts: before.messages[100].ts } })).toEqual({ target: 'wm600', messages: [] });
+      expect(await (await L.call('GET', `${L.path}/messages`)).json()).toEqual(before);
+      expect(await L.history({ at: { wid: 'nope', ts: oldest.ts, text: 'never' } })).toEqual({ messages: [] });
+    });
+
+    it('an older message takes a reaction, a reply and its file', async () => {
+      const bytes = Buffer.from('%PDF-1.4');
+      const dir = await mkdtemp(join(tmpdir(), 'egpt-app-hist-'));
+      await mkdir(join(dir, 'media'));
+      await writeFile(join(dir, 'media', 'plan.pdf'), bytes);
+      const reacted = [];
+      const entries = many(400);
+      entries[5] = 'Maria@[Familia].wa (00:05) #m5: (document plan.pdf) [saved: media/plan.pdf]';
+      const L = await opened(entries, { folderOf: async () => dir, doorReact: async (r) => { reacted.push(r); } });
+      const page = await L.history({ at: { wid: 'm5', ts: Date.UTC(2026, 11, 4, 0, 5) }, upto: { id: 'wm200', wid: 'm200', ts: Date.UTC(2026, 11, 4, 3, 20) } });
+      const file = page.messages.find((m) => m.id === page.target).file;
+      expect(file).toMatchObject({ name: 'plan.pdf', ready: true });
+      expect(Buffer.from(await (await L.call('GET', `files/${file.id}`)).arrayBuffer())).toEqual(bytes);
+      const r = await L.call('POST', `${L.path}/messages/wm7/reactions`, { emoji: '👍' });
+      expect((await r.json()).message).toMatchObject({ id: 'wm7', seq: 0, reactions: [{ emoji: '👍', by: 'An' }] });
+      expect(reacted).toEqual([{ chatId: L.id, msgId: 'm7', emoji: '👍', on: true }]);
+      expect((await L.call('POST', `${L.path}/messages`, { text: 'about that', reply_to: 'wm8' })).status).toBe(200);
+      expect(L.h.sent.at(-1)).toMatchObject({ text: 'about that', replyTo: 'm8' });
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it('a guest is refused', async () => {
+      const L = await opened(many(3));
+      const { id } = await (await (await L.pairGuest(), L.call('POST', 'chats', { being: 'e' }))).json();
+      expect((await L.call('GET', `chats/${encodeURIComponent(id)}/history`)).status).toBe(403);
+    });
+  });
+
 });
 
 describe('web UI (v0.4)', () => {

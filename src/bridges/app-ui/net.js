@@ -14,3 +14,10 @@ export const netKey = (surface) => Object.keys(NETS).find((k) => String(surface 
 export const netLabel = (surface) => NETS[netKey(surface)]?.[0] ?? String(surface || 'other').replace(/^./, (c) => c.toUpperCase());
 export const netIcon = (surface) => h('span', { class: `net ${netKey(surface)}`, role: 'img', title: netLabel(surface), 'aria-label': netLabel(surface),
   html: `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${NETS[netKey(surface)]?.[1] ?? OTHER}</svg>` });
+// The chats of { ts, chat: { id, title } } items, the latest first; same-named ones are told apart by network.
+export const chatKey = (i) => i.chat?.id || i.chat?.title || null;
+export function chatsOf(items) {
+  const seen = [...new Map([...items].sort((a, b) => a.ts - b.ts).filter((i) => i.chat?.title?.trim()).map((i) => [chatKey(i), i])).values()].sort((a, b) => b.ts - a.ts);
+  const net = (id) => (id?.includes('/') ? netLabel(id.split('/')[0]) : 'App');
+  return seen.map((i) => ({ key: chatKey(i), label: seen.some((o) => o !== i && o.chat.title === i.chat.title) ? `${i.chat.title} · ${net(i.chat.id)}` : i.chat.title }));
+}

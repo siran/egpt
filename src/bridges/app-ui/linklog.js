@@ -136,6 +136,55 @@ export function setNote(existing, time, url, note) {
   return all.join('\n');
 }
 
+// Two texts of a day's note as one, the same from either side (app-notes.mjs: a Syncthing conflict). `a` or `b` itself
+// when it holds the other (`a` first); null when they cannot be one without loss: a comment or title that differs, a line
+// of no entry.
+export function merge(a, b) {
+  const x = blocksOf(a), y = blocksOf(b);
+  if (!x || !y) return null;
+  if (holdsAll(x, y)) return a;
+  if (holdsAll(y, x)) return b;
+  const head = [x.head, y.head].find((h) => [...x.head, ...y.head].every((l) => h.includes(l)));
+  if (!head) return null;
+  const out = [...head];
+  for (const key of [...new Set([...x.blocks.keys(), ...y.blocks.keys()])].sort()) {   // by time, then link
+    const e = joinBlock(x.blocks.get(key), y.blocks.get(key));
+    if (!e) return null;
+    out.push(e.line, ...e.details);
+  }
+  return `${out.join('\n')}\n`;
+}
+// The line with the source when only one has it; null: two different ones.
+const lineOf = (p, q) => (p === q || p.startsWith(`${q} (via `) ? p : q.startsWith(`${p} (via `) ? q : null);
+const holds = (e, f) => lineOf(e.line, f.line) === e.line && f.details.every((d) => e.details.includes(d));
+const holdsAll = (p, q) => q.head.every((l) => p.head.includes(l)) && [...q.blocks].every(([key, f]) => p.blocks.has(key) && holds(p.blocks.get(key), f));
+const RANK = (d) => (d.startsWith('  - title:') ? 0 : NOTE_LINE_RE.test(d) ? 2 : 1);
+function joinBlock(e, f) {
+  if (!e || !f) return e ?? f;
+  const line = lineOf(e.line, f.line);
+  if (line == null) return null;
+  const has = (p, q) => q.details.every((d) => p.details.includes(d));
+  const whole = [e, f].filter((p) => has(p, p === e ? f : e)).map((p) => p.details).sort((p, q) => (p.join('\n') < q.join('\n') ? -1 : 1))[0];
+  const details = whole ?? [...new Set([...e.details, ...f.details])].sort((p, q) => RANK(p) - RANK(q) || (p < q ? -1 : 1));
+  return [0, 2].some((rank) => details.filter((d) => RANK(d) === rank).length > 1) ? null : { line, details };
+}
+// → { head: the lines before the first entry, blocks: key → { line, details } }, or null.
+function blocksOf(body) {
+  const head = [], blocks = new Map();
+  let cur = null;
+  for (const l of lines(body).map((s) => s.trimEnd()).filter(Boolean)) {
+    const m = LINE_RE.exec(l);
+    if (m) {
+      const key = `${m[1]}:${m[2]} ${m[3]}`, had = blocks.get(key), line = had ? lineOf(had.line, l) : l;
+      if (line == null) return null;
+      blocks.set(key, cur = { line, details: had?.details ?? [] });
+    } else if (cur && l.startsWith(' ')) { if (!cur.details.includes(l)) cur.details.push(l); }
+    else if (cur) return null;
+    else head.push(l);
+  }
+  return { head, blocks };
+}
+
 const at = (day, time) => { const [y, m, d] = day.split('-').map(Number), [h, mi] = time.split(':').map(Number); return new Date(y, m - 1, d, h, mi).getTime(); };
 function mark(value) {
   const cut = value.indexOf(SEP), rest = cut < 0 ? '' : value.slice(cut + SEP.length);

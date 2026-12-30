@@ -1,11 +1,11 @@
 // saved.js — Saved messages, each a note of the node's notes store. Its id hashes conversation and message, never the
 // app's chat id, which differs per node while notes are shared. An older one-line `egpt-saved: {json}` form is read too.
 import { api } from './api.js';
-import { h, showError, toaster, tile, timeCards, searchBox, whenList, dayKey } from './dom.js';
+import { h, showError, toaster, tile, timeCards, searchBox, whenList, dayKey, chipRow } from './dom.js';
 import { openAt, unmarked, whoOf } from './find.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
-import { netIcon } from './net.js';
+import { netIcon, chatKey, chatsOf } from './net.js';
 import { hasWords } from './linklog.js';
 
 export const MARK = 'egpt-saved: ';
@@ -85,6 +85,8 @@ export const shownText = (s) => (s === VOICE ? s.replace('Voice note', t('Voice 
 // A door's line is found by wid even when edited; an own chat's by time and text.
 export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.conversation && ref.wid ? { wid: ref.wid } : {}), ...(ref.chat ? { chat: ref.chat } : {}), title: ref.title, surface: ref.surface, who: ref.who,
   mine: !!ref.mine, ts: ref.ts, text, marks: [], ...(ref.trunc ? { trunc: true } : {}) });
+// Another node's own chat has the same id here (app:wren): opening it would open the wrong chat.
+export const elsewhere = (ref) => !ref.conversation && !!ref.node && ref.node !== saved.node;
 
 export const saved = (() => {
   const known = new Map();
@@ -169,18 +171,19 @@ export async function unsaveWithUndo(x, toast) {
   if (!there()) toast.say(t('Unsaved.'), { action: [t('Undo'), () => { if (!there()) saved.write(x.id, x.ref, x.text); }] });
 }
 
-let query = '';   // the search as it was left
+let query = '', only = null;   // the search and the chat narrowed to, as they were left
+// A saved message as chatsOf reads it, by the time it was saved.
+const inChat = (x) => ({ ts: x.updated, chat: { id: x.ref.conversation ?? `app/${x.ref.node}/${x.ref.chat}`, title: x.ref.title } });
 
 // The Saved view of Notes: every saved message, under the day it was saved.
 export function savedSection() {
   const list = h('div', { class: 'list cardlist' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search saved'), 'aria-label': t('Search saved'), oninput: () => { query = search.value; draw(); } });
   search.value = query;
+  const chips = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter by chat'), hidden: true });
   const toast = toaster();
-  const el = h('div', { class: 'tabbody' }, h('div', { class: 'findbar' }, searchBox(search)), h('div', { class: 'scroll' }, list), toast.el);
+  const el = h('div', { class: 'tabbody' }, h('div', { class: 'findbar' }, searchBox(search)), chips, h('div', { class: 'scroll' }, list), toast.el);
   let gone = false, opening = false;
-  // Another node's own chat has the same id here (app:wren): opening it would open the wrong chat.
-  const elsewhere = (ref) => !ref.conversation && ref.node && ref.node !== saved.node;
   async function open(hit) {
     if (opening) return;
     opening = true;
@@ -201,7 +204,10 @@ export function savedSection() {
   };
   function draw() {
     if (gone) return;
-    const all = saved.list(), shown = all.filter((x) => hasWords([x.ref.title, whoOf(x.ref), shownText(x.text)].join('\n'), search.value));
+    const all = saved.list(), at = chips.scrollLeft;
+    chipRow(chips, chatsOf(all.map(inChat)), only, (c) => { only = c; draw(); });
+    chips.scrollLeft = at;
+    const shown = all.filter((x) => (!only || chatKey(inChat(x)) === only.key) && hasWords([x.ref.title, whoOf(x.ref), shownText(x.text)].join('\n'), search.value));
     const none = !saved.can ? t('Saved messages are not available here.') : all.length ? t('No saved message matches.') : t('Nothing saved yet. Hold a message and choose Save.');
     list.replaceChildren(...(shown.length ? timeCards(shown, (x) => x.updated, row) : [h('p', { class: 'muted pad' }, none)]));
   }

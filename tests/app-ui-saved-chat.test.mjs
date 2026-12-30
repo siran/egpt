@@ -220,6 +220,7 @@ describe('Saved messages in the dropdown under the name', () => {
     const v = await open();
     await openPanel(v);
     click(items(v)[0].find((e) => e.className === 'savedgo'));
+    await flush();
     const card_ = v.el.find((e) => e.className === 'foundbox');
     expect(card_.hidden).toBe(false);
     expect(card_.text()).toContain('muy vieja');

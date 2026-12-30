@@ -228,8 +228,8 @@ describe('the chips over the results', () => {
     await s.tap('Familia');
     expect(last()).toBe(`/app/search?q=zet&limit=20&in=${encodeURIComponent(WA)}`);
     expect(s.on()).toEqual(['Familia']);
-    expect(s.names()).toEqual(['Zeta', 'Familia', 'Fulana', 'Mengano', 'You']);
-    expect(s.bar().scrollLeft).toBe(120);
+    expect(s.names()).toEqual(['Familia', 'Zeta', 'Fulana', 'Mengano', 'You']);   // the chosen one first, the row at its start
+    expect(s.bar().scrollLeft).toBe(0);
     expect(s.rows()).toEqual([]);
     expect(s.hits()).toHaveLength(1);
     await s.tap('Familia');
@@ -452,7 +452,7 @@ describe('a chat opened from a result', () => {
     const { scroller, card } = await open(many(), goto({ wid: 'old1', text: 'un mensaje viejo con la palabra', marks: [[24, 31]] }));
     expect(scroller.scrollTop).toBe(20 * 100 - VIEW);
     expect(card().hidden).toBe(false);
-    expect(card().text()).toContain('Older than this chat shows');
+    expect(card().text()).toContain('Not found in this chat’s history');
     expect(card().text()).toContain('un mensaje viejo con la palabra');
     expect(card().all((e) => e.tagName === 'mark').map((m) => m.text())).toEqual(['palabra']);
     card().find((e) => e.tagName === 'button').dispatchEvent(new Event('click'));

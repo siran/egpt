@@ -250,6 +250,25 @@ describe('the Saved view', () => {
     const { texts } = await view();
     expect(texts()).toEqual(['Maria · “segundo”', 'Maria · “primero”']);
   });
+  it('chips by conversation, the latest saved first, same names told apart by network; with the search', async () => {
+    const chip = (v) => v.el.find((e) => e.classList.contains('searchchips'));
+    const names = (v) => chip(v).kids.map((c) => c.text());
+    const at = async (chatOf, m, updated) => { const id = await savedNote(chatOf, m); notes.set(id, { ...notes.get(id), updated }); };
+    await at(chatWa, msg({ wid: 'a', id: 'wa', text: 'primero' }), T);
+    await at(chatWa, msg({ wid: 'b', id: 'wb', text: 'segundo' }), T + 1);
+    expect(chip((await view()).v).hidden).toBe(true);   // one conversation: nothing to choose
+    vi.resetModules();
+    await at({ ...chatWa, conversation: 'telegram/9', surface: 'telegram' }, msg({ wid: 'c', id: 'wc', text: 'tercero' }), T + 2);
+    const { v, texts } = await view();
+    expect(names(v)).toEqual(['Familia · Telegram', 'Familia · WhatsApp']);
+    chip(v).kids[1].dispatchEvent(new Event('click'));
+    expect(texts()).toEqual(['Maria · “segundo”', 'Maria · “primero”']);
+    expect(names(v)).toEqual(['Familia · WhatsApp', 'Familia · Telegram']);
+    const search = v.el.find((e) => e.className === 'search');
+    search.value = 'primero';
+    search.oninput ? search.oninput() : search.dispatchEvent(new Event('input'));
+    expect(texts()).toEqual(['Maria · “primero”']);
+  });
   it('a tap opens the chat at the message: the same plumbing as a search result (the door made, the goto kept)', async () => {
     await savedNote();
     const { rows, go } = await view();

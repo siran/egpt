@@ -89,11 +89,13 @@ describe('the quote in a bubble', () => {
     const t = await open([person(1, 'Ada', 'a', { reply_to: { wid: 'old', from: 'Bo', text: 'long ago', ts: T - 86_400_000 } }),
       person(2, 'Ada', 'b', { reply_to: { wid: 'gone' } })]);
     t.click(t.quote(0));
+    await flush();
     expect(t.found.hidden).toBe(false);
-    expect(t.found.text()).toContain('Older than this chat shows · Bo');
+    expect(t.found.text()).toContain('Not found in this chat’s history · Bo');
     expect(t.found.text()).toContain('long ago');
     expect(errorBar.textContent).toBe('');
     t.click(t.quote(1));
+    await flush();
     expect(errorBar.textContent).toBe('The quoted message is not in this chat.');
     expect(t.scroller.scrolls).toEqual([]);
   });

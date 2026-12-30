@@ -1,14 +1,15 @@
 // diary.js — the diary: its month and the chosen day. The Diary view of Notes, and a section of #/today.
 import { api, openInApp } from './api.js';
-import { h, hhmm, showError, refreshing, tile, searchBox } from './dom.js';
+import { h, hhmm, showError, refreshing, tile, searchBox, chipRow } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { savedCopy } from './offline.js';
 import { openAt } from './find.js';
+import { saved, isSaved, parseBody, asHit, elsewhere } from './saved.js';
 import { notes, diaryId } from './notes-store.js';
 import { noteHref, noteHtml, fileTaps } from './notes.js';
 import { isoDay, hasWords } from './linklog.js';
-import { netLabel } from './net.js';
+import { chatKey, chatsOf } from './net.js';
 import { calendar, dateOf, fullDay } from './calendar.js';
 
 const POLL_MS = 60_000;
@@ -33,13 +34,6 @@ export function labelOf(i) {
   if (title.trim() && !AUTO.test(title)) return title;
   const type = { photo: t('Photo'), voice: t('Voice note'), video: t('Video'), document: t('Document') }[typeOf(i)];
   return i.from?.trim() ? t('{type} from {name}', { type, name: i.from }) : type;
-}
-// Same-named chats are told apart by network.
-export const chatKey = (i) => i.chat?.id || i.chat?.title || null;
-export function chatsOf(items) {
-  const seen = [...new Map([...items].sort((a, b) => a.ts - b.ts).filter((i) => i.chat?.title?.trim()).map((i) => [chatKey(i), i])).values()].sort((a, b) => b.ts - a.ts);
-  const net = (id) => (id?.includes('/') ? netLabel(id.split('/')[0]) : 'App');
-  return seen.map((i) => ({ key: chatKey(i), label: seen.some((o) => o !== i && o.chat.title === i.chat.title) ? `${i.chat.title} · ${net(i.chat.id)}` : i.chat.title }));
 }
 // The filter that is no chat: the day's notes alone.
 const NOTES = '\u0001notes';
@@ -78,11 +72,21 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     drawRows();
   }
 
-  async function jump(i) {
-    const hit = { ...i.msg, marks: [], text: i.msg.text ?? '', title: i.chat.title, ...(i.chat.id.startsWith('app:') ? { chat: i.chat.id } : { conversation: i.chat.id }) };
+  async function open(hit) {
     try { const id = await openAt(hit); if (!gone) location.assign(`#/chat/${encodeURIComponent(id)}`); } catch (e) { showError(e); }
   }
+  const jump = (i) => open({ ...i.msg, marks: [], text: i.msg.text ?? '', title: i.chat.title, ...(i.chat.id.startsWith('app:') ? { chat: i.chat.id } : { conversation: i.chat.id }) });
+  // A saved message's row goes to the message, as in Saved.
+  async function jumpSaved({ ref, text }, note) {
+    if (!ref.conversation) { await saved.load(); if (elsewhere(ref)) return location.assign(noteHref(note)); }
+    open(asHit(ref, text));
+  }
   function row(i) {
+    const kept = i.kind === 'note' && i.note && notes.get(i.note);
+    if (kept && isSaved(kept)) {
+      return h('button', { type: 'button', class: 'row', onclick: () => jumpSaved(parseBody(kept.body), i.note) }, h('span', { class: 'pin' }, tile(icon('star'))),
+        h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i).replace(/^\u2605\s*/, '')), h('span', { class: 'sub' }, hhmm(i.ts))));
+    }
     const url = safeUrl(i.url), thumb = /^\/app\//.test(i.thumb_url ?? '') ? i.thumb_url : null;
     const file = /^\/app\/files\/([^/?#]+)/.exec(url ?? '')?.[1];
     const own = i.kind === 'note' && i.note ? { href: noteHref(i.note) }
@@ -90,8 +94,9 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     const mark = thumb ? h('img', { class: 'thumb', src: thumb, alt: '', loading: 'lazy' }) : tile(icon(ICON[i.kind] ?? ICON[typeOf(i)]));
     const words = h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i)), h('span', { class: 'sub' }, [hhmm(i.ts), i.chat?.title].filter(Boolean).join(' · ')));
     if (i.chat?.id && i.msg) {
-      return h('div', { class: 'item' }, own ? h('a', { class: 'pin', ...own, 'aria-label': t('Open') }, mark) : h('span', { class: 'pin' }, mark),
-        h('button', { type: 'button', class: 'row', onclick: () => jump(i) }, words));
+      // Only a picture's thumbnail and a link's icon open the thing itself.
+      if (own && (thumb || i.kind === 'link')) return h('div', { class: 'item' }, h('a', { class: 'pin', ...own, 'aria-label': t('Open') }, mark), h('button', { type: 'button', class: 'row', onclick: () => jump(i) }, words));
+      return h('button', { type: 'button', class: 'row', onclick: () => jump(i) }, h('span', { class: 'pin' }, mark), words);
     }
     return h(own ? 'a' : 'div', { class: 'row', ...own }, h('span', { class: 'pin' }, mark), words);
   }
@@ -102,13 +107,8 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
   }
   function drawChips() {
     const chats = chatsOf(items ?? []);
-    if (only && only.key !== NOTES && !chats.some((c) => c.key === only.key)) chats.unshift(only);
-    if (only?.key === NOTES || (items ?? []).some((i) => i.kind === 'note')) chats.unshift({ key: NOTES, label: t('Notes'), mark: 'file-text' });
-    chips.hidden = chats.length < 2 && !only;
-    chips.replaceChildren(...chats.map((c) => {
-      const on = c.key === only?.key;
-      return h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: () => { only = on ? null : c; drawRows(); } }, c.mark ? icon(c.mark) : null, h('span', { class: 'label' }, c.label));
-    }));
+    if ((items ?? []).some((i) => i.kind === 'note')) chats.unshift({ key: NOTES, label: t('Notes'), icon: icon('file-text') });
+    chipRow(chips, chats, only, (c) => { only = c; drawRows(); });
   }
   function drawRows() {
     drawChips();
@@ -157,7 +157,7 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     drawRows();
     load();
   }
-  const stopNotes = notes.watch(() => { cal.draw(); drawNote(); if (search.value) drawRows(); }, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
+  const stopNotes = notes.watch(() => { cal.draw(); drawNote(); if (items) drawRows(); }, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
   go(day);
   const stop = refreshing(POLL_MS, () => {
     const today = isoDay(new Date());

@@ -37,3 +37,16 @@ export function marksOf(text, terms) {
   }
   return out.slice(0, MARKS_MAX);
 }
+
+// The message a hit means: by its saved file, else the chat's id, else (no id) the same text on the same side within a
+// day, nearest first: the chat dates a being's line at its start, the transcript at its end. saved(m): its file's name.
+const flat = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+export function findHit(messages, g, saved = (m) => m.file?.name) {
+  const off = (m) => Math.abs(m.ts - g.ts), nearest = (list) => list.sort((a, b) => off(a) - off(b))[0] ?? null;
+  if (g.file) { const m = nearest(messages.filter((m) => m.file && saved(m) === g.file)); if (m) return m; }
+  if (g.wid) return messages.find((m) => m.wid === g.wid) ?? null;
+  const want = flat(g.text);
+  if (g.file && !want) return null;
+  const says = (m) => (g.trunc ? flat(m.text).includes(want.slice(0, 50)) : flat(m.text) === want);
+  return nearest(messages.filter((m) => (m.from === 'operator') === !!g.mine && says(m) && off(m) <= 86_400_000));
+}

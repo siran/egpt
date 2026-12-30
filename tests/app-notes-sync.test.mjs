@@ -208,3 +208,58 @@ describe('a replica is never taken for a hand edit', () => {
     });
   });
 });
+
+describe('a links note\'s conflict', () => {
+  const LINKS = 'links-2026-12-17', NAME = `${LINKS}.sync-conflict-20261217-120500-ABCDEFG.md`;
+  const HEAD = '# Links 2026-12-17';
+  const a = '- 09:00 https://example.com/a (via app)', b = '- 09:30 https://example.com/b', c = '- 10:00 https://example.com/c';
+  const text = (...lines) => `${[HEAD, ...lines].join('\n')}\n`;
+  const of = (body, rev, device = 'links') => file({ id: LINKS, updated: T0 + rev * 1000, rev, device }, body);
+  async function settled(note, conflict) {
+    const n = node();
+    n.put(`${LINKS}.md`, note, T0 + 2000);
+    n.put(NAME, conflict, T0 + 3000);
+    const { notes } = await n.store.list(0);
+    return { ...n, notes, body: notes.find((x) => x.id === LINKS).body, text: readFileSync(join(n.dir, `${LINKS}.md`), 'utf8') };
+  }
+
+  it('its missing lines are put in their place, and both nodes write the same bytes whichever held which', async () => {
+    const one = of(text(a, '  - title: A', c, '  - sent: 2026-12-17 10:05 · Ana · whatsapp'), 2), two = of(text(a, b, '  - note: read it', c), 3);
+    const x = await settled(one, two), y = await settled(two, one);
+    expect(x.body).toBe(text(a, '  - title: A', b, '  - note: read it', c, '  - sent: 2026-12-17 10:05 · Ana · whatsapp'));
+    expect(y.text).toBe(x.text);
+    expect(x.names()).toEqual([`${LINKS}.md`]);
+    expect(x.notes[0]).toMatchObject({ rev: 4 });
+  });
+
+  it('nothing new in it: dropped, the note as it was, though the lines sit in another order', async () => {
+    const note = of(text(b, a), 3);
+    const n = await settled(note, of(text(a), 2, 'phone'));
+    expect(n.text).toBe(note);
+    expect(n.names()).toEqual([`${LINKS}.md`]);
+  });
+
+  it('a comment that differs, or a line of no entry, keeps the copy', async () => {
+    for (const [mine, theirs] of [[text(a, '  - note: one'), text(a, '  - note: two')], [text(a), text(a, 'scribbled', b)]]) {
+      const n = await settled(of(mine, 2), of(theirs, 2, 'phone'));
+      expect(n.body).toBe(mine);
+      expect(n.notes.map((x) => x.id).sort()).toEqual([LINKS, conflictId(LINKS, 'ABCDEFG', '20261217120500')]);
+    }
+  });
+
+  it('an earlier version typed by the device that wrote the note now is still superseded', async () => {
+    const n = await settled(of(text(a, '  - note: new'), 3, 'phone'), of(text(a, '  - note: old'), 1, 'phone'));
+    expect(n.names()).toEqual([`${LINKS}.md`]);
+    expect(n.body).toBe(text(a, '  - note: new'));
+  });
+});
+
+describe('a conflict wholly in the note', () => {
+  it('is dropped, whatever the note', async () => {
+    const n = node();
+    await n.store.put(ID, { body: 'uno\n\ndos\ntres\n', base: 0 }, 'phone');
+    n.put(CONFLICT, file({ updated: T0 + 3000, rev: 1, device: 'tablet' }, 'uno\ntres\n'), T0 + 3000);
+    expect((await n.store.list(0)).notes.map((x) => x.id)).toEqual([ID]);
+    expect(n.names()).toEqual([`${ID}.md`]);
+  });
+});

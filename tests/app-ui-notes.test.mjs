@@ -560,7 +560,7 @@ describe('the diary\'s timeline', () => {
     expect(d.chips()[0]['aria-pressed']).toBe('true');
     tap(d.chips()[1]);
     expect(d.lines()).toEqual(['one']);
-    tap(d.chips()[0]);
+    expect(d.chips().map((c) => c.text())).toEqual(['Club', 'Notes']);   // the chosen one first
     tap(d.chips()[0]);
     expect(d.lines()).toEqual(['Compras', 'one']);
     tap(d.chips()[0]);
@@ -672,6 +672,32 @@ describe('where they are', () => {
     const { notesView } = await import(`${UI}notes.js`);
     const v = notesView();
     await until(() => v.el.text().includes('Notes are not available here.'));
+    v.dispose();
+  });
+
+  it('a saved message\'s row and a voice note\'s icon go to the conversation; a picture\'s thumbnail and a link\'s icon open the thing', async () => {
+    const { bodyOf, savedId } = await import(`${UI}saved.js`);
+    const ref = { conversation: 'whatsapp/demo@g.us', wid: 'm1', ts: 1000, who: 'Ana', mine: false, title: 'Demo', surface: 'whatsapp' };
+    const id = savedId(ref, 'hello');
+    await put(id, bodyOf(ref, 'hello'));
+    const { diarySection } = await import(`${UI}diary.js`);
+    const { isoDay } = await import(`${UI}linklog.js`);
+    const chat = { id: 'whatsapp/demo@g.us', title: 'Demo' }, msg = { wid: 'm2', ts: 2, who: 'Ana', text: '' };
+    days[isoDay(new Date())] = [{ ts: 4, kind: 'note', title: '★ Ana · Demo', note: id },
+      { ts: 3, kind: 'voice', name: 'a.ogg', url: '/app/files/a', chat, msg }, { ts: 2, kind: 'media', name: 'b.jpg', url: '/app/files/b', thumb_url: '/app/files/b', chat, msg },
+      { ts: 1, kind: 'link', title: 'https://example.com', url: 'https://example.com', chat, msg }];
+    const v = diarySection();
+    const list = () => v.el.find((e) => e.className === 'card list2').kids;
+    await until(() => list().length === 4 && list()[0].tagName === 'button');
+    const [kept, voice, photo, link] = list();
+    expect(kept.find((e) => e.className === 'title').text()).toBe('Ana · Demo');
+    expect([voice.tagName, voice.find((e) => e.tagName === 'a')]).toEqual(['button', null]);
+    expect(photo.find((e) => e.tagName === 'a').href).toBe('/app/files/b');
+    expect(link.find((e) => e.tagName === 'a').href).toBe('https://example.com');
+    fetch.mockImplementationOnce(async () => json({ id: 'app:e.0123456789ab' }));
+    tap(kept);
+    await until(() => loc.assign.mock.calls.length);
+    expect(loc.assign).toHaveBeenLastCalledWith('#/chat/app%3Ae.0123456789ab');
     v.dispose();
   });
 });
