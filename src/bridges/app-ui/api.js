@@ -12,7 +12,8 @@ export class ApiError extends Error {
 
 // A 401: the app renews the cookie (egptNative.renewSession, then egpt-session), one renewal at a time: true once
 // renewed; false with no app or no answer in RENEW_MS. The page never reloads by itself.
-let renewing = null;
+let renewing = null, sessions = 0;
+globalThis.window?.addEventListener?.('egpt-session', () => { sessions++; });
 function renewSession() {
   const n = window.egptNative;
   if (typeof n?.renewSession !== 'function') return Promise.resolve(false);
@@ -67,6 +68,7 @@ const viaXhr = (url, { method, headers, body, onProgress }) => new Promise((reso
 export async function request(path, opts = {}, renewed = false) {
   const { method = 'GET', body, headers = {}, signal, onProgress } = opts;
   const raw = body instanceof Blob;
+  const had = sessions;
   let r;
   try {
     r = await (onProgress && typeof XMLHttpRequest === 'function' ? viaXhr : fetch)(BASE + path, {
@@ -82,7 +84,8 @@ export async function request(path, opts = {}, renewed = false) {
   // A gateway error (the node's own say why, in JSON) is no answer from the node.
   if (unanswered(r) && !/json/i.test(r.headers.get('content-type') ?? '')) { noteLost(); throw new ApiError(r.status, t('The node is not answering.'), true); }
   noteResponse(r);
-  if (r.status === 401 && !renewed && await renewSession()) { disconnected(false); return request(path, opts, true); }
+  // A session that came while this was under way needs no other renewal.
+  if (r.status === 401 && !renewed && (sessions !== had || await renewSession())) { disconnected(false); return request(path, opts, true); }
   if (r.status === 401) disconnected(true);
   if (!r.ok) throw await failure(r);
   return r;

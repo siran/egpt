@@ -170,6 +170,17 @@ describe('a lost session', () => {
     expect(banner.hidden).toBe(true);
   });
 
+  it('a 401 that arrives after the session was already renewed is retried at once, with no other renewal', async () => {
+    const { api } = await import('../src/bridges/app-ui/api.js');
+    let answer;
+    node.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    const a = api('chats');
+    win.dispatchEvent(new Event('egpt-session'));   // the app's own exchange, beside the page's first read
+    answer(new Response('{"error":"unauthorized"}', { status: 401 }));
+    expect(await a).toEqual([{ id: 'app:egpt', title: 'E', emoji: '🐶' }]);
+    expect([renewals, banner.hidden]).toEqual([0, true]);
+  });
+
   it('no answer within 10 s: the 401 stands and the banner shows; a later 401 asks again, renewed hides it', async () => {
     const { api } = await import('../src/bridges/app-ui/api.js');
     fresh = false;

@@ -3,7 +3,7 @@
 const VERSION = 'v1';
 const CACHE = `egpt-ui-${VERSION}`;
 const SHELL = 'egpt-shell';   // { use: the set pages are served from, latest: the version the node last said }
-const SLOW_MS = 6000, NAV_MS = 2000, TAP_MS = 10_000, RETRY_MS = 30_000;
+const SLOW_MS = 6000, RETRY_MS = 30_000;
 const FILE_MS = 60_000;   // one file of a set: generous, or a slow link would never complete one
 const KEEP = 300;
 const PICS = 'egpt-pics', PICS_KEEP = 500;
@@ -57,10 +57,8 @@ async function file(path) {
 // index.html and every module it imports, found in the source, marked complete last.
 let building = null, failed = 0;
 function build() {
-  if (building) return building;
-  const root = file('./');
-  const done = (async () => { try {
-    const page = await root;
+  building ??= (async () => { try {
+    const page = await file('./');
     const version = page.headers.get('x-egpt-ui'), name = setOf(version ?? `at-${Date.now()}`);
     await note(name.slice(SHELL.length + 1));
     if (await complete(name)) return name;
@@ -81,12 +79,11 @@ function build() {
     await cache.put(at('__complete'), new Response(name));
     return name;
   } catch (e) { failed = Date.now(); throw e; } finally { building = null; } })();
-  building = { answered: root.then(() => true, () => false), done };
   return building;
 }
-const quietly = () => build().done.catch(() => {});
+const quietly = () => build().catch(() => {});
 
-self.addEventListener('install', (e) => { e.waitUntil(build().done.then(use).then(() => self.skipWaiting())); });
+self.addEventListener('install', (e) => { e.waitUntil(build().then(use).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     await Promise.all((await caches.keys()).filter((k) => k.startsWith('egpt-ui-') && k !== CACHE).map((k) => caches.delete(k)));
@@ -96,20 +93,11 @@ self.addEventListener('activate', (e) => {
   })());
 });
 
-// Downloads the latest set if the node answers within NAV_MS and files arrive within TAP_MS, else serves the set in use.
+// The newest set whole on the phone, at once; the node's version is fetched behind the page, for the next opening.
 async function openPage(e) {
   const s = await read();
   let name = s.latest ? setOf(s.latest) : s.use;
-  if (!await complete(name)) {
-    name = await complete(s.use) ? s.use : null;
-    if (name) {
-      const b = build();
-      const within = (p, ms, late) => Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(late), ms))]);
-      const done = b.done.catch(() => name);
-      e.waitUntil(done);
-      if (await within(b.answered, NAV_MS, false)) name = await within(done, TAP_MS, name);
-    }
-  }
+  if (!await complete(name)) name = await complete(s.use) ? s.use : null;
   if (!name) {
     if (s.use) { s.use = null; await write(); }
     e.waitUntil(quietly());
