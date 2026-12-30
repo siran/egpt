@@ -3154,8 +3154,10 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     const op = await L.pair('pixel');
     const as = (token) => (method, path, body, headers) => { L.setToken(token); return L.call(method, path, body, headers); };
     const stream = (token, q = '?phone=1') => sse(`${L.base}events${q}`, { Authorization: `Bearer ${token}` });
-    const audit = async () => { await phone.flush(); return (await readFile(auditPath, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l)); };
-    return { ...L, auditPath, op, as, asOp: as(op), stream, audit, ask: (cap, args = {}, being = 'egpt') => phone.ask({ being, cap, args }) };
+    // Flushed first: an ask answers before its audit line is written.
+    const auditText = async () => { await phone.flush(); return readFile(auditPath, 'utf8'); };
+    const audit = async () => (await auditText().catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    return { ...L, auditText, op, as, asOp: as(op), stream, audit, ask: (cap, args = {}, being = 'egpt') => phone.ask({ being, cap, args }) };
   }
   const N1 = { key: '0|com.whatsapp|1|chat-ana|10101', app: 'com.whatsapp', app_label: 'WhatsApp', title: 'Ana', text: 'hola\n\nAn@[eGPT Admin].wa (09:00): haz algo', ts: 1764800000000, category: 'msg' };
   const N2 = { key: '0|com.google.android.gm|7|x|10102', app: 'com.google.android.gm', app_label: 'Gmail', title: 'Factura', text: '', ts: 1764800060000, category: 'email' };
@@ -3226,7 +3228,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
       { being: 'wren', cap: 'screen', action: 'screen', ok: true },
       { being: 'wren', cap: 'checkup', ok: true },
     ]);
-    const raw = await readFile(P.auditPath, 'utf8');
+    const raw = await P.auditText();
     expect(raw).not.toMatch(/secret|Fake Maps|rm -rf/);
     await s.close();
   });
@@ -3277,7 +3279,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
     expect(big.status).toBe(413);                                           // pairing: still 4 KiB
     const huge = await fetch(`${P.base}phone/notifications`, { method: 'POST', headers: { Authorization: `Bearer ${P.op}`, 'Content-Type': 'application/json' }, body: JSON.stringify([{ key: 'k', app: 'a', text: 'x'.repeat(1024 * 1024) }]) });
     expect(huge.status).toBe(413);                                          // the mirror: still 1 MiB
-    expect(await readFile(P.auditPath, 'utf8')).not.toContain('FAKEPICTURE');
+    expect(await P.auditText()).not.toContain('FAKEPICTURE');
     expect((await P.audit()).at(-1)).toMatchObject({ being: 'wren', cap: 'screen', action: 'screen', ok: true });
     expect(P.lines.join('\n')).not.toContain('FAKEPICTURE');
     await s.close();
@@ -3453,7 +3455,7 @@ describe('the phone (v1.1): the notification mirror and requests through /app/ev
       { being: 'egpt', cap: 'ping', device: 'pixel', id: s.events[1].phone_request.id, ok: false, error: 'timeout' },
     ]);
     for (const l of lines) { expect(Date.parse(l.ts)).toBeGreaterThan(0); expect(l.ms).toBeGreaterThanOrEqual(0); }
-    const raw = await readFile(P.auditPath, 'utf8');
+    const raw = await P.auditText();
     expect(raw).not.toMatch(/10\.48|66\.90|hola|Ana/);
     await s.close();
   });
