@@ -228,8 +228,8 @@ describe('the chips over the results', () => {
     await s.tap('Familia');
     expect(last()).toBe(`/app/search?q=zet&limit=20&in=${encodeURIComponent(WA)}`);
     expect(s.on()).toEqual(['Familia']);
-    expect(s.names()).toEqual(['Zeta', 'Familia', 'Fulana', 'Mengano', 'You']);
-    expect(s.bar().scrollLeft).toBe(120);
+    expect(s.names()).toEqual(['Familia', 'Zeta', 'Fulana', 'Mengano', 'You']);   // the chosen one first, the row at its start
+    expect(s.bar().scrollLeft).toBe(0);
     expect(s.rows()).toEqual([]);
     expect(s.hits()).toHaveLength(1);
     await s.tap('Familia');

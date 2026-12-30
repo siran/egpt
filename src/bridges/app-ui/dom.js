@@ -84,15 +84,24 @@ export function toaster() {
 }
 
 const pad = (n) => String(n).padStart(2, '0');
-// One choice at a time, tapped again to clear: `chosen` is one of `all` ({ key, label, icon?, tail? }) or null. A chosen one
-// that is gone keeps its chip. `lead`: chips before them, each with its own `on` and `pick`.
+// Filter chips, the chosen ones first. One choice at a time among `all` ({ key, label, icon?, tail? }), tapped again to
+// clear: `chosen` is one of them or null, and a chosen one that is gone keeps its chip. `lead`: chips with their own `on`
+// and `pick`. A chip chosen brings the row back to its start; the keyboard stays on the chip tapped.
 export function chipRow(box, all, chosen, pick, lead = []) {
   const list = chosen && !all.some((c) => c.key === chosen.key) ? [chosen, ...all] : all;
-  const chip = (c, on, tap) => h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: tap }, c.icon, h('span', { class: 'label' }, c.label), c.tail);
+  const chips = [...lead, ...list.map((c) => { const on = c.key === chosen?.key; return { ...c, on, pick: () => pick(on ? null : c) }; })].sort((a, b) => !!b.on - !!a.on);
   box.hidden = !lead.length && list.length < 2 && !chosen;
-  box.replaceChildren(...lead.map((c) => chip(c, c.on, c.pick)), ...list.map((c) => {
-    const on = c.key === chosen?.key;
-    return chip(c, on, () => pick(on ? null : c));
+  box.byKey = new Map();
+  box.replaceChildren(...chips.map((c) => {
+    const key = c.key ?? c.label;
+    const el = h('button', { type: 'button', class: c.on ? 'chip on' : 'chip', 'aria-pressed': String(!!c.on), onclick: () => {
+      const held = globalThis.document?.activeElement === el;
+      if (!c.on) box.scrollLeft = 0;
+      c.pick();
+      if (held) box.byKey.get(key)?.focus();
+    } }, c.icon, h('span', { class: 'label' }, c.label), c.tail);
+    box.byKey.set(key, el);
+    return el;
   }));
 }
 export const hhmm = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };

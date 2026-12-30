@@ -326,7 +326,7 @@ export function chatsView() {
   function drawFilters(q) {
     const s = finder.state, live = !guest && s.q === q && q.length >= MIN_CHARS && s.status !== 'wait';
     const chips = live ? filterChips(finder) : [], at = filters.scrollLeft;
-    filters.replaceChildren(...chips);
+    chipRow(filters, [], null, null, chips);
     filters.hidden = !chips.length;
     filters.scrollLeft = at;
     return live && !!(s.filter.in != null || s.filter.who != null || s.filter.mine);

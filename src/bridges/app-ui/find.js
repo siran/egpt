@@ -201,15 +201,14 @@ export const whoOf = (hit) => (hit.mine ? t('You') : hit.who);
 
 const personOn = (filter, p) => (p.mine ? filter.mine : filter.who === p.who);
 
-// A speaker named as a chat is (a 1:1) is that chat's chip.
+// chipRow's chips. A speaker named as a chat is (a 1:1) is that chat's chip.
 export function filterChips(finder) {
   const { facets, filter } = finder.state;
   if (!facets) return [];
-  const chip = (on, pick, ...kids) => h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: pick }, ...kids);
   const titles = new Set(facets.chats.map((c) => c.title));
   return [
-    ...facets.chats.map((c) => chip(filter.in === c.conversation, () => finder.pickChat(c.conversation), netIcon(c.surface), h('span', { class: 'label' }, c.title))),
-    ...facets.people.filter((p) => p.mine || !titles.has(p.who)).map((p) => chip(personOn(filter, p), () => finder.pickPerson(p), h('span', { class: 'label' }, whoOf(p)))),
+    ...facets.chats.map((c) => ({ key: `chat:${c.conversation}`, on: filter.in === c.conversation, pick: () => finder.pickChat(c.conversation), icon: netIcon(c.surface), label: c.title })),
+    ...facets.people.filter((p) => p.mine || !titles.has(p.who)).map((p) => ({ key: `who:${p.mine ? '' : p.who}`, on: personOn(filter, p), pick: () => finder.pickPerson(p), label: whoOf(p) })),
   ];
 }
 

@@ -1,6 +1,6 @@
 // diary.js — the diary: its month and the chosen day. The Diary view of Notes, and a section of #/today.
 import { api, openInApp } from './api.js';
-import { h, hhmm, showError, refreshing, tile, searchBox } from './dom.js';
+import { h, hhmm, showError, refreshing, tile, searchBox, chipRow } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { savedCopy } from './offline.js';
@@ -92,7 +92,7 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     const kept = i.kind === 'note' && i.note && notes.get(i.note);
     if (kept && isSaved(kept)) {
       return h('button', { type: 'button', class: 'row', onclick: () => jumpSaved(parseBody(kept.body), i.note) }, h('span', { class: 'pin' }, tile(icon('star'))),
-        h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i).replace(/^★\s*/, '')), h('span', { class: 'sub' }, hhmm(i.ts))));
+        h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i).replace(/^\u2605\s*/, '')), h('span', { class: 'sub' }, hhmm(i.ts))));
     }
     const url = safeUrl(i.url), thumb = /^\/app\//.test(i.thumb_url ?? '') ? i.thumb_url : null;
     const file = /^\/app\/files\/([^/?#]+)/.exec(url ?? '')?.[1];
@@ -114,13 +114,8 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
   }
   function drawChips() {
     const chats = chatsOf(items ?? []);
-    if (only && only.key !== NOTES && !chats.some((c) => c.key === only.key)) chats.unshift(only);
-    if (only?.key === NOTES || (items ?? []).some((i) => i.kind === 'note')) chats.unshift({ key: NOTES, label: t('Notes'), mark: 'file-text' });
-    chips.hidden = chats.length < 2 && !only;
-    chips.replaceChildren(...chats.map((c) => {
-      const on = c.key === only?.key;
-      return h('button', { type: 'button', class: on ? 'chip on' : 'chip', 'aria-pressed': String(on), onclick: () => { only = on ? null : c; drawRows(); } }, c.mark ? icon(c.mark) : null, h('span', { class: 'label' }, c.label));
-    }));
+    if ((items ?? []).some((i) => i.kind === 'note')) chats.unshift({ key: NOTES, label: t('Notes'), icon: icon('file-text') });
+    chipRow(chips, chats, only, (c) => { only = c; drawRows(); });
   }
   function drawRows() {
     drawChips();

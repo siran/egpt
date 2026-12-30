@@ -560,7 +560,7 @@ describe('the diary\'s timeline', () => {
     expect(d.chips()[0]['aria-pressed']).toBe('true');
     tap(d.chips()[1]);
     expect(d.lines()).toEqual(['one']);
-    tap(d.chips()[0]);
+    expect(d.chips().map((c) => c.text())).toEqual(['Club', 'Notes']);   // the chosen one first
     tap(d.chips()[0]);
     expect(d.lines()).toEqual(['Compras', 'one']);
     tap(d.chips()[0]);
