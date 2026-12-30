@@ -322,7 +322,7 @@ export function chatView(chatId) {
     if (at) return show(at, 'smooth');
     const none = () => showError(new Error(t('The quoted message is not in this chat.')));
     if (!q.text && q.wid == null) return none();
-    reach({ ...(q.wid != null ? { wid: q.wid } : {}), ...(q.id ? { id: q.id } : {}), ts: q.ts, who: q.from, mine: mine(q), text: q.text ?? '', trunc: true, marks: [] }, 'smooth', q.text ? undefined : none);
+    reach({ ...(q.wid != null ? { wid: q.wid } : {}), ...(q.id ? { id: q.id } : {}), ts: q.ts, who: q.from, mine: mine(q), text: q.text ?? '', trunc: true, marks: [] }, q.text ? undefined : none);
   }
   function show(at, behavior) {
     found.hidden = true;
@@ -336,6 +336,7 @@ export function chatView(chatId) {
   // Older than the panel (GET history, read from the transcript). older: the cursor above the first row (null: none;
   // undefined: not asked). gap: the cursor a window far back goes on from, a break under it.
   let older, gap = null, paging = false, stuck = false;   // stuck: a page did not load; again after leaving the top
+  let turn = 0;   // a jump's: a page asked before it is dropped
   const gapBtn = h('button', { type: 'button', class: 'link gapmore', onclick: () => loadNewer() }, t('Load newer messages'));
   const locator = (m) => {
     const text = String(m.text ?? '');
@@ -389,31 +390,33 @@ export function chatView(chatId) {
     const first = [...shown.values()].find((x) => !x.m.working);
     if (paging || stuck || !placed || older === null || !first) return;
     paging = true;
+    const asked = turn;
     try {
       const r = await fetchPast(older === undefined ? { upto: locator(first.m) } : { before: older });
-      if (gone) return;
+      if (gone || asked !== turn) return;
       const was = topOf(first.el) - scroller.scrollTop;   // the reading place stays
       insert(r.messages, (nodes) => list.prepend(...nodes), { windowed: !!gap });
       older = r.before ?? null;
       setTop(topOf(first.el) - was);
     } catch (e) {
-      if (gone) return;
+      if (gone || asked !== turn) return;
       if (quietly(e)) stuck = true; else older = null;
-    } finally { paging = false; }
+    } finally { if (asked === turn) paging = false; }
   }
   async function loadNewer() {
     if (paging || !gap) return;
     paging = true;
+    const asked = turn;
     try {
       const r = await fetchPast({ after: gap.after, upto: locator(heldTop()) });
-      if (gone) return;
+      if (gone || asked !== turn) return;
       const above = [...shown.values()].filter((x) => x.windowed).at(-1) ?? null;
       insert(r.messages, (nodes) => gapBtn.before(...nodes), { after: above, joined: false, windowed: true });
       gap = r.after ? { after: r.after } : null;
       if (!gap) join();
     } catch (e) {
-      if (!gone) quietly(e);
-    } finally { paging = false; }
+      if (!gone && asked === turn) quietly(e);
+    } finally { if (asked === turn) paging = false; }
   }
   // The window has reached what is held: one run of rows again.
   function join() {
@@ -429,16 +432,16 @@ export function chatView(chatId) {
     older = undefined;
   }
   // To a message not loaded: the node brings it, with what is between or a window on it. Not on disk: the card.
-  async function reach(goto, behavior, absent = () => { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }) {
+  async function reach(goto, absent = () => { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }) {
     found.hidden = true;
     follow = null;
     if (gap) dropWindow();
-    const top = heldTop();
+    const top = heldTop(), asked = ++turn;
     paging = true;
     try {
       const at = { id: goto.id, wid: goto.wid, ts: goto.ts, mine: !!goto.mine, text: String(goto.text ?? '').slice(0, HIT_CHARS), trunc: !!goto.trunc || String(goto.text ?? '').length > HIT_CHARS || undefined, file: goto.file };
       const r = await fetchPast({ at, upto: top && locator(top) });
-      if (gone) return;
+      if (gone || asked !== turn) return;
       if (r.messages.length) {
         const far = !!r.after;
         insert(r.messages, (nodes) => list.prepend(...nodes, ...(far ? [gapBtn] : [])), { joined: !far, windowed: far });
@@ -446,10 +449,10 @@ export function chatView(chatId) {
         older = r.before ?? null;
       }
       const hit = r.target != null && shown.get(r.target);
-      if (hit) show(hit, behavior); else absent();
+      if (hit) show(hit, 'auto'); else absent();
     } catch (e) {
-      if (!gone && !quietly(e)) absent();
-    } finally { paging = false; }
+      if (!gone && asked === turn && !quietly(e)) absent();
+    } finally { if (asked === turn) paging = false; }
   }
 
   // Kept while unchanged, so a redraw loads nothing again.
@@ -919,7 +922,7 @@ export function chatView(chatId) {
   // To a message of a search result or a saved one.
   const loaded = (goto) => shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id);
   function land(goto, at = loaded(goto), behavior = 'auto') {
-    if (at) show(at, behavior); else reach(goto, behavior);
+    if (at) show(at, behavior); else reach(goto);
   }
   let sought = null;   // a message the saved copy lacks, sought once the node answers
   const seek = () => { const goto = sought; sought = null; if (goto) land(goto); };

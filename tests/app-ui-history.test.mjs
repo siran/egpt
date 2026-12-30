@@ -43,11 +43,11 @@ const json = (v, status = 200) => new Response(JSON.stringify(v), { status, head
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
 const line = (n) => ({ seq: n, id: `wm${n}`, wid: `m${n}`, from: 'Ana', name: 'Ana', text: `message ${n}`, ts: T + n * 60_000, done: true });
 const lines = (a, b) => Array.from({ length: b - a }, (_, i) => line(a + i));
-let answer, asked, store, streams;
+let answer, asked, store, streams, held;
 
 beforeEach(() => {
   vi.resetModules();
-  asked = []; store = new Map(); streams = [];
+  asked = []; store = new Map(); streams = []; held = lines(800, 810);
   const ids = { error: new El('div'), disconnected: new El('button') };
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), getElementById: (id) => ids[id] }));
@@ -63,7 +63,7 @@ beforeEach(() => {
     if (url === '/app/status') return json({ node: 'kg', you: { name: 'x', role: 'operator' } });
     if (url.startsWith('/app/notes?')) return json({ notes: [], now: 1 });
     if (url === '/app/chats') return json([door]);
-    if (url === `/app/chats/${encodeURIComponent(CHAT)}/messages?since=0`) return json({ seq: 900, messages: lines(800, 810) });
+    if (url === `/app/chats/${encodeURIComponent(CHAT)}/messages?since=0`) return json({ seq: 900, messages: held });
     if (url.includes('/history?')) { const q = new URLSearchParams(url.split('?')[1]); asked.push(q); return answer(q); }
     if (url === '/app/node/work') return json([]);
     return json({ error: 'not found' }, 404);
@@ -132,4 +132,19 @@ describe('older than the panel', () => {
     expect(asked).toHaveLength(2);
     expect(c.said()).toEqual(texts(800, 810));
   });
+
+  it('a page still on its way when a jump is made is dropped, not put above the window', async () => {
+    let late;
+    const slow = new Promise((r) => { late = r; });
+    held = [{ ...line(800), reply_to: { wid: 'm100', from: 'Ana', text: 'message 100', ts: line(100).ts } }, ...lines(801, 810)];
+    answer = (q) => (q.get('at') ? json({ target: 'wm100', messages: lines(95, 105), before: '1.0', after: '2.0' }) : slow);
+    const c = await open();
+    await c.scroll(0);
+    c.list.find((e) => e.className === 'quoted').dispatchEvent(new Event('click'));
+    await flush();
+    late(json({ messages: lines(790, 800), before: '7.0' }));
+    await flush();
+    expect(c.said()).toEqual([...texts(95, 105), '—', ...texts(800, 810)]);
+  });
 });
+
