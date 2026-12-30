@@ -103,7 +103,7 @@ async function startFakeBeeper() {
       const react = req.url.match(/^\/v1\/chats\/([^/]+)\/messages\/([^/?]+)\/reactions$/);
       if (req.method === 'POST' && react) {
         reactions.push({ chatID: decodeURIComponent(react[1]), messageID: decodeURIComponent(react[2]), ...JSON.parse(body) });
-        if (reactOpts.postStatus) { res.writeHead(reactOpts.postStatus); res.end('react refused'); return; }
+        if (reactOpts.postStatus) { res.writeHead(reactOpts.postStatus); res.end(reactOpts.postBody ?? 'react refused'); return; }
         res.end(JSON.stringify({ success: true }));
         return;
       }
@@ -4635,6 +4635,17 @@ describe('beeper bridge — raw chat payloads (crossAccountChatKey needs the ros
     expect(fake.chatGets.filter((id) => id === CHAT('grp'))).toHaveLength(0);
     expect((await bridge.chatRaw('grp')).participants.items).toHaveLength(3);
     expect(fake.chatGets.filter((id) => id === CHAT('grp'))).toHaveLength(1);
+  });
+
+  it('a "Chat not found" from Beeper drops the kept payload: the next ask reads again, and says false', async () => {
+    fake.chats.set(CHAT('grp'), { title: 'Familia', type: 'single', isMuted: false, accountID: 'whatsapp', participants: roster });
+    const { bridge } = await startBridge();
+    expect(await bridge.chatRaw('grp')).toBeTruthy();   // a 1:1's is kept for good
+    fake.chats.set(CHAT('grp'), () => { throw Object.assign(new Error('Chat not found'), { status: 404 }); });
+    fake.reactOpts.postStatus = 404;
+    fake.reactOpts.postBody = JSON.stringify({ code: 'NOT_FOUND', message: `Chat not found: ${CHAT('grp')}` });
+    expect(await bridge.sendReaction('grp', '1', '👍')).toBe(false);
+    expect(await bridge.chatRaw('grp')).toBe(false);
   });
 
   it('a FAILING GET answers null (UNKNOWN) — never an empty payload a caller could key on', async () => {

@@ -12,8 +12,9 @@ export function setSendKey(v) { try { localStorage.setItem(SEND_KEY, v); } catch
 
 export function composer({ key, label, onSend, above = null, lead = null }) {
   const input = h('textarea', { rows: 1, placeholder: label, 'aria-label': label });
-  const el = h('div', { class: 'composer' }, above, h('div', { class: 'compose-row' }, lead, input,
-    h('button', { type: 'button', class: 'send', 'aria-label': t('Send'), onpointerdown: (e) => e.preventDefault(), onclick: () => onSend() }, icon('send-horizontal'))));
+  const parts = [above, h('div', { class: 'compose-row' }, lead, input,
+    h('button', { type: 'button', class: 'send', 'aria-label': t('Send'), onpointerdown: (e) => e.preventDefault(), onclick: () => onSend() }, icon('send-horizontal')))].flat(Infinity).filter(Boolean);
+  const el = h('div', { class: 'composer' }, parts);
   const unsent = [];
   let saving = null;
   // As tall as its text; a scrollbar only once that is past MAX_TALL.
@@ -44,6 +45,8 @@ export function composer({ key, label, onSend, above = null, lead = null }) {
   return {
     el,
     input,
+    // `why` (an element) stands in the composer's place; null brings it back.
+    shut(why) { el.replaceChildren(...(why ? [why] : parts)); },
     // Empties the box; the text stays in the draft until settled(text).
     take() {
       const text = input.value;

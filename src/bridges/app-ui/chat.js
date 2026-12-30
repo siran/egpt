@@ -1,6 +1,6 @@
 // chat.js — one chat: its messages, live over SSE, and the composer. A door is its real chat: what is done in it is
 // done there. Work posts are not shown nor trusted: what runs comes from the node's registry (work.js chatWork).
-import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
+import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, readOnlySaid, whyNot, BASE } from './api.js';
 import { audioReady } from './audio-ready.js';
 import { queuedFor, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
 import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop, isAudio, toaster } from './dom.js';
@@ -116,7 +116,7 @@ export function chatView(chatId) {
     lead: [attachBtn, gallery, camera, picker, voice?.el] });
   const bubbleOf = (n) => { for (let x = n; x && x !== list; x = x.parentNode) if (x.classList?.contains('bubble')) return x; return null; };
   const quoter = selectionQuoter({
-    within: (r) => (bubbleOf(r.commonAncestorContainer) ? {} : null),
+    within: (r) => (!chat.read_only && bubbleOf(r.commonAncestorContainer) ? {} : null),
     onQuote: (text) => box.add(`${asQuote(text)}\n\n`),
   });
   const menu = rowMenu({ cls: '', label: t('Message options'), pane: () => pane });
@@ -137,7 +137,11 @@ export function chatView(chatId) {
   let placed = false;
   let seq = 0, last = null, es = null, retry = null, fails = 0, dropped = false, gone = false, stick = true, follow = null, auto = 0, ready = false;
   const seeing = (card) => { if (!document.hidden && !gone) markSeen(card?.conversation ?? chatId, card?.in); };
-  const seeAgain = () => api('chats').then((cs) => seeing(cs.find((c) => c.id === chatId))).catch(showError);
+  const seeAgain = () => api('chats').then((cs) => {
+    const card = cs.find((c) => c.id === chatId);
+    if (card && !gone) { chat = { ...chat, read_only: card.read_only }; drawShut(); }
+    seeing(card);
+  }).catch(showError);
   let work = null, tick = null;
   const clock = clocks();
   const foot = h('div', { class: 'workfoot', hidden: true });
@@ -338,7 +342,14 @@ export function chatView(chatId) {
   const QUICK = ['👍', '👎', '❓', '❤️', '😂', '🙏'];
   const mineBy = (by) => mine({ from: by }) || (!!chat.conversation && by === me);
   const mineOn = (m) => (m.reactions ?? []).filter((r) => mineBy(r.by)).map((r) => r.emoji);
-  const reactTo = (m, emoji, on) => api(`${chatPath(chatId)}/messages/${encodeURIComponent(m.id)}/reactions`, { method: 'POST', body: { emoji, on } }).then((r) => upsert(r.message)).catch(showError);
+  function reactTo(m, emoji, on) {
+    if (chat.read_only) return;
+    return api(`${chatPath(chatId)}/messages/${encodeURIComponent(m.id)}/reactions`, { method: 'POST', body: { emoji, on } }).then((r) => upsert(r.message), (e) => {
+      if (gone) return;
+      if (e.shut) shutChat(e.shut);
+      say(whyNot(e, t('The reaction was not made.')));
+    }).catch(showError);
+  }
   const nameOf = (from) => (mine({ from }) ? t('You') : from);
   const reply = (m) => {
     replying = m;
@@ -411,12 +422,11 @@ export function chatView(chatId) {
         item('folder', t('Go to folder'), () => { location.hash = folderHref(hit.conversation, dirOf); }),
         ...(hit.type === 'file' ? [h('a', { href: BASE + folderFilePath(hit.conversation, hit.path), download: hit.name, onclick: (e) => { closeMenu(); openInApp(e, hit); } }, icon('download'), h('span', {}, t('Download')))] : []),
         item('copy', t('Copy path'), () => copy(hit.path)), ...(select ? [select] : [])] : []),
-      reactions,
-      item('reply', t('Reply'), () => reply(m)),
+      ...(chat.read_only ? [] : [reactions, item('reply', t('Reply'), () => reply(m))]),
       item('forward', t('Forward'), () => startForward([shown.get(m.id)?.m ?? m])),
       item('circle-check', t('Select'), () => { dropdown.close(); attach.close(); picks.start(m.id); }),
       ...(speakable(m) ? [item('volume-2', t('Read aloud'), () => speak(m))] : []),
-      ...(m.text ? [item('quote', t('Quote message'), () => box.add(`${asQuote(clip(m.text))}\n\n`)),
+      ...(m.text ? [...(chat.read_only ? [] : [item('quote', t('Quote message'), () => box.add(`${asQuote(clip(m.text))}\n\n`))]),
         item('copy', t('Copy'), () => copy(m.text)), ...(hit ? [] : [select])] : []),
       ...(saved.can && textOf(m) ? [item('star', saved.has(chat, m) ? t('Unsave') : t('Save'), () => saved.toggle(chat, m, mine(m)))] : [])],
     { focus: () => mores.get(row)?.focus() }, at);
@@ -695,7 +705,7 @@ export function chatView(chatId) {
     status.textContent = failed ? item.error : waits ? t('queued, sends when back online') : pic ? '' : item.file ? t('uploading…') : t('sending…');
     const button = (text, run) => h('button', { type: 'button', class: 'link', onclick: run }, text);
     acts.replaceChildren(...(failed || item.state === 'waiting' ? [
-      ...(item.status === 413 ? [] : [button(t('Retry'), () => uploads.retry(item))]),
+      ...(item.status === 413 || item.shut ? [] : [button(t('Retry'), () => uploads.retry(item))]),
       button(t('Discard'), () => uploads.discard(item))] : []));
   }
   function taken(item, msgId) {
@@ -709,7 +719,7 @@ export function chatView(chatId) {
   function onUpload(kind, item, message) {
     if (kind === 'gone') { rows.get(item)?.el.remove(); rows.delete(item); return; }
     if (kind === 'progress') { const r = rows.get(item); if (r?.bar) r.bar.value = item.progress; return; }
-    if (kind !== 'sent') { draw(item); return keep(); }
+    if (kind !== 'sent') { if (item.state === 'failed' && item.shut) shutChat(item.shut); draw(item); return keep(); }
     const row = taken(item, message.id);
     if (message.file && item.dims) keepSize(message.file.id, ...item.dims);
     upsert(message, row);
@@ -761,9 +771,18 @@ export function chatView(chatId) {
       faced = now;
     }
     netEl.replaceChildren(netIcon(chat.surface ?? 'app'));
-    if (chat.read_only) box.el.replaceChildren(h('div', { class: 'readonly' }, t('Read-only: {reason}', { reason: chat.read_only })));
+    drawShut();
     drawBadge();
   }
+  let shutFor = null;   // the reason drawn in the composer's place
+  function drawShut() {
+    const why = chat.read_only ?? null;
+    if (why === shutFor) return;
+    shutFor = why;
+    box.shut(why && h('div', { class: 'readonly' }, readOnlySaid(why)));
+    if (why) { replying = null; replyStrip.hidden = true; }
+  }
+  function shutChat(why) { chat = { ...chat, read_only: why }; closeMenu(); drawShut(); }
   function lay(first) {
     none.remove();
     for (const m of first.messages) if (JSON.stringify(shown.get(m.id)?.m) !== JSON.stringify(m)) upsert(m);

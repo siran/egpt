@@ -29,12 +29,25 @@ const disconnected = (lost) => { document.getElementById('disconnected').hidden 
 
 export async function failure(r) {
   const text = await r.text().catch(() => '');
-  let said = text;
+  let said = text, own = null, shut = false;   // own: the node's words; shut: this chat takes no line
   try {
     const { error, ...more } = JSON.parse(text);
-    if (error) said = Object.keys(more).length ? `${error} ${JSON.stringify(more)}` : error;
+    if (error) { own = String(error); shut = more.read_only === true; said = Object.keys(more).length ? `${error} ${JSON.stringify(more)}` : error; }
   } catch { /* not JSON: the body as it came */ }
-  return new ApiError(r.status, `HTTP ${r.status}${said ? ` — ${said.slice(0, 500)}` : ''}`);
+  return Object.assign(new ApiError(r.status, `HTTP ${r.status}${said ? ` — ${said.slice(0, 500)}` : ''}`), { said: own, shut: shut ? own : null });
+}
+
+// The node's reason for a chat only the agents' account is in (own-chats.mjs), in the page's language.
+const NOT_IN_CHAT = 'Your own account is not in this chat; only the agents\' is. You can read it here.';
+export const readOnlySaid = (reason) => (reason === NOT_IN_CHAT ? t('Your own account is not in this chat; only the agents\' is. You can read it here.') : t('Read-only: {reason}', { reason }));
+// Why a line or a reaction was not taken, as a sentence for a person: no status, no request.
+export function whyNot(e, fallback) {
+  if (e?.lost) return `${fallback} ${t('The node is not answering.')}`;
+  if (e?.said == null) return e?.message ?? String(e);
+  const said = e.said.replace(/^not (posted|reacted): /, '');
+  if (said === NOT_IN_CHAT) return readOnlySaid(said);
+  if (/^(the send failed|the reaction was not made)$|^(GET|POST|PUT|DELETE) \/|fetch failed/.test(said)) return fallback;
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[.!?…]$/.test(said) ? '' : '.'}`;
 }
 
 // fetch cannot report upload progress.

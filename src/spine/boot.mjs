@@ -79,6 +79,7 @@ import { createRoomRelay } from './room-relay.mjs';
 import { createIdentityScope, scopePinOf } from './identity-scope.mjs';
 import { createPeerLiveness, tcpProbe } from './peer-liveness.mjs';
 import { fanoutInbound } from './bridge-fanout.mjs';
+import { createOwnChats, NOT_IN_CHAT } from './own-chats.mjs';
 import { fromOtherNode, isRelayChannelChat, ownNodeNamesOf, knownNodeNames } from './node-names.mjs';
 import { createServerStats } from '../server-stats.mjs';
 import { createIngest, lifecycleExit, lifecycleForce, isShellConnectMarker, toLine, createIngestAsks, INGEST_ASK, INGEST_EXPIRED, mentionAsk, mentionExpired, mentionQuote, askTtlMs, minutesLeft, withCountdown, withDeadline, answerOf, numberOf } from './ingest.mjs';
@@ -1682,9 +1683,19 @@ ${more}`, 'utf8');
     }
     return null;
   };
+  // The operator's own connection, where the node holds another account's too; set once the bridges are dialled.
+  let ownBridge = null;
+  const ownChats = createOwnChats({ ask: (chatId) => ownBridge?.chatRaw?.(chatId), now });
+  const askOwn = async (to) => { if (ownBridge && !isTelegramChatId(to) && !isHttpChatId(to)) await ownChats.check(to); };
+  const shut = (why) => Object.assign(new Error(why), { readOnly: true });
+  // A send or reaction that failed: asked again, in case that account is not in the chat.
+  const refused = async (to, why) => {
+    if (ownBridge) await ownChats.again(to);
+    return ownChats.absent(to) ? shut(NOT_IN_CHAT) : new Error(why);
+  };
   // Why a door takes no line, or null. The line goes out through the operator's own account, so
-  // not into a chatbox, nor where the ear would not hear it. A Telegram bot chat goes through the
-  // bot, which needs an owner id.
+  // not into a chat it is not in, a chatbox, nor where the ear would not hear it. A Telegram bot
+  // chat goes through the bot, which needs an owner id.
   const tgOperator = () => ({ name: String(getConfig().limbs?.app?.operator_name ?? '').trim() || 'operator', userId: ownersOf(getConfig(), 'telegram')[0] ?? null });
   const appDoorReadOnly = ({ surface, to }) => {
     if (isTelegramChatId(to)) {
@@ -1694,12 +1705,13 @@ ${more}`, 'utf8');
     if (isHttpChatId(to)) return 'a chatbox visitor\'s chat: no account of yours is in it';
     const heard = endpointFor(inboundConnections[0] ?? null).networks;
     if (heard && !heard.some((n) => surface.startsWith(n.toLowerCase()))) return `this node's Beeper does not listen to ${surface} (its connection's networks:), so what you post here would not come back`;
-    return null;
+    return ownChats.absent(to) ? NOT_IN_CHAT : null;
   };
   // Posts a line or file as the operator in `at.to` (doorSend, answerPending); throws why it cannot.
   const postAsOperator = async (at, { text, file, document, replyTo, unquoted = null }) => {
+    await askOwn(at.to);
     const why = appDoorReadOnly(at);
-    if (why) throw new Error(why);
+    if (why) throw shut(why);
     const answers = replyTo != null ? msgIds.resolve(at.to, replyTo) : null;
     // `unquoted` is sent instead when there is no message id to reply to.
     if (replyTo != null && !answers && unquoted == null) throw new Error('that message is not known in this chat');
@@ -1713,12 +1725,13 @@ ${more}`, 'utf8');
     const on = postBridgeFor('primary');
     const opts = { skipSignature: true, own: false, ...(answers ? { replyTo: answers } : {}) };
     const r = file ? await on.sendMedia(at.to, file, { ...opts, caption: text || null, ...(document ? { document: true } : {}) }) : await on.send(at.to, text, opts);
-    if (!r) throw new Error(on.sendFailure?.(at.to) ?? 'the send failed');
+    if (!r) throw await refused(at.to, on.sendFailure?.(at.to) ?? 'the send failed');
     const platformId = (await r.confirmedId) ?? null;   // the display id its record will carry
     return { id: platformId == null ? null : msgIds.assign(at.to, platformId, Date.now()), ...asText };
   };
   const appDoorNow = async (chatId) => {
     const at = appDoorOf(await _loadState(), chatId);
+    if (at) await askOwn(at.to);
     return at && { ...at, transcript: await contacts.transcriptPathOf(at.surface, at.to), readOnly: appDoorReadOnly(at) };
   };
   let appRecorded = () => {}, appReacted = () => {}, appAskFiled = () => {};
@@ -1923,7 +1936,7 @@ ${more}`, 'utf8');
         const id = msgIds.resolve(at.to, msgId);
         if (!id) throw new Error('that message is not known in this chat');
         const bridge = postBridgeFor('primary');
-        if (!await (on ? bridge.react(at.to, id, emoji, { own: false }) : bridge.unreact(at.to, id, emoji, { own: false }))) throw new Error('the reaction was not made');
+        if (!await (on ? bridge.react(at.to, id, emoji, { own: false }) : bridge.unreact(at.to, id, emoji, { own: false }))) throw await refused(at.to, 'the reaction was not made');
       },
       toOgg: (input, output) => transcodeToOpus(tx.cliCfg.ffmpeg_command || 'ffmpeg', input, output, { bitrate: '24k', voip: true }),
       timeZone: transcriptTimeZone,
@@ -2738,6 +2751,7 @@ ${more}`, 'utf8');
     }
     return earBridge;
   };
+  if (bridgeByEndpoint.size > 1) ownBridge = postBridgeFor('primary');
   // A group made on an account is recorded like an arrival: nothing may arrive in it before a
   // reply goes there.
   const holds = (b, chatId) => rememberArrival(shortChatId(chatId), connectionOfBridge.get(b));

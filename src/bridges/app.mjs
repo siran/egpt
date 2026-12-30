@@ -934,7 +934,10 @@ export async function startAppBridge({
     if (door) {
       if (m.wid == null) return json(res, 409, { error: 'that message has no id in its chat yet' });
       try { await doorReact({ chatId: chat.chatId, msgId: m.wid, emoji, on }); }
-      catch (e) { log(`${chat.chatId}: reaction not made — ${e?.message ?? e}`); return json(res, 502, { error: `not reacted: ${e?.message ?? e}` }); }
+      catch (e) {
+        log(`${chat.chatId}: reaction not made — ${e?.message ?? e}`);
+        return e.readOnly ? readOnly(res, { readOnly: e.message }) : json(res, 502, { error: `not reacted: ${e?.message ?? e}` });
+      }
       log(`reaction [${chat.chatId}] ${on ? '' : 'off '}${emoji} → #${m.wid}`);
       setReaction(chat.chatId, m.id, emoji, on, operator);
       return json(res, 200, { message: view(m, chat) });
@@ -970,7 +973,10 @@ export async function startAppBridge({
     await chat.mirroring;
     let r;
     try { r = await doorSend({ chatId: chat.chatId, text: typed, file: file?.path ?? null, ...(file?.document ? { document: true } : {}), ...(replyTo ? { replyTo: replyTo.wid ?? null, unquoted: quotedInline(replyTo, typed) } : {}) }); }
-    catch (e) { log(`${chat.chatId}: not posted — ${e?.message ?? e}`); throw refusal(502, `not posted: ${e?.message ?? e}`); }
+    catch (e) {
+      log(`${chat.chatId}: not posted — ${e?.message ?? e}`);
+      throw e.readOnly ? refusal(403, e.message, { read_only: true }) : refusal(502, `not posted: ${e?.message ?? e}`);
+    }
     const wid = r?.id != null ? String(r.id) : null;
     const text = r?.text ?? typed;   // carries the quote when the chat could not be told which message
     log(`posted [${chat.chatId}]${wid ? ` #${wid}` : ''}: ${file ? `file ${JSON.stringify(file.name)}` : JSON.stringify(text.slice(0, 60))}`);

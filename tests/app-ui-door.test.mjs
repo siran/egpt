@@ -155,3 +155,82 @@ describe('a list\'s line of a transcript (app-door.mjs)', () => {
     expect(await read('Sam@[Plans].wa (09:00) #m4: our 🏰\n\n')).toEqual({ who: 'Sam', text: 'our 🏰' });
   });
 });
+
+const NOT_YOURS = 'Your own account is not in this chat; only the agents\' is. You can read it here.';
+const tap = (e) => e.dispatchEvent(new Event('click', { cancelable: true }));
+const REACTED = [line(1, 'Maria', 'buenos días', { name: 'Maria', reactions: [{ emoji: '👍', by: 'operator' }] })];
+// Every write answers `body` with `status`; reads as routed.
+const refuse = (status, body) => fetch.mockImplementation(async (url, init = {}) => (init.method === 'POST' ? json(body, status) : url in routes ? json(routes[url]) : json({ error: 'not found' }, 404)));
+const posts = () => fetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([u]) => u);
+function menuOf(v) {
+  tap(v.el.find((e) => e.className === 'more'));
+  const menu = v.el.find((e) => e.className.split(' ').includes('pressmenu') && !e.hidden && e.find((k) => k.tagName === 'button' && k.text() === 'Forward'));
+  return { react: menu.find((e) => e.className === 'reactrow'), items: menu.all((e) => e.tagName === 'button').map((e) => e.text()) };
+}
+const toastOf = (v) => v.el.find((e) => e.className === 'toast');
+const bar = () => document.getElementById('error');
+
+describe('a chat the operator\'s own account is not in', () => {
+  it('says so in place of the composer; no reaction, reply or quote in its menus; a chip takes nothing off', async () => {
+    const { v, composer } = await open(REACTED, { read_only: NOT_YOURS });
+    expect(composer().text()).toBe(NOT_YOURS);
+    expect(composer().find((e) => e.tagName === 'textarea')).toBeNull();
+    const { react, items } = menuOf(v);
+    expect(react).toBeNull();
+    expect(items).not.toContain('Reply');
+    expect(items).not.toContain('Quote message');
+    expect(items).toContain('Copy');
+    tap(v.el.find((e) => e.className.startsWith('reaction ')));
+    await flush();
+    expect(posts()).toEqual([]);
+    v.dispose();
+  });
+
+  it('in Spanish too', async () => {
+    vi.stubGlobal('localStorage', { getItem: (k) => (k === 'egpt-lang' ? 'es' : null), setItem() {}, removeItem() {} });
+    const { v, composer } = await open([], { read_only: NOT_YOURS });
+    expect(composer().text()).toBe('Tu cuenta no está en este chat; solo la de los agentes. Aquí puedes leerlo.');
+    v.dispose();
+  });
+
+  it('a reaction that fails is a sentence in the toast, not the red bar', async () => {
+    bar().hidden = true;
+    const { v, composer } = await open(REACTED);
+    refuse(502, { error: 'not reacted: the reaction was not made' });
+    tap(menuOf(v).react.kids[0]);
+    await flush();
+    expect([toastOf(v).hidden, toastOf(v).text(), bar().hidden]).toEqual([false, 'The reaction was not made.', true]);
+    expect(composer().find((e) => e.tagName === 'textarea')).toBeTruthy();
+    v.dispose();
+  });
+
+  it('a reaction refused because the chat is not yours turns it read-only; found again, the composer is back', async () => {
+    const { v, composer } = await open(REACTED);
+    refuse(403, { error: NOT_YOURS, read_only: true });
+    tap(menuOf(v).react.kids[0]);
+    await flush();
+    expect([toastOf(v).text(), composer().text()]).toEqual([NOT_YOURS, NOT_YOURS]);
+    expect(menuOf(v).react).toBeNull();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(composer().find((e) => e.tagName === 'textarea')).toBeTruthy();
+    expect(menuOf(v).react).toBeTruthy();
+    v.dispose();
+  });
+
+  it.each([
+    [502, { error: 'not posted: POST /v1/chats/x/messages → 500 boom' }, 'The message was not sent.', ['Retry', 'Discard']],
+    [403, { error: NOT_YOURS, read_only: true }, NOT_YOURS, ['Discard']],
+  ])('a line refused (%i) says it in words', async (status, body, said, buttons) => {
+    const { v, composer } = await open([]);
+    refuse(status, body);
+    composer().find((e) => e.tagName === 'textarea').value = 'hola';
+    tap(composer().find((e) => e.className === 'send'));
+    await flush();
+    const failed = v.el.find((e) => e.className.includes('failed'));
+    expect(failed.find((e) => e.className === 'meta').kids[0].text()).toBe(said);
+    expect(failed.all((e) => e.className === 'link').map((e) => e.text())).toEqual(buttons);
+    expect(!!composer().find((e) => e.tagName === 'textarea')).toBe(status === 502);
+    v.dispose();
+  });
+});

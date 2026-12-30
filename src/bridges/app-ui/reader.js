@@ -1,5 +1,5 @@
 // reader.js — a file read in the app, with notes to the chat. HTML is shown in a frame sandboxed with nothing allowed.
-import { api, request, sendText, newId, chatPath, openInApp, BASE } from './api.js';
+import { api, request, sendText, newId, chatPath, openInApp, whyNot, BASE } from './api.js';
 import { h, header, size, showError } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { composer } from './composer.js';
@@ -159,7 +159,7 @@ export function reader({ chatId, where, back, file, lookup, path, missing, named
         setTimeout(() => row.remove(), SENT_MS);
       } catch (e) {
         row.className = 'note failed';
-        status.textContent = t('Not sent: {error}', { error: e.message });
+        status.textContent = t('Not sent: {error}', { error: whyNot(e, t('The message was not sent.')) });
         acts.replaceChildren(
           h('button', { type: 'button', class: 'link', onclick: () => { queue = queue.then(attempt); } }, t('Retry')),
           h('button', { type: 'button', class: 'link', onclick: () => { row.remove(); box.settled(p.note); box.add(p.note); if (p.at) setSection(p.at); } }, t('Edit')));

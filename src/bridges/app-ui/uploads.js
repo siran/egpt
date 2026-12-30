@@ -1,6 +1,6 @@
 // uploads.js — what is being sent, one queue per chat, kept for the page's life, not a view's. Files are also kept in
 // IndexedDB until the node has them, and resume under the same id.
-import { upload, sendText, ApiError, MAX_FILE_BYTES } from './api.js';
+import { upload, sendText, ApiError, MAX_FILE_BYTES, whyNot } from './api.js';
 import { queueSend, unqueue } from './offline.js';
 import { PRESETS, shrink, photoQuality, howToSend } from './photo.js';
 import { size } from './dom.js';
@@ -214,7 +214,8 @@ async function attempt(item) {
     } else {
       item.state = item.file && e.status === 0 ? 'waiting' : 'failed';
       item.status = e.status;
-      item.error = e.message;
+      item.shut = e.shut;
+      item.error = whyNot(e, t('The message was not sent.'));
       if (item.stored) keep(item);
     }
     emit(item);

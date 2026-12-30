@@ -360,7 +360,12 @@ export async function startBeeperBridge(opts = {}) {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (!res.ok) throw Object.assign(new Error(`${method} ${path} → ${res.status} ${(await res.text()).slice(0, 200)}`), { status: res.status });
+    if (!res.ok) {
+      const err = Object.assign(new Error(`${method} ${path} → ${res.status} ${(await res.text()).slice(0, 200)}`), { status: res.status });
+      // A chat this account no longer has: its kept roster goes, so the next ask says so.
+      if (res.status === 404 && /Chat not found/.test(err.message)) _chatCache.delete(shortChatId(decodeURIComponent(path.split(/[/?]/)[3] ?? '')));
+      throw err;
+    }
     const t = await res.text();
     return t ? JSON.parse(t) : null;
   }
