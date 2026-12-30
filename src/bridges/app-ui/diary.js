@@ -135,15 +135,17 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     }
     drawRows();
   }
+  // As the day's: the saved copy first; unanswered, the dots stay as they were.
   async function loadMonth(month) {
     if (asking.has(month)) return;
     asking.add(month);
+    const path = `diary/${month}?zone=${encodeURIComponent(zone())}`;
+    const dots = (r) => { months.set(month, new Set(r.days)); cal.draw(); };
+    if (!months.has(month)) savedCopy(path).then((r) => { if (!gone && !months.has(month) && r?.days) dots(r); });
     try {
-      const r = await api(`diary/${month}?zone=${encodeURIComponent(zone())}`);
-      if (gone) return;
-      months.set(month, new Set(r.days));
-      cal.draw();
-    } catch (e) { if (!gone) showError(e); } finally { asking.delete(month); }
+      const r = await api(path);
+      if (!gone) dots(r);
+    } catch { /* said by the header's cloud */ } finally { asking.delete(month); }
   }
   function go(to) {
     day = to;

@@ -449,6 +449,24 @@ describe('the diary\'s calendar', () => {
     v.dispose();
   });
 
+  it('with the node not answering the dots are the saved copy\'s, and no error is shown, however often it is asked', async () => {
+    vi.stubGlobal('caches', { match: async (url) => (url.startsWith('/app/diary/2026-12?zone=') ? json({ month: '2026-12', days: ['2026-12-02'] }) : undefined) });
+    const node = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, init) => { if (url.startsWith('/app/diary/')) throw new TypeError('down'); return node(url, init); });
+    const { diarySection } = await import(`${UI}diary.js`);
+    const v = diarySection({ day: '2026-12-10' });
+    await until(() => dots(v, '2026-12-02').length);
+    const next = () => tap(v.el.find((e) => e['aria-label'] === 'Next month'));
+    const previous = () => tap(v.el.find((e) => e['aria-label'] === 'Previous month'));
+    next();
+    await settled();
+    previous();   // asked again, and unanswered again
+    await settled();
+    expect(dots(v, '2026-12-02')).toEqual(['dot happened']);
+    expect(document.getElementById('error').textContent).toBe('');
+    v.dispose();
+  });
+
   it('a tap chooses a day, one ahead too; the arrows move between days and months without choosing; a way back to today', async () => {
     vi.useFakeTimers({ now: new Date(2026, 11, 15, 12, 0), toFake: ['Date'] });
     try {
