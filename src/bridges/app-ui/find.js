@@ -150,7 +150,7 @@ export function searcher({ onChange, enabled = () => true, away = null }) {
 }
 
 // Strips markdown marks, moving the highlights. A link keeps its label unless the match is in its address.
-function unmarked(text, marks) {
+export function unmarked(text, marks) {
   const drop = new Set(), w = text.split('');
   const fill = (a, b, c) => { for (let i = a; i < b; i++) w[i] = c; };
   const cut = (a, b) => { fill(a, b, '\u0001'); for (let i = a; i < b; i++) drop.add(i); };
@@ -196,8 +196,8 @@ export function excerpt(raw, rawMarks, max = EXCERPT) {
   return out;
 }
 
-const whenOf = (hit) => `${dayLabel(hit.ts)} ${hhmm(hit.ts)}`;
-const whoOf = (hit) => (hit.mine ? t('You') : hit.who);
+export const whenOf = (hit) => `${dayLabel(hit.ts)} ${hhmm(hit.ts)}`;
+export const whoOf = (hit) => (hit.mine ? t('You') : hit.who);
 
 const personOn = (filter, p) => (p.mine ? filter.mine : filter.who === p.who);
 

@@ -22,7 +22,8 @@ import { netIcon } from './net.js';
 import { markSeen } from './unread.js';
 import { takeGoto, findHit, foundCard } from './find.js';
 import { press } from './press.js';
-import { saved, textOf } from './saved.js';
+import { saved, textOf, asHit } from './saved.js';
+import { savedPanel } from './savedpanel.js';
 import { photoQuality, shrinkable, howToSend } from './photo.js';
 import * as uploads from './uploads.js';
 import { selection } from './select.js';
@@ -83,8 +84,13 @@ export function chatView(chatId) {
       paneRow('media', 'image', t('Media')),
       paneRow('links', 'external-link', t('Links')),
       ...(hasFolder ? [row('folder', t('Folder'), () => { location.hash = folderHref(chatId); })] : []),
+      ...savedRow(),
       ...(work.running.length || work.recent.length ? [[workRow, () => { location.hash = `#/work/${encodeURIComponent(chatId)}`; }]] : []),
     ], nameBtn);
+  }
+  function savedRow() {
+    const n = saved.of(chat).length;
+    return n ? [[[icon('star'), h('span', { class: 'grow' }, t('Saved messages')), h('span', { class: 'sub' }, String(n))], openSaved]] : [];
   }
   function labelName() {
     const running = work?.running.length;
@@ -131,7 +137,9 @@ export function chatView(chatId) {
   head.append(dropdown.el);
   const picking = sendTo();
   const picks = selection({ list, head, rows: () => [...shown.values()].filter(({ m }) => !m.working), onCopy: copySelected, onForward: startForward, onSave: saveSelected });
-  const el = h('section', { class: 'view chat' }, head, picks.bar, ...tabs.panes, found, pane, box.el, picking.el);
+  const savedList = savedPanel({ chat: () => chat, onClose: () => closeSaved(), onGo: goSaved,
+    textOf: (x) => loadedOf(x)?.m.text, copy: (text) => copy(text) });
+  const el = h('section', { class: 'view chat' }, head, picks.bar, ...tabs.panes, found, pane, box.el, picking.el, savedList.el, savedList.toast);
 
   const shown = new Map();
   let placed = false;
@@ -451,7 +459,14 @@ export function chatView(chatId) {
     for (const [row, id] of [...deferred]) { deferred.delete(row); const at = shown.get(id); if (at?.el === row) fill(row, at.m); }
   };
   document.addEventListener('selectionchange', redrawDeferred);
+  const markSaved = (el, m) => el.classList.toggle('saved', !m.working && !!textOf(m) && saved.has(chat, m));
+  function drawSaved() {
+    for (const { m, el } of shown.values()) markSaved(el, m);
+    savedList.draw();
+  }
+  const unheard = saved.on(() => { if (!gone) drawSaved(); });
   function fill(el, m) {
+    markSaved(el, m);
     if (selectedIn(el)) { deferred.set(el, m.id); return; }
     const own = mine(m);
     const person = chat.conversation && !own && m.name ? m.name : null;
@@ -469,7 +484,8 @@ export function chatView(chatId) {
       m.transcript && m.text ? h('button', { type: 'button', class: 'transcript', 'aria-expanded': String(!folded.has(m.id)),
         onclick: () => { if (!folded.delete(m.id)) folded.add(m.id); fill(el, m); keep(); } }, t('transcript'), ' ', icon(folded.has(m.id) ? 'chevron-right' : 'chevron-down')) : null,
       m.text && (!m.transcript || !folded.has(m.id)) ? h('div', { class: 'md', html: links && !own ? links.html(m.text) : renderMarkdown(m.text) }) : null,
-      h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, t('note')) : null, m.edited ? t('edited · ') : null, hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
+      h('div', { class: 'meta' }, m.note ? h('span', { class: 'tag' }, t('note')) : null, m.edited ? t('edited · ') : null,
+        h('span', { class: 'savedmark', role: 'img', 'aria-label': t('Saved|mark'), title: t('Saved|mark') }, icon('star')), hhmm(m.ts), m.done === false ? h('span', { class: 'dots' }, ' …') : null,
         m.working ? null : more),
       el === footAt ? foot : null,
       reacted ? h('div', { class: 'reactions' }, m.reactions.map((r) => h('span', { class: `reaction${mineBy(r.by) ? ' mine' : ''}`, title: r.by, ...(mineBy(r.by) ? { onclick: () => reactTo(m, r.emoji, false) } : {}) }, r.emoji))) : null);
@@ -503,7 +519,7 @@ export function chatView(chatId) {
     foot.replaceChildren(h('button', { type: 'button', class: 'worksum', 'aria-expanded': String(footOpen), onclick: () => { footOpen = !footOpen; drawBadge(); keep(); } }, said),
       ...(footOpen ? [h('ul', { class: 'workitems' }, [...running, ...recent].map((x) => h('li', {}, markIcon(x.state), ` ${x.title} · ${stateWord(x.state)} · `, clock.said(x))))] : []));
   }
-  const jobs = chatWork(() => chat, drawBadge);
+  const jobs = chatWork(() => chat, drawBadge, { notes: () => saved.refresh() });
   drawBadge();
 
   function removeRow(id) {
@@ -560,6 +576,7 @@ export function chatView(chatId) {
       fails = 0; live.classList.add('on');
       for (const [id, at] of [...shown]) if (at.m.working) removeRow(id);
       if (dropped && !document.hidden) seeAgain();   // the node may have restarted with a new UI
+      if (dropped) saved.refresh();
       dropped = false;
     };
     es.onmessage = (e) => { const m = JSON.parse(e.data); seq = Math.max(seq, m.seq); upsert(m); };
@@ -754,9 +771,39 @@ export function chatView(chatId) {
     tabs.show(name);
   }
   const paneOfEntry = () => (globalThis.history?.state?.chat === chatId ? history.state.pane : 'chat');
-  const onPop = () => { dropdown.close(); const name = paneOfEntry(); if (name !== shownPane) tabs.show(name); };
+  // An entry of its own, so Back closes it.
+  const savedEntry = () => !!globalThis.history?.state?.saved;
+  function openSaved() {
+    closeMenu();
+    history.pushState({ pane: shownPane, chat: chatId, saved: true }, '');
+    savedList.open();
+  }
+  function closeSaved() {
+    savedList.close();
+    if (savedEntry()) history.back();
+    nameBtn.focus();
+  }
+  const loadedOf = (x) => [...shown.values()].find(({ m }) => saved.is(chat, m, x.id));
+  function goSaved(x) {
+    savedList.close();
+    const fromPane = shownPane !== 'chat';
+    if (fromPane) tabs.show('chat');
+    if (savedEntry()) history.go(fromPane ? -2 : -1);
+    follow = null;
+    land(asHit(x.ref, x.text), loadedOf(x), 'smooth');
+  }
+  const onPop = () => { dropdown.close(); if (!savedEntry()) savedList.close(); const name = paneOfEntry(); if (name !== shownPane) tabs.show(name); };
   window.addEventListener('popstate', onPop);
 
+  // To a message of a search result or a saved one; older than what is loaded, it is shown above.
+  function land(goto, at = shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id), behavior = 'auto') {
+    found.hidden = !!at;
+    if (!at) return void found.replaceChildren(foundCard(goto, () => { found.hidden = true; }));
+    const top = Math.max(0, topOf(at.el) - scroller.clientHeight / 3);
+    if (behavior === 'auto') setTop(top);
+    else { stick = scroller.scrollHeight - top - scroller.clientHeight < 80; scroller.scrollTo({ top, behavior }); }
+    markFound(at.el);
+  }
   function describe(chats, status) {
     chat = chats.find((c) => c.id === chatId) ?? chat;
     me = status?.you?.name ?? null;
@@ -773,6 +820,7 @@ export function chatView(chatId) {
     netEl.replaceChildren(netIcon(chat.surface ?? 'app'));
     drawShut();
     drawBadge();
+    drawSaved();
   }
   let shutFor = null;   // the reason drawn in the composer's place
   function drawShut() {
@@ -790,12 +838,11 @@ export function chatView(chatId) {
     if (placed) return;
     placed = true;
     follow = null;
-    const back = scrolled(), goto = takeGoto(chatId), at = goto && shown.get(findHit([...shown.values()].map(({ m }) => m), goto)?.id);
-    if (at) { setTop(Math.max(0, topOf(at.el) - scroller.clientHeight / 3)); markFound(at.el); }
-    else if (back == null) toBottom();
+    const back = scrolled(), goto = takeGoto(chatId);
+    if (back == null) toBottom();
     else setTop(back);
+    if (goto) land(goto);
     if (paneOfEntry() !== 'chat') tabs.show(paneOfEntry());
-    if (goto && !at) { found.replaceChildren(foundCard(goto, () => { found.hidden = true; })); found.hidden = false; }
   }
   const none = h('p', { class: 'muted pad' }, t('This chat has not been saved on this phone.'));
   const unsaved = () => { if (!gone && !placed) list.replaceChildren(none); };
@@ -853,6 +900,7 @@ export function chatView(chatId) {
   // Android's Back (app.js).
   function back() {
     if (viewer) viewer.back();
+    else if (savedList.isOpen()) closeSaved();
     else if (!dropdown.el.hidden) dropdown.close();
     else if (!attach.el.hidden) attach.close();
     else if (!menu.el.hidden) closeMenu();
@@ -865,7 +913,9 @@ export function chatView(chatId) {
   }
 
   const onKey = (e) => {
-    if (e.key === 'Escape' && !e.defaultPrevented && menu.el.hidden && (picking.back() || picks.end())) e.preventDefault();
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (savedList.isOpen()) { e.preventDefault(); closeSaved(); }
+    else if (menu.el.hidden && (picking.back() || picks.end())) e.preventDefault();
   };
   document.addEventListener('keydown', onKey);
 
@@ -878,7 +928,7 @@ export function chatView(chatId) {
     dispose() {
       keepScroll();
       gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clock.dispose(); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
-      document.removeEventListener('keydown', onKey); toast.hide(); picking.dispose();
+      document.removeEventListener('keydown', onKey); toast.hide(); picking.dispose(); savedList.dispose(); unheard();
       stopSpeech(); delete window.egptSpoken; stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();

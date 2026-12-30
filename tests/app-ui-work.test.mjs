@@ -89,7 +89,7 @@ describe('a chat', () => {
     const v = chatView('app:egpt');
     await flush();
     const rows = () => v.el.find((e) => e.className === 'messages').kids.filter((k) => /\bmsg\b/.test(k.className));
-    return { v, rows, badge: workBadge(v), own: () => byUrl('/app/chats/app%3Aegpt/events?since=' + Math.max(0, ...messages.map((m) => m.seq))), node: () => byUrl('/app/events?node_work=1') };
+    return { v, rows, badge: workBadge(v), own: () => byUrl('/app/chats/app%3Aegpt/events?since=' + Math.max(0, ...messages.map((m) => m.seq))), node: () => byUrl('/app/events?node_work=1&notes=1') };
   }
   const E = (id, state, extra = {}) => item(id, APP, state, { being: 'e', ...extra });
 
@@ -246,7 +246,7 @@ describe('a chat on a device the registry refuses (403): the work posts of every
     const { v, badge, foot } = await open([{ chat: A, message: work(3, 'running', RUN2) }, { chat: A, message: work(2, 'done', []) }]);
     expect(fetched.map((f) => f.url)).toEqual(expect.arrayContaining(['/app/node/work', '/app/work?since=0']));
     expect(document.getElementById('error').textContent).toBe('');
-    expect(byUrl('/app/events?node_work=1').readyState).toBe(FakeEventSource.CLOSED);
+    expect(byUrl('/app/events?node_work=1&notes=1').readyState).toBe(FakeEventSource.CLOSED);
     expect(badge.text()).toBe('[settings] 2 running');
     expect(foot().text()).toBe('[settings] 2 running · 4 min');
     await vi.advanceTimersByTimeAsync(15 * min - 30_000);
@@ -851,7 +851,7 @@ describe('a chat says what runs now, from the node\'s registry', () => {
     const v = chatView(chat.id);
     await flush();
     const foot = () => v.el.find((e) => e.className === 'workfoot');
-    return { v, badge: workBadge(v), foot, node: () => streams.find((s) => s.url === '/app/events?node_work=1') };
+    return { v, badge: workBadge(v), foot, node: () => streams.find((s) => s.url === '/app/events?node_work=1&notes=1') };
   }
   const running = (v) => v.el.all((e) => e.className === 'work').filter((r) => r.find((e) => e.className === 'worktext').text().startsWith('[settings]'));
 
