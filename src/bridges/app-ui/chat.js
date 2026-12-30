@@ -3,7 +3,7 @@
 import { api, newId, chatPath, fileUrl, folderFilePath, openInApp, BASE } from './api.js';
 import { audioReady } from './audio-ready.js';
 import { queuedFor, isOffline, unanswered, savedCopy, WAIT_MS } from './offline.js';
-import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop, isAudio } from './dom.js';
+import { h, header, hhmm, dayKey, dayLabel, size, showError, face, desktop, isAudio, toaster } from './dom.js';
 import { stampOf } from './chats.js';
 import { linkedNodes } from './nodes.js';
 import { t } from './i18n.js';
@@ -31,7 +31,6 @@ import { plan, forward } from './forward.js';
 
 const GROUP_MS = 5 * 60_000;
 const IMG_RETRIES = 3;          // retried after 1, 2, 4 s
-const TOAST_MS = 6000;
 const SIZES_KEY = 'egpt-img-sizes', SIZES_MAX = 500, THUMB_H = 320;   // THUMB_H: app.css's
 // Image sizes seen on this phone, to hold their room while they load.
 const sizes = () => { try { return JSON.parse(localStorage.getItem(SIZES_KEY)) ?? {}; } catch { return {}; } };
@@ -124,8 +123,8 @@ export function chatView(chatId) {
   const newCount = h('span', { class: 'unread n', hidden: true });
   const down = h('button', { type: 'button', class: 'godown', hidden: true, 'aria-label': t('Go to the latest message'), title: t('Go to the latest message'), onclick: () => { follow = null; toBottom(); } }, icon('chevron-down'), newCount);
   const stopBtn = h('button', { type: 'button', class: 'stopspeech', hidden: true, 'aria-label': t('Stop reading'), title: t('Stop reading'), onclick: () => stopSpeech() }, icon('square'));
-  const toast = h('div', { class: 'toast', role: 'status', hidden: true });
-  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, down, stopBtn, toast, menu.el, attach.el);
+  const toast = toaster();
+  const pane = h('div', { class: 'reader-pane' }, scroller, quoter.button, down, stopBtn, toast.el, menu.el, attach.el);
   const found = h('div', { class: 'foundbox', hidden: true });
   const tabs = chatTabs(chatId, { view, onTab });
   const head = header([nameBtn, live], { back: '#/', onBack: (e) => { if (shownPane !== 'chat') { e.preventDefault(); history.back(); } } });
@@ -351,15 +350,8 @@ export function chatView(chatId) {
   };
   const linkOf = (n, bubble) => { for (let x = n; x && x !== bubble; x = x.parentNode) if (x.classList?.contains('path') && /^a$/i.test(x.tagName)) return x; return null; };
   const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, showError) : showError(new Error(t('Copy is not available here'))));
-  let toastFor = null, toasts = 0;
-  const hideToast = () => { clearTimeout(toastFor); toast.hidden = true; };
-  function say(text, { open = null, stay = false } = {}) {
-    hideToast();
-    toast.replaceChildren(h('button', { type: 'button', class: 'said grow', onclick: hideToast }, text),
-      ...(open ? [h('button', { type: 'button', class: 'link', onclick: () => { hideToast(); location.assign(`#/chat/${encodeURIComponent(open)}`); } }, t('Open'))] : []));
-    toast.hidden = false;
-    if (!stay) toastFor = setTimeout(hideToast, TOAST_MS);
-  }
+  let toasts = 0;
+  const say = (text, { open = null, stay = false } = {}) => toast.say(text, { stay, action: open ? [t('Open'), () => location.assign(`#/chat/${encodeURIComponent(open)}`)] : null });
   async function copySelected(ms) {
     const text = ms.map((m) => m.text).filter(Boolean).join('\n\n');
     picks.end();
@@ -867,7 +859,7 @@ export function chatView(chatId) {
     dispose() {
       keepScroll();
       gone = true; window.removeEventListener('egpt-back', load); window.removeEventListener('popstate', onPop); dropdown.close(); attach.close(); clearTimeout(retry); clearTimeout(tick); clock.dispose(); clearTimeout(waited); jobs.stop(); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow);
-      document.removeEventListener('keydown', onKey); hideToast(); picking.dispose();
+      document.removeEventListener('keydown', onKey); toast.hide(); picking.dispose();
       stopSpeech(); delete window.egptSpoken; stopPress(); attachHold.stop(); closeMenu(); quoter.dispose(); document.removeEventListener('selectionchange', redrawDeferred);
       box.dispose();
       voice?.dispose();

@@ -1193,3 +1193,131 @@ describe('the list\'s filters: unread and network', () => {
     v.dispose();
   });
 });
+
+describe('mark all as read', () => {
+  const SEEN = 'egpt-chats-seen';
+  const tap = (e) => e.dispatchEvent(new Event('click', { cancelable: true }));
+  const seenOf = () => JSON.parse(store.get(SEEN)).seen;
+  const byClass = (v, c) => v.el.find((e) => e.className.split(' ').includes(c));
+  const chip = (v, name) => byClass(v, 'listchips').all((e) => e.tagName === 'button').find((c) => c.find((k) => k.className === 'label')?.text() === name);
+  const all = (v) => byClass(v, 'readall');
+  const toast = (v) => byClass(v, 'toast');
+  const said = (v) => toast(v).find((e) => e.className.startsWith('said')).text();
+  const undo = (v) => tap(toast(v).find((e) => e.tagName === 'button' && e.text() === 'Undo'));
+  const unreadIn = (key, ins) => { convs.find((c) => c.conversation === key).in = ins; };
+  const entry = (v) => { const item = menuItem(v, 'Mark all as read'); listMenu(v).hidden = true; return item ?? null; };
+  const run = (v) => tap(menuItem(v, 'Mark all as read'));
+  async function shown() {
+    const r = await show();
+    const filters = () => tap(byClass(r.v, 'filterbtn'));
+    return { ...r, filters, pick: (name) => tap(chip(r.v, name)) };
+  }
+  const BEFORE = () => ({ [WA]: [100, 1], [TG]: [100, 1], 'whatsapp/alfa': [100, 1], 'matrix/!p': [100, 1] });
+  beforeEach(() => {
+    convs.find((c) => c.conversation === TG).title = 'Trabajo';
+    store.set(SEEN, JSON.stringify({ init: true, seen: BEFORE() }));
+    unreadIn(WA, [200]); unreadIn(TG, [200, 300]); unreadIn('whatsapp/alfa', [200]); unreadIn('matrix/!p', [200]);
+    store.set('egpt-chats-archived', JSON.stringify(['matrix/!p']));
+  });
+
+  it('⋮ offers it while something listed is unread; with no filter all are marked, the archived not, in one write; the toast counts', async () => {
+    const { v, marked, rows } = await shown();
+    const set = vi.spyOn(localStorage, 'setItem');
+    run(v);
+    expect(set.mock.calls.filter(([k]) => k === SEEN)).toHaveLength(1);
+    expect(seenOf()).toEqual({ [WA]: [200, 1], [TG]: [300, 1], 'whatsapp/alfa': [200, 1], 'matrix/!p': [100, 1] });
+    expect(marked()).toEqual([]);
+    expect(said(v)).toBe('3 chats marked as read');
+    expect(rows().find((r) => r.classList.contains('archived')).find((k) => k.className.startsWith('unread'))).toBeTruthy();
+    expect(entry(v)).toBeNull();
+    expect(posts).toEqual([]);
+    v.dispose();
+  });
+
+  it('a network chosen: only its chats; the archive view: only the archived', async () => {
+    let { v, filters, pick, rows } = await shown();
+    filters(); pick('Telegram');
+    run(v);
+    expect(seenOf()).toEqual({ ...BEFORE(), [TG]: [300, 1] });
+    expect(said(v)).toBe('1 chat marked as read');
+    pick('Telegram');
+    tap(rows().find((r) => r.classList.contains('archived')));
+    run(v);
+    expect(seenOf()).toEqual({ ...BEFORE(), [TG]: [300, 1], 'matrix/!p': [200, 1] });
+    v.dispose();
+  });
+
+  it('under Unread a button stands in the chip row, gone with nothing left; not there without the chip', async () => {
+    const { v, filters, pick, names } = await shown();
+    filters();
+    expect(all(v)).toBeNull();
+    pick('Unread');
+    expect([all(v)['aria-label'], all(v).title, !!all(v).find((e) => e['data-icon'] === 'check-check')]).toEqual(['Mark all as read', 'Mark all as read', true]);
+    tap(all(v));
+    expect(said(v)).toBe('3 chats marked as read');
+    expect(all(v)).toBeNull();
+    expect(names()).toEqual(['null:Archived (1)']);
+    undo(v);
+    expect(names()).toHaveLength(4);
+    v.dispose();
+  });
+
+  it('a line that arrives meanwhile stays unread; Undo puts the marks back, but not over a chat read or changed since', async () => {
+    const { v, marked } = await shown();
+    run(v);
+    unreadIn(WA, [200, 400]); unreadIn(TG, [200, 300, 500]);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(marked().sort()).toEqual(['Familia', 'Trabajo']);
+    (await import('../src/bridges/app-ui/unread.js')).markSeen(TG, [500]);
+    undo(v);
+    expect(seenOf()).toEqual({ [WA]: [100, 1], [TG]: [500, 1], 'whatsapp/alfa': [100, 1], 'matrix/!p': [100, 1] });
+    expect(marked().sort()).toEqual(['Alfa', 'Familia']);
+    expect(toast(v).hidden).toBe(true);
+    v.dispose();
+  });
+
+  it('a chat with no mark before has none again after Undo', async () => {
+    const { v } = await shown();
+    const state = JSON.parse(store.get(SEEN));
+    delete state.seen[TG];
+    store.set(SEEN, JSON.stringify(state));
+    doc.dispatchEvent(new Event('visibilitychange'));
+    const unread = await import('../src/bridges/app-ui/unread.js');
+    const all = unread.markAll([{ key: TG, in: [200, 300] }]);
+    expect([all.count, seenOf()[TG]]).toEqual([1, [300, 1]]);
+    all.undo();
+    expect(seenOf()).not.toHaveProperty(TG);
+    v.dispose();
+  });
+
+  it('another node\'s listed chats too, each with its own mark', async () => {
+    window.egptNative = { nodeBeings: () => JSON.stringify([{ node: 'n1', name: 'kg', here: true, up: true, beings: [] }, { node: 'n2', name: 'do', here: false, up: true, beings: [] }]),
+      openChat: vi.fn(), nodeRead: (node, path, id) => setImmediate(() => {
+        const body = path === 'conversations' ? [{ ...CONVS()[0], in: [200] }, { conversation: 'signal/far', title: 'Far', surface: 'signal', beings: beings('e'), last_ts: 1, chat: null, in: [700] }] : [];
+        window.dispatchEvent(Object.assign(new Event('egpt-node-read'), { detail: { id, status: 200, body: JSON.stringify(body) } }));
+      }) };
+    store.set(SEEN, JSON.stringify({ init: true, seen: { ...BEFORE(), [`n2 ${WA}`]: [100, 1], 'n2 signal/far': [100, 1] }, nodes: { n2: true } }));
+    const { v, marked } = await shown();
+    run(v);
+    expect(seenOf()).toMatchObject({ [WA]: [200, 1], [`n2 ${WA}`]: [200, 1], 'n2 signal/far': [700, 1] });
+    expect(marked()).toEqual([]);
+    expect(said(v)).toBe('4 chats marked as read');
+    undo(v);
+    expect(seenOf()).toMatchObject({ [WA]: [100, 1], [`n2 ${WA}`]: [100, 1], 'n2 signal/far': [100, 1] });
+    v.dispose();
+  });
+
+  it('a guest has it too; in Spanish', async () => {
+    store.set('egpt-lang', 'es');
+    role = 'guest';
+    chats = [{ id: 'app:g.maria.egpt', title: 'E', being: 'e', emoji: '🐶', conversation: null, last_ts: 2000, in: [1500] }];
+    store.set(SEEN, JSON.stringify({ init: true, seen: { 'app:g.maria.egpt': [1000, 1] } }));
+    const { v, marked } = await show();
+    tap(menuItem(v, 'Marcar todo como leído'));
+    expect(marked()).toEqual([]);
+    expect(toast(v).find((e) => e.className.startsWith('said')).text()).toBe('1 chat marcado como leído');
+    expect(toast(v).find((e) => e.tagName === 'button' && e.text() === 'Deshacer')).toBeTruthy();
+    v.dispose();
+  });
+});

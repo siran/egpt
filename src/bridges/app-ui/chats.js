@@ -1,10 +1,10 @@
 // chats.js — the chats list and the New-chat picker. Linked to several nodes, the list is every node's, merged (nodes.js).
 import { api, BASE } from './api.js';
-import { h, header, whenShort, dayKey, showError, face, tabbed, chipRow } from './dom.js';
+import { h, header, whenShort, dayKey, showError, face, tabbed, chipRow, toaster } from './dom.js';
 import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
-import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow } from './unread.js';
+import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow, markAll } from './unread.js';
 import { searcher, hitRow, filterChips, openAt, hitJson, MIN_CHARS } from './find.js';
 import { saved } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
@@ -160,10 +160,11 @@ export function chatsView() {
     onwheel: (e) => { if (!e.deltaY || filterBar.scrollWidth <= filterBar.clientWidth) return; e.preventDefault(); filterBar.scrollLeft += e.deltaY; } });
   let filterOpen = stored(FILTER_KEY, (v) => v === '1', false), filtering = false, canFilter = false;
   const menu = rowMenu({ pane: () => el }), holding = press();
+  const toast = toaster();
   const el = h('section', { class: 'view chats' },
     h('header', { class: 'bar top' }, search, offlineBadge(), filterButton, more, top.el),
     filterBar, filters, h('div', { class: 'scroll', onscroll: holding.stop, onwheel: () => menu.close() }, list),
-    h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), menu.el);
+    h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), toast.el, menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const book = pinBook(() => { if (!gone && last) draw(); }), pins = book.keys;
   const pinKeys = (i) => (i.own && !i.start ? [i.key, beingKey(i.at?.[0].node ?? null, i.own)] : [i.key]);
@@ -180,6 +181,7 @@ export function chatsView() {
   // items: this node's rows; rows: every node's; shown: the pinned keys on screen, in order.
   let guest = false, items = [], rows = [], last = null, gone = false, busy = false, ordering = false, shown = [], nodeName = null;
   let selected = null, openShown = false;
+  let toRead = [];   // the listed chats with something unread
   const drawnRows = [];
   const heard = new Map(), silentNodes = new Set();   // node → its last answer
   const dataOf = (node) => {
@@ -244,6 +246,13 @@ export function chatsView() {
     top.open(t('Sort'), SORTS.map(([k, label]) => entry(label(), () => { sort = k; keep(SORT_KEY, k); draw(); }, k === sort ? icon('check') : null, { 'aria-pressed': String(k === sort) })), more);
     more.setAttribute('aria-expanded', 'true');
   }
+  const remark = () => { Object.assign(marks, loadSeen()); draw(); };
+  function readAll() {
+    const marked = markAll(toRead);
+    remark();
+    toast.say(marked.count === 1 ? t('1 chat marked as read') : t('{n} chats marked as read', { n: marked.count }),
+      { action: [t('Undo'), () => { marked.undo(); remark(); }] });
+  }
   // An app that cannot merge the nodes' lists keeps its way to another node.
   function openTop() {
     const n = window.egptNative, linked = linkedNodes();
@@ -251,13 +260,15 @@ export function chatsView() {
     const switching = !reader && n?.pickNode && Number(n.nodeCount?.()) > 1;
     const pinned = rows.filter(pinOf).length;
     const work = total('running'), open = total('pending'), kept = savedCount();
+    const readRow = toRead.length ? [entry(t('Mark all as read'), readAll, null, guest ? {} : { class: 'sep' })] : [];
     top.open(null, [
-      ...(guest ? [] : [
+      ...(guest ? readRow : [
         entry(t('Today'), go('#/today')),
         entry(t('Work'), go('#/work'), work ? t('{n} running', { n: work }) : null),
         entry(t('Pending'), go('#/pending'), open ? String(open) : null),
         ...(kept ? [entry(t('Saved'), go('#/saved'), String(kept))] : []),
-        entry(t('Sort'), openSort, [SORTS.find(([k]) => k === sort)[1](), ' ', icon('chevron-right')], { class: 'sep' }),
+        ...readRow,
+        entry(t('Sort'), openSort, [SORTS.find(([k]) => k === sort)[1](), ' ', icon('chevron-right')], readRow.length ? {} : { class: 'sep' }),
         ...(pinned < 2 ? [] : [entry(ordering ? t('Done reordering') : t('Reorder pinned'), () => { ordering = !ordering; draw(); })])]),
       entry(t('Nodes'), go('#/status'), names.filter(Boolean).join(' · ') || null, { class: 'sep' }),
       ...(switching ? [entry(t('Switch node'), () => n.pickNode())] : []),
@@ -415,6 +426,8 @@ export function chatsView() {
       const chip = (label) => ({ key: label, label, icon: netIcon(nets.get(label) ?? label.toLowerCase()) });
       const unread = { label: t('Unread'), on: picked.unread, pick: () => choose({ unread: !picked.unread }), tail: count ? h('span', { class: 'unread n' }, count > 99 ? '99+' : String(count)) : null };
       chipRow(filterBar, [...nets.keys()].map(chip), picked.net ? chip(picked.net) : null, (c) => choose({ net: c?.key ?? null }), [unread]);
+      const label = t('Mark all as read');
+      if (picked.unread && toRead.length) filterBar.append(h('button', { type: 'button', class: 'icon readall', 'aria-label': label, title: label, onclick: readAll }, icon('check-check')));
     } else filterBar.replaceChildren();
     filterBar.hidden = !on;
     filterBar.scrollLeft = at;
@@ -468,7 +481,6 @@ export function chatsView() {
     movers.clear();
     drawnRows.length = 0;
     shown = top.map(pinOf);
-    drawChips(nets);
     const nodes = [
       ...(viewing && !q ? [h('button', { type: 'button', class: 'row back', onclick: () => view(false) }, h('span', { class: 'grow' }, h('span', { class: 'title' }, icon('chevron-left'), ' ', t('Chats'))))] : []),
       ...(sort === 'network' && top.length ? [head(t('Pinned'))] : []), ...top.map((i, n) => row(i, { up: n > 0, down: n < top.length - 1 })),
@@ -486,6 +498,8 @@ export function chatsView() {
     }
     if (last === null) nodes.length = 0;
     const messages = messageNodes(search.value.trim()), filtered = drawFilters(search.value.trim());
+    toRead = filtered ? [] : hits.filter((i) => freshOf(marks, i));
+    drawChips(nets);
     if (!nodes.length && !messages.length) nodes.push(last === null ? h('p', { class: 'muted pad' }, silent ? t('Nothing saved on this phone yet. The node is not answering.') : t('Loading…')) : rows.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
     list.replaceChildren(...(filtered ? [] : nodes), ...messages);
     markOpen();
@@ -613,7 +627,7 @@ export function chatsView() {
   }
   // Escape (wide.js); false with no filter to clear.
   const unfilter = () => { if (!filtering) return false; choose({ unread: false, net: null }); return true; };
-  const v = tabbed({ el, back, select, recentEntry, unfilter, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
+  const v = tabbed({ el, back, select, recentEntry, unfilter, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); toast.hide(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
   if (v.strip) seen.then(() => { v.strip.hidden = guest; });
   return v;
 }

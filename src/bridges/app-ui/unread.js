@@ -68,11 +68,38 @@ export function markRow(i) {
   for (const a of i.at) markSeen(a.seen, a.in);
 }
 
-// Seen up to the newest line from others; never taken back.
+// Seen up to the newest line from others; only markAll's undo takes it back.
+function advance(seen, key, ins) {
+  if (!ins?.length) return false;
+  const [t, k] = last(ins), [was, count] = seen[key] ?? [0, 0];
+  if (t < was || (t === was && k <= count)) return false;
+  seen[key] = [t, k];
+  return true;
+}
 export function markSeen(key, ins) {
-  if (!ins?.length) return;
-  const state = loadSeen(), [t, k] = last(ins), [was, count] = state.seen[key] ?? [0, 0];
-  if (t < was || (t === was && k <= count)) return;
-  state.seen[key] = [t, k];
+  const state = loadSeen();
+  if (advance(state.seen, key, ins)) write(state);
+}
+
+// The unread rows of these as read, written once: { count, undo() }. Undo leaves a chat marked again since.
+export function markAll(rows) {
+  const state = loadSeen(), unread = rows.filter((i) => freshOf(state, i)), made = [];
+  for (const i of unread) {
+    for (const a of i.at ?? [{ seen: i.key, in: i.in }]) {
+      const was = state.seen[a.seen];
+      if (advance(state.seen, a.seen, a.in)) made.push([a.seen, was, state.seen[a.seen]]);
+    }
+  }
   write(state);
+  return {
+    count: unread.length,
+    undo() {
+      const now = loadSeen();
+      for (const [key, was, set] of made) {
+        if (String(now.seen[key]) !== String(set)) continue;
+        if (was) now.seen[key] = was; else delete now.seen[key];
+      }
+      write(now);
+    },
+  };
 }

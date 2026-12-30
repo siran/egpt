@@ -469,6 +469,10 @@ mark { background: var(--mark); color: #000; border-radius: 2px; }
 .listchips .chip { position: relative; overflow: visible; }
 .listchips .unread.n { margin-right: -6px; }
 @media (pointer: coarse) { .listchips .chip::after { content: ''; position: absolute; inset: -6px 0; } }
+/* Held at the row's end, over the chips that scroll under it. */
+.listchips .readall { flex: none; position: sticky; right: -12px; z-index: 1; margin: -6px -12px -6px auto; padding: 0 12px; width: auto; height: auto; align-self: stretch; border-radius: 0; background: var(--panel); color: var(--muted); }
+.view.chats > .toast { bottom: calc(max(16px, var(--sab, env(safe-area-inset-bottom))) + 66px); }
+.view.chats.tabbed > .toast { bottom: calc(130px + env(safe-area-inset-bottom)); }
 .work .tag.being { font-weight: 700; color: var(--text); }
 .work.bad { border-left: 3px solid var(--bad); padding-left: 8px; background: var(--bad-bg); }
 .work.slow { border-left: 3px solid var(--accent-2); padding-left: 8px; }
