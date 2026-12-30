@@ -1735,6 +1735,9 @@ ${more}`, 'utf8');
     return at && { ...at, transcript: await contacts.transcriptPathOf(at.surface, at.to), readOnly: appDoorReadOnly(at) };
   };
   let appRecorded = () => {}, appReacted = () => {}, appAskFiled = () => {};
+  // The ingest box's open questions survive restarts. Here, as the app lists them while the node still starts.
+  const ingestAsks = createIngestAsks({ path: join(EGPT_HOME, 'state', 'ingest-asks.json'), io, onLog: (m) => log.line?.(`[ingest] ${m}`), now, ttlMs: () => askTtlMs(cfg), onAdd: (a) => appAskFiled(a) });
+  await ingestAsks.load();
   // What a door may open: for a being, the chats it is resident in (any if pinned by scope:) and
   // not off; for none, every chat with a local being, the default first. Newest first. Not app
   // chats, rooms or agent conversations; a /split is its own row.
@@ -3258,9 +3261,7 @@ ${more}`, 'utf8');
     backlog: () => ({ fast: spine.stats(), turns: turns.busy() }),
   });
   // backgroundWork is what a restart drain waits for: nothing when the daemon holds the sessions.
-  // allBackground is what a /standdown ends. The ingest box's open questions survive restarts.
-  const ingestAsks = createIngestAsks({ path: join(EGPT_HOME, 'state', 'ingest-asks.json'), io, onLog: (m) => log.line?.(`[ingest] ${m}`), now, ttlMs: () => askTtlMs(cfg), onAdd: (a) => appAskFiled(a) });
-  await ingestAsks.load();
+  // allBackground is what a /standdown ends.
   const askNoEdit = new WeakSet();   // posts that refused an edit
   let asking = null;   // the tick's pass, while it runs
   // Releases sandbox pins removed from conversations.yaml (real node only).

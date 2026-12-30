@@ -16,6 +16,7 @@ const _HOME = vi.hoisted(() => {
 import { promises as fs } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
+import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { APP_NOTE } from '../src/bridges/app.mjs';
 import { withMediaLines, savedEntry } from '../src/bridges/limb-intake.mjs';
 import { hasNodeSignature } from '../src/node-signature.mjs';
@@ -1551,6 +1552,26 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     };
     const pending = async (n) => (await n.call('GET', 'pending')).json();
     const answer = (n, id, a) => n.call('POST', `pending/${encodeURIComponent(GROUP)}/${id}`, { answer: a });
+
+    it('is already listed while the node is still starting: the app is up before the bridges', async () => {
+      const port = await freeSafeHttpPort();
+      const { start } = beepers();
+      const devices = createAppDevices({ path: join(_HOME, 'state', 'app-devices.json') });
+      const { token } = devices.pair({ code: devices.issue('early').code, device: 'Pixel' });
+      await devices.flush();
+      let early = null;
+      const startBridge = async (opts) => {
+        early ??= await (async () => {
+          const r = await fetch(`http://127.0.0.1:${port}/app/pending`, { headers: { Authorization: `Bearer ${token}` } });
+          return [r.status, await r.json()];
+        })();
+        return start(opts);
+      };
+      const n = await bootApp({ state: seeded(), startBridge, app: { port }, io: (io) => { io.files.set(ASKS, JSON.stringify([Q()])); return io; },
+        cfg: { beeper: { primary: { account: 'you@example.com', token: 'P' } } } });
+      expect(early).toMatchObject([200, [{ id: 'P9', what: '/question' }]]);
+      await n.node.stop();
+    });
 
     it('is listed with its text and choices; a number from the Pending tab takes it and is posted in the chat as the operator\'s reply to the question', async () => {
       const n = await bootQ([Q()]);
