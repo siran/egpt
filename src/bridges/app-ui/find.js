@@ -5,9 +5,9 @@ import { h, dayLabel, hhmm } from './dom.js';
 import { netIcon } from './net.js';
 import { t } from './i18n.js';
 import { isOffline, unanswered, savedCopy, savedMessages, WAIT_MS } from './offline.js';
-import { MIN_CHARS, fold, parseQuery, marksOf } from './match.js';
+import { MIN_CHARS, fold, parseQuery, marksOf, findHit } from './match.js';
 
-export { MIN_CHARS };
+export { MIN_CHARS, findHit };
 export const PAUSE_MS = 400, PAGE = 20;
 const FACETS_MAX = 12;
 const EXCERPT = 140, LEAD = 40;
@@ -227,8 +227,8 @@ export async function openAt(hit) {
 }
 // A hit as the text another node's page is opened with (egptNative.openHit → #/goto/), cut to stay under HIT_MAX.
 const HIT_MAX = 8000, MARKS_MAX = 50;
-export function hitJson({ wid, ts, who, mine, text, marks, trunc }) {
-  const say = (t, cut) => JSON.stringify({ ...(wid != null ? { wid } : {}), ts, who, ...(mine ? { mine: true } : {}), text: t,
+export function hitJson({ wid, file, ts, who, mine, text, marks, trunc }) {
+  const say = (t, cut) => JSON.stringify({ ...(wid != null ? { wid } : {}), ...(file ? { file } : {}), ts, who, ...(mine ? { mine: true } : {}), text: t,
     marks: (marks ?? []).filter(([, to]) => to <= t.length).slice(0, MARKS_MAX), ...(cut ? { trunc: true } : {}) });
   let t = String(text ?? ''), out = say(t, trunc);
   while (out.length >= HIT_MAX && t) {
@@ -238,7 +238,7 @@ export function hitJson({ wid, ts, who, mine, text, marks, trunc }) {
   return out;
 }
 export function keepGoto(chatId, hit) {
-  try { sessionStorage.setItem(GOTO + chatId, JSON.stringify({ wid: hit.wid ?? null, ts: hit.ts, who: hit.who, mine: !!hit.mine, text: hit.text, marks: hit.marks, trunc: !!hit.trunc })); } catch { /* nothing kept: the chat opens at its end */ }
+  try { sessionStorage.setItem(GOTO + chatId, JSON.stringify({ wid: hit.wid ?? null, ...(hit.file ? { file: hit.file } : {}), ts: hit.ts, who: hit.who, mine: !!hit.mine, text: hit.text, marks: hit.marks, trunc: !!hit.trunc })); } catch { /* nothing kept: the chat opens at its end */ }
 }
 export function takeGoto(chatId) {
   try {
@@ -248,22 +248,13 @@ export function takeGoto(chatId) {
   } catch { return null; }
 }
 
-// By id; with none (a being's line), the same text on the same side within a day: the chat dates it at its start, the
-// transcript at its end.
-export function findHit(messages, g) {
-  if (g.wid) return messages.find((m) => m.wid === g.wid) ?? null;
-  const same = (m) => (m.from === 'operator') === !!g.mine && (g.trunc ? String(m.text).includes(g.text.trim().slice(0, 50)) : String(m.text).trim() === g.text.trim());
-  const off = (m) => Math.abs(m.ts - g.ts);
-  return messages.filter((m) => same(m) && off(m) <= 86_400_000).sort((a, b) => off(a) - off(b))[0] ?? null;
-}
-
 export function foundCard(g, onClose) {
   const flat = g.text, out = [];
   let pos = 0;
   for (const [s, e] of g.marks) out.push(flat.slice(pos, s), h('mark', {}, flat.slice(s, e))), pos = e;
   out.push(flat.slice(pos));
   return h('div', { class: 'found' },
-    h('div', { class: 'sub' }, t('Older than this chat shows · {who} · {when}', { who: whoOf(g), when: whenOf(g) })),
+    h('div', { class: 'sub' }, t('Not found in this chat’s history · {who} · {when}', { who: whoOf(g), when: whenOf(g) })),
     h('p', {}, g.trunc ? '… ' : '', out, g.trunc ? ' …' : ''),
     h('button', { type: 'button', class: 'link', onclick: onClose }, t('Close')));
 }

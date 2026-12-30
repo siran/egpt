@@ -18,6 +18,7 @@ const kept = (url) => {
   if (/\/events$/.test(u.pathname) || u.pathname.startsWith('/app/files/') || u.pathname === '/app/folder/file') return null;
   if (u.pathname === '/app/search') return null;   // offline, the page searches the messages it has
   if (u.pathname === '/app/people') return null;
+  if (u.pathname.endsWith('/history')) return null;
   if (u.pathname === '/app/config') return null;   // settings are never shown stale
   if (Number(u.searchParams.get('since') ?? 0) > 0) return null;   // catch-ups: nothing to show offline
   return 'data';

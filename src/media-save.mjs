@@ -55,12 +55,13 @@ export function mediaFileName({ ts, senderName, kind, msgId, fingerprint, fileNa
 }
 
 // One line of the media index; `#<msgId>` (sync on) names its message.
+export const INDEX_CAPTION_MAX = 200;
 export function mediaIndexLine({ ts, senderName, kind, msgId, savedName, caption } = {}) {
   const d = new Date(ts ?? Date.now());
   const iso = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} `
             + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
   const cap = caption && String(caption).trim()
-    ? ` — ${String(caption).trim().replace(/\s+/g, ' ').slice(0, 200)}`
+    ? ` — ${String(caption).trim().replace(/\s+/g, ' ').slice(0, INDEX_CAPTION_MAX)}`
     : '';
   const id = msgId != null && String(msgId).trim() ? ` · #${String(msgId).trim()}` : '';
   return `- ${iso} · ${senderName ?? 'someone'} · ${kind ?? 'media'}${id} · [${savedName}](${savedName})${cap}\n`;

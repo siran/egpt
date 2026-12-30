@@ -157,7 +157,30 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     return m;
   }
   const finder = (list) => (wid) => list.findLast((m) => m.wid === wid) ?? null;
-  const add = (chat, m) => panels.append(chat, m.from, m.text, true, { ...m, id: unique(chat, m.wid ? `w${m.wid}` : `d${hash(`${m.ts}\n${m.from}\n${m.text}\n${m.file?.path ?? ''}`)}`) });
+  const idOf = (m) => (m.wid ? `w${m.wid}` : `d${hash(`${m.ts}\n${m.from}\n${m.text}\n${m.file?.path ?? ''}`)}`);
+  const add = (chat, m) => panels.append(chat, m.from, m.text, true, { ...m, id: unique(chat, idOf(m)) });
+  const quoteOf = (m) => ({ from: m.from, being: m.being, text: m.text || m.file?.name || '', ts: m.ts });
+  // One recorded entry onto a list of messages. held(wid): a note's message is in an earlier part (app-history.mjs).
+  async function play(chat, list, e, held = () => false) {
+    if (e.stage) return void staged(chat, list, e);
+    if (e.tag) return;
+    echo(chat, list, e);
+    const h = await heard(chat, finder(list), e);
+    if (!h) list.push(...await messagesOf(chat, e));
+    else if (h.fresh && !held(h.m.wid)) list.push(h.m);
+  }
+  // A later entry's say on messages already listed: marks, edits, post ids, a note's text. No new message.
+  async function touch(chat, list, e) {
+    if (e.stage) return void staged(chat, list, e);
+    if (e.tag) return;
+    echo(chat, list, e);
+    if (outcome(e) && finder(list)(e.replyTo)) await heard(chat, finder(list), e);
+  }
+  // own: the message id this entry records or names; about: the earlier message it changes.
+  function marks(e) {
+    if (e.stage) return { own: POSTED.exec(e.body)?.[1] ?? null, about: REACTED.exec(e.body)?.[2] ?? EDITED.exec(e.body)?.[1] ?? null };
+    return { own: e.id, about: outcome(e) ? e.replyTo : null };
+  }
   // The message a recorded line already is: a stream to settle, the door's own post, or the same id.
   const already = (chat, m) => {
     if (m.from === 'being') return m.file ? null : chat.streams?.get(m.being) ?? null;
@@ -244,6 +267,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
 
   return {
     worded,
+    play, touch, marks, idOf, quoteOf,
     // ts: when others (people or beings) wrote a message; last: the newest line, the operator's too.
     read(text, at) { const entries = transcriptEntries(text, { at, timeZone }); return { ts: heardTimes(entries), last: lastLine(entries) }; },
     // What a search may find: [{ ts, wid?, who, mine?, text }]; a voice note's transcription is on the note's id.
@@ -268,20 +292,13 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     // No notification for what it holds.
     async seed(chat, text) {
       const list = [];
-      for (const e of transcriptEntries(text ?? '', { at: now(), timeZone, last: SEED_ENTRIES })) {
-        if (e.stage) { staged(chat, list, e); continue; }
-        if (e.tag) continue;
-        echo(chat, list, e);
-        const h = await heard(chat, finder(list), e);
-        if (!h) list.push(...await messagesOf(chat, e));
-        else if (h.fresh) list.push(h.m);
-      }
+      for (const e of transcriptEntries(text ?? '', { at: now(), timeZone, last: SEED_ENTRIES })) await play(chat, list, e);
       const panel = list.slice(-LOG_MAX), held = new Set(panel.map((m) => m.wid));
       const older = panel.filter((m) => m.replyWid && !held.has(m.replyWid));
       if (older.length) {
         const wanted = new Set(older.map((m) => m.replyWid)), found = new Map();
         for (const e of transcriptEntries(text, { at: now(), timeZone })) if (!e.stage && !e.tag && wanted.has(e.id)) found.set(e.id, (await messagesOf(chat, e))[0]);
-        for (const m of older) { const o = list.find((x) => x.wid === m.replyWid) ?? found.get(m.replyWid); if (o) m.quote = { from: o.from, being: o.being, text: o.text || o.file?.name || '', ts: o.ts }; }
+        for (const m of older) { const o = list.find((x) => x.wid === m.replyWid) ?? found.get(m.replyWid); if (o) m.quote = quoteOf(o); }
       }
       chat.log.length = 0;
       chat.streams = new Map();
