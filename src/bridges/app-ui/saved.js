@@ -85,6 +85,8 @@ export const shownText = (s) => (s === VOICE ? s.replace('Voice note', t('Voice 
 // A door's line is found by wid even when edited; an own chat's by time and text.
 export const asHit = (ref, text) => ({ conversation: ref.conversation, ...(ref.conversation && ref.wid ? { wid: ref.wid } : {}), ...(ref.chat ? { chat: ref.chat } : {}), title: ref.title, surface: ref.surface, who: ref.who,
   mine: !!ref.mine, ts: ref.ts, text, marks: [], ...(ref.trunc ? { trunc: true } : {}) });
+// Another node's own chat has the same id here (app:wren): opening it would open the wrong chat.
+export const elsewhere = (ref) => !ref.conversation && !!ref.node && ref.node !== saved.node;
 
 export const saved = (() => {
   const known = new Map();
@@ -179,8 +181,6 @@ export function savedSection() {
   const toast = toaster();
   const el = h('div', { class: 'tabbody' }, h('div', { class: 'findbar' }, searchBox(search)), h('div', { class: 'scroll' }, list), toast.el);
   let gone = false, opening = false;
-  // Another node's own chat has the same id here (app:wren): opening it would open the wrong chat.
-  const elsewhere = (ref) => !ref.conversation && ref.node && ref.node !== saved.node;
   async function open(hit) {
     if (opening) return;
     opening = true;

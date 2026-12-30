@@ -5,6 +5,7 @@ import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { savedCopy } from './offline.js';
 import { openAt } from './find.js';
+import { saved, isSaved, parseBody, asHit, elsewhere } from './saved.js';
 import { notes, diaryId } from './notes-store.js';
 import { noteHref, noteHtml, fileTaps } from './notes.js';
 import { isoDay, hasWords } from './linklog.js';
@@ -78,11 +79,21 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     drawRows();
   }
 
-  async function jump(i) {
-    const hit = { ...i.msg, marks: [], text: i.msg.text ?? '', title: i.chat.title, ...(i.chat.id.startsWith('app:') ? { chat: i.chat.id } : { conversation: i.chat.id }) };
+  async function open(hit) {
     try { const id = await openAt(hit); if (!gone) location.assign(`#/chat/${encodeURIComponent(id)}`); } catch (e) { showError(e); }
   }
+  const jump = (i) => open({ ...i.msg, marks: [], text: i.msg.text ?? '', title: i.chat.title, ...(i.chat.id.startsWith('app:') ? { chat: i.chat.id } : { conversation: i.chat.id }) });
+  // A saved message's row goes to the message, as in Saved.
+  async function jumpSaved({ ref, text }, note) {
+    if (!ref.conversation) { await saved.load(); if (elsewhere(ref)) return location.assign(noteHref(note)); }
+    open(asHit(ref, text));
+  }
   function row(i) {
+    const kept = i.kind === 'note' && i.note && notes.get(i.note);
+    if (kept && isSaved(kept)) {
+      return h('button', { type: 'button', class: 'row', onclick: () => jumpSaved(parseBody(kept.body), i.note) }, h('span', { class: 'pin' }, tile(icon('star'))),
+        h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i).replace(/^★\s*/, '')), h('span', { class: 'sub' }, hhmm(i.ts))));
+    }
     const url = safeUrl(i.url), thumb = /^\/app\//.test(i.thumb_url ?? '') ? i.thumb_url : null;
     const file = /^\/app\/files\/([^/?#]+)/.exec(url ?? '')?.[1];
     const own = i.kind === 'note' && i.note ? { href: noteHref(i.note) }
@@ -90,8 +101,9 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     const mark = thumb ? h('img', { class: 'thumb', src: thumb, alt: '', loading: 'lazy' }) : tile(icon(ICON[i.kind] ?? ICON[typeOf(i)]));
     const words = h('span', { class: 'grow' }, h('span', { class: 'title' }, labelOf(i)), h('span', { class: 'sub' }, [hhmm(i.ts), i.chat?.title].filter(Boolean).join(' · ')));
     if (i.chat?.id && i.msg) {
-      return h('div', { class: 'item' }, own ? h('a', { class: 'pin', ...own, 'aria-label': t('Open') }, mark) : h('span', { class: 'pin' }, mark),
-        h('button', { type: 'button', class: 'row', onclick: () => jump(i) }, words));
+      // Only a picture's thumbnail and a link's icon open the thing itself.
+      if (own && (thumb || i.kind === 'link')) return h('div', { class: 'item' }, h('a', { class: 'pin', ...own, 'aria-label': t('Open') }, mark), h('button', { type: 'button', class: 'row', onclick: () => jump(i) }, words));
+      return h('button', { type: 'button', class: 'row', onclick: () => jump(i) }, h('span', { class: 'pin' }, mark), words);
     }
     return h(own ? 'a' : 'div', { class: 'row', ...own }, h('span', { class: 'pin' }, mark), words);
   }
@@ -157,7 +169,7 @@ export function diarySection({ day: first = isoDay(new Date()), title = true, on
     drawRows();
     load();
   }
-  const stopNotes = notes.watch(() => { cal.draw(); drawNote(); if (search.value) drawRows(); }, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
+  const stopNotes = notes.watch(() => { cal.draw(); drawNote(); if (items) drawRows(); }, () => note.replaceChildren(h('p', { class: 'muted' }, t('Notes are not available here.'))));
   go(day);
   const stop = refreshing(POLL_MS, () => {
     const today = isoDay(new Date());
