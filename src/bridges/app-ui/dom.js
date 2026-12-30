@@ -67,6 +67,22 @@ export const header = (title, { back = null, onBack = null, actions = [] } = {})
   h('h1', {}, title),
   h('div', { class: 'actions' }, actions, offlineBadge()));
 
+const TOAST_MS = 6000;
+// The page's short toast: { el, say(text, { action: [label, run], stay }), hide() }. A tap on the words dismisses it.
+export function toaster() {
+  const el = h('div', { class: 'toast', role: 'status', hidden: true });
+  let timer = null;
+  const hide = () => { clearTimeout(timer); el.hidden = true; };
+  function say(text, { action = null, stay = false } = {}) {
+    hide();
+    el.replaceChildren(h('button', { type: 'button', class: 'said grow', onclick: hide }, text),
+      ...(action ? [h('button', { type: 'button', class: 'link', onclick: () => { hide(); action[1](); } }, action[0])] : []));
+    el.hidden = false;
+    if (!stay) timer = setTimeout(hide, TOAST_MS);
+  }
+  return { el, say, hide };
+}
+
 const pad = (n) => String(n).padStart(2, '0');
 // One choice at a time, tapped again to clear: `chosen` is one of `all` ({ key, label, icon?, tail? }) or null. A chosen one
 // that is gone keeps its chip. `lead`: chips before them, each with its own `on` and `pick`.

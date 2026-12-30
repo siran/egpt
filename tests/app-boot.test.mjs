@@ -1032,6 +1032,69 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     }
   });
 
+  const NOT_YOURS = 'Your own account is not in this chat; only the agents\' is. You can read it here.';
+  // The operator's account over a fake Beeper: `holds` answers chatRaw, `fails` sends and reactions.
+  function owners({ holds = true, fails = false } = {}) {
+    const at = { holds, fails, asked: 0, sends: 0 };
+    return { at, primary: {
+      async chatRaw(id) { at.asked++; return at.holds === true ? { id, type: 'group', participants: { items: [] } } : at.holds; },
+      async send() { at.sends++; if (at.fails) { at.holds = false; return null; } return { ok: true, confirmedId: Promise.resolve('P1') }; },
+      async sendReaction() { if (at.fails) at.holds = false; return !at.fails; },
+    } };
+  }
+  const doorOfGroup = async (n) => (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+  const hear = async (n) => {
+    await n.spies.P.onIncoming('hola', { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'u1', senderName: 'Sam', authorized: false, msgKey: 'h1' });
+    await idle(n);
+  };
+
+  it('a chat only the agents\' account is in: the door is read-only and says why, nothing is sent; the operator joins, it is writable again', async () => {
+    const f = owners({ holds: false });
+    let t = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    const n = await bootDoors({ primary: f.primary });
+    const door = await doorOfGroup(n);
+    expect(door.read_only).toBe(NOT_YOURS);
+    const r = await n.call('POST', `chats/${encodeURIComponent(door.id)}/messages`, { text: 'hola' });
+    expect([r.status, await r.json()]).toEqual([403, { error: NOT_YOURS, read_only: true }]);
+    expect(f.at.sends).toBe(0);
+    f.at.holds = true; t += 31_000;
+    expect((await (await n.call('GET', 'chats')).json()).find((c) => c.id === door.id).read_only).toBeUndefined();
+    clock.mockRestore();
+    await n.node.stop();
+  });
+
+  it('when it cannot be told (Beeper down) the door stays writable', async () => {
+    const f = owners({ holds: null });
+    const n = await bootDoors({ primary: f.primary });
+    expect(await doorOfGroup(n)).not.toHaveProperty('read_only');
+    await n.node.stop();
+  });
+
+  it.each([['a line', 'messages', { text: 'hola' }], ['a reaction', 'reactions', { emoji: '👍' }]])('%s Beeper refuses because the chat is not the operator\'s: 403 with the reason, and read-only from then on', async (_, what, body) => {
+    const f = owners({ fails: true });
+    const n = await bootDoors({ primary: f.primary });
+    const door = await doorOfGroup(n);
+    expect(door).not.toHaveProperty('read_only');
+    await hear(n);
+    const chat = encodeURIComponent(door.id);
+    const [m] = await n.messages(chat);
+    const r = await n.call('POST', what === 'messages' ? `chats/${chat}/messages` : `chats/${chat}/messages/${m.id}/reactions`, body);
+    expect([r.status, await r.json()]).toEqual([403, { error: NOT_YOURS, read_only: true }]);
+    expect((await (await n.call('GET', 'chats')).json()).find((c) => c.id === door.id).read_only).toBe(NOT_YOURS);
+    await n.node.stop();
+  });
+
+  it('a node with one account asks nothing of it', async () => {
+    const f = owners({ holds: false });
+    const { start } = beepers({ primary: f.primary });
+    const n = await bootApp({ state: seeded(), session: threadBrain, startBridge: start, cfg: { beeper: { primary: { account: 'you@example.com', token: 'P' } } } });
+    await n.pairWith(n.node.appDevices.issue('pixel').code);
+    expect(await doorOfGroup(n)).not.toHaveProperty('read_only');
+    expect(f.at.asked).toBe(0);
+    await n.node.stop();
+  });
+
   it('a door into a Beeper chat the ear of this node does not listen to (its networks:) shows it and takes no line; one it listens to takes it', async () => {
     const n = await bootDoors({ networks: ['whatsapp'] });
     const AMIGOS = '!amigos:beeper.local';

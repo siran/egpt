@@ -319,7 +319,7 @@ describe('notes on a file', () => {
     postReply = () => json({ error: 'down' }, 502);
     n.send();
     await flush();
-    expect(n.status()).toBe('Not sent: HTTP 502 — downRetryEdit');
+    expect(n.status()).toBe('Not sent: Down.RetryEdit');
     expect(store.get(NOTE)).toBe('half a note');
     postReply = () => json({ message: { seq: 9, id: 'n1', from: 'operator', text: '', ts: 2, edited: false, done: true } });
     click(button(a, 'Retry'));
