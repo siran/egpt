@@ -1,7 +1,7 @@
 // app.js — the app's Chats and Status tabs, served by the node (app.mjs, GET /app/ui/). Routes by hash:
 // #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/view/<chat id>/<file id>
-// a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/config its settings · #/saved the saved messages · #/pending its open questions · #/today what waits, what is new and what the beings did · #/work/<chat id>
-// that chat's work queue · #/notes the notes · #/note/<id> one · #/links the links · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
+// a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/config its settings · #/pending its open questions · #/today what waits, what is new and what the beings did · #/work/<chat id>
+// that chat's work queue · #/notes the notes, #/notes/saved the saved messages, #/notes/diary[/<day>] the diary · #/note/<id> one note · #/links the links · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
 // in the reader · #/goto/<chat id>/<hit> a search result of another node (find.js hitJson): kept for the chat, replaced by it
 // One view at a time; on a wide screen (wide.js) two: the list stays on the left, the hash names the one on the right.
 import { chatsView, newChatView, chatHref, openedChat } from './chats.js';
@@ -12,7 +12,6 @@ import { folderView, folderFileView } from './folder.js';
 import { statusView } from './status.js';
 import { devicesView } from './devices.js';
 import { configView } from './config.js';
-import { savedView } from './saved.js';
 import { todayView } from './today.js';
 import { notesView, noteView } from './notes.js';
 import { linksView } from './links.js';
@@ -24,22 +23,29 @@ import { applyTheme } from './theme.js';
 import { register } from './offline.js';
 import { start as resumeUploads } from './uploads.js';
 
-// Replaced in the history, so Back does not return here. A hit that does not read: the chat alone.
+// Replaced in the history, so Back does not return here.
+function redirect(to) {
+  location.replace(to);
+  return { el: document.createElement('section'), dispose() {} };
+}
+
+// A hit that does not read: the chat alone.
 function gotoView(chatId, raw) {
   try {
     const hit = JSON.parse(decodeURIComponent(raw));
     if (typeof hit?.text === 'string' && Array.isArray(hit.marks)) keepGoto(chatId, hit);
   } catch { /* malformed */ }
-  location.replace(chatHref(chatId));
-  return { el: document.createElement('section'), dispose() {} };
+  return redirect(chatHref(chatId));
 }
 
 const routes = [
   [/^#\/goto\/([^/]+)(?:\/(.*))?$/, (m) => gotoView(decodeURIComponent(m[1]), m[2])],
   [/^#\/chat\/(.+)$/, (m) => chatView(decodeURIComponent(m[1]))],
   [/^#\/today$/, () => todayView()],
-  [/^#\/today\/diary$/, () => todayView({ diaryFirst: true })],
+  [/^#\/today\/diary$/, () => redirect('#/notes/diary')],
   [/^#\/notes$/, () => notesView()],
+  [/^#\/notes\/saved$/, () => notesView('saved')],
+  [/^#\/notes\/diary(?:\/(\d{4}-\d\d-\d\d))?$/, (m) => notesView('diary', m[1])],
   [/^#\/note\/([^/]+)$/, (m) => noteView(decodeURIComponent(m[1]))],
   [/^#\/links$/, () => linksView()],
   [/^#\/work\/(.+)$/, (m) => workView(decodeURIComponent(m[1]))],
@@ -55,7 +61,7 @@ const routes = [
   [/^#\/status$/, () => tabbed(statusView())],
   [/^#\/devices$/, () => devicesView()],
   [/^#\/config$/, () => configView()],
-  [/^#\/saved$/, () => savedView()],
+  [/^#\/saved$/, () => redirect('#/notes/saved')],
 ];
 
 let current = null;   // the routed view; narrow, the only one

@@ -2,12 +2,8 @@
 import { h, toaster } from './dom.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
-import { unmarked, whoOf, whenOf } from './find.js';
-import { saved, textOf as noteText } from './saved.js';
-
-// The note's own words for a voice note are English; markdown marks go, a list keeps its bullets.
-const VOICE = noteText({ file: { mime: 'audio/' } });
-const shownText = (s) => (s === VOICE ? s.replace('Voice note', t('Voice note')) : unmarked(s.replace(/^([ \t]*)[-*+] /gm, '$1• '), []).text);
+import { whoOf, whenOf } from './find.js';
+import { saved, savedRow, shownText, unsaveWithUndo } from './saved.js';
 
 // textOf(x): the loaded message's whole text, the note's quote being cut; copy(text) → true once copied.
 export function savedPanel({ chat, onClose, onGo, textOf, copy }) {
@@ -15,17 +11,11 @@ export function savedPanel({ chat, onClose, onGo, textOf, copy }) {
   const toast = toaster();
   toast.el.classList.add('savedtoast');
   const list = h('div', { class: 'scroll savedlist' });
-  const button = (name, label, run, cls = 'icon') => h('button', { type: 'button', class: cls, 'aria-label': label, title: label, onclick: run }, icon(name));
-  const closeBtn = button('x', t('Close'), () => onClose());
+  const closeBtn = h('button', { type: 'button', class: 'icon', 'aria-label': t('Close'), title: t('Close'), onclick: () => onClose() }, icon('x'));
   const box = h('div', { class: 'savedpanel', role: 'dialog', 'aria-label': t('Saved messages') },
     h('header', { class: 'bar' }, h('h2', {}, t('Saved messages')), closeBtn), list);
   const el = h('div', { class: 'savedscrim', hidden: true, onclick: (e) => { if (e.target === el) onClose(); } }, box);
-  const there = (id) => saved.of(chat()).some((x) => x.id === id);
 
-  async function unsave(x) {
-    await saved.unsave(x.id);
-    if (!there(x.id)) toast.say(t('Unsaved.'), { action: [t('Undo'), () => { if (!there(x.id)) saved.write(x.id, x.ref, x.text); }] });
-  }
   async function copyOf(x) {
     if (await copy(textOf(x) || x.text)) toast.say(t('Copied.'));
   }
@@ -39,12 +29,8 @@ export function savedPanel({ chat, onClose, onGo, textOf, copy }) {
       more.setAttribute('aria-expanded', String(open));
     };
     fold();
-    const line = h('div', { class: 'savedrow' },
-      h('div', { class: 'savedbody' },
-        h('button', { type: 'button', class: 'savedgo', onclick: () => onGo(x) },
-          h('span', { class: 'savedwho' }, h('b', {}, whoOf(x.ref)), ` · ${whenOf(x.ref)}`), text),
-        more),
-      h('div', { class: 'savedacts' }, button('copy', t('Copy'), () => copyOf(x)), button('star', t('Unsave'), () => unsave(x), 'pin unsave')));
+    const line = savedRow({ main: [h('span', { class: 'savedwho' }, h('b', {}, whoOf(x.ref)), ` · ${whenOf(x.ref)}`), text], onGo: () => onGo(x), more,
+      onCopy: () => copyOf(x), onUnsave: () => unsaveWithUndo(x, toast) });
     return { el: line, measure: () => { more.hidden = !unfolded.has(x.id) && !(text.scrollHeight > text.clientHeight + 1); } };
   }
   function draw() {

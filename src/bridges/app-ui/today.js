@@ -16,8 +16,7 @@ function section(title, body, link, action = null) {
 }
 const setCount = (s, n) => s.count.replaceChildren(String(n));
 
-// diaryFirst: #/today/diary, from the Notes list.
-export function todayView({ diaryFirst = false } = {}) {
+export function todayView() {
   const date = new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
 
   const pending = pendingView({ limit: SHOWN, onCount: (n) => setCount(waiting, n) });   // called after its first read
@@ -67,7 +66,7 @@ export function todayView({ diaryFirst = false } = {}) {
 
   const diary = inAndroid() ? null : diarySection();
   const sections = [waiting.el, fresh.el, did.el];
-  if (diary) sections.splice(diaryFirst ? 0 : sections.length, 0, diary.el);
+  if (diary) sections.push(diary.el);
   const el = h('section', { class: 'view today' }, header([nodeSwitch() ?? t('Today'), ' ', h('span', { class: 'tag' }, date)], { back: '#/' }),
     h('div', { class: 'scroll' }, h('div', { class: 'cards' }, sections)));
   return { el, back: () => diary?.back() ?? false, dispose() { gone = true; pending.dispose(); stopNew(); stopWork(); clock.dispose(); clearInterval(timer); diary?.dispose(); } };

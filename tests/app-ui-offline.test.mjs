@@ -865,8 +865,8 @@ describe('the node back: the view on screen reads again, nothing on it is lost',
     const { devicesView } = await import('../src/bridges/app-ui/devices.js');
     const { nodeWorkView } = await import('../src/bridges/app-ui/work.js');
     const { folderView } = await import('../src/bridges/app-ui/folder.js');
-    const { savedView } = await import('../src/bridges/app-ui/saved.js');
-    for (const [open, path] of [[devicesView, '/app/devices'], [nodeWorkView, '/app/node/work'], [() => folderView('signal/z'), '/app/folder?conversation=signal%2Fz&path='], [savedView, '/app/status']]) {
+    const { savedSection } = await import('../src/bridges/app-ui/saved.js');
+    for (const [open, path] of [[devicesView, '/app/devices'], [nodeWorkView, '/app/node/work'], [() => folderView('signal/z'), '/app/folder?conversation=signal%2Fz&path='], [savedSection, '/app/status']]) {
       const v = open();
       await flush();
       const before = reads(path);

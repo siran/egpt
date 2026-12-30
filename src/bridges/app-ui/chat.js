@@ -22,7 +22,7 @@ import { netIcon } from './net.js';
 import { markSeen } from './unread.js';
 import { takeGoto, findHit, foundCard } from './find.js';
 import { press } from './press.js';
-import { saved, textOf, asHit } from './saved.js';
+import { saved, textOf, asHit, copyText } from './saved.js';
 import { savedPanel } from './savedpanel.js';
 import { photoQuality, shrinkable, howToSend } from './photo.js';
 import * as uploads from './uploads.js';
@@ -138,7 +138,7 @@ export function chatView(chatId) {
   const picking = sendTo();
   const picks = selection({ list, head, rows: () => [...shown.values()].filter(({ m }) => !m.working), onCopy: copySelected, onForward: startForward, onSave: saveSelected });
   const savedList = savedPanel({ chat: () => chat, onClose: () => closeSaved(), onGo: goSaved,
-    textOf: (x) => loadedOf(x)?.m.text, copy: (text) => copy(text) });
+    textOf: (x) => loadedOf(x)?.m.text, copy: copyText });
   const el = h('section', { class: 'view chat' }, head, picks.bar, ...tabs.panes, found, pane, box.el, picking.el, savedList.el, savedList.toast);
 
   const shown = new Map();
@@ -368,13 +368,12 @@ export function chatView(chatId) {
     box.input.focus();
   };
   const linkOf = (n, bubble) => { for (let x = n; x && x !== bubble; x = x.parentNode) if (x.classList?.contains('path') && /^a$/i.test(x.tagName)) return x; return null; };
-  const copy = (text) => (navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, showError) : showError(new Error(t('Copy is not available here'))));
   let toasts = 0;
   const say = (text, { open = null, stay = false } = {}) => toast.say(text, { stay, action: open ? [t('Open'), () => location.assign(`#/chat/${encodeURIComponent(open)}`)] : null });
   async function copySelected(ms) {
     const text = ms.map((m) => m.text).filter(Boolean).join('\n\n');
     picks.end();
-    if (await copy(text)) say(t('Copied.'));
+    if (await copyText(text)) say(t('Copied.'));
   }
   async function saveSelected(ms) {
     picks.end();
@@ -429,13 +428,13 @@ export function chatView(chatId) {
         item('external-link', t('Open'), () => { location.hash = (hit.type === 'dir' ? folderHref : fileHref)(hit.conversation, hit.path); }),
         item('folder', t('Go to folder'), () => { location.hash = folderHref(hit.conversation, dirOf); }),
         ...(hit.type === 'file' ? [h('a', { href: BASE + folderFilePath(hit.conversation, hit.path), download: hit.name, onclick: (e) => { closeMenu(); openInApp(e, hit); } }, icon('download'), h('span', {}, t('Download')))] : []),
-        item('copy', t('Copy path'), () => copy(hit.path)), ...(select ? [select] : [])] : []),
+        item('copy', t('Copy path'), () => copyText(hit.path)), ...(select ? [select] : [])] : []),
       ...(chat.read_only ? [] : [reactions, item('reply', t('Reply'), () => reply(m))]),
       item('forward', t('Forward'), () => startForward([shown.get(m.id)?.m ?? m])),
       item('circle-check', t('Select'), () => { dropdown.close(); attach.close(); picks.start(m.id); }),
       ...(speakable(m) ? [item('volume-2', t('Read aloud'), () => speak(m))] : []),
       ...(m.text ? [...(chat.read_only ? [] : [item('quote', t('Quote message'), () => box.add(`${asQuote(clip(m.text))}\n\n`))]),
-        item('copy', t('Copy'), () => copy(m.text)), ...(hit ? [] : [select])] : []),
+        item('copy', t('Copy'), () => copyText(m.text)), ...(hit ? [] : [select])] : []),
       ...(saved.can && textOf(m) ? [item('star', saved.has(chat, m) ? t('Unsave') : t('Save'), () => saved.toggle(chat, m, mine(m)))] : [])],
     { focus: () => mores.get(row)?.focus() }, at);
   }

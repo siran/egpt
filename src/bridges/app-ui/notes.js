@@ -1,18 +1,25 @@
-// notes.js — #/notes and #/note/<id>. A note changed elsewhere while edited keeps both versions; unsaved text is a
-// draft in localStorage.
+// notes.js — #/notes (the Notes, Saved and Diary views) and #/note/<id>. A note changed elsewhere while edited keeps
+// both versions; unsaved text is a draft in localStorage.
 import { api, MAX_FILE_BYTES } from './api.js';
-import { h, header, whenList, showError, size, tabbed, chipRow, timeCards, tile, searchBox } from './dom.js';
-import { t, locale } from './i18n.js';
+import { h, header, whenList, showError, size, tabbed, timeCards, tile, searchBox } from './dom.js';
+import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { notes, newNoteId, titleOf, isConflict, isPinsNote, diaryDay, noteFile } from './notes-store.js';
 import { hasWords, isLinksNote } from './linklog.js';
 import { sendTo } from './sendto.js';
 import { imageViewer } from './viewer.js';
+import { unmarked } from './find.js';
+import { isSaved, savedSection } from './saved.js';
+import { diarySection } from './diary.js';
+import { fullDay } from './calendar.js';
 
 const SAVE_DELAY_MS = 800;
 const DRAFT = 'egpt-mynote:';
 export const noteHref = (id) => `#/note/${encodeURIComponent(id)}`;
+export const diaryHref = (day) => `#/notes/diary${day ? `/${day}` : ''}`;
+// Where a note's Back and Delete go.
+const listHref = (id) => (diaryDay(id) ? diaryHref(diaryDay(id)) : '#/notes');
 export const noteHtml = (body) => renderMarkdown(body, { files: noteFile });
 
 // The desktop app's new window is the browser, with no session, so files open or download from here.
@@ -37,47 +44,75 @@ const fresh = new Set();
 const saving = new Map();   // a view opened during a save reads the draft after it
 const newBody = (id) => (diaryDay(id) ? `# ${diaryDay(id)}\n` : '');
 
-const KINDS = [['own', 'Notes'], ['diary', 'Diary'], ['links', 'Links']];
-const kindOf = (id) => (isLinksNote(id) ? 'links' : /^diary-\d{4}-\d{2}-\d{2}/.test(id) ? 'diary' : 'own');
-let query = '', only = null;   // the list as it was left
+const TABS = [['own', '#/notes'], ['saved', '#/notes/saved'], ['diary', '#/notes/diary']];
+let query = '', tabFocus = false;   // the search as it was left; a tab chosen keeps the focus on the next view
 
-const KIND_ICON = { own: 'file-text', diary: 'book', links: 'link' };
+// The Notes view lists what has no view of its own, and every conflict copy and unsaved draft.
+const listed = (n) => isConflict(n.id) || !!readDraft(n.id) || !(isLinksNote(n.id) || diaryDay(n.id) || isSaved(n));
+// The lines under the title, without their marks.
+const preview = (body) => unmarked(String(body).split(/\r\n|\n|\r/).filter((l) => l.trim()).slice(1, 4).join(' '), []).text.trim();
 
 const gone403 = (box) => () => box.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.')));
 
-export function notesView() {
+function tabList(on) {
+  const names = { own: t('Notes'), saved: t('Saved'), diary: t('Diary') };
+  const open = (i) => { const [, href] = TABS[(i + TABS.length) % TABS.length]; tabFocus = true; location.assign(href); };
+  const tabs = TABS.map(([key, href], i) => h('a', { role: 'tab', id: `notestab-${key}`, href, 'aria-selected': String(key === on), 'aria-controls': 'notespanel', tabindex: key === on ? '0' : '-1',
+    onclick: () => { tabFocus = true; },
+    onkeydown: (e) => {
+      const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: TABS.length - 1, ' ': i }[e.key];
+      if (to == null) return;
+      e.preventDefault();
+      open(to);
+    } }, names[key]));
+  if (tabFocus) { tabFocus = false; queueMicrotask(() => tabs[TABS.findIndex(([key]) => key === on)].focus()); }
+  return h('div', { class: 'seg', role: 'tablist', 'aria-label': t('Notes views') }, tabs);
+}
+
+function ownNotes() {
   const list = h('div', { class: 'list cardlist' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search notes'), 'aria-label': t('Search notes'), oninput: () => { query = search.value; draw(); } });
   search.value = query;
-  const chips = h('div', { class: 'chips searchchips', role: 'group', 'aria-label': t('Filter by kind'), hidden: true });
   const fab = h('button', { type: 'button', class: 'fab', 'aria-label': t('New note'), title: t('New note'), onclick: () => { const id = newNoteId(); fresh.add(id); location.assign(noteHref(id)); } }, icon('plus'));
-  const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), h('div', { class: 'findbar' }, searchBox(search)), chips, h('div', { class: 'scroll' }, list), fab);
-  const diary = () => h('div', { class: 'card list2' }, h('a', { class: 'row', href: '#/today/diary' }, tile(icon('book')),
-    h('span', { class: 'grow' }, h('span', { class: 'title' }, t('Diary')), h('span', { class: 'sub' }, new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))),
-    icon('chevron-right')));
+  const el = h('div', { class: 'tabbody' }, h('div', { class: 'findbar' }, searchBox(search)), h('div', { class: 'scroll' }, list));
   function row(n, pins) {
-    const pinned = pins.includes(n.id), draft = readDraft(n.id), conflict = isConflict(n.id);
-    const said = [conflict ? t('Conflict copy: both versions were kept') : null, draft ? t('Not saved yet') : null].filter(Boolean).join(' · ');
+    const pinned = pins.includes(n.id), draft = readDraft(n.id), conflict = isConflict(n.id), body = draft?.text ?? n.body;
+    const said = [conflict ? t('Conflict copy: both versions were kept') : null, draft ? t('Not saved yet') : null].filter(Boolean).join(' · ') || preview(body);
     return h('div', { class: 'item' }, h('a', { class: 'row', href: noteHref(n.id) },
-      conflict ? tile(icon('alert-triangle'), 'warn') : tile(icon(KIND_ICON[kindOf(n.id)])),
-      h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, titleOf(draft?.text ?? n.body)), h('span', { class: 'time' }, whenList(n.updated, !pinned))),
+      conflict ? tile(icon('alert-triangle'), 'warn') : tile(icon('file-text')),
+      h('span', { class: 'grow' }, h('span', { class: 'name' }, h('span', { class: 'title' }, titleOf(body)), h('span', { class: 'time' }, whenList(n.updated, !pinned))),
         said ? h('span', { class: 'sub' }, said) : null)),
     h('button', { type: 'button', class: pinned ? 'pin on' : 'pin', 'aria-label': pinned ? t('Unpin') : t('Pin'), title: pinned ? t('Unpin') : t('Pin'), 'aria-pressed': String(pinned),
       onclick: () => notes.pin(n.id).then(draw, showError) }, icon('pin')));
+  }
+  // A search also finds the diary's days, which have no search of their own over them all.
+  function dayCards(all, q) {
+    const days = q ? all.filter((n) => diaryDay(n.id) && !readDraft(n.id) && hasWords(n.body, q)).sort((a, b) => diaryDay(b.id).localeCompare(diaryDay(a.id))) : [];
+    if (!days.length) return [];
+    return [h('h2', { class: 'gtitle' }, t('Diary')), h('div', { class: 'card list2' }, days.map((n) => h('a', { class: 'row', href: diaryHref(diaryDay(n.id)) }, tile(icon('book')),
+      h('span', { class: 'grow' }, h('span', { class: 'title' }, fullDay(diaryDay(n.id))), h('span', { class: 'sub' }, preview(n.body))))))];
   }
   function draw() {
     if (!notes.loaded()) return;
     const all = notes.list(), ids = new Set(all.map((n) => n.id)), pins = notes.pins(), q = search.value;
     const unsaved = draftIds().filter((id) => !ids.has(id) && !isPinsNote(id) && !notes.get(id)).map((id) => ({ id, body: readDraft(id)?.text ?? '' }));
-    const every = [...unsaved, ...all], there = new Set(every.map((n) => kindOf(n.id)));
-    const kinds = KINDS.map(([key, label]) => ({ key, label: t(label) }));
-    chipRow(chips, kinds.filter((k) => there.has(k.key)), kinds.find((k) => k.key === only) ?? null, (k) => { only = k?.key ?? null; draw(); });
-    const shown = every.filter((n) => (!only || kindOf(n.id) === only) && hasWords(readDraft(n.id)?.text ?? n.body, q));
-    list.replaceChildren(...[q ? null : diary(), ...timeCards(shown, (n) => n.updated || Date.now(), (n) => row(n, pins), (n) => pins.includes(n.id)),
-      shown.length ? null : h('p', { class: 'muted pad' }, q || only ? t('No note matches.') : t('No notes yet.'))].filter(Boolean));
+    const shown = [...unsaved, ...all].filter((n) => listed(n) && hasWords(readDraft(n.id)?.text ?? n.body, q));
+    const days = dayCards(all, q);
+    list.replaceChildren(...timeCards(shown, (n) => n.updated || Date.now(), (n) => row(n, pins), (n) => pins.includes(n.id)), ...days,
+      ...(shown.length || days.length ? [] : [h('p', { class: 'muted pad' }, q ? t('No note matches.') : t('No notes yet.'))]));
   }
   const stop = notes.watch(draw, gone403(list));
-  return tabbed({ el, dispose() { stop(); } });
+  return { el, fab, dispose: stop };
+}
+
+// day: the Diary view's, from the address.
+export function notesView(tab = 'own', day = null) {
+  const body = tab === 'saved' ? savedSection() : tab === 'diary'
+    ? diarySection({ ...(day ? { day } : {}), title: false, onDay: (d) => history.replaceState(history.state, '', diaryHref(d)) }) : ownNotes();
+  const panel = h('div', { class: 'tabbody', role: 'tabpanel', id: 'notespanel', 'aria-labelledby': `notestab-${tab}` },
+    tab === 'diary' ? h('div', { class: 'scroll' }, h('div', { class: 'cards' }, body.el)) : body.el);
+  const el = h('section', { class: 'view notesv' }, header(t('Notes'), { back: '#/' }), tabList(tab), panel, body.fab ?? null);
+  return tabbed({ el, back: () => body.back?.() ?? false, dispose: () => body.dispose() });
 }
 
 export function noteView(id) {
@@ -99,7 +134,7 @@ export function noteView(id) {
   const delBtn = act('trash-2', t('Delete'), del);
   const picking = sendTo();
   const body = h('div', { class: 'scroll notebody' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const el = h('section', { class: 'view note' }, header(t('Note'), { back: '#/notes', actions: [toggle, attachBtn, pinBtn, sendBtn, delBtn] }), banner, body, status, picker, picking.el);
+  const el = h('section', { class: 'view note' }, header(t('Note'), { back: listHref(id), actions: [toggle, attachBtn, pinBtn, sendBtn, delBtn] }), banner, body, status, picker, picking.el);
 
   const say = (text) => { status.textContent = text; };
   const dirty = () => area.value !== base;
@@ -209,7 +244,7 @@ export function noteView(id) {
       }
       writeDraft(noteId, null);
       base = area.value;
-      location.replace('#/notes');
+      location.replace(listHref(noteId));
     } catch (e) { showError(e); }
   }
 
