@@ -499,11 +499,13 @@ export async function startAppBridge({
     if (door) { chat.title = nameOf(chat, door); chat.path = door.transcript ?? null; chat.to = door.to ?? null; chat.conversation = door.conversation; }
     return door;
   };
+  // asked: a history request's own; every voice note it passes looks in the media folder, read once.
+  const once = (chat, what, read) => { if (!chat.asked) return read(); if (!chat.asked.has(what)) chat.asked.set(what, read()); return chat.asked.get(what); };
   // Door reads wait for the panel's seeding from the transcript.
   const mirror = createDoorMirror({ panels, beingOf, operator, botName, node, mimeOf, fileAt: (chat, path) => inChat(chat, path), signsOf, timeZone, now,
     platformIdOf: (chat, id) => (chat.to ? msgIds?.resolve(chat.to, id) ?? null : null),
-    mediaNames: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; },
-    mediaIndex: async (chat) => { const dir = await folderOf(chat.chatId); return dir ? readFile(join(dir, 'media', mediaIndexFile()), 'utf8').catch(() => '') : ''; } });
+    mediaNames: (chat) => once(chat, 'names', async () => { const dir = await folderOf(chat.chatId); return dir ? readdir(join(dir, 'media')).catch(() => []) : []; }),
+    mediaIndex: (chat) => once(chat, 'index', async () => { const dir = await folderOf(chat.chatId); return dir ? readFile(join(dir, 'media', mediaIndexFile()), 'utf8').catch(() => '') : ''; }) });
   const inMirror = (chat, fn) => (chat.mirroring = (chat.mirroring ?? Promise.resolve()).then(fn).catch((e) => log(`${chat.chatId}: ${e?.message ?? e}`)));
   const atWork = new Map();   // transcript path → open turns
   // Kept by path, so a door made mid-turn shows the turn too.
@@ -561,7 +563,7 @@ export async function startAppBridge({
   const savedName = (m) => (m.file?.path != null ? basename(m.file.path) : null);
   async function historyOf(chat, door) {
     const path = door ? door.transcript : await ownTranscript(chat.chatId);
-    return path && history ? history.open(path, { key: chat.key, chatId: chat.chatId, to: chat.to, placed: chat.placed }) : null;
+    return path && history ? history.open(path, { key: chat.key, chatId: chat.chatId, to: chat.to, placed: chat.placed, asked: new Map() }) : null;
   }
   const serveOlder = (chat, messages) => messages.map((m) => {
     keepOlder(older, `${chat.key} ${m.id}`, m);
