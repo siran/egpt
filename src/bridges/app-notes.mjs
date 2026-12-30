@@ -2,20 +2,22 @@
 // A write is atomic and sets mtime to `updated` (Syncthing keeps it). A file changed outside is a node's replica when
 // its rev is newer or its mtime is no later than `updated`, else a hand edit, given the next rev. A rev never goes
 // back. ?since= filters on when this node first held a version, not on `updated`, so older replicas reach devices.
-// A Syncthing conflict file becomes a conflict copy whose id and content come from the file alone, so every node
-// makes the same one.
+// A Syncthing conflict file that holds nothing new is dropped; a links note takes its missing lines in (linklog.js merge);
+// any other becomes a conflict copy. Its id and content come from the files alone, so every node makes the same one.
 import { readdir, readFile, writeFile, mkdir, unlink, lstat, utimes } from 'node:fs/promises';
 import { watch as fsWatch, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import * as YAML from 'yaml';
 import { replaceFile } from '../tools/replace-file.mjs';
+import { merge as mergeLinks, isLinksNote } from './app-ui/linklog.js';
 
 export const NOTE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const filesDirOf = (id) => `${id}.files`;
 export const MAX_NOTE_BYTES = 1024 * 1024;
 export const TOMBSTONE_MS = 30 * 86_400_000;
 export const HAND = 'hand';
+const MERGED = 'merge', AUTO = ['links', MERGED];   // writers that are each node's own: app-links.mjs, a merge
 export const NOTES_FOLDER_ID = 'egpt-notes';
 // Each node settles its own conflict files, so they are not shared.
 export const notesStignore = () => ['// egpt writes this file; edits are overwritten', '*.tmp', '*.sync-conflict-*', ''].join('\n');
@@ -45,6 +47,12 @@ export const isCopyOf = (copy, id) => {
 };
 export const viewNote = (n) => ({ id: n.id, created: n.created, updated: n.updated, rev: n.rev, deleted: n.deleted, title: titleOf(n.body), body: n.body, ...(n.outbox ? { outbox: n.outbox } : {}) });
 
+// Every line of `part` is in `whole`, in order; blank ones aside.
+function within(part, whole) {
+  const lines = (s) => String(s).split(/\r?\n/).map((l) => l.trimEnd()).filter(Boolean), have = lines(whole);
+  let i = 0;
+  return lines(part).every((l) => { while (i < have.length && have[i] !== l) i++; return i++ < have.length; });
+}
 // fm {}: no frontmatter; null: not a YAML mapping.
 function parse(text) {
   const m = FM_RE.exec(text);
@@ -137,7 +145,7 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     return null;
   }
 
-  // A conflict that only repeats the note, or is a delete, is dropped.
+  // A conflict that holds nothing new, or is a delete, is dropped; a links note's is merged in.
   async function settleConflict(name) {
     const [, id, day, time, by] = CONFLICT_RE.exec(name);
     const path = join(dir, name), text = await readFile(path, 'utf8');
@@ -145,11 +153,19 @@ export function createAppNotes({ dir, indexPath = null, now = () => Date.now(), 
     const cur = await current(id);
     const outbox = outboxOf(fm?.outbox) ?? null;
     const copy = conflictId(id, by ?? fm?.device ?? 'sync', `${day}${time}`);
+    const live = !!cur && !cur.deleted, links = live && isLinksNote(id), one = links ? mergeLinks(cur.body, body) : null;
     // Superseded: an earlier version by the device that wrote the note now (typing makes one per save). Any other is kept,
     // as it may be a concurrent edit.
-    const typed = cur && !cur.deleted && valid(fm, id) && fm.device !== HAND && fm.device === cur.device && fm.rev < cur.rev && fm.updated < cur.updated;
-    if (fm?.deleted === true || typed || (cur && !cur.deleted && cur.body === body && JSON.stringify(cur.outbox ?? null) === JSON.stringify(outbox)) || await current(copy)) {
+    const typed = live && valid(fm, id) && fm.device !== HAND && !(links && AUTO.includes(fm.device)) && fm.device === cur.device && fm.rev < cur.rev && fm.updated < cur.updated;
+    const held = live && (links ? one === cur.body : within(body, cur.body)) && (outbox == null || JSON.stringify(cur.outbox ?? null) === JSON.stringify(outbox));
+    if (fm?.deleted === true || typed || held || await current(copy)) {
       log(`${name}: nothing to keep — dropped`);
+    } else if (one != null) {
+      // Stamped from the two files alone: two nodes merging them write the same bytes.
+      const stamp = Number.isFinite(fm?.updated) ? fm.updated : Math.round((await lstat(path)).mtimeMs);
+      await save({ ...cur, created: Math.min(cur.created, Number.isFinite(fm?.created) ? fm.created : cur.created), updated: Math.max(cur.updated, stamp) + 1,
+        rev: Math.max(cur.rev, Number.isInteger(fm?.rev) ? fm.rev : 0) + 1, device: MERGED, body: one }, tick());
+      log(`${name}: merged into ${id}.md`);
     } else {
       const t = tick(), st = await lstat(path);
       const extra = Object.fromEntries(Object.entries(fm ?? {}).filter(([k]) => !OWN.includes(k)));
