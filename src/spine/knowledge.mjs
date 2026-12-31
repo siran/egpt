@@ -3,7 +3,8 @@
 //   <node>/<surface>/<slug>/handoffs/          the room's handoffs (*.md)
 //   <node>/<surface>/<slug>/memory.<being>/    the being's Claude Code auto-memory (*.md)
 //   <node>/<surface>/<slug>/{ssh,credentials,local,tools,outbox,directives}/   the room's node-only dirs (leading dot dropped)
-//   <node>/node/{config,state}/                EGPT_HOME config/ and state/*.json (secrets/ is its own Syncthing folder)
+//   <node>/node/{config,state}/                EGPT_HOME config/ and state/*.json but chat-map.json, private to this node
+//                                              (secrets/ is its own Syncthing folder)
 //   <node>/node/syncthing/                     this node's Syncthing identity and config, GUI key and password removed
 // A node writes only its own <node>/ and never loads it as its own. A pass on start and on an interval; no watcher.
 import { readdir, stat, copyFile, rename, rm, rmdir, mkdir, utimes, writeFile, readFile, lstat } from 'node:fs/promises';
@@ -14,6 +15,7 @@ import { jsonlStoreDirOf } from '../sandbox-cli-session.mjs';
 import { createHash } from 'node:crypto';
 import { secretsDir, secretsNode } from '../secrets.mjs';
 import { replaceFile } from '../tools/replace-file.mjs';
+import { CHAT_MAP_FILE } from './chat-map.mjs';
 
 export const KNOWLEDGE_FOLDER_ID = 'egpt-knowledge';
 export const PASS_MS = 15 * 60_000;
@@ -216,7 +218,7 @@ export function createKnowledge({
     if (egptHome) {
       const at = join(root, node, 'node');
       changed += await mirrorDir(join(egptHome, 'config'), join(at, 'config'), { deep: true, maxFile });
-      changed += await mirrorDir(join(egptHome, 'state'), join(at, 'state'), { keep: (n) => extname(n) === '.json', maxFile });
+      changed += await mirrorDir(join(egptHome, 'state'), join(at, 'state'), { keep: (n) => extname(n) === '.json' && n !== CHAT_MAP_FILE, maxFile });
       changed += await publishSyncthing(join(egptHome, 'state', 'syncthing'), join(at, 'syncthing'), maxFile);
     }
     changed += await dropSessions(join(root, node));

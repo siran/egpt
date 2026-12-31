@@ -41,6 +41,7 @@ function world() {
   put(join(eh, 'config', 'secrets', 'a.password'), 'pw');
   put(join(eh, 'secrets', 'b.token'), 'tok');
   put(join(eh, 'state', 'alive.json'), '{}');
+  put(join(eh, 'state', 'chat-map.json'), 'private to this node');
   put(join(eh, 'state', 'syncthing', 'config.xml'), 'device key');
   put(join(eh, 'knowledge', 'nu', 'x.md'), 'peer');
   const k = createKnowledge({ root, node: 'kg', egptHome: eh, loadState: async () => state, storeRoot: store, claudeRoot: claude, roomDir, log: () => {} });

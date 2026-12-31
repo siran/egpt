@@ -21,6 +21,7 @@ import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/
 import { createAppConfig } from './app-config.mjs';
 import { createAppPeople } from './app-people.mjs';
 import { createAppPics, beeperMediaRoots } from './app-pics.mjs';
+import { createChatMap, beeperDatabases, CHAT_MAP_FILE } from './chat-map.mjs';
 import { startMcpBridge, isMcpChatId, isOpenConnector, isSignedInConnector, connectorsOf } from '../bridges/mcp.mjs';
 import { createAppDevices } from '../bridges/app-devices.mjs';
 import { createAppPhone } from '../bridges/app-phone.mjs';
@@ -2140,6 +2141,16 @@ ${more}`, 'utf8');
     say: (text) => { log.line?.(`[beeper-repair] ${text}`); return Promise.resolve(logToGroup(text)).catch(() => {}); },
     now,
   });
+  // Beeper chat id ↔ the network's own, kept on this node (chat-map.mjs).
+  const chatMap = createChatMap({
+    enabled: beeperBlock?.chat_map === true,
+    path: join(EGPT_HOME, 'state', CHAT_MAP_FILE),
+    // primary_gui is a second install of an account another connection already is
+    sources: () => [...connectionOfBridge].filter(([, name]) => name !== 'primary_gui').map(([port, name]) => ({ account: name ?? 'primary', port })),
+    databases: () => beeperDatabases(EGPT_HOME),
+    loadState: () => _loadState(),
+    now, log: (m) => log.line?.(m),
+  });
   // `ear` comes from inboundConnections. A bridge is cached by endpoint, so ears are dialled
   // first; everything else is a mouth, unless it is a per-chat ear.
   const bridgeForEndpoint = async (ep, { ear = false, name = null } = {}) => {
@@ -2157,7 +2168,7 @@ ${more}`, 'utf8');
         onDeaf: (e) => beeperRepair.deaf(name ?? 'default', e),
         onHeard: () => beeperRepair.heard(name ?? 'default'),
         earIdentities };   // exempt from "a reaction by a mouth is ours"
-      const port = sendGuard.wrap(await createBeeperBridgePort(opts, startBridge ? { start: startBridge } : {}));
+      const port = chatMap.hearing(sendGuard.wrap(await createBeeperBridgePort(opts, startBridge ? { start: startBridge } : {})), name);
       if (ep.networks?.length) log.line?.(`[bridge] connection ${name ? `'${name}' ` : ''}hears only accounts starting ${JSON.stringify(ep.networks)} (networks:) — every other network on it is dropped on arrival; sending is unaffected`);
       const conditional = !owned && wakesOn(ep) && !!name && perChatEars.has(name);
       if (!owned) log.line?.(!wakesOn(ep)
@@ -3303,6 +3314,7 @@ ${more}`, 'utf8');
   mcpSeatAll();
   setTimeout(() => timelines.startBackfills(), 60_000).unref?.();   // pending timeline backfills resume
   lagProbe.start();
+  chatMap.start();
   spine.tick();   // so alive.txt exists at once
   announceClosed();
 
@@ -3783,6 +3795,7 @@ ${more}`, 'utf8');
   return {
     spine, bridge, shellPort, pool, peerNodes,   // shellPort exposed for tests
     telegramPort,   // null unless limbs.telegram is wired
+    chatMap,   // does nothing unless limbs.beeper.chat_map
     httpPort,   // null unless limbs.http is wired
     appPort, appDevices, appPhone,   // null unless limbs.app is wired
     get cfg() { return cfg; },   // swapped by applyConfig
@@ -3807,13 +3820,14 @@ ${more}`, 'utf8');
       shellPort.stop();
       for (const w of peerLiveness.values()) w.stop();
       lagProbe.stop();
+      chatMap.stop();
       screenHub.stop();
       frontDoor?.stop();
       syncthing?.stop();
       knowledgeMirror?.stop();
       answerer?.stop();
       const bridgesStopped = spine.stop();
-      return Promise.all([background?.flush(), statsSettled(), bridgesStopped]);   // await the last state writes before removing the profile
+      return Promise.all([background?.flush(), statsSettled(), bridgesStopped, chatMap.idle()]);   // await the last state writes before removing the profile
     },
   };
 }

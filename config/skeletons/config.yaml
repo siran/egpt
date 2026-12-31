@@ -73,6 +73,7 @@ limbs:
     #   account: "other@example.com"
     #   token: "PASTE_YOUR_TOKEN_HERE"
     # use: main                     # OPTIONAL override of the default mouth - see above
+    # chat_map: true                # keep state/chat-map.json: each chat's WhatsApp id, phone and members, in case Beeper fails
     # auto_update:                  # keeping Beeper itself current: auto | manual | none
     #   windows: { method: manual } # per OS (windows, linux, mac). The default is auto: installs at a quiet moment;
     #                               # manual: a log_to_group notice, install on /<handle> update beeper
