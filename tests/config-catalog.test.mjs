@@ -104,6 +104,7 @@ const CODE = {
   node_role: [boot, 'getConfig()?.node_role'],
   peer_nodes: [boot, 'Array.isArray(cfg.peer_nodes) ? cfg.peer_nodes : []'],
   timelines_enabled: ['src/spine/timelines.mjs', 'cfg?.timelines_enabled === true'],
+  'limbs.beeper.chat_map': [boot, 'enabled: beeperBlock?.chat_map === true'],
   radio_quick_reply_string: [commands, "const RADIO_QUICK_REPLY_DEFAULT = 'rs';"],
   'auto_update.egpt': () => egptMethod({}).method,
   'auto_update.ask_on_boot': ['src/tools/egpt-update.mjs', 'auto_update?.ask_on_boot ?? true'],

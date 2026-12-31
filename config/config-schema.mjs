@@ -1553,6 +1553,16 @@ export const CONFIG_SCHEMA = {
                   transcribed, recorded or dispatched, its reactions and edits
                   included. Inbound only: sending, chat lookup and creating a
                   chat on any network are unaffected.
+      chat_map: true | false   (default false)
+        Keeps EGPT_HOME/state/chat-map.json (src/spine/chat-map.mjs): per account
+        and chat, Beeper's chat id beside the network's own (WhatsApp …@g.us,
+        …@lid), title, phone, members, our folder, first and last seen. For the
+        day Beeper fails. The Desktop API does not give the network's id: it is
+        read from Beeper's own index.db (read-only) in the default profile,
+        BeeperTexts-<name> beside it, or EGPT_HOME/state/<name>-beeper[/userdata].
+        Filled a minute after start, then hourly (every 5 min while it fails),
+        and a minute after a message in a chat not yet in it. Rows are never
+        dropped. Private: names and phones; never synced to other nodes.
       auto_update:
         <os>: { method: auto | manual | none }      os = windows | linux | mac
         Keeping Beeper Desktop itself current (src/tools/beeper-update.mjs).

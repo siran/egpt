@@ -19,13 +19,16 @@ const ACCOUNTS = ['primary', 'secondary'];
 const BOT = /^telegram\/(tg:.+)$/;
 const MEMBERS_MAX = 100;   // of a bot chat, asked for their photo
 
-// Beeper Desktop's media folders: the default profile's, and each setup/ profile under EGPT_HOME/state (<name>-beeper).
-export function beeperMediaRoots(egptHome, { platform = process.platform, env = process.env, home = homedir() } = {}) {
+// Beeper Desktop's profile folders: the default one, the docker image's further accounts beside it (BeeperTexts-<name>,
+// docker/entrypoint.sh), and each setup/ profile under EGPT_HOME/state (<name>-beeper).
+export function beeperProfileDirs(egptHome, { platform = process.platform, env = process.env, home = homedir() } = {}) {
   const data = platform === 'win32' ? env.APPDATA ?? join(home, 'AppData', 'Roaming') : platform === 'darwin' ? join(home, 'Library', 'Application Support') : env.XDG_CONFIG_HOME ?? join(home, '.config');
   const state = join(egptHome, 'state');
+  const named = existsSync(data) ? readdirSync(data).filter((n) => n.startsWith('BeeperTexts-')) : [];
   const own = existsSync(state) ? readdirSync(state).filter((n) => n.endsWith('-beeper')) : [];
-  return [join(data, 'BeeperTexts', 'media'), ...own.flatMap((n) => [join(state, n, 'media'), join(state, n, 'userdata', 'media')])];
+  return [...['BeeperTexts', ...named].map((n) => join(data, n)), ...own.flatMap((n) => [join(state, n), join(state, n, 'userdata')])];
 }
+export const beeperMediaRoots = (egptHome, o) => beeperProfileDirs(egptHome, o).map((dir) => join(dir, 'media'));
 
 export function typeOf(b) {
   const at = (from, to) => b.subarray(from, to).toString('latin1');

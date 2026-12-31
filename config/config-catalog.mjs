@@ -163,6 +163,7 @@ const node = [
   o('node_role', 'choice', null, ['Role on a shared account', 'Papel en una cuenta compartida'], ['With two nodes on one account. Unset: a single node.', 'Con dos nodos en una cuenta. Sin valor: un solo nodo.'], { choices: ['primary', 'secondary'], ...adv }),
   o('peer_nodes', 'list', null, ['Nodes sharing this account', 'Nodos que comparten la cuenta'], ['This one included, one per line.', 'Incluido este, uno por línea.'], adv),
   o('timelines_enabled', 'switch', false, ['Timelines', 'Líneas de tiempo'], ['Captures what happens for the timelines.', 'Guarda lo que ocurre para las líneas de tiempo.']),
+  o('limbs.beeper.chat_map', 'switch', false, ['Keep a map of the chats', 'Guardar un mapa de los chats'], ['state/chat-map.json: each Beeper chat beside its WhatsApp id, phone and members, in case Beeper fails. Stays on this node.', 'state/chat-map.json: cada chat de Beeper con su id de WhatsApp, teléfono y miembros, por si falla Beeper. No sale de este nodo.'], adv),
   o('radio_quick_reply_string', 'text', 'rs', ['Read-aloud quick word', 'Palabra para leer en voz alta'], ['Sent quoting a message, the radio reads it. Empty: off.', 'Enviada citando un mensaje, la radio lo lee. Vacío: apagado.'], adv),
 ];
 
@@ -398,7 +399,7 @@ export const LISTS = [
 const part = (note, keys) => Object.fromEntries(keys.split(' ').map((k) => [k, note]));
 export const NOT_YET = {
   ...part('named maps: agents and who may command them', 'conversation_defaults networks remote_beings brains rooms room privileged_browser allowed_paths agents_list closed_chats'),
-  ...part('named maps: accounts and transports', 'limbs beeper beeper_token telegram signal whatsapp shell peer_spine egpt_nodes mesh'),
+  ...part('named maps: accounts and transports', 'beeper beeper_token telegram signal whatsapp shell peer_spine egpt_nodes mesh'),
   ...part('named maps: schedules and outboxes', 'heartbeat heartbeats timelines outbox_targets rclone global_read_paths book email login'),
   ...part('named maps: radio stations', 'radio_service'),
   ...part('read per conversation only, never from config.yaml', 'reply_default'),
