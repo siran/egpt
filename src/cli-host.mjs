@@ -32,7 +32,9 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
   // Tracked from every event, delivered or not: whether a turn is open, task start times, the thread.
   function track(rec, ev) {
     if (typeof ev?.session_id === 'string' && !rec.sessionId) rec.sessionId = ev.session_id;
-    if (ev?.type === 'result' && ev.origin?.kind !== 'task-notification') rec.open = false;
+    if (rec.open && ev?.type === 'user' && ev.isReplay === true && userText(ev).trim() === rec.opener.trim()) rec.echoed = true;
+    // a task-notification result that took the opener's line ends that turn too
+    if (ev?.type === 'result' && (ev.origin?.kind !== 'task-notification' || rec.echoed)) rec.open = false;
     if (ev?.type === 'system' && ev.subtype === 'background_tasks_changed') {
       for (const t of Array.isArray(ev.tasks) ? ev.tasks : []) if (!rec.since.has(t.task_id)) rec.since.set(t.task_id, Date.now());
     }
@@ -71,7 +73,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
     let child;
     try { child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, ...(cwd ? { cwd } : {}), ...(env ? { env } : {}) }); }
     catch (e) { return tell({ t: 'cli:exit', hid, code: null, signal: null, error: String(e?.message ?? e) }); }
-    const rec = { hid, key, meta, child, owner: spine, sessionId: m.sessionId ?? null, model: null, tasks: [], since: new Map(), open: false, openAtDetach: false, opener: '', partial: '', buffer: [], bytes: 0, dropped: 0, stderr: '' };
+    const rec = { hid, key, meta, child, owner: spine, sessionId: m.sessionId ?? null, model: null, tasks: [], since: new Map(), open: false, openAtDetach: false, echoed: false, echoedAtDetach: false, opener: '', partial: '', buffer: [], bytes: 0, dropped: 0, stderr: '' };
     procs.set(hid, rec);
     lowerChild(child.pid, { onLog: log, setPriority });
     child.stdout?.setEncoding?.('utf8');
@@ -105,7 +107,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
     for (const line of String(data).split('\n')) {
       const ev = line.trim() ? parse(line) : null;
       if (ev?.type !== 'user') continue;
-      if (!rec.open) rec.opener = userText(ev);
+      if (!rec.open) { rec.opener = userText(ev); rec.echoed = false; }
       rec.open = true;
     }
     try { rec.child.stdin.write(data); } catch { /* exiting — its close says so */ }
@@ -119,7 +121,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
     const reply = {
       t: 'cli:reply', id, pid: rec.child.pid, sessionId: rec.sessionId, model: rec.model,
       background: rec.tasks.map((t) => ({ task_id: t.task_id, task_type: t.task_type, description: t.description, parent_task_id: t.parent_task_id, ambient: t.ambient, since: rec.since.get(t.task_id) ?? Date.now() })),
-      orphan: rec.openAtDetach ? { opener: rec.opener } : null,
+      orphan: rec.openAtDetach ? { opener: rec.opener, echoed: rec.echoedAtDetach } : null,
       stderr: rec.stderr, replay, dropped: rec.dropped,
     };
     for (const b of rec.buffer) delivered(rec, parse(b.line));
@@ -144,7 +146,7 @@ export function createCliHost({ spawn = nodeSpawn, setPriority, log = () => {}, 
   function dropped() {
     if (!spine) return;
     spine = null;
-    for (const rec of procs.values()) if (rec.owner) { rec.owner = null; rec.openAtDetach = rec.open; }
+    for (const rec of procs.values()) if (rec.owner) { rec.owner = null; rec.openAtDetach = rec.open; rec.echoedAtDetach = rec.echoed; }
   }
 
   function endAll(why) {

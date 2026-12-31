@@ -351,10 +351,11 @@ export function createWarmCliSession(options = {}) {
       }
       // a subagent's own events are not the being's words
       if (ev.parent_tool_use_id) continue;
-      // adopted during the CLI's own turn: the previous spine saw it start, the answer is still the chat's
+      // adopted during the CLI's own turn: the previous spine saw it start, the answer is still the chat's.
+      // Unless it took the waiting turn's line: then it is that turn's answer (below).
       if (ev.type === 'result' && adoptedSelf) {
         adoptedSelf = false;
-        if (ev.origin?.kind === 'task-notification' && !selfTurn?.started) {
+        if (ev.origin?.kind === 'task-notification' && !selfTurn?.started && !pending?.openerEchoed) {
           if (pending) Object.assign(pending, { acc: '', msgBreak: false, verboseBlocks: [] });
           reportSelfTurn(ev, [ACROSS_RESTART]);
           continue;
@@ -522,7 +523,9 @@ export function createWarmCliSession(options = {}) {
     if (a.orphan) {
       const opener = String(a.orphan.opener ?? '');
       orphan = new Promise((resolve, reject) => {
-        pending = { resolve, reject, onUpdate: null, acc: '', msgBreak: false, verboseBlocks: [], settled: false, openerText: opener, openerReplayed: true, injections: [] };
+        // echoed: the CLI took the line before the restart; else its echo is in the replay
+        const echoed = a.orphan.echoed === true;
+        pending = { resolve, reject, onUpdate: null, acc: '', msgBreak: false, verboseBlocks: [], settled: false, openerText: opener, openerReplayed: echoed, openerEchoed: echoed, injections: [] };
       }).then((r) => {
         if (/^\s*\//.test(opener)) return onLog(`warm-cli: the adopted turn (${opener.trim().split(/\s/)[0]}) finished — a command, nothing to deliver`);
         if (typeof options.onBackgroundDone !== 'function') return onLog('warm-cli: the adopted turn finished — nobody is listening');

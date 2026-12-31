@@ -318,6 +318,85 @@ describe('the host', () => {
   });
 });
 
+// kg 2026-12-30 21:12-22:16: adopted while the CLI ran its own turn on a background task, a chat line written to it
+// was absorbed into that turn. The one `result` was reported as the task's, and the line's turn never ended.
+describe('a line absorbed into the CLI\'s own turn, across a restart', () => {
+  const ORIGIN = { kind: 'task-notification' };
+  const out = (c, ev) => c.stdout.emit('data', `${JSON.stringify({ session_id: 'sess-1', ...ev })}\n`);
+  const opts = { model: 'sonnet', sessionId: 'sess-1' };
+  const absorb = (c, text) => out(c, { type: 'user', isReplay: true, message: { role: 'user', content: [{ type: 'text', text }] } });
+  const end = (c, result) => out(c, { type: 'result', subtype: 'success', result, origin: ORIGIN });
+  const restart = async (w, from) => { from.pair.drop(); const next = w.spine(); await next.adoptAll(); await flush(); return next; };
+  // A spine whose CLI is in a turn of its own, begun under the previous one.
+  async function midSelfTurn() {
+    const w = world();
+    const one = w.spine();
+    await run(one, 'hola');
+    const claude = w.spawns[0].child;
+    out(claude, { type: 'system', subtype: 'init' });
+    return { w, claude, two: await restart(w, one) };
+  }
+  // A line written now: the CLI takes it into the running turn instead of answering it.
+  const write = async (claude, s, text) => {
+    claude.holdNext = true;
+    const got = [];
+    run(s, text, opts).then((r) => got.push(r.text), (e) => got.push(e.message));
+    await flush();
+    return got;
+  };
+
+  it('its turn ends with that result, once: nothing woken, the next line from another chat gets its own answer', async () => {
+    const { w, claude, two } = await midSelfTurn();
+    const first = await write(claude, two, 'from chat A');
+    const second = [];
+    run(two, 'from chat B', opts).then((r) => second.push(r.text));
+    await flush();
+    absorb(claude, 'from chat A');
+    end(claude, 'the answer');
+    await flush();
+    expect(first).toEqual(['the answer']);
+    expect(second).toEqual(['echo:from chat B']);
+    expect(two.woken).toEqual([]);
+    expect(two.pool.busy(KEY)).toBe(false);
+    expect(await two.pool.steer(KEY, 'next')).toBe(false);
+
+    const three = await restart(w, two);
+    expect(three.pool.busy(KEY)).toBe(false);   // the daemon saw that turn end too
+    expect((await run(three, 'next', opts)).text).toBe('echo:next');
+  });
+
+  it('a second restart before it ends, the line already taken or not yet: its answer is reported up once', async () => {
+    for (const takenBefore of [true, false]) {
+      const { w, claude, two } = await midSelfTurn();
+      await write(claude, two, 'from chat A');
+      if (takenBefore) { absorb(claude, 'from chat A'); await flush(); }
+      two.pair.drop();
+      if (!takenBefore) absorb(claude, 'from chat A');
+      end(claude, 'the answer');
+      const three = w.spine();
+      await three.adoptAll();
+      await flush();
+      expect(three.woken).toEqual([{ key: KEY, reply: 'the answer' }]);
+      expect(three.pool.busy(KEY)).toBe(false);
+      expect((await run(three, 'next', opts)).text).toBe('echo:next');
+    }
+  });
+
+  it('…and when the CLI\'s own turn ends before taking it, the report goes up and the line keeps its own result', async () => {
+    const { w, claude, two } = await midSelfTurn();
+    const got = await write(claude, two, 'from chat A');
+    end(claude, 'task report');
+    await flush();
+    const three = await restart(w, two);
+    expect(three.pool.busy(KEY)).toBe(true);
+    claude.release();
+    await flush();
+    expect(two.woken.map((x) => x.reply)).toEqual(['task report']);
+    expect(three.woken).toEqual([{ key: KEY, reply: 'echo:from chat A' }]);
+    expect(got).toHaveLength(1);                 // the dropped spine's turn failed with its pipe
+  });
+});
+
 describe('the host, across more than one restart', () => {
   it('a spine that leaves before adopting does not lose the turn the one before it was waiting on', async () => {
     const spawns = [];
@@ -339,7 +418,7 @@ describe('the host, across more than one restart', () => {
     host.attach(p3.daemonSide);
     const cli3 = connectCliHost(p3.spineSide, { [CLI_HOST_ENV]: '1' });
     const [h] = await cli3.list();
-    expect((await cli3.adopt(h.hid)).orphan).toEqual({ opener: 'informe' });
+    expect((await cli3.adopt(h.hid)).orphan).toEqual({ opener: 'informe', echoed: false });
   });
 
   it('what /rewind ended is not offered for adoption', async () => {
