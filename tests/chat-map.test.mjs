@@ -98,7 +98,7 @@ describe('a row', () => {
     expect(t.rows()).toEqual(before);
     t.port.error = null;
     t.port.list = [person()];
-    t.broken = Object.assign(new Error('C:/Users/test/index.db is locked'), { errcode: 5 });
+    t.broken = Object.assign(new Error('C:/Users/user/index.db is locked'), { errcode: 5 });
     await t.map.pass();
     expect(t.row(GROUP)).toEqual(before[0]);
     expect(t.row(PERSON)).toMatchObject({ native_id: P, first_seen: '2030-01-01', last_seen: '2030-01-02' });
@@ -155,7 +155,7 @@ describe('a row', () => {
 
   it('logs a failure once and the recovery once, with no path in it', async () => {
     const t = setup();
-    t.broken = Object.assign(new Error('C:/Users/test/index.db'), { errcode: 5 });
+    t.broken = Object.assign(new Error('C:/Users/user/index.db'), { errcode: 5 });
     await t.map.pass();
     await t.map.pass();
     t.broken = null;
