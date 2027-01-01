@@ -309,6 +309,7 @@ const web = [
   o('limbs.app.bind', 'text', '127.0.0.1', ['App listen address', 'Dirección de escucha de la app'], ['127.0.0.1: this machine only, with HTTPS in front.', '127.0.0.1: solo esta máquina, con HTTPS delante.'], adv),
   o('limbs.app.public_url', 'text', null, ['App public address', 'Dirección pública de la app'], ['e.g. https://node.example.org', 'p. ej. https://node.example.org']),
   o('limbs.app.operator_name', 'text', null, ['Name on your app messages', 'Nombre en tus mensajes de la app'], ['Unset: operator.', 'Sin valor: operator.']),
+  o('limbs.app.operator_emoji', 'text', null, ['Your emoji in Telegram groups', 'Tu emoji en los grupos de Telegram'], ['Your app lines open with “[ <emoji> <name> ]”. Unset: “🤖 <name>:”.', 'Tus líneas de la app empiezan con «[ <emoji> <nombre> ]». Sin valor: «🤖 <nombre>:».']),
   o('limbs.app.apk_dir', 'text', null, ['Folder of app updates', 'Carpeta de actualizaciones de la app'], ['Holds latest.json and the APK.', 'Contiene latest.json y el APK.'], adv),
   o('limbs.app.phone.beings', 'list', null, ['Beings that may ask your phone', 'Asistentes que pueden preguntar al teléfono'], ['One per line.', 'Uno por línea.']),
   o('limbs.app.phone.control', 'list', null, ['Beings that may operate your phone', 'Asistentes que pueden manejar el teléfono'], ['They must be in the list above too.', 'Deben estar también en la lista de arriba.']),

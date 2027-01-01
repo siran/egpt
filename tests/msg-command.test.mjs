@@ -54,7 +54,8 @@ describe('/msg', () => {
     const { msg, posts } = build(['daniel'], { limbs: { app: { operator_name: 'An' } } });
     await msg('/msg daniel 🤖 An: wren hola');
     await msg('/msg daniel 🤖 Ana: wren hola');
-    expect(posts.map((p) => p.text)).toEqual(['An: wren hola', '🤖 Ana: wren hola']);
+    await msg('/msg daniel [ 🧑 An ] wren hola');
+    expect(posts.map((p) => p.text)).toEqual(['An: wren hola', '🤖 Ana: wren hola', '🧑 An ] wren hola']);
   });
   it('"daniel" (the exact name) sends to Daniel, as the being; "dani" alone is not exact and sends nothing', async () => {
     const { msg, sent, posts } = build(['daniel']);

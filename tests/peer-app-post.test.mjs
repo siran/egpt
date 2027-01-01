@@ -66,6 +66,17 @@ describe('the operator\'s app post, kg → her', () => {
     expect(relayWakes('wren', {}, ev)).toBe(true);
     expect(relayWakes('finch', {}, ev)).toBe(false);
   });
+  it('under his emoji it is read the same way', async () => {
+    const kgApi = fakeApi({ id: Number(KGBOT), is_bot: true, username: 'kg_bot', can_read_all_group_messages: true });
+    const kg = start(kgApi);
+    await kg.bridge.startupReady;
+    await kg.bridge.postAsOperator(CHAT, { text: 'wren hola', name: 'An', emoji: '🧑', userId: '100000001' });
+    kg.bridge.stop();
+    expect(kgApi.sent).toEqual(['[ 🧑 An ] wren hola']);
+    const got = await herHears(fromKg({ text: kgApi.sent[0] }));
+    expect(got.body).toBe('wren hola');
+    expect(got.from).toMatchObject({ senderName: 'An', fromNode: 'kg', relay: { kind: 'operator', words: 'wren hola' } });
+  });
   it('a caption carries the head the same way', async () => {
     const got = await herHears(fromKg({ caption: '🤖 An: wren mira', photo: [{ file_id: 'p', file_unique_id: 'p', file_size: 1 }] }));
     expect(got.from.relay).toMatchObject({ kind: 'operator', words: 'wren mira' });
