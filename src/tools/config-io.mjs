@@ -166,28 +166,17 @@ export function configTextWith(text, dottedKey, value) {
   const scalarText = inlineYaml(value);
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const insert = (at, lines) => text.slice(0, at) + (at > 0 && text[at - 1] !== '\n' ? eol : '') + lines.join(eol) + eol + text.slice(at);
-  const nested = (keys, indent) => keys.map((seg, i) => `${' '.repeat(indent + i * 2)}${seg}:${i === keys.length - 1 ? ` ${scalarText}` : ''}`);
+  const nested = (keys, indent) => keys.map((seg, i) => `${' '.repeat(indent + i * 2)}${serializeScalarYaml(seg)}:${i === keys.length - 1 ? ` ${scalarText}` : ''}`);
   const inFlow = (map, keys) => {
-    const entry = `${keys[0]}: ${keys.length === 1 ? scalarText : keys.slice(1).reduceRight((inner, k) => `{ ${k}: ${inner} }`, scalarText)}`;
+    const name = serializeScalarYaml(keys[0]);
+    const entry = `${name}: ${keys.length === 1 ? scalarText : keys.slice(1).reduceRight((inner, k) => `{ ${serializeScalarYaml(k)}: ${inner} }`, scalarText)}`;
     if (!map.items.length) return text.slice(0, map.range[0]) + `{ ${entry} }` + text.slice(map.range[1]);
     const at = map.items[map.items.length - 1].value.range[1];
     return `${text.slice(0, at)}, ${entry}${text.slice(at)}`;
   };
 
-  // Walk down through existing YAMLMaps as far as the dotted path already goes.
-  let node = doc.contents;
-  let depth = 0;
-  let pair = null;
-  while (isMap(node)) {
-    pair = node.items.find((p) => String(p.key.value) === segments[depth]);
-    if (!pair || depth === segments.length - 1 || !isMap(pair.value)) break;
-    node = pair.value;
-    depth++;
-  }
-  const remaining = segments.slice(depth);
-
-  if (pair && remaining.length === 1) {
-    const old = pair.value;
+  // The text with an existing value (`pair`'s, or a list item) replaced.
+  const replace = (old, pair) => {
     const asList = Array.isArray(value) && YAML.isSeq(old);
     const asMap = !Array.isArray(value) && value !== null && typeof value === 'object' && isMap(old);
     if ((asList || asMap) && !old.flow && old.items.length && Object.keys(value).length) {
@@ -201,10 +190,33 @@ export function configTextWith(text, dottedKey, value) {
     const [start] = old.range;
     const end = (YAML.isSeq(old) || YAML.isMap(old)) && !old.flow ? contentEnd(old) : old.range[1];
     const tail = /\s*$/.exec(text.slice(start, end))[0];
-    // `key:` with nothing after it: the value goes right after the colon.
-    const bare = start === end && text[start - 1] === ':';
+    // `key:` with nothing after it: the value goes right after the colon (a bare `-` likewise).
+    const bare = start === end && (text[start - 1] === ':' || text[start - 1] === '-');
     return text.slice(0, start) + (bare ? ' ' : '') + scalarText + tail + text.slice(end);
+  };
+
+  // A path through a list (a number is an item of one) changes what is already there, never adds.
+  if (segments.some(Number.isInteger)) {
+    const parent = segments.length > 1 ? doc.getIn(segments.slice(0, -1), true) : doc.contents;
+    const leaf = segments.at(-1);
+    if (YAML.isSeq(parent)) return parent.items[leaf] ? replace(parent.items[leaf]) : text;
+    const found = isMap(parent) ? parent.items.find((p) => String(p.key.value) === String(leaf)) : null;
+    return found ? replace(found.value, found) : text;
   }
+
+  // Walk down through existing YAMLMaps as far as the dotted path already goes.
+  let node = doc.contents;
+  let depth = 0;
+  let pair = null;
+  while (isMap(node)) {
+    pair = node.items.find((p) => String(p.key.value) === segments[depth]);
+    if (!pair || depth === segments.length - 1 || !isMap(pair.value)) break;
+    node = pair.value;
+    depth++;
+  }
+  const remaining = segments.slice(depth);
+
+  if (pair && remaining.length === 1) return replace(pair.value, pair);
   // `block:` with nothing under it: its children go on the lines below it.
   if (pair && YAML.isScalar(pair.value) && pair.value.value == null) {
     const keyAt = pair.key.range[0];

@@ -700,7 +700,7 @@ button.fab { border: 0; cursor: pointer; }
 .cfg-group[open] > summary::before { content: "\25BE"; }
 .cfg-opt { padding: 12px 0; border-top: 1px solid var(--border); }
 .cfg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.cfg-head h3 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+.cfg-head h3 { margin: 0; min-width: 0; font-size: 0.95rem; font-weight: 600; overflow-wrap: anywhere; }
 .cfg-tag { border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; font-size: 0.72rem; color: var(--muted); }
 .cfg-help { margin: 2px 0 8px; font-size: 0.85rem; color: var(--muted); }
 .cfg-value { margin: 0; overflow-wrap: anywhere; }
@@ -724,6 +724,7 @@ button.fab { border: 0; cursor: pointer; }
 .cfg-entry { margin: 0 0 6px; padding: 0 10px; border: 1px solid var(--border); border-radius: 10px; }
 .cfg-entry > summary { display: flex; gap: 8px; min-height: 40px; align-items: center; cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
 .cfg-entry > summary::before { content: "\25B8"; color: var(--muted); }
+.cfg-entry > summary .grow { min-width: 0; }
 .cfg-entry[open] > summary::before { content: "\25BE"; }
 .cfg-ops { padding: 8px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

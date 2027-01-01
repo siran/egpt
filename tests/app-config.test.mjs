@@ -10,6 +10,7 @@ import * as YAML from 'yaml';
 import { startAppBridge } from '../src/bridges/app.mjs';
 import { createAppDevices } from '../src/bridges/app-devices.mjs';
 import { createAppConfig } from '../src/spine/app-config.mjs';
+import { createConfigReturn } from '../src/spine/config-return.mjs';
 import { assertConfig } from '../src/spine/boot.mjs';
 import { configTextWith, configTextWithout } from '../src/tools/config-io.mjs';
 import { freeSafeHttpPort } from './free-safe-http-port.mjs';
@@ -186,7 +187,6 @@ describe('PUT /app/config', () => {
       [{ path: 'default_time_zone', value: 'Mars/Base', was: null }, /time zone/],
       [{ path: 'transcription_service.use_config', value: 'nope', was: null }, /none defined/],
       [{ path: 'public_commands', value: 'send', was: ['send', 'end'] }, /a list/],
-      [{ path: 'node_name', value: 'other', was: 'kg' }, /by hand/],
       [{ path: 'dispatch.bot_quiet', value: true }, /was/],
       [{ path: 'dispatch.bot_quiet', was: false }, /value, or unset/],
     ];
@@ -406,5 +406,226 @@ describe('named maps', () => {
     await n.pair(n.devices.issue(null, { guest: 'Maria' }).code);
     expect((await n.entry('POST', { list: ['voice_service'], name: 'x' })).status).toBe(403);
     expect(await n.on()).toBe(NAMED);
+  });
+});
+
+// Every shape a file may hold that no option or list covers.
+const SHAPES_YAML = `node_name: kg
+agents:
+  egpt: { configuration: egpt, nickname: eg }   # an undocumented key of a being
+echo: perhaps
+dispatch:
+  send_to_egpt: true      # retired
+split: { tunnel: false }
+my_tool:
+  # a comment that stays
+  on: true
+  level: 3
+  label: plain
+  zip: "007"
+  word: "true"
+  nothing:
+  names:
+    - ann     # the first
+    - bob
+  ids: [11, 22]
+  steps:
+    - run: one
+      every: 5
+    - run: two
+      deeper: { a: { b: false } }
+  empty_map: {}
+  empty_list: []
+  mixed: [1, { k: v }]
+  api_key: FAKE-key-000111
+  hooks: https://user:FAKEpw@example.org/x
+  passwords:
+    - FAKE-pass-1
+    - FAKE-pass-2
+  huge: 99999999999999999999
+  note: |
+    first
+    second
+  odd.key: 1
+keyed:
+  https://u:FAKEkey@example.org: 1
+`;
+const HIDDEN = ['FAKE-key-000111', 'FAKEpw', 'FAKE-pass-1', 'FAKE-pass-2', 'FAKEkey'];
+
+describe('what the file holds that no option covers', () => {
+  const find = (nodes, path) => {
+    for (const n of nodes) {
+      if (JSON.stringify(n.path) === JSON.stringify(path)) return n;
+      const inner = n.kids && find(n.kids, path);
+      if (inner) return inner;
+    }
+    return null;
+  };
+  const flat = (nodes, out = []) => { for (const n of nodes) { if (n.kids) flat(n.kids, out); else out.push(n); } return out; };
+
+  it('is a node per value, typed by it, and never a secret', async () => {
+    const n = await node({ text: SHAPES_YAML });
+    const r = await n.call('GET', 'config');
+    expect(r.status).toBe(200);
+    for (const s of HIDDEN) expect(r.raw).not.toContain(s);
+    const of = (...path) => find(r.body.other, path);
+    const types = Object.fromEntries(flat(r.body.other).map((x) => [x.path.join('/'), x.type]));
+    expect(types).toEqual({
+      'agents/egpt/nickname': 'text', echo: 'text', 'dispatch/send_to_egpt': 'switch', 'split/tunnel': 'switch',
+      'my_tool/on': 'switch', 'my_tool/level': 'number', 'my_tool/label': 'text', 'my_tool/zip': 'text', 'my_tool/word': 'text',
+      'my_tool/nothing': 'nothing', 'my_tool/names': 'list', 'my_tool/ids': 'list',
+      'my_tool/steps/0/run': 'text', 'my_tool/steps/0/every': 'number', 'my_tool/steps/1/run': 'text', 'my_tool/steps/1/deeper/a/b': 'switch',
+      'my_tool/empty_map': 'pairs', 'my_tool/empty_list': 'list', 'my_tool/mixed/0': 'number', 'my_tool/mixed/1/k': 'text',
+      'my_tool/api_key': 'text', 'my_tool/hooks': 'text', 'my_tool/passwords': 'list', 'my_tool/huge': 'byhand', 'my_tool/note': 'text', 'my_tool/odd.key': 'number',
+      keyed: 'byhand',
+    });
+    for (const path of [['my_tool', 'api_key'], ['my_tool', 'hooks'], ['my_tool', 'passwords']]) {
+      expect(of(...path)).toMatchObject({ secret: true, set: true, confirm: true, warn: 'token' });
+      expect('value' in of(...path)).toBe(false);
+    }
+    expect(of('my_tool', 'note')).toMatchObject({ value: 'first\nsecond\n', multiline: true });
+    // catalogued ones are not repeated
+    expect(of('node_name')).toBe(null);
+    expect(of('agents', 'egpt', 'configuration')).toBe(null);
+  });
+
+  it('is written through the same path: the type kept, one value changed, comments and order as they were', async () => {
+    const n = await node({ text: SHAPES_YAML });
+    const get = async () => (await n.call('GET', 'config')).body;
+    const set = async (path, value) => {
+      const node_ = find((await get()).other, path);
+      const r = await n.put({ path, value, was: node_.secret ? node_.set : node_.value ?? null, ...(node_.item ? { item: node_.item } : {}) });
+      expect(r.status, `${path}: ${r.raw}`).toBe(200);
+      for (const s of HIDDEN) expect(r.raw).not.toContain(s);
+      return r.body;
+    };
+    await set(['my_tool', 'on'], false);
+    await set(['my_tool', 'level'], 4);
+    await set(['my_tool', 'zip'], '008');
+    await set(['my_tool', 'word'], '12');
+    await set(['my_tool', 'nothing'], '5');
+    await set(['my_tool', 'names'], ['ann', 'cy']);
+    await set(['my_tool', 'ids'], ['11', '33']);
+    await set(['my_tool', 'steps', 1, 'run'], 'three');
+    await set(['my_tool', 'steps', 1, 'deeper', 'a', 'b'], true);
+    await set(['my_tool', 'mixed', 0], 2);
+    await set(['my_tool', 'empty_map'], { x: 'yes', y: '3' });
+    await set(['my_tool', 'api_key'], 'FAKE-new-key');
+    await set(['my_tool', 'odd.key'], 2);
+    await set(['echo'], 'off');
+    const text = await n.on();
+    const got = YAML.parse(text).my_tool;
+    expect(got).toMatchObject({
+      on: false, level: 4, zip: '008', word: '12', nothing: 5, names: ['ann', 'cy'], ids: [11, 33],
+      steps: [{ run: 'one', every: 5 }, { run: 'three', deeper: { a: { b: true } } }], mixed: [2, { k: 'v' }],
+      empty_map: { x: 'yes', y: 3 }, api_key: 'FAKE-new-key', 'odd.key': 2,
+    });
+    expect(text).toContain('  # a comment that stays\n  on: false');
+    expect(text).toContain('- ann     # the first');
+    expect(text).toContain('ids: [ 11, 33 ]');
+    expect(text.split('\n').filter((l) => !SHAPES_YAML.includes(l)).length).toBeLessThanOrEqual(14);
+    expect(n.audits.map((a) => a[1])).toContain('my_tool.steps.1.run');
+    expect(n.lines.join('\n')).not.toContain('FAKE-new-key');
+  });
+
+  it('refused: a wrong type, a stale value or list item, a block, a key the file has not', async () => {
+    const n = await node({ text: SHAPES_YAML });
+    const step = find((await n.call('GET', 'config')).body.other, ['my_tool', 'steps', 0, 'run']);
+    for (const [body, status] of [
+      [{ path: ['my_tool', 'level'], value: '4', was: 3 }, 400],
+      [{ path: ['my_tool', 'on'], value: 'no', was: true }, 400],
+      [{ path: ['my_tool', 'level'], value: 4, was: 2 }, 409],
+      [{ path: ['my_tool', 'level'], unset: true, was: 3 }, 400],
+      [{ path: ['my_tool', 'steps', 0, 'run'], value: 'x', was: 'one', item: 'other' }, 409],
+      [{ path: ['my_tool', 'steps'], value: 'x', was: null }, 400],
+      [{ path: ['my_tool', 'new'], value: 'x', was: null }, 400],
+      [{ path: ['keyed'], value: 'x', was: null }, 400],
+    ]) expect((await n.put(body)).status, JSON.stringify(body)).toBe(status);
+    expect(await n.on()).toBe(SHAPES_YAML);
+    await writeFile(n.file, SHAPES_YAML.replace('every: 5', 'every: 6'), 'utf8');
+    expect((await n.put({ path: step.path, value: 'x', was: 'one', item: step.item })).status).toBe(409);
+  });
+
+  it('the shipped skeleton has nothing left over', async () => {
+    const text = await readFile(new URL('../config/skeletons/config.yaml', import.meta.url), 'utf8');
+    const n = await node({ text: text.replace(/\r\n/g, '\n') });
+    const r = await n.call('GET', 'config');
+    expect(flat(r.body.other).map((x) => x.path.join('.'))).toEqual([]);
+  });
+});
+
+describe('more named maps', () => {
+  const TEXT = `node_name: kg
+agents:
+  egpt: { configuration: egpt, use: spare }
+limbs:
+  beeper:
+    main: { account: fake-a@example.org, token: FAKE-beeper-a }
+    spare: { account: fake-b@example.org, token: FAKE-beeper-b }
+  telegram:
+    bot:
+      account: fake_bot
+      peers:
+        - { bot: "123", node: nu, chat: "tg:-100", wake: [egpt] }
+  app: { port: 8123 }
+networks:
+  telegram: { allowed_users: [1000001] }
+`;
+
+  it('accounts, bots, their peers and closed chats have their fields; ids and tokens only as set', async () => {
+    const n = await node({ text: TEXT });
+    const r = await n.call('GET', 'config');
+    for (const s of ['FAKE-beeper-a', 'fake-a@example.org', '1000001']) expect(r.raw).not.toContain(s);
+    const list = (id) => r.body.lists.find((l) => l.id === id);
+    expect(list('beeper').items.map((i) => i.name)).toEqual(['main', 'spare']);
+    expect(list('beeper').items[0].options.find((o) => o.path.at(-1) === 'token')).toMatchObject({ set: true, secret: true, warn: 'account' });
+    expect(list('telegram_bots').items[0].lists[0].items[0].name).toBe('1 · nu');
+    expect(r.body.options.find((o) => o.path === 'limbs.app.port')).toMatchObject({ value: 8123, confirm: true, warn: 'app', restart: true });
+    expect(r.body.other).toEqual([]);
+  });
+
+  it('a peer\'s field is written in place; a list of ids stays numbers; an account that is named is not removed, and is renamed with who names it', async () => {
+    const n = await node({ text: TEXT });
+    expect((await n.put({ path: ['limbs', 'telegram', 'bot', 'peers', 0, 'wake'], value: ['egpt', 'two'], was: ['egpt'] })).status).toBe(200);
+    expect(await n.on()).toContain('wake: [ egpt, two ]');
+    expect((await n.put({ path: ['networks', 'telegram', 'allowed_users'], value: ['1000001', '1000002'], was: true })).status).toBe(200);
+    expect(YAML.parse(await n.on()).networks.telegram.allowed_users).toEqual([1000001, 1000002]);
+    const del = await n.call('DELETE', 'config/entries', { path: ['limbs', 'beeper', 'spare'], confirm: true });
+    expect([del.status, del.body.error]).toEqual([409, expect.stringContaining('agents.egpt.use')]);
+    expect((await n.call('PATCH', 'config/entries', { path: ['limbs', 'beeper', 'spare'], name: 'second', confirm: true })).status).toBe(200);
+    expect(YAML.parse(await n.on()).agents.egpt.use).toBe('second');
+  });
+
+  it('closed chats: a network, then a chat by its id, which may be a number', async () => {
+    const n = await node({ text: TEXT });
+    expect((await n.call('POST', 'config/entries', { list: ['closed_chats'], name: 'telegram' })).status).toBe(200);
+    const r = await n.call('POST', 'config/entries', { list: ['closed_chats', 'telegram'], name: '-100200' });
+    expect(r.status).toBe(200);
+    expect(YAML.parse(await n.on()).closed_chats).toEqual({ telegram: { '-100200': {} } });
+    expect((await n.put({ path: ['closed_chats', 'telegram', '-100200', 'message'], value: 'moved', was: null })).status).toBe(200);
+    expect(YAML.parse(await n.on()).closed_chats.telegram['-100200']).toEqual({ message: 'moved' });
+  });
+});
+
+describe('a write that waits for a restart', () => {
+  it('is marked as a text save is, and the node goes back if it does not start with it; one that applies now is not', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'egpt-app-config-mark-'));
+    live.push(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'config.yaml'), stateFile = join(dir, 'config-edit.json');
+    await writeFile(file, YAML_TEXT, 'utf8');
+    const edits = createConfigReturn({ stateFile, files: { config: file } });
+    const running = YAML.parse(YAML_TEXT);
+    const app = createAppConfig({ path: file, running: () => running, edits });
+    await app.write({ path: 'dispatch.bot_quiet', value: true, was: false }, 'x');
+    expect(edits.marked()).toEqual([]);
+    const before = await readFile(file, 'utf8');
+    await app.write({ path: 'shell.port', value: 23999, was: null }, 'x');
+    const [kept] = edits.marked();
+    expect(await readFile(kept, 'utf8')).toBe(before);
+    // a later write that applies now keeps the mark on the text it made
+    await app.write({ path: 'dispatch.bot_quiet', value: false, was: true }, 'x');
+    expect(edits.marked()).toEqual([kept]);
+    for (let start = 0; start < 3; start++) createConfigReturn({ stateFile, files: { config: file } }).start();
+    expect(await readFile(file, 'utf8')).toBe(before);
   });
 });

@@ -1,7 +1,7 @@
 // config.js — Node settings (#/config): config.yaml of the node of this page, one option at a time (GET/PUT /app/config,
 // an operator device's). Groups that fold, a search over names, keys and help, "advanced" behind its own fold; named maps
-// (beings, profiles, engines) as entries that fold, engines and profiles added, renamed and removed (/app/config/entries);
-// secrets and personal values are replaced, never shown; a change that waits for a restart is said once, with the restart
+// (beings, accounts, profiles…) as entries that fold, added, renamed and removed (/app/config/entries); what the file
+// holds that none of these covers last, a control per value; secrets and personal values are replaced, never shown; a change that waits for a restart is said once, with the restart
 // (restart.js). The files as text are their own page (config-files.js).
 import { api } from './api.js';
 import { h, header, showError, clearError } from './dom.js';
@@ -12,7 +12,19 @@ import { fold } from './match.js';
 const said = (x) => x?.[lang()] ?? x?.en ?? '';
 const shownPath = (path) => (Array.isArray(path) ? path.join('.') : path);
 const keyOf = (path) => JSON.stringify(path);
-const NUMERIC = ['number', 'size', 'duration', 'ttl', 'frequency', 'timezone', 'text'];
+const NUMERIC = ['number', 'size', 'duration', 'ttl', 'frequency', 'timezone', 'text', 'nothing'];
+// A row's name on the page; one of `other` is apart from the catalogue's.
+const rowKey = (opt) => `${opt.other ? 'other:' : ''}${keyOf(opt.path)}`;
+const leaves = (nodes, out = []) => { for (const n of nodes ?? []) { if (n.kids) leaves(n.kids, out); else out.push(n); } return out; };
+const otherKeys = (nodes) => leaves(nodes).map((n) => `${keyOf(n.path)}${n.type}`).join();
+// The question before a write that can cost something, by what it would cost.
+const warning = (kind) => ({
+  app: t('This can cut this app off from the node. Change it?'),
+  account: t('The node can lose this account: no messages in or out. Change it?'),
+  shell: t('The console and the beings’ links to this node can stop working. Change it?'),
+  name: t('Other settings and other nodes depend on this name. Change it?'),
+  token: t('A wrong secret disconnects whatever uses it. Change it?'),
+}[kind] ?? t('This can cut you off from the node or stop it. Change it?'));
 
 // A map of plain values as lines of "name: value" ("name:" for none yet).
 const pairLines = (v) => Object.entries(v ?? {}).map(([k, x]) => (x == null ? `${k}:` : `${k}: ${x}`)).join('\n');
@@ -38,7 +50,7 @@ export function configView() {
   const none = h('p', { class: 'muted pad', hidden: true }, t('No setting matches.'));
   let gone = false, data = null;
   const files = h('a', { class: 'card cfg-files', href: '#/config/advanced' }, h('strong', {}, t('Advanced: edit the files')), h('span', { class: 'muted small' }, t('config.yaml and conversations.yaml as text')));
-  const rows = new Map();     // keyOf(path) → { opt, el, note, asking }
+  const rows = new Map();     // rowKey(opt) → { opt, el, note, asking }
   const folds = [];           // one per group: { el, plain, adv, more, kids: [entries], tools: [add forms] }
   const opened = new Set();   // folds the person opened, kept while searching and across a reload
 
@@ -62,9 +74,15 @@ export function configView() {
     draw(row);
     try {
       const was = opt.secret || opt.personal ? opt.set : opt.set ? opt.value : null;
-      const r = await api('config', { method: 'PUT', body: { path: opt.path, ...body, was } });
+      const r = await api('config', { method: 'PUT', body: { path: opt.path, ...body, was, ...(opt.item ? { item: opt.item } : {}) } });
       if (gone) return;
-      row.opt = r.option;
+      // a value of `other` may change what else the file holds there: the other rows take their new state
+      const reload = r.other && otherKeys(r.other) !== otherKeys(data.other);
+      if (r.other) {
+        data.other = r.other;
+        for (const node of leaves(r.other)) { const x = rows.get(rowKey(node)); if (x) x.opt = node; }
+      }
+      row.opt = r.option ?? row.opt;
       data.pending = r.pending;
       const auto = data.auto_restart;
       data.auto_restart = r.auto_restart;
@@ -73,11 +91,12 @@ export function configView() {
       draw(row);
       flow.set(data);
       if (data.auto_restart && data.pending.length) flow.wait();
+      if (reload) await load();
     } catch (e) {
       if (gone) return;
       // a 409 reloads the page's rows: the word goes on the one now shown
       if (e.status === 409) await load();
-      const shown = rows.get(keyOf(opt.path)) ?? row;
+      const shown = rows.get(rowKey(opt)) ?? row;
       shown.note = [e.status === 409 ? t('Not saved: it changed on the node. This is its value now.') : t('Not saved: {error}', { error: e.message }), 'bad'];
       draw(shown);
     }
@@ -100,6 +119,10 @@ export function configView() {
   };
   // The field of a typed value and how it is read: { input, read() → { value } | undefined (nothing typed) }.
   function field(opt, name, value) {
+    if (opt.type === 'mounts') {
+      const input = lines(name, pairLines(Object.assign({}, ...(value ?? []))));
+      return { input, read: () => ({ value: Object.entries(pairsOf(input.value)).map(([k, v]) => ({ [k]: v })) }) };
+    }
     if (opt.type === 'pairs') {
       const input = lines(name, pairLines(value));
       return { input, read: () => ({ value: pairsOf(input.value, opt.nullable) }) };
@@ -118,6 +141,7 @@ export function configView() {
       const text = input.value.trim();
       if (opt.type === 'text') return { value: input.value };
       if (!text) return undefined;
+      if (opt.type === 'nothing') return { value: text };
       const n = Number(text.replace(',', '.'));
       // a size or a time may be a number or words ("2m", "20%"); the node says if it is neither
       return { value: Number.isFinite(n) ? n : text };
@@ -139,9 +163,10 @@ export function configView() {
       const read = () => { const body = typed.read(); return body && !['', '[]', '{}'].includes(JSON.stringify(body.value).replace(/^""$/, '')) ? body : undefined; };
       return h('div', {}, h('p', { class: 'cfg-value' }, opt.set ? t('Set (not shown)') : t('Not set')),
         form(row, { input: typed.input, read }, null, t('Replace')),
-        opt.set ? button(t('Clear'), null, 'unset', () => change(row, { unset: true })) : '');
+        opt.set && !opt.other ? button(t('Clear'), null, 'unset', () => change(row, { unset: true })) : '');
     }
-    if (opt.odd) return h('p', { class: 'cfg-value muted' }, t('A block in config.yaml: edit it by hand.'));
+    if (opt.odd) return h('p', { class: 'cfg-value muted' }, t('The file holds a block here: see “Other options in the file”.'));
+    if (opt.type === 'byhand') return h('p', { class: 'cfg-value muted' }, t('Edit it in the file.'));
     if (opt.readonly) return h('p', { class: 'cfg-value' }, h('strong', {}, opt.value == null ? t('none') : written(opt.value)), ' ', h('span', { class: 'muted small' }, t('Changed only in config.yaml.')));
     if (opt.type === 'switch' || (opt.type === 'choice' && opt.choices.length <= 3 && opt.choices.length)) {
       const values = opt.type === 'switch' ? [true, false] : opt.choices;
@@ -152,7 +177,7 @@ export function configView() {
       input.value = String(opt.choices.indexOf(opt.value));
       return form(row, { input, read: () => (opt.choices[Number(input.value)] === undefined ? undefined : { value: opt.choices[Number(input.value)] }) }, null, t('Save'));
     }
-    if (!['list', 'picks', 'pairs', ...NUMERIC].includes(opt.type)) return h('p', { class: 'cfg-value muted' }, t('A block in config.yaml: edit it by hand.'));
+    if (!['list', 'picks', 'pairs', 'mounts', ...NUMERIC].includes(opt.type)) return h('p', { class: 'cfg-value muted' }, t('Edit it in the file.'));
     const unit = opt.unit ? h('span', { class: 'muted small' }, opt.unit === 'ms' && span(opt.value) ? `${opt.unit} (${span(opt.value)})` : opt.unit) : null;
     const available = opt.type === 'picks' && opt.choices.length ? h('span', { class: 'muted small' }, t('Available: {list}', { list: opt.choices.join(', ') })) : null;
     return form(row, field(opt, name, opt.value), available ?? unit, t('Save'));
@@ -163,16 +188,16 @@ export function configView() {
     const k = document.activeElement?.parentNode && el.contains?.(document.activeElement) ? document.activeElement.getAttribute('data-k') : null;
     el.replaceChildren(
       h('div', { class: 'cfg-head' }, h('h3', {}, said(opt.label)),
-        !opt.set && !opt.secret && !opt.personal ? h('span', { class: 'cfg-tag' }, t('default')) : null,
+        !opt.set && !opt.secret && !opt.personal && !opt.other ? h('span', { class: 'cfg-tag' }, t('default')) : null,
         opt.restart ? h('span', { class: 'cfg-tag' }, data.auto_restart ? t('restarts the node') : t('restart')) : null),
-      h('p', { class: 'cfg-help' }, said(opt.help)),
+      said(opt.help) ? h('p', { class: 'cfg-help' }, said(opt.help)) : '',
       control(row),
       h('div', { class: 'cfg-foot' }, h('code', {}, shownPath(opt.path)),
         opt.inherited ? h('span', { class: 'muted small' }, t('From {key}', { key: opt.inherited })) : null,
-        opt.set && !opt.readonly && !opt.secret && !opt.personal
+        opt.set && !opt.readonly && !opt.secret && !opt.personal && !opt.other
           ? button(t('Use the default ({value})', { value: defaultText(opt) }), null, 'unset', () => change(row, { unset: true })) : null),
       row.asking ? h('div', { class: 'cfg-confirm', role: 'alertdialog' },
-        h('p', {}, t('This can cut you off from the node or stop it. Change it?')),
+        h('p', {}, warning(opt.warn)),
         h('div', { class: 'row-btns' }, button(t('Change it'), null, 'yes', () => save(row, row.asking)), button(t('Cancel'), null, 'no', () => { row.asking = null; draw(row); }))) : '',
       h('p', { class: `cfg-note ${row.note?.[1] ?? ''}`, role: 'status' }, row.note?.[0] ?? ''));
     if (k) el.querySelector?.(`[data-k="${CSS.escape(k)}"]`)?.focus();
@@ -211,6 +236,8 @@ export function configView() {
     return box;
   }
   const nameBox = (label, value) => { const input = h('input', { type: 'text', 'aria-label': label, placeholder: label, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none' }); input.value = value; return input; };
+  // Adding, renaming or removing under these is asked with what it may cost.
+  const costs = (path) => (['beeper', 'limbs'].includes(path[0]) ? ` ${warning(path[1] === 'app' || path[1] === 'mcp' ? 'app' : 'account')}` : '');
   const addForm = (list) => operation(`${keyOf(list.path)}/add`, (ask) => {
     const name = nameBox(t('New name'), '');
     const type = list.types ? h('select', { 'aria-label': t('Type') }, list.types.map((x) => h('option', { value: x }, x))) : null;
@@ -218,7 +245,7 @@ export function configView() {
     return h('form', { class: 'cfg-form', onsubmit: (e) => {
       e.preventDefault();
       const n = name.value.trim();
-      if (n) ask(t('Add {name} to config.yaml?', { name: n }), 'POST', { list: list.path, name: n, ...(type ? { type: type.value } : {}) });
+      if (n) ask(`${t('Add {name} to config.yaml?', { name: n })}${costs(list.path)}`, 'POST', { list: list.path, name: n, ...(type ? { type: type.value } : {}) });
     } }, name, type, button(t('Add'), null, 'add', null, 'submit'));
   });
   const changeForm = (item) => operation(`${keyOf(item.path)}/change`, (ask) => {
@@ -226,9 +253,9 @@ export function configView() {
     return h('form', { class: 'cfg-form', onsubmit: (e) => {
       e.preventDefault();
       const n = name.value.trim();
-      if (n && n !== item.name) ask(t('Rename {name} to {to}?', { name: item.name, to: n }), 'PATCH', { path: item.path, name: n, confirm: true });
+      if (n && n !== item.name) ask(`${t('Rename {name} to {to}?', { name: item.name, to: n })}${costs(item.path)}`, 'PATCH', { path: item.path, name: n, confirm: true });
     } }, name, button(t('Rename'), null, 'rename', null, 'submit'),
-    button(t('Remove'), null, 'remove', () => ask(t('Remove {name} and its settings?', { name: item.name }), 'DELETE', { path: item.path, confirm: true })));
+    button(t('Remove'), null, 'remove', () => ask(`${t('Remove {name} and its settings?', { name: item.name })}${costs(item.path)}`, 'DELETE', { path: item.path, confirm: true })));
   });
 
   // ── the page ──
@@ -242,7 +269,7 @@ export function configView() {
   function section(id, options) {
     const made = options.map((opt) => {
       const row = { opt, el: h('div', { class: 'cfg-opt' }), note: null, asking: null };
-      rows.set(keyOf(opt.path), row);
+      rows.set(rowKey(opt), row);
       draw(row);
       return row;
     });
@@ -266,6 +293,16 @@ export function configView() {
       own.plain.map((r) => r.el), own.more?.el, lists.map((l) => l.el), change);
     return { ...made, ...own, name: item.name, kids: lists.flatMap((l) => l.kids), tools: [...lists.flatMap((l) => l.tools), ...(change ? [change] : [])] };
   }
+  // What the file holds that nothing above covers: values as rows, blocks as folds, to any depth.
+  function tree(id, nodes) {
+    const own = section(id, nodes.filter((n) => !n.kids));
+    const kids = nodes.filter((n) => n.kids).map((n) => {
+      const here = `other:${keyOf(n.path)}`, inner = tree(here, n.kids);
+      const made = fold_(here, 'cfg-entry', h('summary', {}, h('span', { class: 'grow' }, n.key)), inner.els);
+      return { ...made, ...inner, name: n.key };
+    });
+    return { plain: own.plain, adv: [], more: null, kids, tools: [], els: [...own.plain.map((r) => r.el), ...kids.map((k) => k.el)] };
+  }
   function build(next) {
     data = next;
     title.textContent = data.node ? `${t('Node settings')} · ${data.node}` : t('Node settings');
@@ -278,6 +315,12 @@ export function configView() {
       if (!count && !lists.length) continue;
       const group = fold_(g.id, 'cfg-group card', h('summary', {}, h('span', { class: 'grow' }, said(g.title)), h('span', { class: 'muted small' }, num(count))), own.plain.map((r) => r.el), own.more?.el, lists.map((l) => l.el));
       folds.push({ ...group, ...own, kids: lists.flatMap((l) => l.kids), tools: lists.flatMap((l) => l.tools) });
+    }
+    if (data.other?.length) {
+      const inner = tree('other', data.other);
+      const group = fold_('other', 'cfg-group card', h('summary', {}, h('span', { class: 'grow' }, t('Other options in the file')), h('span', { class: 'muted small' }, num(leaves(data.other).length))),
+        h('p', { class: 'cfg-help' }, t('The node has no description for these.')), inner.els);
+      folds.push({ ...group, ...inner });
     }
     list.replaceChildren(...folds.map((f) => f.el));
     atOnce.hidden = !data.auto_restart;
