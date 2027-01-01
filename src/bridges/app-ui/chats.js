@@ -252,7 +252,7 @@ export function chatsView() {
   function readAll() {
     const marked = markAll(toRead);
     remark();
-    tellAllRead();
+    if (!rows.some((i) => !archived(i) && freshOf(marks, i))) tellAllRead();   // not when a filter left some unread
     toast.say(marked.count === 1 ? t('1 chat marked as read') : t('{n} chats marked as read', { n: marked.count }),
       { action: [t('Undo'), () => { marked.undo(); remark(); }] });
   }

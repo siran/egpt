@@ -1280,6 +1280,17 @@ describe('mark all as read', () => {
     expect(allRead.mock.calls).toEqual([[]]);
   });
 
+  it('the desktop app is not told while a filter leaves chats unread', async () => {
+    const allRead = vi.fn();
+    window.egptNative = { allRead };
+    const { v, filters, pick } = await shown();
+    filters(); pick('Telegram');
+    run(v);
+    expect(said(v)).toBe('1 chat marked as read');
+    expect(allRead).not.toHaveBeenCalled();
+    v.dispose();
+  });
+
   it('a line that arrives meanwhile stays unread; Undo puts the marks back, but not over a chat read or changed since', async () => {
     const { v, marked } = await shown();
     run(v);
