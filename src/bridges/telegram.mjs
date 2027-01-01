@@ -611,6 +611,7 @@ export function startTelegramBridge({
       backlog, replyToBot, replyToId, replyToBeing, replyToNode,
       isReaction: false,
       ...(viaApp ? { viaApp: true } : {}),
+      ...(m.media_group_id != null ? { album: String(m.media_group_id) } : {}),
       isTranscriptFromVoice: isVoice && !pending,
   // a restart resumes a pending note from these (spine/background.mjs)
       ...(pending ? { voiceLine: 'arrival', voicePath: path, voiceMedia: meta ? { ...meta, localPath: path } : null, voiceListening: listening } : {}),

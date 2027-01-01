@@ -1512,6 +1512,25 @@ describe('doors (v0.3; v1.3: the app as a client of the chat) through a real boo
     await n.node.stop();
   });
 
+  it('a Beeper door: two pictures of one Send, heard back as two messages, are one turn of the being with both', async () => {
+    const state = seeded();
+    state.contacts.whatsapp[GROUP].agents = { egpt: { mode: 'accum', threadId: 'thread-familia' } };
+    const n = await bootDoors({ state });
+    const { id } = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();
+    const upload = (index) => fetch(`${n.base}chats/${encodeURIComponent(id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${n.token()}`, 'Content-Type': 'image/png', 'X-Filename': `p${index}.png`, 'X-Caption': index ? '' : encodeURIComponent('@e mira'), 'X-Batch': 'batch-id-00000000001', 'X-Batch-Count': '2', 'X-Batch-Index': String(index) }, body: 'png' });
+    const hear = async (text, platform) => n.spies.P.onIncoming(text, { chatId: GROUP, chatName: 'Familia', network: 'whatsapp', chatType: 'group', userId: 'owner-1', senderName: 'An', authorized: true, isSender: true, msgKey: platform, displayId: await shownAs(GROUP, platform), atEStart: text.startsWith('@e') });
+    expect((await upload(0)).status).toBe(200);
+    const first = hear('@e mira\n(image p0.png) [saved: media/p0.png]', 'P1');
+    expect((await upload(1)).status).toBe(200);
+    await hear('(image p1.png) [saved: media/p1.png]', 'P2');
+    await first;
+    await idle(n);
+    expect(n.turns).toHaveLength(1);
+    expect(n.turns[0].m).toContain('media/p0.png');
+    expect(n.turns[0].m).toContain('media/p1.png');
+    await n.node.stop();
+  });
+
   it('a guest gets no door: 403 on POST /app/chats {being, conversation}, 404 on an operator\'s door', async () => {
     const n = await bootDoors({ agents: { ...AGENTS, egpt: { ...AGENTS.egpt, conversation_defaults: { allowed_users: ['guest:maria'] } } } });   // e takes Maria
     const { id } = await (await n.call('POST', 'chats', { being: 'e', conversation: `whatsapp/${GROUP}` })).json();

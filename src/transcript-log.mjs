@@ -40,6 +40,8 @@ export function replyLine({ being, body, surfaced = true, streaming = false, now
 // No clock is compared (HH:MM has no date). Another agent's reply is part of the gap, a withheld reply of this
 // being is still a boundary, and a being that never replied gets the whole tail. The cap keeps the newest entries.
 export const RECENT_CONTEXT_MAX_CHARS = 8000;
+export const RETHREAD_NOTE = 'rethreaded — fresh session from here';   // an own line no later turn reads past
+const READ_MARKS = 40;
 
 // Reply lines on disk have three shapes, all permanent because transcripts are never rewritten:
 //   <name>@[<chat>].<surface> (HH:MM)[ #<id>]: [(not surfaced) |(streaming) ]body
@@ -61,20 +63,38 @@ function beingReplyRe(beings) {
  * only the first has a head, so continuation blocks are kept or dropped with their entry.
  *
  * @param {string} text  transcript.md, front matter included
- * @param {{being?: string|string[], maxChars?: number, exclude?: string}} opts
- *        being: its name and map key. exclude: the triggering line, already appended, so never also context.
+ * @param {{being?: string|string[], maxChars?: number, exclude?: string|string[], reads?: string[][]}} opts
+ *        being: its name and map key. exclude: lines that are a prompt, already appended, so never also context.
+ *        reads: readMarks of what this being's last turns were given, newest first (one per chat); the first one
+ *        found in this text counts. With it, what was written while that turn ran (above its reply) comes too, and
+ *        nothing it was given comes again.
  * @returns {{ blocks: string[], truncated: boolean }}
  */
-export function contextSinceLastTurn(text, { being = null, maxChars = RECENT_CONTEXT_MAX_CHARS, exclude = null } = {}) {
-  const blocks = stripFrontMatter(String(text ?? '')).split(/\n{2,}/).map((b) => b.trim()).filter((b) => b && !isPostedEntry(b));
+export function contextSinceLastTurn(text, { being = null, maxChars = RECENT_CONTEXT_MAX_CHARS, exclude = null, reads = [] } = {}) {
+  const blocks = _blocks(text);
   const own = _ownLabels(being);
   const mine = own.length ? beingReplyRe(own) : null;
-  const skip = String(exclude ?? '').trim();
+  const skip = _heads(exclude);
+  const marks = [];                                                             // by block, worked out once
+  const markAt = (i) => (marks[i] ??= _markOf(blocks[i]));
+  // The newest read that is of this text: another chat's is of another one.
+  const read = reads.find((r) => { for (let i = blocks.length - 1; i >= 0; i--) if (markAt(i) === r.at(-1)) return true; return false; });
+  const had = new Map();
+  for (const m of read ?? []) had.set(m, (had.get(m) ?? 0) + 1);
+  // The oldest entry of what was read that is still here; none: the reply is the boundary, as with no `read`.
+  let floor = Infinity;
+  const left = new Map(had);
+  for (let i = blocks.length - 1; i >= 0 && left.size; i--) {
+    const m = markAt(i);
+    if (!left.has(m)) continue;
+    floor = i;
+    if (left.get(m) > 1) left.set(m, left.get(m) - 1); else left.delete(m);
+  }
   const out = [];
   let used = 0, truncated = false;
   // One whole entry; false when it would pass the cap.
   const take = (entry) => {
-    const keep = entry.filter((b) => !(skip && b === skip));
+    const keep = skip.has(entry.at(-1)) ? [] : entry;   // head last
     const size = keep.reduce((n, b) => n + b.length, 0);
     if (used + size > maxChars) { truncated = true; return false; }
     used += size;
@@ -83,17 +103,41 @@ export function contextSinceLastTurn(text, { being = null, maxChars = RECENT_CON
   };
   let pending = [];                                                             // headerless blocks awaiting their head
   let i = blocks.length - 1;
-  for (; i >= 0; i--) {
+  for (; i >= 0 && !(floor < Infinity && i < floor); i--) {
     const b = blocks[i];
     // A day boundary counts as a head: as a headerless block, the boundary reply would discard it with its own tail.
     if (!_ENTRY_HEAD.test(b) && !isDayBoundary(b)) { pending.push(b); continue; }
-    if (mine && mine.test(b)) { pending = []; break; }                          // its own tail is already in the session
+    if (mine && mine.test(b)) {                                                 // its own tail is already in the session
+      pending = [];
+      if (floor === Infinity || i <= floor || b.includes(RETHREAD_NOTE)) break;
+      continue;                                                                 // lines above it may be unread
+    }
+    if (floor < Infinity) {
+      const m = markAt(i);
+      if (had.get(m) > 0) { had.set(m, had.get(m) - 1); pending = []; continue; }
+      // A day mark only over a line that is taken.
+      if (isDayBoundary(b) && (!out.length || isDayBoundary(out.at(-1)))) continue;
+    }
     if (!take([...pending, b])) break;
     pending = [];
   }
   if (i < 0 && pending.length) take(pending);
   out.reverse();
   return { blocks: out, truncated };
+}
+
+const _blocks = (text) => stripFrontMatter(String(text ?? '')).split(/\n{2,}/).map((b) => b.trim()).filter((b) => b && !isPostedEntry(b));
+const _heads = (lines) => new Set([lines].flat().map((l) => String(l ?? '').trim().split(/\n{2,}/)[0].trim()).filter(Boolean));
+// A short mark for an entry's head (FNV-1a), so what a turn read is kept without its words.
+function _markOf(block) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < block.length; i++) h = Math.imul(h ^ block.charCodeAt(i), 0x01000193);
+  return `${(h >>> 0).toString(36)}.${block.length}`;
+}
+/** Marks of the last entries of what a turn was given (`read`); `skip`: lines still to be a prompt of their own. */
+export function readMarks(text, { skip = [] } = {}) {
+  const not = _heads(skip);
+  return _blocks(text).filter((b) => _ENTRY_HEAD.test(b) && !not.has(b)).slice(-READ_MARKS).map(_markOf);
 }
 
 // A chat and its side group have a transcript each (conversations-state.accumChatsOf); joinTranscripts merges

@@ -2,6 +2,7 @@
 // (/agents), rooms and members, side groups (split, send, end), browser and login, config and status. isCommand
 // says which lines are commands and who may run them; run does them. The command registry is src/interpreter.mjs.
 import { operatorHeadOf } from '../bridges/peer-relay.mjs';
+import { RETHREAD_NOTE } from '../transcript-log.mjs';
 import { FOREVER } from '../flood-ban.mjs';
 import { lifecycleExit, lifecycleForce } from './ingest.mjs';
 import { isAutoMode, AUTO_MODES, DEFAULT_AUTO_MODE } from '../auto-mode.mjs';
@@ -1791,7 +1792,7 @@ export function createCommands({
     const chatName = contact?.entry?.pushedName ?? contact?.slug ?? ev.chatName;
     const at = { ...ev, surface, chatId: jid, chatName };
     for (const h of handles) {
-      await logTranscript(at, { text: 'rethreaded — fresh session from here; nothing above this line is in context', being: h, surfaced: false });
+      await logTranscript(at, { text: `${RETHREAD_NOTE}; nothing above this line is in context`, being: h, surfaced: false });
     }
   }
 

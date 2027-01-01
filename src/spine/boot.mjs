@@ -112,6 +112,7 @@ import { createBrains } from './brains.mjs';
 import { createMeshService } from './mesh.mjs';
 // One turns instance for both the mesh service and the spine: a relayed turn and a local turn
 // in one conversation share a key and must meet on the same queue.
+import { createBatches } from './batches.mjs';
 import { createTurns, THINKING_FRAMES, THINKING_FRAME_MS } from './turns.mjs';
 import { adoptedSignal } from './turn-signal.mjs';
 import { createCompaction } from './compaction.mjs';
@@ -1933,6 +1934,10 @@ ${more}`, 'utf8');
       onReacted: (fn) => { appReacted = fn; },   // the spine's marks and acks on a door's lines
       // A door's line, posted as the operator and not kept as the node's own (own: false), so the ear
       // takes it as typed by him. A Telegram bot chat goes through the bot.
+      doorBatch: async (chatId, batch) => {
+        const at = appDoorOf(await _loadState(), chatId);
+        return at ? batches.expect(at.to, batch) : null;
+      },
       doorSend: async ({ chatId, text, file, document, replyTo, unquoted }) => {
         const at = appDoorOf(await _loadState(), chatId);
         if (!at) throw new Error('no such door');
@@ -2749,10 +2754,13 @@ ${more}`, 'utf8');
   // One turns instance for the node. The steer ack goes out through the same outbound resolver as
   // the reply. The emoji train's settings are read live.
   const markVerdictFile = join(EGPT_HOME, 'state', 'mark-verdicts.json');
-  const verdictStore = {
-    load: () => { try { return JSON.parse(readFileSync(markVerdictFile, 'utf8')); } catch { return {}; } },
-    save: (o) => { const tmp = `${markVerdictFile}.${process.pid}.tmp`; mkdir(join(EGPT_HOME, 'state'), { recursive: true }).then(() => writeFile(tmp, JSON.stringify(o), 'utf8')).then(() => rename(tmp, markVerdictFile)).catch(() => {}); },
-  };
+  const jsonStore = (file) => ({
+    load: () => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return {}; } },
+    save: (o) => { const tmp = `${file}.${process.pid}.tmp`; mkdir(join(EGPT_HOME, 'state'), { recursive: true }).then(() => writeFile(tmp, JSON.stringify(o), 'utf8')).then(() => rename(tmp, file)).catch(() => {}); },
+  });
+  const verdictStore = jsonStore(markVerdictFile);
+  const batches = createBatches();
+  const readStore = jsonStore(join(EGPT_HOME, 'state', 'accum-read.json'));
   const turns = createTurns({ brain, bridge, bridgeOf: shellAwareBridgeOf, peerMouth, verdictStore, onReacted: (r) => appReacted(r), log, thinkingFrames: () => getConfig()?.dispatch?.thinking_frames ?? THINKING_FRAMES, thinkingFrameMs: () => getConfig()?.dispatch?.thinking_frame_ms ?? THINKING_FRAME_MS, silenceAck: () => getConfig()?.dispatch?.silence_ack ?? '👍' });
 
   // Operator slash commands. Replies are recorded in the transcript (wrapCommandsForTranscript).
@@ -3304,7 +3312,7 @@ ${more}`, 'utf8');
     report: async (r) => { const line = logMsg('untranscribed_notes', r); if (line) { log.line?.(`[late-transcripts] ${line}`); await logToGroup(line); } },
     onLog: (m) => log.line?.(`[late-transcripts] ${m}`),
   });
-  const spine = createSpine({ notePosted, lateTranscripts, timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
+  const spine = createSpine({ batches, readStore, notePosted, lateTranscripts, timelines, ingested: appLinks?.observe, bridge, bridgeOf: rawBridgeOf, peerMouth, brain, turns, ...services, commands, mesh, actions, turnWork: appWork, backgroundWork: () => (cliHost ? [] : liveBackground()), allBackground: liveBackground, backgroundOutcome, background, beeperUpdate, egptUpdate, sandboxPins, warmPool: pool, advice, ingestAsk: { isAnswer: ingestConsumes, answer: answerIngest, ask: askMention, tick: asksTick }, guard, guardOverride, fromThisNode, say: sayOnce, logToGroup: (text) => logToGroup(text), logLine: logMsg, stopSwitch, isSelfChat, isTransit: (ev) => isRelayChannelChat(getConfig(), ev), remindClosed: closedChats.remind, roomRelay, readTranscript, readAccum, refreshConfig: heartbeatLoader.reload, applyConfig, configBootHash, readConfigHash, requestRestart: () => announceAndExit(43), radioRelay: radioRelay.relay, synthesize: vx.synthesize, voice: vx.voice, labelOf, timeZone: transcriptTimeZone, clock: { now }, log, turnTimeoutMs, livenessEveryMs, livenessBackgroundEveryMs, livenessBackgroundChangeMs, tickMs: effectiveTickMs, setInterval: setIntervalFn, clearInterval: clearIntervalFn, probe: lagProbe, intakeCap: () => intakeCap(lagProbe.load?.()), stopPhrase: () => getConfig()?.stop_phrase });
   appLiveTurns = spine.liveTurns;
   // An operator answer in the advice channel re-enters as a turn in the origin chat.
   advice.useDispatch(spine.handleInbound);

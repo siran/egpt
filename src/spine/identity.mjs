@@ -91,6 +91,7 @@ export function createIdentity({ formatLine = formatDispatchLine, now = () => Da
         fromBeing: signed ? decodeBeingSignature(sigText) : (f.fromBeing ?? null),
         // Already recorded (the Telegram limb's echo of a being's post): ingestion skips it.
         recorded: !!f.recorded,
+        album: f.album ?? null,  // the platform's id for the files sent together (batches.mjs)
         // A side group's opener: the ids its creator stamped. null otherwise.
         canary,
         // { surface, chatId, chatName } where the message actually arrived, when it was re-addressed (room-relay tunnelOf). The

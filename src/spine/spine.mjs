@@ -6,6 +6,7 @@ import { writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { createBatches } from './batches.mjs';
 import { createTurns } from './turns.mjs';
 import { createTurnSignals } from './turn-signal.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
@@ -15,7 +16,7 @@ import { logLine as logLineOf } from '../tools/template.mjs';
 // makeOutbound is the one place that picks which connection an outbound goes out on.
 import { makeOutbound, elapsed } from './sender.mjs';
 import { isBrainFailureResult } from '../brain-errors.mjs';
-import { replyLine, contextSinceLastTurn, contextNotGiven, promptWithRecentContext, bodyForMessageId, promptWithQuotedMessage, RECENT_CONTEXT_MAX_CHARS } from '../transcript-log.mjs';
+import { replyLine, contextSinceLastTurn, readMarks, contextNotGiven, promptWithRecentContext, bodyForMessageId, promptWithQuotedMessage, RECENT_CONTEXT_MAX_CHARS } from '../transcript-log.mjs';
 import { isHumanTurn, turnKind, parseStopWord, pauseNotice, isStopPhrase, STOP_PHRASE } from '../stop-guard.mjs';
 import { SHELL_SURFACE } from './identity.mjs';
 import { mentionHits, withoutAddress, isDeliberateSilence } from '../auto-mode.mjs';
@@ -160,6 +161,8 @@ export function createSpine({
   notePosted = null,                   // ({ being, ev, text, id, via }) once a reply is delivered
   labelOf = (being) => String(being ?? ''),   // a being's display name (boot labelOf): a reply line's speaker, which the accum boundary reads
   timeZone = null,                     // default_time_zone, as the transcript uses it; null → UTC
+  batches: injectedBatches = null,     // batches.mjs: one Send's files; boot passes the instance the app limb announces to
+  readStore = null,                    // { load(), save(obj) }: what each accum turn last read, kept across restarts
   clock = { now: () => Date.now() },
   log = {},
   tickMs = 0,
@@ -184,6 +187,7 @@ export function createSpine({
   const timed = probe?.time ?? ((name, ev, fn) => fn());
   // Always asked with the chat: the being's mouth may not have this chat's room.
   const outbound = makeOutbound({ bridge, bridgeOf, peerMouth, onLog: note });
+  const batches = injectedBatches ?? createBatches({ setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn });
   // Same bridge/bridgeOf pair as `outbound`: the steer-ack react must use the being's connection.
   const turns = injectedTurns ?? createTurns({ brain, bridge, bridgeOf, peerMouth, log });
   // Commands run one at a time across chats: a handler rewrites conversations.yaml / rooms.yaml without the lock.
@@ -268,6 +272,20 @@ export function createSpine({
     cycleBy.set(key, arr);
   }
   function drainCycle(key) { const arr = cycleBy.get(key) ?? []; cycleBy.delete(key); return arr; }
+
+  // --- mode accum: what each being's last turn in each chat was given (marks, newest saved last), so a line written
+  // while it ran is in the next one. Stored, or a restart would leave such a line above the reply for good. ---
+  const readBy = new Map(Object.entries(readStore?.load?.() ?? {}));
+  const keepRead = (key, marks) => {
+    if (!marks && !readBy.has(key)) return;
+    readBy.delete(key);
+    if (marks?.length) readBy.set(key, marks);
+    try { readStore?.save?.(Object.fromEntries(readBy)); } catch (e) { note(`accum: what was read was not saved — ${e?.message ?? e}`); }
+  };
+  // Lines that opened a turn not started yet: each is that turn's prompt, never another's context.
+  const queuedBy = new Map();   // convKey -> lines
+  const queuedOf = (key) => queuedBy.get(key) ?? [];
+  const unqueue = (key, line) => { const a = queuedOf(key), i = a.indexOf(line); if (i >= 0) a.splice(i, 1); if (!a.length) queuedBy.delete(key); };
 
   // --- auto mode takes time to answer, like a person (auto chats only, outside the turn timeout): a random DWELL
   // before the turn, re-armed by each new message and capped from the first one, then one turn answering the whole
@@ -527,6 +545,7 @@ export function createSpine({
     // catches human lines and placeholders on a wire. Routing is unaffected. A limb's stand-in echo (ev.recorded) is
     // already on the record.
     if (!isTransit(ev) && !isEnvelope(ev) && !ev.recorded) await timed('transcript', ev, () => transcript.log(ev));   // THE INGESTION POINT, the only one
+    if (!isTransit(ev) && !isEnvelope(ev) && !ev.recorded && !ev.backlog && ev.kind !== 'reaction' && ev.kind !== 'edit') batches.add(ev);
     // The operator's timelines take the same lines; fire and forget.
     if (timelines && !isTransit(ev) && !isEnvelope(ev) && !ev.recorded) {
       try { Promise.resolve(timelines.capture(ev, { human: humanTurn(ev) })).catch((e) => note(`timelines: ${e?.message ?? e}`)); }
@@ -825,17 +844,21 @@ export function createSpine({
     }
 
     if (d.mayReply) {
+      // One Send, one turn: a line of a batch this being's turn already waits on is in that turn's prompt.
+      const batch = ev.batch ?? null;
+      if (batch?.held.has(turnKey)) return;
+      batch?.held.add(turnKey);
       // Steer BEFORE openAndRunReply posts a placeholder: a steered message gets no reply of its own, so its
       // placeholder would be orphaned. It does not join the cycle, being already in the live prompt.
       // With no trigger pass `ev` itself: { line: null } would drop the dispatch head and keep the handle.
       const own = trigger == null ? ev : { ...ev, line: trigger };
-      const missed = await withMissed(to, ev, d, turnKey, own.line ?? own.body);
-      if (await steerLiveTurn({ to, ev: missed ? { ...own, line: missed.line } : own, turnKey, ...signalOf(to, ev, d).steering })) {
+      const missed = batch ? null : await withMissed(to, ev, d, turnKey, own.line ?? own.body);
+      if (!batch && await steerLiveTurn({ to, ev: missed ? { ...own, line: missed.line } : own, turnKey, ...signalOf(to, ev, d).steering })) {
         missed?.taken();
         return { joined: turns.whenLiveEnds(turnKey) };  // `joined` (the settled value) ends with the live turn it joined
       }
       // Open this message's own placeholder on arrival; behind a turn in flight it opens queued.
-      return { turn: openAndRunReply({ to, ev, d, turnKey, pinned, trigger }) };
+      return { turn: openAndRunReply({ to, ev, d, turnKey, pinned, trigger, batch }) };
     }
   }
 
@@ -892,7 +915,7 @@ export function createSpine({
 
   // Opens this mention's placeholder (always quoting the triggering message, every mode) and queues its turn.
   // Returns the turn's completion promise.
-  function openAndRunReply({ to, ev, d, turnKey, pinned = false, trigger = null, answer = null, answers = [] }) {
+  function openAndRunReply({ to, ev, d, turnKey, pinned = false, trigger = null, answer = null, answers = [], batch = null }) {
     // d.replyChatId: the chat's side group (a function when made only once there is something to post): the reply
     // goes there, unquoted, never back to ev's chat.
     const at = d.replyChatId ?? null;
@@ -901,7 +924,8 @@ export function createSpine({
     // replyIn null: replyTo is this chat's own id.
     const signal = signalOf(to, ev, d);
     const out = signal.queued((style) => sender.open(at ?? ev.chatId, { being: to, replyTo, replyIn: null, replyKey: { msgKey: ev.msgHash, timestamp: ev.msgTs }, auto: d.mode === 'auto', origin: at ? null : ev.chatId, answers, ...style }), ahead);
-    return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, answer, signal }));
+    queuedBy.set(turnKey, [...queuedOf(turnKey), ev.line ?? ev.body]);
+    return turnBy(turnKey, () => runReplyTurn({ to, ev, d, out, replyTo, turnKey, queued: ahead > 0, pinned, trigger, answer, signal, batch }));
   }
 
   // A background task the being started finished with no turn in flight (boot: warm onBackgroundDone). Gated like
@@ -975,13 +999,14 @@ export function createSpine({
     const live = turns.liveOf?.(turnKey);
     if (d.mode !== 'accum' || !live?.read || live.chatId !== (ev.chatId ?? null)) return null;
     const raw = ev.line ?? ev.body;
-    let got;
+    let got, seen;
     try {
       const labels = [labelOf(to), to];
       const text = await readTranscript(ev.chatId, { chatName: ev.chatName, network: ev.surface });
-      got = contextNotGiven(await accumText(to, ev, labels, text), live.read, { being: labels, exclude: raw, ownNode: (fromNode) => fromThisNode({ fromNode }) });
+      seen = await accumText(to, ev, labels, text);
+      got = contextNotGiven(seen, live.read, { being: labels, exclude: raw, ownNode: (fromNode) => fromThisNode({ fromNode }) });
     } catch (e) { note(`prompt-context ${to}/${ev.chatId}: ${e?.message ?? e}`); return null; }
-    const taken = () => { live.read += `\n\n${[...got.blocks, raw].join('\n\n')}`; };
+    const taken = () => { live.read = seen; };
     return { line: promptWithRecentContext(line, got), taken };
   }
 
@@ -989,9 +1014,17 @@ export function createSpine({
   // marker or a failure. The reply is recorded before delivery, so a delivery fault cannot lose it.
   // `burst`: the dwell fired; prompt with the drained cycle. `answer`: the reply is already written, no model call.
   // `signal`: the turn's signs (turn-signal.mjs).
-  async function runReplyTurn({ to, ev, d, out, replyTo = null, turnKey, queued, burst = false, pinned = false, trigger = null, answer = null, signal }) {
+  async function runReplyTurn({ to, ev, d, out, replyTo = null, turnKey, queued, burst = false, pinned = false, trigger = null, answer = null, signal, batch = null }) {
     let live = null, answered = false;
     try {
+      // The other files of this Send. Before the turn goes live, so nothing is steered into one still waiting.
+      if (batch) await batch.ready;
+      const files = batch ? batch.lines : [];
+      const own = ev.line ?? ev.body;
+      const sent = files.map((l) => l.line ?? l.body);
+      unqueue(turnKey, own);
+      const readKey = `${to} ${ev.chatId}`;
+      if (d.mode !== 'accum') keepRead(readKey, null);
       // Claim the live slot (sender and chat, for steering). Here, not at arrival: a queued turn must not take it
       // from the one streaming.
       const claim = { senderId: ev.senderId ?? null, chatId: ev.chatId ?? null, out };
@@ -1015,7 +1048,8 @@ export function createSpine({
           const said = d.mode === 'accum' ? await accumText(to, ev, labels, text) : text;
           if (said && d.mode === 'accum') {
             claim.read = said;   // what a steered line need not bring (withMissed)
-            const got = contextSinceLastTurn(said, { being: labels, maxChars: RECENT_CONTEXT_MAX_CHARS, exclude: ev.line ?? ev.body });
+            const reads = [...readBy].reverse().filter(([k]) => k.startsWith(`${to} `)).map(([, marks]) => marks);
+            const got = contextSinceLastTurn(said, { being: labels, maxChars: RECENT_CONTEXT_MAX_CHARS, exclude: [own, ...sent, ...queuedOf(turnKey)], reads });
             if (got.blocks.length) recent = got;
           }
           if (text && ev.replyToId != null) {
@@ -1026,20 +1060,22 @@ export function createSpine({
       }
       // A PINNED being never prepends: one key covers every chat it is addressed in, so the cycle is other chats'
       // lines. The test is the pin, not a shared key: a group joined to a room keeps accumulating.
-      const prepend = !pinned && (burst || ((queued || d.mode === 'auto') && pending.length));
+      // accum read the record itself: nothing of the cycle is missing from it.
+      const prepend = !pinned && !claim.read && (burst || ((queued || d.mode === 'auto') && pending.length));
       // `exclude` above stays the raw line: that is what is on the record.
-      const base = trigger ?? (ev.line ?? ev.body);
+      const head = trigger ?? own;
+      const base = files.length > 1 ? files.map((l) => (l === ev ? head : l.line ?? l.body)).join('\n\n') : head;
       let line = recent
         ? promptWithRecentContext(base, recent)
         : prepend
-          ? (burst && pending.length ? pending : [...pending, base]).join('\n\n')
+          ? (burst && pending.length ? pending : [...pending.filter((l) => !sent.includes(l)), base]).join('\n\n')
           : base;
       // No duplicate: skip the quoted message when the prompt already holds that id. Keep this last.
       if (quoted && bodyForMessageId(line, quoted.id) == null) line = promptWithQuotedMessage(line, quoted);
       // Compare with the event's own line, not `base`, or the stripped handle would come back.
       const promptEv = line === (ev.line ?? ev.body) ? ev : { ...ev, line };
       // A pinned being's room records what this turn is handed.
-      if (pinned) await transcript.logRoom?.(ev, pinned, { lines: [...(recent?.blocks ?? []), ev.line ?? ev.body] });
+      if (pinned) await transcript.logRoom?.(ev, pinned, { lines: [...(recent?.blocks ?? []), ...(sent.length ? sent : [own])] });
       // The chat gets the PROSE only: partialProse hides action lines (and a half-typed one) just as the final parse
       // will, with the same quotedId. The record gets every raw byte the model emits (logStream), which later frames
       // would overwrite. Not awaited: a token delta must not wait on fs.
@@ -1056,6 +1092,8 @@ export function createSpine({
       const reply = answer != null ? { text: answer, being: to } : await runTurnWithTimeout(to, ev, promptEv, onPartial);   // `answer`: already written (a CLI's own turn on a finished task) — delivered, no model call
       answered = true;
       signal.replied();
+      // A model took the prompt: the next turn reads from here (a steered line moved it, see withMissed).
+      if (claim.read && answer == null && !isBrainFailureResult(reply)) keepRead(readKey, readMarks(claim.read, { skip: queuedOf(turnKey) }));
       const rawText = reply?.text ?? '';
       const surfaced = gating.surfaces(d, rawText, { failed: isBrainFailureResult(reply) });
       // A turn the engine reports failed (the flag, never the text) is not delivered: the no-reply marker, and the
@@ -1245,6 +1283,7 @@ export function createSpine({
   function stop() {
     if (timer) { clearIntervalFn(timer); timer = null; }
     clearBacklog();
+    batches.stop();
     const stopped = bridge.stop?.();   // may settle later: boot.stop awaits it
     note('spine: stopped');
     return stopped;
