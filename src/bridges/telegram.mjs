@@ -23,7 +23,7 @@ import { POSTS_BACK_DELAY_MS } from '../incoming-media.mjs';
 import { transcribeAudioFile } from '../tools/transcribe.mjs';
 import { makeWrapPersona, stampedBeing, BEING_STAMP } from './persona-wrap.mjs';
 import { makeSerialByKey } from '../serial-by-key.mjs';
-import { peerOf, friendOf, friendPostKey, relayEvidence, operatorHeadOf } from './peer-relay.mjs';
+import { peerOf, friendOf, friendPostKey, relayEvidence, operatorHeadOf, operatorPost } from './peer-relay.mjs';
 import { shortChatId } from './chat-id.mjs';
 import { startVoiceNote, readBack, savedEntry, withMediaLines, VOICE_NOTE_PLACEHOLDER } from './limb-intake.mjs';
 
@@ -554,7 +554,7 @@ export function startTelegramBridge({
     // Voice and audio are always fetched (transcribed); the rest follows media.download.
     const policy = media.download ?? 'all';
     const caption = text.trim() ? text : null;
-    // An operator's app post ("🤖 <name>"): read the head before the transcript replaces the text.
+    // An operator's app post: read the head before the transcript replaces the text.
     const opPeer = peerOf(typeof peers === 'function' ? peers() : peers, userId, chatId);
     const voiceAsOp = !!md?.voice && !!opPeer && operatorHeadOf(opPeer, caption) != null;
     let path = null, isVoice = false, pending = null, listening = false;
@@ -848,12 +848,12 @@ export function startTelegramBridge({
     }
   }
 
-  // An operator's app line: posted as "🤖 <name>: <text>" (the head a peer node reads), then run
+  // An operator's app line: posted under his head (operatorPost, which a peer node reads), then run
   // through handle() as their own message, since a bot never receives its own posts. Not awaited: a
   // voice transcription follows.
-  async function postAsOperator(chatId, { text = '', file = null, document = false, replyTo = null, name, userId }) {
+  async function postAsOperator(chatId, { text = '', file = null, document = false, replyTo = null, name, emoji = null, userId }) {
     chatId = current(chatId);
-    const said = text.trim() ? `🤖 ${name}: ${text}` : `🤖 ${name}`;
+    const said = operatorPost({ name, emoji }, text);
     const r = file ? await sendMedia(chatId, file, { caption: said, replyTo, document }) : await send(said, { chatId, replyToMessageID: replyTo });
     if (!r?.message) return null;
     sent.delete(`${chatId}#${r.messageId}`);  // not this node's output: their line must not be taken for an echo

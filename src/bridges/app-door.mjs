@@ -216,7 +216,7 @@ export function createDoorMirror({ panels, beingOf, operator, botName = () => nu
     return out;
   }
 
-  // Who said a line posted through an account, only when its head says so surely: a being's stamp, or the bot's "🤖 <name>:".
+  // Who said a line posted through an account, only when its head says so surely: a being's stamp, or the operator's head.
   function spoken(sender, text, framed) {
     const t = stripInvisible(text).trim();
     const words = sender === botName() ? operatorHeadOf({ operator_name: operator }, t) : null;

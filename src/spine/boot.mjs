@@ -1705,7 +1705,7 @@ ${more}`, 'utf8');
   // Why a door takes no line, or null. The line goes out through the operator's own account, so
   // not into a chat it is not in, a chatbox, nor where the ear would not hear it. A Telegram bot
   // chat goes through the bot, which needs an owner id.
-  const tgOperator = () => ({ name: String(getConfig().limbs?.app?.operator_name ?? '').trim() || 'operator', userId: ownersOf(getConfig(), 'telegram')[0] ?? null });
+  const tgOperator = () => ({ name: String(getConfig().limbs?.app?.operator_name ?? '').trim() || 'operator', emoji: String(getConfig().limbs?.app?.operator_emoji ?? '').trim() || null, userId: ownersOf(getConfig(), 'telegram')[0] ?? null });
   const appDoorReadOnly = ({ surface, to }) => {
     if (isTelegramChatId(to)) {
       if (!telegramPort) return 'a Telegram bot chat: this node has no Telegram bot wired, so the app cannot post here';

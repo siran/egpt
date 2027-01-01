@@ -3029,7 +3029,7 @@ export function createCommands({
     const m = /^\/msg\b[ \t]*([A-Za-z][\w-]*:)?(?:"([^"]+)"|\u201c([^\u201d]+)\u201d|(\S+))(?:[ \t]*\r?\n|[ \t]+)?([\s\S]*)$/i.exec(String(ev.body ?? '').trim());
     const term = ((m?.[1] ?? '') + (m?.[2] ?? m?.[3] ?? m?.[4] ?? '')).trim();   // `tg:"Team Room"`: surface qualifier, then the name
     const said = (m?.[5] ?? '').trim();
-    const text = operatorHeadOf({ operator_name: cfg().limbs?.app?.operator_name }, said) == null ? said : said.replace(/^🤖\s*/u, '');   // a being's /msg never wears the operator's head (peer-relay reads that as the operator's turn)
+    const text = operatorHeadOf({ operator_name: cfg().limbs?.app?.operator_name }, said) == null ? said : said.replace(/^(?:🤖|\[)\s*/u, '');   // a being's /msg never wears the operator's head (peer-relay reads that as the operator's turn)
     if (!term || !text) return refuse(`say where and what: ${hintOf('msg', ev)} <chat> <text> (a "quoted name" if it has spaces)`);
     if (!loadState) return refuse('no state');
     if (surfaceOf(ev) === 'http' || isOpenConnector(cfg(), ev.chatId)) return refuse('not from a chatbox');
