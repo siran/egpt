@@ -386,6 +386,8 @@ export const ES = {
   'Sent to: {what}': 'Enviado a: {what}',
   'Got from: {what}': 'Recibido de: {what}',
   'Send to…': 'Enviar a…',
+  'What to send': 'Qué enviar',
+  'Only the link': 'Solo el enlace',
   'Edit note': 'Editar nota',
   'Add note': 'Añadir nota',
   'No link matches.': 'Ningún enlace coincide.',

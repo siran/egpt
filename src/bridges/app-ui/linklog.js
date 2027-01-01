@@ -263,8 +263,8 @@ export const shareLines = (g) => g.shares.map((s) => stamp(s.ts) + (s.source != 
 export const sentLines = (g) => g.sent.map((m) => sentOf(m, stamp(m.at)));
 export const gotLines = (g) => g.got.map((m) => gotOf(m, stamp(m.at)));
 export const bare = (url) => url.replace(/^https?:\/\//i, '');
-// What leaves when a link is sent: its notes, then the link.
-export const shared = (g) => [...new Set(g.notes), g.url].join('\n');
+// What leaves when a link is sent: the note picked (null: none), then the link.
+export const shared = (url, note) => (note ? `${note}\n${url}` : url);
 export const label = (g) => g.titles[0] ?? bare(g.url);
 const hostOf = (url) => bare(url).split('/')[0].split('?')[0].split('#')[0].replace(/^www\./, '');
 const firstPlus = (values) => { const d = distinct(values); return d.length ? d[0] + (d.length > 1 ? ` +${d.length - 1}` : '') : ''; };
