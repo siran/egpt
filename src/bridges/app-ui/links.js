@@ -75,7 +75,7 @@ export function linksView() {
       editing === g.url ? noteBox(g) : h('div', { class: 'row-btns' },
         isWeb(g.url) ? h('a', { class: 'btn', href: g.url, target: '_blank', rel: 'noopener noreferrer' }, t('Open')) : null,
         btn(t('Copy'), () => copy(g.url)),
-        btn(t('Send to…'), () => picking.open(g.url)),
+        btn(t('Send to…'), () => picking.open(log.shared(g))),
         btn(g.notes.length ? t('Edit note') : t('Add note'), () => { editing = g.url; draw(true); })));
   }
   function row(g) {
