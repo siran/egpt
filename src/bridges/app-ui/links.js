@@ -5,6 +5,7 @@ import { icon } from './icons.js';
 import { notes } from './notes-store.js';
 import * as log from './linklog.js';
 import { sendTo } from './sendto.js';
+import { rowMenu } from './archive.js';
 
 const NOTE_DRAFT = 'egpt-linknote:';
 const isWeb = (url) => /^https?:\/\//i.test(url);
@@ -28,7 +29,7 @@ let query = '', only = null;   // the list as it was left
 
 export function linksView() {
   let gone = false, groups = [], open = null, editing = null, first = true, adding = false;
-  const picking = sendTo();
+  const picking = sendTo(), which = rowMenu({ label: t('What to send'), pane: () => el });
   const list = h('div', { class: 'list cardlist' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const search = h('input', { type: 'search', class: 'search', placeholder: t('Search links'), 'aria-label': t('Search links'), oninput: () => { query = search.value; draw(true); } });
   search.value = query;
@@ -38,7 +39,7 @@ export function linksView() {
   const say = (text) => { said.textContent = text; said.hidden = !text; };
   const el = h('section', { class: 'view linksv' }, header(t('Links'), { back: '#/' }),
     h('div', { class: 'findbar' }, paste, h('button', { type: 'button', class: 'btn primary', onclick: add }, t('Save'))),
-    h('div', { class: 'findbar' }, searchBox(search)), chips, said, h('div', { class: 'scroll' }, list), picking.el);
+    h('div', { class: 'findbar' }, searchBox(search)), chips, said, h('div', { class: 'scroll', onscroll: () => which.close() }, list), which.el, picking.el);
 
   async function add() {
     const text = paste.value;
@@ -65,6 +66,12 @@ export function linksView() {
     const keep = async () => { try { await setLinkNote(g.url, area.value); if (!gone) done(); } catch (e) { showError(e); } };
     return h('div', { class: 'linkedit' }, area, h('div', { class: 'row-btns' }, h('button', { type: 'button', class: 'btn primary', onclick: keep }, t('Save')), btn(t('Cancel'), done)));
   }
+  // A link with notes asks which one goes with it, or none.
+  function send(g, from) {
+    const go = (note) => () => picking.open(log.shared(g.url, note));
+    if (!g.notes.length) return go(null)();
+    which.open(null, [...new Set(g.notes)].map((n) => [t('Note: {text}', { text: n.length > 80 ? `${n.slice(0, 79)}…` : n }), go(n)]).concat([[t('Only the link'), go(null)]]), from);
+  }
   function details(g) {
     return h('div', { class: 'linkmore' },
       h('p', { class: 'url' }, g.url),
@@ -75,7 +82,7 @@ export function linksView() {
       editing === g.url ? noteBox(g) : h('div', { class: 'row-btns' },
         isWeb(g.url) ? h('a', { class: 'btn', href: g.url, target: '_blank', rel: 'noopener noreferrer' }, t('Open')) : null,
         btn(t('Copy'), () => copy(g.url)),
-        btn(t('Send to…'), () => picking.open(g.url)),
+        btn(t('Send to…'), (e) => send(g, e.currentTarget)),
         btn(g.notes.length ? t('Edit note') : t('Add note'), () => { editing = g.url; draw(true); })));
   }
   function row(g) {
@@ -108,7 +115,7 @@ export function linksView() {
   const stop = notes.watch(() => draw(), () => list.replaceChildren(h('p', { class: 'muted pad' }, t('Notes are not available here.'))));
   return tabbed({
     el,
-    back: () => { if (picking.back()) return true; if (editing) { editing = null; draw(true); return true; } return false; },
-    dispose() { gone = true; stop(); picking.dispose(); },
+    back: () => { if (!which.el.hidden) { which.close(); return true; } if (picking.back()) return true; if (editing) { editing = null; draw(true); return true; } return false; },
+    dispose() { gone = true; stop(); which.close(); picking.dispose(); },
   });
 }

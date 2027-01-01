@@ -341,6 +341,27 @@ describe('Links', () => {
     again.dispose();
   });
 
+  it('Send to… asks which note goes with the link, or none; a link without notes goes at once', async () => {
+    await put('links-2026-12-20', '# Links 2026-12-20\n- 09:05 https://a.example/\n  - note: fake soup\n- 09:06 https://a.example/\n  - note: for lunch\n- 09:07 https://b.example/\n');
+    const { linksView } = await import(`${UI}links.js`);
+    const v = linksView();
+    await until(() => titles(v).length === 2);
+    const menu = v.el.find((e) => e.className.includes('pressmenu')), sheet = v.el.find((e) => e.className === 'sendto');
+    const unfold = (title) => tap(v.el.all((e) => e.className === 'row').find((r) => r.text().includes(title)));
+    unfold('a.example');
+    tap(button(v, 'Send to…'));
+    expect(menu.hidden).toBe(false);
+    expect(menu.all((e) => e.tagName === 'button').map((b) => b.text()).sort()).toEqual(['Note: fake soup', 'Note: for lunch', 'Only the link']);
+    expect(sheet.hidden).toBe(true);
+    tap(menu.all((e) => e.tagName === 'button').find((b) => b.text() === 'Note: for lunch'));
+    expect([menu.hidden, sheet.hidden]).toEqual([true, false]);
+    v.back();
+    unfold('b.example');
+    tap(button(v, 'Send to…'));
+    expect([menu.hidden, sheet.hidden]).toEqual([true, false]);
+    v.dispose();
+  });
+
   it('only http and https links can be opened', async () => {
     await put('links-2026-12-20', '# Links 2026-12-20\n- 09:05 javascript:alert(1)\n');
     const { linksView } = await import(`${UI}links.js`);
