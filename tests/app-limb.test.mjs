@@ -4280,6 +4280,85 @@ describe('/app/pins: the operator\'s pinned chats, one ordered list on the node'
   });
 });
 
+describe('/app/seen: how far the operator has read, shared by their devices', () => {
+  const seenOf = async (L) => (await (await L.call('GET', 'seen')).json()).seen;
+  const post = async (L, body) => (await (await L.call('POST', 'seen', body)).json()).seen;
+
+  it('merges forward only (time, then count), in app-seen.json; a late write with older marks changes nothing', async () => {
+    const L = await limb();
+    await L.pair();
+    expect(await seenOf(L)).toEqual({});
+    expect(await post(L, { seen: { 'signal/z': [200, 1], 'kg2 whatsapp/fam': [50, 1] } })).toEqual({ 'signal/z': [200, 1], 'kg2 whatsapp/fam': [50, 1] });
+    expect((await post(L, { seen: { 'signal/z': [100, 9] } }))['signal/z']).toEqual([200, 1]);
+    expect((await post(L, { seen: { 'signal/z': [200, 2] } }))['signal/z']).toEqual([200, 2]);
+    expect((await post(L, { seen: { 'signal/z': [200, 1] } }))['signal/z']).toEqual([200, 2]);
+    expect(JSON.parse(await readFile(join(L.dir, 'app-seen.json'), 'utf8')).seen['signal/z']).toEqual([200, 2]);
+    expect(await readdir(L.dir)).not.toContain('app-seen.json.tmp');
+    expect(L.lines.join('\n')).not.toContain('signal/z');
+  });
+
+  it('undo: the device that moved a mark takes it back, unless it moved again or another device read it since', async () => {
+    const L = await limb();
+    const a = await L.pair('a'), b = await L.pair('b');
+    const as = (t, body) => { L.setToken(t); return post(L, body); };
+    await as(a, { seen: { x: [100, 1], y: [100, 1], z: [100, 1] } });
+    await as(a, { seen: { x: [200, 1], y: [200, 1], z: [200, 1], n: [200, 1] } });
+    await as(b, { seen: { y: [300, 1], z: [200, 1] } });   // y read further, z read by b too
+    expect(await as(b, { undo: { x: [200, 1] } })).toMatchObject({ x: [200, 1] });   // not b's move
+    expect(await as(a, { undo: { x: [200, 1], y: [200, 1], z: [200, 1], n: [200, 1] } })).toEqual({ x: [100, 1], y: [300, 1], z: [200, 1], n: [0, 0] });
+  });
+
+  it('malformed: 400, nothing kept; too long: 413; other methods 405', async () => {
+    const L = await limb();
+    await L.pair();
+    for (const bad of [{ seen: [] }, { seen: 'x' }, { seen: { a: 1 } }, { seen: { a: [1] } }, { seen: { a: [1, -1] } }, { seen: { a: ['1', 1] } }, { seen: { '': [1, 1] } }, { seen: { ['k'.repeat(501)]: [1, 1] } }, { undo: { a: null } }]) {
+      expect((await L.call('POST', 'seen', bad)).status).toBe(400);
+    }
+    expect((await L.call('POST', 'seen', { seen: { a: [1, 1] }, pad: 'x'.repeat(1024 * 1024) })).status).toBe(413);
+    expect(await seenOf(L)).toEqual({});
+    expect((await L.call('PUT', 'seen', {})).status).toBe(405);
+  });
+
+  it('over 5000 marks: those of chats that are gone go; another node\'s and this node\'s chats stay', async () => {
+    const L = await limb({ conversations: async () => [{ conversation: 'signal/here', beings: [] }] });
+    await L.pair();
+    const gone = Object.fromEntries(Array.from({ length: 4999 }, (_, i) => [`signal/gone${i}`, [1, 1]]));
+    await post(L, { seen: gone });
+    expect(await post(L, { seen: { 'signal/here': [1, 1], 'kg2 signal/far': [1, 1] } })).toEqual({ 'signal/here': [1, 1], 'kg2 signal/far': [1, 1] });
+  });
+
+  it('a guest: 403; no token: 401; a cookie write needs X-Egpt-App', async () => {
+    const L = await limb();
+    expect((await L.call('GET', 'seen')).status).toBe(401);
+    await L.pairGuest();
+    expect((await L.call('GET', 'seen')).status).toBe(403);
+    expect((await L.call('POST', 'seen', { seen: {} })).status).toBe(403);
+  });
+
+  it('/app/events?seen=1: {seen_changed} with the marks and the chats read further; not to a plain stream or a guest; an undo names no chat', async () => {
+    const L = await limb();
+    const op = await L.pair();
+    const s = sse(`${L.base}events?seen=1`, { Authorization: `Bearer ${op}` }), plain = sse(`${L.base}events`, { Authorization: `Bearer ${op}` });
+    const g = sse(`${L.base}events?seen=1`, { Authorization: `Bearer ${await L.pairGuest('Maria')}` });
+    for (const x of [s, plain, g]) await x.until((_, st) => st.status === 200);
+    L.setToken(op);
+    expect((await L.call('POST', 'chats', { being: 'e' })).status).toBe(200);
+    await post(L, { seen: { 'app:egpt': [100, 1] } });
+    await s.until((ev) => ev.length === 1);
+    expect(s.events[0]).toEqual({ seen_changed: { marks: { 'app:egpt': [100, 1] }, chats: ['app:egpt'] } });
+    expect(s.ids).toEqual([null]);
+    await post(L, { undo: { 'app:egpt': [100, 1] } });
+    await s.until((ev) => ev.length === 2);
+    expect(s.events[1]).toEqual({ seen_changed: { marks: { 'app:egpt': [0, 0] }, chats: [] } });
+    await post(L, { seen: { 'app:egpt': [0, 0] } });   // nothing moved: nothing told
+    await barrier(s, L.b);
+    await barrier(plain, L.b);
+    await barrier(g, L.b);
+    expect([s.events.length, plain.events, g.events]).toEqual([2, [], []]);
+    await Promise.all([s.close(), plain.close(), g.close()]);
+  });
+});
+
 describe('GET /app/chats/<id>/media and /links: the chat\'s files and links, newest first', () => {
   const beingsFor = async (g) => (g == null ? Object.values(BEINGS) : g === 'guest:maria' ? [BEINGS.egpt] : []);
   async function mediaLimb() {

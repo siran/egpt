@@ -136,6 +136,11 @@
 //                                                    when one is known, group: true on a group
 //   GET  /app/pins                                   → {pins: [key, …]}: the operator's pinned chats (a conversation, else a chat id), in their order
 //   PUT  /app/pins {pins: [key, …]}                  → {pins}: the list replaced (app-pins.json in the state dir); 400 not a list of strings; operator devices only, else 403
+//   GET  /app/seen                                   → {seen: {key: [ts, n]}}: how far the operator has read, shared by their devices (app-seen.json);
+//                                                    key: a conversation, else a chat id ("<node> <key>": another node's); n: the lines seen at ts
+//   POST /app/seen {seen?, undo?}                    → {seen}: each mark merged forward only; undo {key: mark}: that mark taken back to what it was,
+//                                                    if this device set it and it still stands; 400 malformed; 413 over SEEN_BYTES; operator devices only, else 403.
+//                                                    /app/events?seen=1 gives an operator {seen_changed: {marks, chats: [ids now read further]}}, no id
 //   GET  /app/plugins                                → [{name, title, pending: n|null, up}] (v1.4, app-plugins.mjs): the plugins of
 //                                                    limbs.app.plugins, each a web of its own on this machine; [] with none
 //   POST /app/plugins/<name>/open                    → {url}: /app/p/<name>/<ticket>/, a path the WebView loads; the ticket is good for that
@@ -248,6 +253,8 @@ const BEAT_ACTIONS = ['pause', 'resume', 'run'];
 const CHANNELS = ['stable', 'candidate'];
 const MAX_CHARS = 20_000;
 const MAX_PINS = 500;
+const MAX_SEEN = 5000, SEEN_BYTES = 1024 * 1024;
+const isMarks = (o) => o != null && typeof o === 'object' && !Array.isArray(o) && Object.entries(o).every(([k, m]) => k && k.length <= 500 && Array.isArray(m) && m.length === 2 && m.every((n) => Number.isFinite(n) && n >= 0));
 const MIRROR_BYTES = 1024 * 1024;
 const IN_MAX = 10, IN_FIRST_BYTES = 4 * 1024, IN_TAIL_BYTES = 32 * 1024;
 const SEARCH_PAGE = 20, SEARCH_MAX = 100;
@@ -1601,7 +1608,7 @@ export async function startAppBridge({
     const resume = req.headers['last-event-id'] != null || url.searchParams.has('since');
     const op = operatorOnly(device);
     const after = resume ? sinceOf(req, url) : top, opened = now();
-    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', plugins: op && pluginsApi.names().length > 0 && url.searchParams.get('plugins') === '1', pluginsSeen: false, phone: op && !!phone && url.searchParams.get('phone') === '1', health: op && !!health && url.searchParams.get('health') === '1', chats: op && url.searchParams.get('chats') === '1' };
+    const s = { res, who, last: after, sent: 0, nodeWork: op && url.searchParams.get('node_work') === '1', notes: op && url.searchParams.get('notes') === '1', plugins: op && pluginsApi.names().length > 0 && url.searchParams.get('plugins') === '1', pluginsSeen: false, phone: op && !!phone && url.searchParams.get('phone') === '1', health: op && !!health && url.searchParams.get('health') === '1', chats: op && url.searchParams.get('chats') === '1', seen: op && url.searchParams.get('seen') === '1' };
     let open = true;
     openStream(res, { 'X-Egpt-Cursor': String(top) });
     hold(device, res);
@@ -1806,6 +1813,75 @@ export async function startAppBridge({
     return json(res, 200, { pins: kept });
   }
 
+  const seenFile = stateDir ? join(stateDir, 'app-seen.json') : null;
+  let seenWrite = Promise.resolve();
+  const seenBy = new Map();   // key → the device that last moved it, and from where: what an undo takes back
+  const readSeen = () => readFile(seenFile, 'utf8').then((t) => new Map(Object.entries(JSON.parse(t).seen)), () => new Map());
+  async function seenCall(req, res, device) {
+    if (req.method === 'GET') return json(res, 200, { seen: Object.fromEntries(await readSeen()) });
+    if (req.method !== 'POST') { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
+    const b = await bodyOf(req, res, SEEN_BYTES, { max_bytes: SEEN_BYTES });
+    if (!b) return;
+    const { seen: marks = {}, undo = {} } = b;
+    if (!isMarks(marks) || !isMarks(undo)) return json(res, 400, { error: 'seen, undo: {key: [ts, n]}' });
+    const merged = seenWrite.then(() => mergeSeen(marks, undo, device));
+    seenWrite = merged.catch(() => {});
+    let r;
+    try { r = await merged; } catch (e) { log(`seen: not saved — ${e?.message ?? e}`); return json(res, 500, { error: 'seen not saved' }); }
+    if (r.moved.size) {
+      log(`seen: ${r.moved.size} by ${device}`);
+      saySeen(r.moved, r.read);
+    }
+    return json(res, 200, { seen: Object.fromEntries(r.seen) });
+  }
+  async function mergeSeen(marks, undo, device) {
+    const seen = await readSeen(), moved = new Map(), read = new Set(), added = [];
+    for (const [key, mark] of Object.entries(undo)) {
+      const by = seenBy.get(key);
+      if (by?.device !== device || String(seen.get(key)) !== String(mark)) continue;
+      seen.set(key, by.was);
+      moved.set(key, by.was);
+      seenBy.delete(key);
+    }
+    for (const [key, [ts, n]] of Object.entries(marks)) {
+      const was = seen.get(key);
+      if (was && (ts < was[0] || (ts === was[0] && n <= was[1]))) {
+        if (ts === was[0] && n === was[1] && seenBy.get(key)?.device !== device) seenBy.delete(key);   // read elsewhere too: no undo
+        continue;
+      }
+      if (!was) added.push(key);
+      seen.set(key, [ts, n]);
+      moved.set(key, [ts, n]);
+      read.add(key);
+      seenBy.set(key, { device, was: was ?? [0, 0] });
+    }
+    if (seen.size > MAX_SEEN) await pruneSeen(seen, added);
+    if (moved.size) {
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(`${seenFile}.tmp`, JSON.stringify({ seen: Object.fromEntries(seen) }), 'utf8');
+      await replaceFile(`${seenFile}.tmp`, seenFile);
+    }
+    return { seen, moved, read };
+  }
+  // Only a chat that is gone loses its mark (dropping any other would make it unread); still full, new ones are not kept.
+  // Another node's ("<node> <key>") cannot be told apart from a gone one: kept.
+  async function pruneSeen(seen, added) {
+    const here = new Set([...(await conversations(null)).map((c) => c.conversation), ...(await openDoors()).keys(), ...[...chats.values()].map((c) => c.chatId)]);
+    for (const key of seen.keys()) if (!key.includes(' ') && !here.has(key)) seen.delete(key);
+    for (const key of added.reverse()) if (seen.size > MAX_SEEN) seen.delete(key);
+  }
+  // chats: this node's chat ids read further (an undo's are not among them), for an app to clear what it shows of them.
+  function saySeen(moved, read) {
+    inFeed(async () => {
+      const to = [...feeds].filter((s) => s.seen);
+      if (!to.length) return;
+      const ids = [];
+      for (const c of chats.values()) if (read.has(c.door ? (await doorNow(c))?.conversation : c.chatId)) ids.push(c.chatId);
+      const data = `data: ${JSON.stringify({ seen_changed: { marks: Object.fromEntries(moved), chats: ids } })}\n\n`;
+      for (const s of to) { s.sent++; panels.put(s.res, data); }
+    });
+  }
+
   async function pluginsCall(req, res, device, name, action, more) {
     if (name == null) return req.method === 'GET' ? json(res, 200, await pluginsApi.list()) : json(res, 405, { error: 'method not allowed' });
     if (action !== 'open' || more.length) return json(res, 404, { error: 'not found' });
@@ -1890,6 +1966,7 @@ export async function startAppBridge({
     if (what === 'diary' && id && action == null) return operatorOnly(device) ? diaryCall(req, res, who, id, url) : json(res, 403, { error: 'operator devices only' });
     if (what === 'transcribe') return operatorOnly(device) ? transcribeCall(req, res, device) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pins') return operatorOnly(device) ? (pinsFile ? pinsCall(req, res, device) : json(res, 404, { error: 'no state dir' })) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'seen' && id == null) return operatorOnly(device) ? (seenFile ? seenCall(req, res, device) : json(res, 404, { error: 'no state dir' })) : json(res, 403, { error: 'operator devices only' });
     if (what === 'plugins') return operatorOnly(device) ? pluginsCall(req, res, device, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'phone') return operatorOnly(device) ? phoneCall(req, res, device, id, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'folder') return operatorOnly(device) ? folderCall(req, res, url, who, id, action != null) : json(res, 403, { error: 'operator devices only' });
