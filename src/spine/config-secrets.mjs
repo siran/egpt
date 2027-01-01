@@ -7,7 +7,7 @@ import { OPTIONS, LISTS } from '../../config/config-catalog.mjs';
 const CATALOG_PATHS = new Set(OPTIONS.filter((o) => o.secret).map((o) => o.path));
 const CATALOG_KEYS = new Set(LISTS.flatMap((l) => [...(l.fields ?? []), ...Object.values(l.engines?.types ?? {}).flat()]).filter((f) => f.secret).map((f) => f.path.split('.').at(-1)));
 const NAME = /token|secret|passw|passphrase|pwd|api[_-]?key|access[_-]?key|private[_-]?key|(^|[_-])keys?($|[_-])|_key|credential|recovery|cookie|signing|hmac|bearer|authorization|webhook|ics_url|pairing|(^|[_-])(auth|pass|pin|psk|otp|salt)($|[_-])/;
-const secretName = (key) => NAME.test(String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
+const secretName = (key) => key !== 'sandbox_pin' && NAME.test(String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
 const SHAPES = /:\/\/[^/\s"']+@|[?&](token|key|secret|sig|signature|auth|password|access_token)=|\b(sk-[\w-]{8,}|gh[pousr]_\w{16,}|github_pat_\w{20,}|xox[abprs]-[\w-]{8,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|\d{6,12}:[\w-]{30,}|private-[0-9a-f]{16,})|\bBearer\s+\S{8,}|hooks\.slack\.com\/|\/api\/webhooks\/|-----BEGIN [A-Z ]*PRIVATE KEY/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const opaque = (s, min) => s.length >= min && /^[\w+=-]+$/.test(s) && /[a-z]/i.test(s) && /\d/.test(s) && !UUID.test(s);
@@ -59,7 +59,8 @@ function valueSpans(doc, text, kind) {
       for (const pair of node.items) {
         const key = keyText(pair), at = [...path, key];
         if (pair.key?.range) scalars.push(pair.key.range);
-        const named = path[0] !== 'system_messages' && (secretName(key) || CATALOG_KEYS.has(key) || CATALOG_PATHS.has(at.join('.')))
+        const chatId = kind === 'conversations' && path.length === 2 && path[0] === 'contacts';
+        const named = path[0] !== 'system_messages' && !chatId && (secretName(key) || CATALOG_KEYS.has(key) || CATALOG_PATHS.has(at.join('.')))
           && !(/tokens$/i.test(key) && YAML.isScalar(pair.value) && SIZE.test(String(pair.value.value)));
         walk(pair.value, at, hide || named, mark);
       }

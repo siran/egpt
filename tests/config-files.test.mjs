@@ -75,6 +75,11 @@ describe('the hidden values', () => {
     expect(maskText(text).items.size).toBe(0);
   });
 
+  it('a chat id or a box of tools that reads like a secret name is shown', () => {
+    const text = 'contacts:\n  demo:\n    fake-key-1:\n      conversation_path: demo/fake\n      agents: { e: { sandbox_pin: { /fake: { allowed_tools: [Read, Grep] } } } }\n';
+    expect(maskText(text, 'conversations').text).toBe(text);
+  });
+
   it('what is hidden in comments: a commented key, the lines under one, and anything shaped like a token', () => {
     const text = 'a: 1\n# token: "FAKE quoted 1"\n# tokens:\n#   - FAKEitem2\n#   home: FAKEitem3\n# old sk-FAKEFAKEFAKE4444\n# Token: Beeper Desktop > Settings\nurl: "x # token: notacomment"\n';
     const m = maskText(text);
