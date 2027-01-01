@@ -4,7 +4,7 @@ import { h, header, whenShort, dayKey, showError, face, tabbed, chipRow, toaster
 import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
-import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow, markAll } from './unread.js';
+import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow, markAll, tellAllRead } from './unread.js';
 import { searcher, hitRow, filterChips, openAt, hitJson, MIN_CHARS } from './find.js';
 import { saved } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
@@ -159,10 +159,12 @@ export function chatsView() {
   const filterBar = h('div', { class: 'chips listchips', role: 'group', 'aria-label': t('Filter chats'), hidden: true,
     onwheel: (e) => { if (!e.deltaY || filterBar.scrollWidth <= filterBar.clientWidth) return; e.preventDefault(); filterBar.scrollLeft += e.deltaY; } });
   let filterOpen = stored(FILTER_KEY, (v) => v === '1', false), filtering = false, canFilter = false;
+  const readLabel = t('Mark all as read');
+  const readButton = h('button', { type: 'button', class: 'icon readall', hidden: true, 'aria-label': readLabel, title: readLabel, onclick: () => readAll() }, icon('check-check'));
   const menu = rowMenu({ pane: () => el }), holding = press();
   const toast = toaster();
   const el = h('section', { class: 'view chats' },
-    h('header', { class: 'bar top' }, search, offlineBadge(), filterButton, more, top.el),
+    h('header', { class: 'bar top' }, search, offlineBadge(), readButton, filterButton, more, top.el),
     filterBar, filters, h('div', { class: 'scroll', onscroll: holding.stop, onwheel: () => menu.close() }, list),
     h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), toast.el, menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
@@ -250,6 +252,7 @@ export function chatsView() {
   function readAll() {
     const marked = markAll(toRead);
     remark();
+    tellAllRead();
     toast.say(marked.count === 1 ? t('1 chat marked as read') : t('{n} chats marked as read', { n: marked.count }),
       { action: [t('Undo'), () => { marked.undo(); remark(); }] });
   }
@@ -426,8 +429,6 @@ export function chatsView() {
       const chip = (label) => ({ key: label, label, icon: netIcon(nets.get(label) ?? label.toLowerCase()) });
       const unread = { label: t('Unread'), on: picked.unread, pick: () => choose({ unread: !picked.unread }), tail: count ? h('span', { class: 'unread n' }, count > 99 ? '99+' : String(count)) : null };
       chipRow(filterBar, [...nets.keys()].map(chip), picked.net ? chip(picked.net) : null, (c) => choose({ net: c?.key ?? null }), [unread]);
-      const label = t('Mark all as read');
-      if (picked.unread && toRead.length) filterBar.append(h('button', { type: 'button', class: 'icon readall', 'aria-label': label, title: label, onclick: readAll }, icon('check-check')));
     } else filterBar.replaceChildren();
     filterBar.hidden = !on;
     filterBar.scrollLeft = at;
@@ -499,6 +500,7 @@ export function chatsView() {
     if (last === null) nodes.length = 0;
     const messages = messageNodes(search.value.trim()), filtered = drawFilters(search.value.trim());
     toRead = filtered ? [] : hits.filter((i) => freshOf(marks, i));
+    readButton.hidden = !toRead.length;
     drawChips(nets);
     if (!nodes.length && !messages.length) nodes.push(last === null ? h('p', { class: 'muted pad' }, silent ? t('Nothing saved on this phone yet. The node is not answering.') : t('Loading…')) : rows.length ? h('p', { class: 'muted pad' }, t('No chat matches.')) : h('div', { class: 'empty' }, h('p', {}, t('No chats yet.')), h('a', { class: 'btn primary', href: '#/new' }, t('Start one'))));
     list.replaceChildren(...(filtered ? [] : nodes), ...messages);

@@ -460,7 +460,7 @@ mark { background: var(--mark); color: #000; border-radius: 2px; }
 :is(.searchchips, .listchips) .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 :is(.searchchips, .listchips) .chip.on .net { color: inherit; }
 /* the list's filters (chats.js): one with the search bar over them; on touch the chips take the row's padding for a 48px target */
-.bar.top .filterbtn { flex: none; width: 40px; height: 40px; }
+.bar.top :is(.filterbtn, .readall) { flex: none; width: 40px; height: 40px; }
 .bar.top .filterbtn[hidden] { display: none; }
 .bar.top:has(+ .listchips:not([hidden])) { border-bottom: 0; }
 /* no scrollbar in so slim a row: a swipe, or the wheel (chats.js) */
@@ -468,8 +468,6 @@ mark { background: var(--mark); color: #000; border-radius: 2px; }
 .listchips .chip { position: relative; overflow: visible; }
 .listchips .unread.n { margin-right: -6px; }
 @media (pointer: coarse) { .listchips .chip::after { content: ''; position: absolute; inset: -6px 0; } }
-/* Held at the row's end, over the chips that scroll under it. */
-.listchips .readall { flex: none; position: sticky; right: -12px; z-index: 1; margin: -6px -12px -6px auto; padding: 0 12px; width: auto; height: auto; align-self: stretch; border-radius: 0; background: var(--panel); color: var(--muted); }
 .view.chats > .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 66px); }
 .view.chats.tabbed > .toast { bottom: calc(130px + env(safe-area-inset-bottom)); }
 .work .tag.being { font-weight: 700; color: var(--text); }
@@ -772,3 +770,11 @@ button.fab { border: 0; cursor: pointer; }
 .savedacts button { width: 40px; min-width: 40px; height: 40px; color: var(--muted); }
 .savedacts .pin.unsave { color: var(--accent); font-size: 1.1rem; }
 .view.chat > .savedtoast { bottom: 74px; z-index: 7; }
+/* names for pasted pictures (pastename.js), in the saved panel's frame */
+.namelist { flex: 0 1 auto; }
+.namerow { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
+.namerow img { flex: none; width: 64px; height: 64px; object-fit: contain; border-radius: 8px; background: var(--code); }
+.namefield { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.namefield .search { flex: 1; width: 100%; min-width: 0; }
+.namebtns { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 8px 16px 12px; }
+.namebtns .btn { min-height: 40px; }

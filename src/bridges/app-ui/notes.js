@@ -13,6 +13,7 @@ import { unmarked } from './find.js';
 import { isSaved, savedSection } from './saved.js';
 import { diarySection } from './diary.js';
 import { fullDay } from './calendar.js';
+import { pasteNames, isPicture } from './pastename.js';
 
 const SAVE_DELAY_MS = 800;
 const DRAFT = 'egpt-mynote:';
@@ -120,7 +121,7 @@ export function noteView(id) {
   const area = h('textarea', { class: 'noteedit', placeholder: t('Write a note'), 'aria-label': t('Write a note'),
     oninput: () => { keepDraft(); say(t('Not saved yet')); clearTimeout(timer); timer = setTimeout(save, SAVE_DELAY_MS); },
     onkeydown: (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); } },
-    onpaste: (e) => { const files = [...(e.clipboardData?.files ?? [])]; if (files.length && !e.clipboardData.types.includes('text/plain')) { e.preventDefault(); attach(files); } } });
+    onpaste: (e) => { const files = [...(e.clipboardData?.files ?? [])]; if (files.length && !e.clipboardData.types.includes('text/plain')) { e.preventDefault(); paste(files, e.clipboardData); } } });
   const picker = h('input', { type: 'file', class: 'hidden', multiple: true, onchange: () => { const files = [...picker.files]; picker.value = ''; attach(files); } });
   const taps = fileTaps(() => el);
   const read = h('article', { class: 'md doc', onclick: taps.onclick });
@@ -133,8 +134,9 @@ export function noteView(id) {
   const sendBtn = act('send-horizontal', t('Send to…'), () => picking.open(area.value.trim()));
   const delBtn = act('trash-2', t('Delete'), del);
   const picking = sendTo();
+  const naming = pasteNames();
   const body = h('div', { class: 'scroll notebody' }, h('p', { class: 'muted pad' }, t('Loading…')));
-  const el = h('section', { class: 'view note' }, header(t('Note'), { back: listHref(id), actions: [toggle, attachBtn, pinBtn, sendBtn, delBtn] }), banner, body, status, picker, picking.el);
+  const el = h('section', { class: 'view note' }, header(t('Note'), { back: listHref(id), actions: [toggle, attachBtn, pinBtn, sendBtn, delBtn] }), banner, body, status, picker, picking.el, naming.el);
 
   const say = (text) => { status.textContent = text; };
   const dirty = () => area.value !== base;
@@ -205,10 +207,20 @@ export function noteView(id) {
     banner.replaceChildren(h('span', {}, t('This note changed elsewhere. What you typed is kept in this copy.')), h('a', { href: noteHref(from) }, t('Open the other version')));
   }
 
-  async function attach(files) {
-    if (!files.length || busy) return;
+  function tooBig(files) {
     const big = files.find((f) => f.size > MAX_FILE_BYTES);
-    if (big) return showError(new Error(t('{name} is {size}; the server takes up to {max}', { name: big.name, size: size(big.size), max: size(MAX_FILE_BYTES) })));
+    if (big) showError(new Error(t('{name} is {size}; the server takes up to {max}', { name: big.name, size: size(big.size), max: size(MAX_FILE_BYTES) })));
+    return !!big;
+  }
+  // Pictures are named first.
+  function paste(files, data) {
+    if (busy || tooBig(files)) return;
+    if (!files.some(isPicture)) return attach(files);
+    naming.ask(files, { html: data.getData('text/html'), body: area.value }, (named) => { area.focus(); if (named) attach(named); });
+  }
+
+  async function attach(files) {
+    if (!files.length || busy || tooBig(files)) return;
     await save();
     busy = true;
     area.setAttribute('readonly', '');
@@ -286,8 +298,8 @@ export function noteView(id) {
   window.addEventListener('egpt-back', onBack);
   return {
     el,
-    back: () => taps.back() || picking.back(),
-    dispose() { save(); gone = true; stop(); taps.dispose(); picking.dispose(); document.removeEventListener('visibilitychange', flush); window.removeEventListener('egpt-back', onBack); },
+    back: () => naming.back() || taps.back() || picking.back(),
+    dispose() { save(); gone = true; stop(); taps.dispose(); picking.dispose(); naming.back(); document.removeEventListener('visibilitychange', flush); window.removeEventListener('egpt-back', onBack); },
   };
 }
 

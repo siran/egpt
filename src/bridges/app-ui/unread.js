@@ -68,6 +68,11 @@ export function markRow(i) {
   for (const a of i.at) markSeen(a.seen, a.in);
 }
 
+// The desktop app is told; an app without it says nothing.
+export function tellAllRead() {
+  try { window.egptNative?.allRead?.(); } catch { /* an older app */ }
+}
+
 // Seen up to the newest line from others; only markAll's undo takes it back.
 function advance(seen, key, ins) {
   if (!ins?.length) return false;

@@ -1247,19 +1247,37 @@ describe('mark all as read', () => {
     v.dispose();
   });
 
-  it('under Unread a button stands in the chip row, gone with nothing left; not there without the chip', async () => {
+  it('a button in the header while something listed is unread, with no filter or any; gone with nothing left, back on Undo', async () => {
     const { v, filters, pick, names } = await shown();
-    filters();
-    expect(all(v)).toBeNull();
-    pick('Unread');
-    expect([all(v)['aria-label'], all(v).title, !!all(v).find((e) => e['data-icon'] === 'check-check')]).toEqual(['Mark all as read', 'Mark all as read', true]);
-    tap(all(v));
+    const head = () => v.el.find((e) => e.tagName === 'header');
+    const button = () => head().find((e) => e.className === 'icon readall');
+    expect(v.el.all((e) => e.className === 'icon readall')).toEqual([button()]);
+    expect([button().hidden, button()['aria-label'], button().title, !!button().find((e) => e['data-icon'] === 'check-check')]).toEqual([false, 'Mark all as read', 'Mark all as read', true]);
+    const kids = head().kids;
+    expect(kids.indexOf(button())).toBe(kids.indexOf(byClass(v, 'filterbtn')) - 1);
+    filters(); pick('Unread');
+    expect(v.el.all((e) => e.className === 'icon readall')).toEqual([button()]);
+    tap(button());
     expect(said(v)).toBe('3 chats marked as read');
-    expect(all(v)).toBeNull();
+    expect(button().hidden).toBe(true);
     expect(names()).toEqual(['null:Archived (1)']);
     undo(v);
+    expect(button().hidden).toBe(false);
     expect(names()).toHaveLength(4);
     v.dispose();
+  });
+
+  it('the desktop app is told; an app without allRead, or whose allRead fails, is no trouble', async () => {
+    const allRead = vi.fn();
+    for (const app of [{ allRead }, {}, { allRead: () => { throw new Error('old'); } }]) {
+      store.set(SEEN, JSON.stringify({ init: true, seen: BEFORE() }));
+      window.egptNative = app;
+      const { v, marked } = await shown();
+      run(v);
+      expect([marked(), said(v)]).toEqual([[], '3 chats marked as read']);
+      v.dispose();
+    }
+    expect(allRead.mock.calls).toEqual([[]]);
   });
 
   it('a line that arrives meanwhile stays unread; Undo puts the marks back, but not over a chat read or changed since', async () => {

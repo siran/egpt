@@ -151,6 +151,7 @@ describe('Today (#/today)', () => {
       const btn = () => fresh.el.find((e) => e.className === 'markall');
       expect(btn().text()).toBe('Mark all as read');
       expect(btn().hidden).toBe(false);
+      window.egptNative = { allRead: vi.fn() };
       btn().dispatchEvent(new Event('click'));
       const seen = JSON.parse(store.get('egpt-chats-seen')).seen;
       expect(Object.keys(seen)).toHaveLength(7);
@@ -158,6 +159,7 @@ describe('Today (#/today)', () => {
       expect(fresh.el.find((e) => e.tagName === 'h2').text()).toContain('0');
       expect(fresh.el.text()).toContain('Nothing new.');
       expect(btn().hidden).toBe(true);
+      expect(window.egptNative.allRead.mock.calls).toEqual([[]]);
       v.dispose();
     });
 
