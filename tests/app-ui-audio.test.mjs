@@ -141,6 +141,20 @@ describe('audio in the chat', () => {
     v.dispose();
   });
 
+  it('a next audio the engine will not start without a tap stops the chain quietly; another failure is shown', async () => {
+    const { v, rows, audio } = await open([voice(1), voice(2)]);
+    const [a1, a2] = rows().map(audio), bar = document.getElementById('error');
+    bar.hidden = true;
+    for (const [name, hidden] of [['NotAllowedError', true], ['AbortError', true], ['NotSupportedError', false]]) {
+      a2.play = vi.fn(() => Promise.reject(Object.assign(new Error(name), { name })));
+      a1.dispatchEvent(new Event('ended'));
+      await flush();
+      expect(a2.play).toHaveBeenCalledTimes(1);
+      expect([name, bar.hidden]).toEqual([name, hidden]);
+    }
+    v.dispose();
+  });
+
   it('playing one pauses another that was playing', async () => {
     const { v, rows, audio } = await open([voice(1), voice(2)]);
     const [a1, a2] = rows().map(audio);
