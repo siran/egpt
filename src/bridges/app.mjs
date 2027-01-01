@@ -1086,7 +1086,9 @@ export async function startAppBridge({
       posted = true;
       return r;
     } finally {
-      part?.done(posted); await rm(dir, { recursive: true, force: true }).catch(() => {}); }
+      part?.done(posted);
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   // A Send of several files is one line to the being, in index order, once all are saved or batchIdleMs passes idle.

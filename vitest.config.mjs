@@ -3,8 +3,12 @@
 
 import { defineConfig } from 'vitest/config';
 
+// Shards run side by side: each needs ports of its own (tests/free-safe-http-port.mjs).
+const shard = /--shard[= ](\d+\/\d+)/.exec(process.argv.join(' '))?.[1] ?? '1/1';
+
 export default defineConfig({
   test: {
+    env: { EGPT_TEST_SHARD: shard },
     // 2026-07-08: a suite run polluted the LIVE ~/.egpt/config/logs/beeper.log with test
     // fixtures (the bridge's default onLog sink derives from EGPT_HOME, which is the real
     // profile when unset). This setup forces EGPT_HOME to a throwaway profile (a sibling of
