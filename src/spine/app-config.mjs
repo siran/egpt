@@ -2,6 +2,8 @@
 // those of named maps (LISTS) included; /app/config/entries adds, renames and removes an engine or a profile.
 // A secret or personal value never leaves the node ("set" or not). A write is refused when the file no longer holds what
 // the client saw (`was`); the new text is checked, the old file kept as <file>.bak-app-<stamp> (the last KEEP), then renamed into place.
+// The advanced page's whole text of config.yaml or conversations.yaml (file, save, restore) goes the same way, its
+// secrets as markers (config-secrets.mjs); config-return.mjs takes back one the node does not start with.
 import { readFile, writeFile, copyFile, realpath, readdir, unlink, constants } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -14,6 +16,11 @@ import { parseSize, parseDuration } from '../tools/compact-being.mjs';
 import { parseIdleTtl } from './brainpool.mjs';
 import { resolveTimeZone, parseFrequency } from './heartbeat-loader.mjs';
 import { isRestartKey, restartKeysChanged } from './config-swap.mjs';
+import { maskText, unmaskText, parseText, refusedText, lineAt, scrub } from './config-secrets.mjs';
+import { textHash, stamp } from './config-return.mjs';
+import { mutateState, parse as parseState, serialize as serializeState } from '../conversations-state.mjs';
+import { sanitizeSlug } from '../sanitize.mjs';
+import { statCache } from '../stat-cache.mjs';
 
 const refuse = (status, error) => Object.assign(new Error(error), { status, refused: true });
 const isMap = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -205,17 +212,63 @@ function withoutEmpty(data, path) {
   return out;
 }
 
-const two = (n) => String(n).padStart(2, '0');
-const stamp = (d) => `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}T${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
-
 const KEEP = 10;
-async function backup(file, now) {
+const backupsOf = async (file) => (await readdir(dirname(file))).filter((f) => f.startsWith(`${basename(file)}.bak-app-`)).sort();
+// → the backup's path. Those a pending text edit would go back to are never pruned.
+async function backup(file, now, keep = []) {
+  let to;
   for (let n = 0; ; n++) {
-    try { await copyFile(file, `${file}.bak-app-${stamp(new Date(now()))}${n ? `-${n}` : ''}`, constants.COPYFILE_EXCL); break; }
+    to = `${file}.bak-app-${stamp(new Date(now()))}${n ? `-${n}` : ''}`;
+    try { await copyFile(file, to, constants.COPYFILE_EXCL); break; }
     catch (e) { if (e.code !== 'EEXIST') throw e; }
   }
-  const mine = (await readdir(dirname(file))).filter((f) => f.startsWith(`${basename(file)}.bak-app-`)).sort();
-  for (const old of mine.slice(0, -KEEP)) await unlink(join(dirname(file), old)).catch(() => {});
+  for (const old of (await backupsOf(file)).slice(0, -KEEP)) {
+    const path = join(dirname(file), old);
+    if (!keep.includes(path)) await unlink(path).catch(() => {});
+  }
+  return to;
+}
+const VERSION = /^\d{8}T\d{6}(-\d+)?$/;   // a backup's id: its stamp, never a path
+const listed = (file, names) => names.map((f) => f.slice(`${basename(file)}.bak-app-`.length)).filter((id) => VERSION.test(id)).reverse()
+  .map((id) => ({ id, at: `${id.slice(0, 4)}-${id.slice(4, 6)}-${id.slice(6, 8)}T${id.slice(9, 11)}:${id.slice(11, 13)}:${id.slice(13, 15)}` }));
+
+// ── the whole text ──
+const BOM = '\uFEFF';
+const plain = (text) => text.replace(BOM, '').replace(/\r\n/g, '\n');
+// The page's text (LF, from a textarea) in the file's own line ends.
+const asFile = (text, current) => {
+  const lf = plain(text);
+  return (current.startsWith(BOM) ? BOM : '') + (current.includes('\r\n') ? lf.replace(/\n/g, '\r\n') : lf);
+};
+// The line of the deepest part of `path` the document holds.
+function lineOf(doc, text, path) {
+  for (let n = path.length; n > 0; n--) {
+    const node = doc.getIn(path.slice(0, n), true);
+    if (node?.range) return lineAt(text, node.range[0]);
+  }
+  return 1;
+}
+// conversations.yaml: the shape the spine reads and writes back. A file that parses but lacks it reads as an empty
+// registry, or fails every later write.
+function assertConversations(text) {
+  const doc = parseText(text), data = doc.toJS();
+  const no = (why, path) => { throw refusedText(why, lineOf(doc, text, path)); };
+  if (!isMap(data) || !isMap(data.contacts)) no('the file needs a `contacts:` block', ['contacts']);
+  for (const [surface, bucket] of Object.entries(data.contacts)) {
+    const at = ['contacts', surface];
+    if (sanitizeSlug(surface) !== surface) no(`"${surface}" cannot name a surface: it is used as a folder name`, at);
+    if (bucket == null) continue;
+    if (!isMap(bucket)) no(`${surface}: a block of chats`, at);
+    for (const [chat, entry] of Object.entries(bucket)) {
+      const here = [...at, chat];
+      if (!isMap(entry)) no('a chat entry is a block of settings', here);
+      if ('aliasOf' in entry) { if (typeof entry.aliasOf !== 'string' || !entry.aliasOf) no('aliasOf: the id of another chat', [...here, 'aliasOf']); continue; }
+      const folder = String(entry.conversation_path ?? entry.slug ?? '').split(/[\\/]/).filter(Boolean).at(-1);
+      if (!folder || !sanitizeSlug(folder)) no('a chat entry needs its conversation_path', here);
+      if (entry.agents != null && !isMap(entry.agents)) no('agents: a block, one per being', [...here, 'agents']);
+    }
+  }
+  try { serializeState(parseState(text)); } catch { throw refusedText('the node could not write this file back'); }
 }
 
 export function createAppConfig({
@@ -223,6 +276,9 @@ export function createAppConfig({
   running = () => null,                   // () → the config the spine runs (boot's), for what still waits for a restart
   check = () => {},                       // boot's assertConfig: throws on a config the node would not boot with
   audit = async () => {},                 // (device, dottedPath) → the command audit line; never a value
+  conversationsPath = null,               // conversations.yaml, for the advanced page
+  writeState = null,                      // the spine's conversation-state writer: a text save takes its turn with it (mutateState)
+  edits = null,                           // config-return.mjs: marks a text save until a start with it is healthy
   now = Date.now,
   log = () => {},
 } = {}) {
@@ -259,9 +315,10 @@ export function createAppConfig({
     const tmp = `${file}.tmp-app`;
     try {
       await writeFile(tmp, next, 'utf8');
-      if (text) await backup(file, now);
+      if (text) await backup(file, now, edits?.marked());
       if (await readFile(file, 'utf8').catch(() => '') !== text) throw refuse(409, 'config.yaml changed while saving; try again');
       await replaceFile(tmp, file);
+      edits?.followed('config', textHash(text), textHash(next));
     } finally { await unlink(tmp).catch(() => {}); }
     return { got, written: true };
   }
@@ -305,11 +362,98 @@ export function createAppConfig({
     return answer(got);
   }
 
+  // ── the whole text of a file, by its fixed name ──
+  const FILES = { config: path, conversations: conversationsPath };
+  async function textOf(name) {
+    if (!Object.hasOwn(FILES, name) || !FILES[name]) throw refuse(404, 'no such file');
+    const file = await realpath(FILES[name]).catch((e) => { if (e.code === 'ENOENT') return FILES[name]; throw e; });
+    const text = await readFile(file, 'utf8').catch((e) => { if (e.code === 'ENOENT') return ''; throw e; });
+    return { name, file, text, hash: textHash(text) };
+  }
+  // The text as it may leave the node; one that does not parse cannot be masked, so none of it leaves.
+  function shown(name, text) {
+    try { return { text: maskText(plain(text), name).text }; }
+    catch (e) { if (!e?.refused) throw e; return { text: null, broken: { error: e.message, line: e.line } }; }
+  }
+  const pendingOf = (name, text) => {
+    if (name !== 'config') return {};
+    try { return state(parseText(plain(text)).toJS() ?? {}); } catch { return {}; }
+  };
+  async function file(name, version = null) {
+    const at = await textOf(name);
+    const names = await backupsOf(at.file);
+    if (version != null) {
+      const found = VERSION.test(version) && names.includes(`${basename(at.file)}.bak-app-${version}`);
+      if (!found) throw refuse(404, 'no such version');
+      return { name, version, ...shown(name, await readFile(`${at.file}.bak-app-${version}`, 'utf8')) };
+    }
+    return { name, ...shown(name, at.text), hash: at.hash, backups: listed(at.file, names), ...pendingOf(name, at.text), returned: edits?.returned(name) ?? null };
+  }
+  const changedSince = (name, at) => Object.assign(refuse(409, 'the file changed on the node since it was read'), { more: { ...shown(name, at.text), hash: at.hash } });
+
+  function assertText(name, text) {
+    const lf = plain(text);
+    if (name !== 'config') return assertConversations(lf);
+    const doc = parseText(lf), data = doc.toJS() ?? {};
+    try { check(data); } catch (e) {
+      const agent = /agent "([^"]+)"/.exec(e.message)?.[1];
+      const key = agent ? ['agents', agent] : /node_name/.test(e.message) ? ['node_name'] : /language/.test(e.message) ? ['language'] : ['agents'];
+      throw refusedText(e.message, lineOf(doc, lf, key));
+    }
+  }
+  // `next` in place of `at.text`: checked, the old kept, marked for the start, refused if the file moved meanwhile.
+  async function put(name, at, next, device, verb) {
+    assertText(name, next);
+    if (next === at.text) return { ...(await file(name)), unchanged: true };
+    const tmp = `${at.file}.tmp-app`;
+    let undo = null;
+    try {
+      await writeFile(tmp, next, 'utf8');
+      // The file before this save is good unless it still holds changes no start has run.
+      const proven = name !== 'config' || !(state(YAML.parseDocument(at.text).toJS() ?? {}).pending.length);
+      const kept = at.text ? await backup(at.file, now, edits?.marked()) : null;
+      if (kept) undo = edits?.saving(name, { backup: kept, hash: textHash(next), proven }) ?? null;
+      if (await readFile(at.file, 'utf8').catch(() => '') !== at.text) throw changedSince(name, await textOf(name));
+      await replaceFile(tmp, at.file);
+      undo = null;
+    } finally {
+      undo?.();
+      await unlink(tmp).catch(() => {});
+    }
+    statCache.forget(at.file);
+    await record(device, '', `${name}.yaml ${verb}`);
+    return file(name);
+  }
+  // A write of conversations.yaml holds the spine's own turn at it, so neither is lost.
+  const ownTurn = (name, work) => inTurn(() => (name === 'conversations' && writeState ? mutateState(writeState, work) : work()));
+  function save(body, device) {
+    const name = body?.name;
+    return ownTurn(name, async () => {
+      const at = await textOf(name);
+      if (typeof body.text !== 'string' || typeof body.hash !== 'string') throw refuse(400, 'send name, text and the hash it was read with');
+      if (body.hash !== at.hash) throw changedSince(name, at);
+      const current = plain(at.text);
+      const { text, items } = unmaskText(plain(body.text), current, name);
+      try { return await put(name, at, asFile(text, at.text), device, 'saved'); }
+      catch (e) { if (e?.refused) e.message = scrub(e.message, items); throw e; }
+    });
+  }
+  function restore(body, device) {
+    const name = body?.name;
+    return ownTurn(name, async () => {
+      const at = await textOf(name);
+      if (typeof body.hash !== 'string' || !VERSION.test(body.id ?? '')) throw refuse(400, 'send name, id and hash');
+      if (body.hash !== at.hash) throw changedSince(name, at);
+      const old = await readFile(`${at.file}.bak-app-${body.id}`, 'utf8').catch((e) => { if (e.code === 'ENOENT') throw refuse(404, 'no such version'); throw e; });
+      return put(name, at, old, device, `restored to ${body.id}`);
+    });
+  }
+
   let queue = Promise.resolve();   // one write at a time
   const inTurn = (work) => {
     const done = queue.then(work);
     queue = done.catch(() => {});
     return done;
   };
-  return { read, write: (body, device) => inTurn(() => apply(body, device)), entry: (method, body, device) => inTurn(() => change(method, body, device)) };
+  return { read, write: (body, device) => inTurn(() => apply(body, device)), entry: (method, body, device) => inTurn(() => change(method, body, device)), file, save, restore };
 }

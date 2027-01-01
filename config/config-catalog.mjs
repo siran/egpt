@@ -123,7 +123,7 @@ const MESSAGE_LABELS = {
   secret_changed: ['A secret changed', 'Cambió un secreto'], secret_opened: ['Secrets page opened', 'Se abrió la página de secretos'],
   public_error: ['A public being failed', 'Falló un asistente público'], drain_waiting: ['Restart is waiting', 'El reinicio está esperando'],
   config_refused: ['Settings change refused', 'Cambio de ajustes rechazado'], sync_refused: ['Sync stays off', 'La sincronización sigue apagada'],
-  folder_mixed: ['Two chats in one folder', 'Dos chats en una carpeta'], untranscribed_notes: ['Voice notes without text', 'Notas de voz sin texto'],
+  config_returned: ['A saved file taken back', 'Archivo guardado revertido'], folder_mixed: ['Two chats in one folder', 'Dos chats en una carpeta'], untranscribed_notes: ['Voice notes without text', 'Notas de voz sin texto'],
   background_unanswered: ['Background work unanswered', 'Trabajo en segundo plano sin respuesta'], login_captcha: ['Sign-in blocked by a captcha', 'Inicio de sesión bloqueado por un captcha'],
   compacted: ['Context compacted', 'Contexto compactado'], compaction_frame: ['Compaction warning frame', 'Marco del aviso de compactación'],
 };

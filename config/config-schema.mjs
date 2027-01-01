@@ -4568,6 +4568,12 @@ export const CONFIG_SCHEMA = {
         (goes to admin_channel, once at start)
         {node}  this node's name (node_name)
         {why}  what keeps sync off (config sync)
+      config_returned
+        "{node} · ⚠ the node did not start with the saved {file}: the earlier version is back, the saved one is kept as {kept}."
+        (goes to admin_channel, at a start that took a saved file back)
+        {node}  this node's name (node_name)
+        {file}  the file
+        {kept}  the name the saved one is kept under
       folder_mixed
         "{node} · ⚠ two chats in one folder, {folder}: {chat} and {other}. Nothing was moved; separate them by hand."
         (goes to admin_channel, once per pair of chats while the node runs)

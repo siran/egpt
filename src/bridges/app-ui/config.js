@@ -1,13 +1,14 @@
 // config.js — Node settings (#/config): config.yaml of the node of this page, one option at a time (GET/PUT /app/config,
 // an operator device's). Groups that fold, a search over names, keys and help, "advanced" behind its own fold; named maps
 // (beings, profiles, engines) as entries that fold, engines and profiles added, renamed and removed (/app/config/entries);
-// secrets and personal values are replaced, never shown; a change that waits for a restart is said once, with the restart.
+// secrets and personal values are replaced, never shown; a change that waits for a restart is said once, with the restart
+// (restart.js). The files as text are their own page (config-files.js).
 import { api } from './api.js';
 import { h, header, showError, clearError } from './dom.js';
+import { restartBanner } from './restart.js';
 import { t, lang, num } from './i18n.js';
 import { fold } from './match.js';
 
-const POLL_MS = 3000, GIVE_UP_MS = 5 * 60_000;
 const said = (x) => x?.[lang()] ?? x?.en ?? '';
 const shownPath = (path) => (Array.isArray(path) ? path.join('.') : path);
 const keyOf = (path) => JSON.stringify(path);
@@ -32,10 +33,11 @@ export function configView() {
   const where = h('p', { class: 'cfg-node' });
   const atOnce = h('p', { class: 'cfg-warn', hidden: true }, t('This node restarts by itself: saving a setting marked “restarts the node” restarts it at once, after the running replies.'));
   const search = h('input', { type: 'search', class: 'search cfg-search', placeholder: t('Search settings'), 'aria-label': t('Search settings') });
-  const banner = h('div', { class: 'cfg-pending', role: 'status', hidden: true });
+  const flow = restartBanner({ done: (r) => build(r) });
   const list = h('div', { class: 'cfg-groups' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const none = h('p', { class: 'muted pad', hidden: true }, t('No setting matches.'));
-  let gone = false, data = null, timer = null, restarting = 0, asking = false, stalled = false;
+  let gone = false, data = null;
+  const files = h('a', { class: 'card cfg-files', href: '#/config/advanced' }, h('strong', {}, t('Advanced: edit the files')), h('span', { class: 'muted small' }, t('config.yaml and conversations.yaml as text')));
   const rows = new Map();     // keyOf(path) → { opt, el, note, asking }
   const folds = [];           // one per group: { el, plain, adv, more, kids: [entries], tools: [add forms] }
   const opened = new Set();   // folds the person opened, kept while searching and across a reload
@@ -69,8 +71,8 @@ export function configView() {
       if (auto !== r.auto_restart) redrawAll();
       row.note = [r.option.outside ? t('Saved.') : r.applies === 'restart' ? t('Saved. It needs a restart.') : t('Saved. It applies now.'), 'ok'];
       draw(row);
-      drawBanner();
-      if (data.auto_restart && data.pending.length) waitRestart();
+      flow.set(data);
+      if (data.auto_restart && data.pending.length) flow.wait();
     } catch (e) {
       if (gone) return;
       // a 409 reloads the page's rows: the word goes on the one now shown
@@ -181,44 +183,6 @@ export function configView() {
     for (const row of rows.values()) draw(row);
   }
 
-  // ── what waits for a restart ──
-  function drawBanner() {
-    const n = data?.pending.length ?? 0;
-    banner.hidden = !n && !restarting;
-    const waiting = !!restarting && !stalled;
-    banner.replaceChildren(
-      h('p', {}, waiting ? t('Restarting… waiting for the node to come back.') : stalled ? t('The node has not answered yet. Look at eGPT Logs.')
-        : n === 1 ? t('1 change waits for a restart.') : t('{n} changes wait for a restart.', { n })),
-      n ? h('p', { class: 'small muted' }, data.pending.join(', ')) : '',
-      waiting ? '' : stalled ? button(t('Check again'), null, 'again', () => { stalled = false; restarting = Date.now() - GIVE_UP_MS; poll(); drawBanner(); })
-        : data.auto_restart ? h('p', { class: 'small' }, t('The node restarts by itself.'))
-        : asking ? h('div', {}, h('p', {}, t('Restart the node? It waits for running replies, then comes back in about a minute.')),
-          h('div', { class: 'row-btns' }, button(t('Restart'), null, 'go', restart), button(t('Cancel'), null, 'no', () => { asking = false; drawBanner(); })))
-          : button(t('Restart'), null, 'ask', () => { asking = true; drawBanner(); }));
-  }
-  function waitRestart() {
-    restarting = Date.now(); stalled = false;
-    drawBanner();
-    clearTimeout(timer);
-    timer = setTimeout(poll, POLL_MS);
-  }
-  async function restart() {
-    asking = false;
-    try { await api('node/restart', { method: 'POST', body: { confirm: true } }); } catch (e) { drawBanner(); return showError(e); }
-    if (!gone) waitRestart();
-  }
-  // Done once the node answers with nothing pending: until then it is draining, away, or coming up.
-  async function poll() {
-    clearTimeout(timer);
-    try {
-      const r = await api('config');
-      if (gone) return;
-      if (!r.pending.length) { restarting = 0; clearError(); return build(r); }
-    } catch { if (gone) return; }
-    if (Date.now() - restarting >= GIVE_UP_MS) { stalled = true; return drawBanner(); }
-    timer = setTimeout(poll, POLL_MS);
-  }
-
   // ── adding, renaming and removing an engine or a profile ──
   // A small form that asks before it sends: form(ask) builds it, ask(question, method, body) shows the question.
   function operation(id, build_) {
@@ -237,7 +201,7 @@ export function configView() {
         if (gone) return;
         if (body.name) opened.add(keyOf([...(body.list ?? body.path.slice(0, -1)), body.name]));
         build(r);
-        if (r.auto_restart && r.pending.length) waitRestart();
+        if (r.auto_restart && r.pending.length) flow.wait();
       } catch (e) {
         if (gone) return;
         note = t('Not saved: {error}', { error: e.message });
@@ -318,7 +282,7 @@ export function configView() {
     list.replaceChildren(...folds.map((f) => f.el));
     atOnce.hidden = !data.auto_restart;
     filter();
-    drawBanner();
+    flow.set(data);
   }
   function filter() {
     const words = fold(search.value).split(/\s+/).filter(Boolean);
@@ -354,8 +318,8 @@ export function configView() {
   }
   const el = h('section', { class: 'view' },
     header(title, { back: '#/status', actions: [h('button', { type: 'button', class: 'btn', onclick: load }, t('Refresh'))] }),
-    banner,   // beside the list, not over it: it stays in sight and hides nothing
-    h('div', { class: 'scroll' }, h('div', { class: 'cfg' }, where, atOnce, search, list, none)));
+    flow.el,   // beside the list, not over it: it stays in sight and hides nothing
+    h('div', { class: 'scroll' }, h('div', { class: 'cfg' }, where, atOnce, files, search, list, none)));
   load();
-  return { el, dispose() { gone = true; clearTimeout(timer); } };
+  return { el, dispose() { gone = true; flow.dispose(); } };
 }
