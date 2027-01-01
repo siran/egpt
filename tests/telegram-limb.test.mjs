@@ -205,6 +205,16 @@ describe('telegram limb — inbound', () => {
     bridge.stop();
   });
 
+  it('the files of an album say which one they are (from.album); a lone message says none', async () => {
+    const api = fakeApi();
+    const { bridge, incoming } = start(api);
+    await bridge.startupReady;
+    api.updates(privateMsg({ message_id: 20, media_group_id: '555', text: 'uno' }), privateMsg({ message_id: 21, media_group_id: '555', text: 'dos' }), privateMsg({ message_id: 22 }));
+    await until(() => expect(incoming).toHaveLength(3));
+    expect(incoming.map((i) => i.from.album)).toEqual(['555', '555', undefined]);
+    bridge.stop();
+  });
+
   // contract 7.1
   it('authorization is networks.telegram.allowed_users by numeric id — anyone else is not authorized', async () => {
     const api = fakeApi();

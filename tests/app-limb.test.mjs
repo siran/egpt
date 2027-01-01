@@ -1370,6 +1370,23 @@ describe('doors (v0.3; v1.3: the app as a client of the chat)', () => {
     expect(posted.map((p) => p.document)).toEqual([true, undefined]);
   });
 
+  it('a Send of several files through a door: each upload is announced (doorBatch) and told whether it was posted', async () => {
+    const h = host();
+    const root = await mkdtemp(join(tmpdir(), 'egpt-app-door-batch-'));
+    live.push(() => rm(root, { recursive: true, force: true }));
+    const told = [];
+    const doorBatch = async (chatId, batch) => ({ done: (posted) => told.push([chatId, batch.index, batch.count, posted]) });
+    let sends = 0;
+    const doorSend = async (p) => { if (++sends === 2) throw new Error('beeper down'); return h.doorSend(p); };
+    const L = await limb({ ...h, doorSend, doorBatch, mediaDir: join(root, 'uploads') });
+    const token = await L.pair();
+    const { id } = await (await L.call('POST', 'chats', { being: 'e', conversation: 'whatsapp/grp@g.us' })).json();
+    const up = (index) => fetch(`${L.base}chats/${encodeURIComponent(id)}/files`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/jpeg', 'X-Filename': `f${index}.jpg`, 'X-Caption': '', 'X-Batch': 'batch-id-00000000009', 'X-Batch-Count': '2', 'X-Batch-Index': String(index) }, body: 'jpeg' });
+    expect((await up(0)).status).toBe(200);
+    expect((await up(1)).status).toBe(502);
+    expect(told).toEqual([[id, 0, 2, true], [id, 1, 2, false]]);
+  });
+
   describe('GET /app/search?q=&limit=: the words in the messages of the conversations GET /app/conversations lists', () => {
     const find = async (call, q, more = '') => (await call('GET', `search?q=${encodeURIComponent(q)}${more}`));
     const hits = async (call, q, more) => (await (await find(call, q, more)).json()).results.map((r) => [r.who, r.text]);

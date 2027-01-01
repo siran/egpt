@@ -12,10 +12,12 @@ const BAD_FETCH_PORTS = new Set([
 ]);
 
 // Probe-then-close raced other workers' listen(0) for the same port (a limb went inert, its fetch hit another
-// file's server). Each worker slot draws from its own slice above the ephemeral range, never twice.
-const SLICE = 1000, FIRST = 20000;
+// file's server). Each worker slot, of each shard, draws from its own slice above the ephemeral range, never twice.
+const SLICE = 1000, FIRST = 20000, SLICES = 30;
 const slot = (Number(process.env.VITEST_POOL_ID) || (process.pid % 16) + 1) - 1;
-const base = FIRST + (slot % 30) * SLICE;
+const [shard, shards] = (process.env.EGPT_TEST_SHARD ?? '1/1').split('/').map(Number);
+const each = Math.max(1, Math.floor(SLICES / shards));
+const base = FIRST + (((shard - 1) * each + (slot % each)) % SLICES) * SLICE;
 const handedOut = new Set();
 
 export function freeSafeHttpPort() {

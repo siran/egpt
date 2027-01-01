@@ -392,6 +392,7 @@ export async function startAppBridge({
   onAskFiled = null,          // (fn(ask)): each open question the node files (boot: the ingest asks' add), so a /question's event can wait for it
   askWaitMs = 5000,
   onReacted = null,           // (fn({ chatId, msgId, being, emoji, remove, account })): each reaction the spine places or takes off (sender.mjs makeOutbound)
+  doorBatch = null,           // async (chatId, { id, count }) → { done(posted) }: one file of a door batch is coming (batches.mjs)
   doorSend = null,            // async ({ chatId, text, file, document, replyTo }) → { id }: a door's line (file: a path, text its caption; replyTo: the chat's id of the message it answers) posted in its chat as the operator; throws
   doorReact = null,           // async ({ chatId, msgId, emoji, on }): the operator's reaction on a door's message, in its chat (msgId: the chat's own id of it); throws
   toOgg = null,               // null: a voice note is posted as it came
@@ -1058,14 +1059,17 @@ export async function startAppBridge({
     const wait = guestWait(who, now());
     if (wait) { req.resume(); return tooMany(res, wait); }
     const voice = headerText(req, 'x-voice') === '1';
-    const reply = door ? throughDoor(chat, req, name, caption, voice, headerText(req, 'x-document') === '1') : receive(chat, who, device, req, name, caption, batch, voice);
+    const reply = door ? throughDoor(chat, req, name, caption, voice, headerText(req, 'x-document') === '1', batch) : receive(chat, who, device, req, name, caption, batch, voice);
     if (key) posted.keep(key, reply, now());
     return answer(res, reply);
   }
 
   // Posted under its own name, one message each, then dropped. A voice note goes as Opus/ogg, even an ogg: a
   // phone's may start at a page WhatsApp refuses.
-  async function throughDoor(chat, req, name, caption, voice = false, document = false) {
+  async function throughDoor(chat, req, name, caption, voice = false, document = false, batch = null) {
+    // A Send's files go one message each; the being's turn waits for all of them.
+    const part = batch && !voice ? await doorBatch?.(chat.chatId, batch)?.catch((e) => { log(`${chat.chatId}: batch ${batch.id} not announced — ${e?.message ?? e}`); return null; }) : null;
+    let posted = false;
     const dir = join(mediaDir, `${now()}-${randomBytes(6).toString('hex')}`);
     let path = join(dir, name.replace(/[<>:"|?*\x00-\x1f]/g, '_'));
     try {
@@ -1078,8 +1082,13 @@ export async function startAppBridge({
         try { await mkdir(join(dir, 'ogg')); await toOgg(path, ogg); path = ogg; name = basename(ogg); mime = 'audio/ogg'; size = (await stat(ogg)).size; }
         catch (e) { log(`${chat.chatId}: voice note not converted to ogg (${e?.message ?? e}) — posted as it came`); }
       }
-      return await viaDoor(chat, { text: caption, file: { path, name, size, mime, document } });
-    } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
+      const r = await viaDoor(chat, { text: caption, file: { path, name, size, mime, document } });
+      posted = true;
+      return r;
+    } finally {
+      part?.done(posted);
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   // A Send of several files is one line to the being, in index order, once all are saved or batchIdleMs passes idle.
