@@ -182,7 +182,7 @@ button { font: inherit; color: inherit; }
 .people > .chips[hidden] { display: none; }
 .people .chip.clear { background: none; color: var(--muted); text-decoration: underline; }
 /* the chats list: the search and ⋮ on top, its menu under ⋮, the + over the list's end */
-.view.chats { position: relative; }
+.view:is(.chats, .linksv) { position: relative; }
 .bar.top { position: relative; justify-content: flex-end; }
 .bar.top .search { flex: 1; min-width: 0; min-height: 40px; border-radius: 999px; padding-inline: 16px; }
 .bar.top .search[hidden] { display: none; }
