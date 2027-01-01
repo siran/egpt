@@ -181,6 +181,17 @@ describe('Today (#/today)', () => {
     });
   });
 
+  it('a chat read on another device leaves New: the marks come by the stream Today holds', async () => {
+    routes['/app/seen'] = { seen: {} };
+    const { v, fresh } = await open({ chats: [chat(1)] });
+    expect(fresh.title).toBe('New1');
+    routes['/app/seen'] = { seen: { 'app:c1': [1000, 1] } };
+    streams.find((s) => s.url.includes('seen=1')).onmessage({ data: JSON.stringify({ seen_changed: { marks: routes['/app/seen'].seen, chats: ['app:c1'] } }) });
+    await flush();
+    expect(fresh.el.find((e) => e.tagName === 'h2').text()).toBe('New0');
+    v.dispose();
+  });
+
   describe('What the beings did', () => {
     it('running first, then finished today (not yesterday), at most 5; the count of all; See all to #/work', async () => {
       const work = [task('r', 'running'), task('d1', 'done', { ended_ts: T - 60 * min }), task('d2', 'done', { ended_ts: T - 30 * min }), task('f', 'failed', { ended_ts: T - 90 * min }),
@@ -199,7 +210,7 @@ describe('Today (#/today)', () => {
       const { v, did } = await open();
       expect(did.el.text()).toContain('No background work.');
       expect(did.title).toBe('What the beings did0');
-      streams.find((s) => s.url === '/app/events?node_work=1').onmessage({ data: JSON.stringify({ node_work: task('n', 'running', { started_ts: T }) }) });
+      streams.find((s) => s.url === '/app/events?node_work=1&seen=1').onmessage({ data: JSON.stringify({ node_work: task('n', 'running', { started_ts: T }) }) });
       expect(did.el.text()).toContain('task n');
       expect(did.el.find((e) => e.tagName === 'h2').text()).toBe('What the beings did1');
       v.dispose();

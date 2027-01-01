@@ -4,7 +4,7 @@ import { h, header, whenShort, dayKey, showError, face, tabbed, chipRow, toaster
 import { linkedNodes, toListNode, canMerge, nodeReader, mergeRows } from './nodes.js';
 import { netIcon, netLabel } from './net.js';
 import { icon } from './icons.js';
-import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow, markAll, tellAllRead } from './unread.js';
+import { loadSeen, firstUse, firstUseOf, freshOf, unreadMark, markRow, markAll, tellAllRead, syncMarks, onMarks, hearMarks } from './unread.js';
 import { searcher, hitRow, filterChips, openAt, hitJson, MIN_CHARS } from './find.js';
 import { saved } from './saved.js';
 import { archiveStore, rowMenu } from './archive.js';
@@ -543,17 +543,24 @@ export function chatsView() {
         seen.then(() => (guest ? null : api(path))).then((v) => { if (gone || !v) return; counts[what] = of(v); sayCounts(); store(); }).catch(() => {});
       }
       seen.then(() => readNodes());
+      // A new device asks for the shared marks beside the list; unanswered, it counts nothing yet.
+      const shared = guest || loadSeen().init ? null : syncMarks();
       const [chats, all] = await Promise.all([api('chats'), guest ? null : api('conversations').catch((e) => seen.then(() => { if (guest) return null; throw e; }))]);
       await seen;
       if (gone) return;
       const convs = guest ? null : all;
       const now = JSON.stringify([chats, convs, beings]);
-      if (now === last) return;
+      if (now === last && marks.init) return;
       last = now;
       kept = { chats, convs, guest, beings };
       store();
       items = itemsOf(chats, convs);
-      firstUse(marks, items);
+      if (!shared || await shared !== 'away') {
+        if (gone) return;
+        Object.assign(marks, loadSeen());
+        firstUse(marks, items);
+      }
+      if (gone) return;
       draw();
     } catch (e) {
       if (gone) return;
@@ -586,7 +593,9 @@ export function chatsView() {
   const onBack = () => { seen = readStatus(); loadPins(); readSaved(); finder.again(); onShow(); };
   let es = null, soon = null, retry = null;
   const later = () => { clearTimeout(soon); soon = setTimeout(load, 300); };
-  const onShow = () => { if (!document.hidden) { clearTimeout(soon); if (last) draw(); load(); readNodes(true); if (!es) connect(); } };
+  const share = () => { if (!gone && !guest) syncMarks().catch(showError); };
+  const unheard = onMarks(() => { Object.assign(marks, loadSeen()); if (last) draw(); });
+  const onShow = () => { if (!document.hidden) { clearTimeout(soon); if (last) draw(); load(); share(); readNodes(true); if (!es) connect(); } };
   // The app's WebView was only hidden, so no visibilitychange fires.
   const onShown = async () => {
     Object.assign(marks, loadSeen());
@@ -601,9 +610,9 @@ export function chatsView() {
     clearTimeout(retry);
     if (typeof EventSource === 'undefined') return;
     es?.close();
-    es = new EventSource(`${BASE}events${guest ? '' : '?chats=1'}`);
-    es.onmessage = later;
-    es.onopen = later;
+    es = new EventSource(`${BASE}events${guest ? '' : '?chats=1&seen=1'}`);
+    es.onmessage = (e) => { if (!e?.data?.startsWith('{"seen_changed"') || !hearMarks(JSON.parse(e.data))) later(); };
+    es.onopen = () => { later(); share(); };
     es.onerror = () => {
       if (es?.readyState !== EventSource.CLOSED) return;
       es = null;
@@ -616,7 +625,7 @@ export function chatsView() {
   window.addEventListener('egpt-back', onBack);
   window.addEventListener('egpt-shown', onShown);
   load();
-  const stop = () => { clearTimeout(soon); clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('online', onShow); window.removeEventListener('egpt-back', onBack); window.removeEventListener('egpt-shown', onShown); clearInterval(tick); reader?.dispose(); };
+  const stop = () => { clearTimeout(soon); clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('online', onShow); window.removeEventListener('egpt-back', onBack); window.removeEventListener('egpt-shown', onShown); clearInterval(tick); reader?.dispose(); unheard(); };
   // Android's Back (app.js).
   const back = () => {
     if (dock.cancel()) return true;

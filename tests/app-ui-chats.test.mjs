@@ -948,7 +948,7 @@ describe('the list is live: no reload button, no blank on open', () => {
   it('an event from the node re-reads the list, once for a burst; the stream asks for conversation ticks (an operator\'s alone)', async () => {
     const { v, names } = await show();
     await flush();
-    expect(sources.map((s) => s.url)).toEqual(['/app/events?chats=1']);
+    expect(sources.map((s) => s.url)).toEqual(['/app/events?chats=1&seen=1']);
     const before = fetched.filter((u) => u === '/app/chats').length;
     convs.push({ conversation: 'whatsapp/nueva', title: 'Nueva', surface: 'whatsapp', beings: beings('e'), last_ts: 9500, chat: null });
     for (let i = 0; i < 3; i++) sources[0].onmessage({ data: '{"chats_changed":1}' });
@@ -1347,6 +1347,60 @@ describe('mark all as read', () => {
     expect(marked()).toEqual([]);
     expect(toast(v).find((e) => e.className.startsWith('said')).text()).toBe('1 chat marcado como leído');
     expect(toast(v).find((e) => e.tagName === 'button' && e.text() === 'Deshacer')).toBeTruthy();
+    v.dispose();
+  });
+});
+
+describe('read marks shared with the operator\'s other devices (/app/seen)', () => {
+  let marks, away;
+  const withMarks = () => vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    if (url !== '/app/seen') return node(url, init);
+    fetched.push(url);
+    return away ? json({ error: 'boom' }, 500) : json({ seen: marks });
+  }));
+  const seenStore = () => JSON.parse(store.get('egpt-chats-seen') ?? 'null');
+  beforeEach(() => {
+    marks = {}; away = false;
+    chats = []; convs = [{ conversation: 'signal/z', title: 'Zeta', surface: 'signal', beings: beings('e'), last_ts: 3000, chat: null, in: [3000] }];
+    vi.stubGlobal('EventSource', class { constructor(url) { this.url = url; sources.push(this); } close() {} });
+    sources = [];
+    withMarks();
+  });
+  let sources;
+
+  it('read elsewhere: the event takes the badge off here, without reading the list again', async () => {
+    store.set('egpt-chats-seen', JSON.stringify({ init: true, seen: { 'signal/z': [1000, 1] } }));
+    marks = { 'signal/z': [1000, 1] };
+    const { v, marked } = await show();
+    expect(marked()).toEqual(['Zeta']);
+    const lists = () => fetched.filter((u) => u === '/app/chats').length, before = lists();
+    marks = { 'signal/z': [3000, 1] };
+    sources[0].onmessage({ data: JSON.stringify({ seen_changed: { marks, chats: [] } }) });
+    await flush();
+    expect(marked()).toEqual([]);
+    expect(lists()).toBe(before);
+    v.dispose();
+  });
+
+  it('a new device takes the node\'s marks instead of "all seen"', async () => {
+    marks = { other: [1, 1] };
+    const { v, marked } = await show();
+    expect(marked()).toEqual(['Zeta']);
+    expect(seenStore().seen).toEqual({ other: [1, 1] });
+    v.dispose();
+  });
+
+  it('a new device whose marks do not come counts nothing as seen yet', async () => {
+    away = true;
+    const { v } = await show();
+    expect(seenStore()).toBeNull();
+    v.dispose();
+  });
+
+  it('a guest does not ask', async () => {
+    role = 'guest';
+    const { v } = await show();
+    expect(fetched).not.toContain('/app/seen');
     v.dispose();
   });
 });
