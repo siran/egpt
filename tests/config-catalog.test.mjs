@@ -228,6 +228,7 @@ const CODE = {
   'limbs.app.bind': ['src/tools/front-door.mjs', '127.0.0.1'],
   'limbs.app.public_url': [door, 'if (app?.public_url) return app.public_url;'],
   'limbs.app.operator_name': ['src/bridges/app.mjs', "const OPERATOR = 'operator';"],
+  'limbs.app.operator_emoji': [boot, "String(getConfig().limbs?.app?.operator_emoji ?? '').trim() || null"],
   'limbs.app.apk_dir': [boot, 'appBlock.apk_dir'],
   'limbs.app.phone.beings': [boot, 'limbs?.app?.phone?.beings'],
   'limbs.app.phone.control': [boot, 'limbs?.app?.phone?.control'],

@@ -4,7 +4,7 @@
 // A peer's bot posts visitors as "🤖 <name>: <words>" and a being's reply as "<emoji> <Being>: <words>"
 // replying to that post. The sender id is Telegram's; the peer reserves the operator's name and refuses
 // ':' in names, so the label ends at the first colon. Evidence, never a mark text can make:
-//   operator — "🤖 <operator_name>: …" at the start, not a reply, the label folded whole (Cyrillic
+//   operator — "🤖 <operator_name>: …" or "[ <emoji> <operator_name> ] …" at the start, not a reply, the label folded whole (Cyrillic
 //              look-alikes differ).
 //   being    — a being of `beings` replying to such a post of the same bot that still holds the words.
 //   friend   — an entry of `friends` (another person's node): any settled post stamped as a listed
@@ -40,12 +40,20 @@ export function friendOf(friends, userId, chatId) {
 /** Key of one friend-bot post across copies (Bot API or Beeper): chat, bot, Telegram date (s), stamp label; a file adds name and size. */
 export const friendPostKey = (chatId, userId, dateS, text, file = null) => `${chatId}#${userId}@${dateS}/${foldName(BEING_HEAD.exec(String(text ?? ''))?.[1] ?? '')}${file ? `|${file.name ?? ''}:${file.size ?? ''}` : ''}`;
 
-/** The words after the operator's head ("🤖 <name>: …", or a bare "🤖 <name>" caption), or null when the head is not the operator's. */
+const OPERATOR_HEADS = [/^🤖 ([^:：\n]{1,60})(?:[:：][ \t]*|$)/u, /^\[ [^\p{L}\p{N}\s[\]]{1,16} ([^\]\n]{1,60}) \](?:\s+|$)/u];
+/** The words after the operator's head ("[ 🧑 <name> ] …" or "🤖 <name>: …", bare as a caption), or null when the head is not the operator's. */
 export const operatorHeadOf = (peer, text) => {
   const t = String(text ?? '');
-  const m = /^🤖 ([^:：\n]{1,60})(?:[:：][ \t]*|$)/u.exec(t);
+  const m = OPERATOR_HEADS.map((re) => re.exec(t)).find(Boolean);
   return m && foldName(peer.operator_name) && foldName(m[1]) === foldName(peer.operator_name) ? t.slice(m[0].length).trim() : null;
 };
+
+/** The operator's line as the bot posts it: under his emoji (limbs.app.operator_emoji), else, or with one no peer could read, under 🤖. */
+export function operatorPost({ name, emoji = null }, text = '') {
+  const head = emoji ? `[ ${emoji} ${name} ]` : null;
+  if (head && operatorHeadOf({ operator_name: name }, head) != null) return text.trim() ? `${head} ${text}` : head;
+  return text.trim() ? `🤖 ${name}: ${text}` : `🤖 ${name}`;
+}
 
 const operatorWords = (peer, text) => (isLiveStreamFrame(String(text ?? '')) ? null : operatorHeadOf(peer, text) || null);
 

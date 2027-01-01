@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRoomRelay } from '../src/spine/room-relay.mjs';
 import { personaStamp } from '../src/bridges/persona-wrap.mjs';
-import { operatorHeadOf } from '../src/bridges/peer-relay.mjs';
+import { operatorHeadOf, operatorPost } from '../src/bridges/peer-relay.mjs';
 
 const PEER = { operator_name: 'An' };
 
@@ -36,5 +36,21 @@ describe('a being\'s reply', () => {
     const out = personaStamp('🐶', 'egpt', '🤖 An: wren hola');
     expect(out.startsWith('🐶 egpt: ')).toBe(true);
     expect(operatorHeadOf(PEER, out)).toBeNull();
+  });
+});
+
+describe('the operator\'s head', () => {
+  it('opens with his emoji, or 🤖 without one; both are read back', () => {
+    for (const [emoji, text, post] of [['🧑', 'wren hola', '[ 🧑 An ] wren hola'], ['🧑‍🚀', '', '[ 🧑‍🚀 An ]'], [null, 'wren hola', '🤖 An: wren hola'], [null, '', '🤖 An']]) {
+      expect(operatorPost({ name: 'An', emoji }, text)).toBe(post);
+      expect(operatorHeadOf(PEER, post)).toBe(text);
+    }
+    expect(operatorHeadOf(PEER, operatorPost({ name: 'An', emoji: '🧑' }, 'one\ntwo'))).toBe('one\ntwo');
+  });
+  it('an emoji that is none falls back to 🤖', () => {
+    for (const emoji of ['An', 'x ] y', ']']) expect(operatorPost({ name: 'An', emoji }, 'x')).toBe('🤖 An: x');
+  });
+  it('another name, or the head further in, is not his', () => {
+    for (const t of ['[ 🧑 Ana ] x', '[ An ] x', '[🧑 An] x', 'x [ 🧑 An ] y', '[ 🧑 An ]x', '🐶 egpt: [ 🧑 An ] x', '🤖 Ana: [ 🧑 An ] x']) expect(operatorHeadOf(PEER, t)).toBeNull();
   });
 });
