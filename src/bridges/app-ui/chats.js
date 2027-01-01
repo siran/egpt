@@ -11,6 +11,7 @@ import { archiveStore, rowMenu } from './archive.js';
 import { press } from './press.js';
 import { isOffline, lastAnswer, unanswered, savedCopy, offlineBadge, WAIT_MS } from './offline.js';
 import { t } from './i18n.js';
+import { voiceDock, voiceNotes, rowMic, ownChat, voiceButtons } from './voicebuttons.js';
 
 export const chatHref = (id) => `#/chat/${encodeURIComponent(id)}`;
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -163,10 +164,12 @@ export function chatsView() {
   const readButton = h('button', { type: 'button', class: 'icon readall', hidden: true, 'aria-label': readLabel, title: readLabel, onclick: () => readAll() }, icon('check-check'));
   const menu = rowMenu({ pane: () => el }), holding = press();
   const toast = toaster();
+  const fab = h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus'));
+  const dock = voiceDock({ toast, fab, open: (id) => location.assign(chatHref(id)) });
   const el = h('section', { class: 'view chats' },
     h('header', { class: 'bar top' }, search, offlineBadge(), readButton, filterButton, more, top.el),
     filterBar, filters, h('div', { class: 'scroll', onscroll: holding.stop, onwheel: () => menu.close() }, list),
-    h('a', { class: 'fab', href: '#/new', 'aria-label': t('New chat'), title: t('New chat') }, icon('plus')), toast.el, menu.el);
+    fab, dock.strip, dock.bar, toast.el, menu.el);
   let sort = stored(SORT_KEY, (v) => (SORTS.some(([k]) => k === v) ? v : 'recent'), 'recent');
   const book = pinBook(() => { if (!gone && last) draw(); }), pins = book.keys;
   const pinKeys = (i) => (i.own && !i.start ? [i.key, beingKey(i.at?.[0].node ?? null, i.own)] : [i.key]);
@@ -274,6 +277,7 @@ export function chatsView() {
         entry(t('Sort'), openSort, [SORTS.find(([k]) => k === sort)[1](), ' ', icon('chevron-right')], readRow.length ? {} : { class: 'sep' }),
         ...(pinned < 2 ? [] : [entry(ordering ? t('Done reordering') : t('Reorder pinned'), () => { ordering = !ordering; draw(); })])]),
       entry(t('Nodes'), go('#/status'), names.filter(Boolean).join(' · ') || null, { class: 'sep' }),
+      entry(t('Voice buttons…'), go('#/voice-buttons')),
       ...(switching ? [entry(t('Switch node'), () => n.pickNode())] : []),
     ], more);
     more.setAttribute('aria-expanded', 'true');
@@ -444,7 +448,9 @@ export function chatsView() {
     h('button', { type: 'button', class: 'btn', onclick: () => choose({ unread: false, net: null }) }, t('Show all')));
   let drawn = '';
   let speaking = [];
+  const drawDock = () => dock.draw(beings, kept?.chats);
   function draw() {
+    drawDock();
     const q = fold(search.value.trim());
     const linked = guest ? [] : linkedNodes();
     speaking = guest ? [] : [...beings, ...linked.flatMap((n) => n.beings)];
@@ -520,6 +526,7 @@ export function chatsView() {
   search.addEventListener('input', () => { finder.ask(search.value); draw(); });
   const recount = () => { drawn = ''; draw(); };
   window.addEventListener('egpt-count', recount);
+  window.addEventListener('egpt-voice-buttons', drawDock);
   const nodesChanged = () => { if (last) { sayCounts(); draw(); } readNodes(); };
   window.addEventListener('egpt-beings', nodesChanged);
 
@@ -612,6 +619,7 @@ export function chatsView() {
   const stop = () => { clearTimeout(soon); clearTimeout(retry); es?.close(); es = null; document.removeEventListener('visibilitychange', onShow); window.removeEventListener('online', onShow); window.removeEventListener('egpt-back', onBack); window.removeEventListener('egpt-shown', onShown); clearInterval(tick); reader?.dispose(); };
   // Android's Back (app.js).
   const back = () => {
+    if (dock.cancel()) return true;
     const open = [menu, top].find((m) => !m.el.hidden);
     if (open) open.close();
     else if (viewing) view(false);
@@ -629,7 +637,7 @@ export function chatsView() {
   }
   // Escape (wide.js); false with no filter to clear.
   const unfilter = () => { if (!filtering) return false; choose({ unread: false, net: null }); return true; };
-  const v = tabbed({ el, back, select, recentEntry, unfilter, dispose() { gone = true; clearTimeout(waited); stop(); book.dispose(); finder.stop(); holding.stop(); toast.hide(); menu.close(); top.close(); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
+  const v = tabbed({ el, back, select, recentEntry, unfilter, dispose() { gone = true; clearTimeout(waited); stop(); dock.dispose(); book.dispose(); finder.stop(); holding.stop(); toast.hide(); menu.close(); top.close(); window.removeEventListener('egpt-voice-buttons', drawDock); window.removeEventListener('egpt-count', recount); window.removeEventListener('egpt-beings', nodesChanged); } });
   if (v.strip) seen.then(() => { v.strip.hidden = guest; });
   return v;
 }
@@ -641,8 +649,12 @@ export function newChatView(handle) {
   const body = h('div', { class: 'list' }, h('p', { class: 'muted pad' }, t('Loading…')));
   const title = h('span', {}, t('New chat'));
   const seek = h('div', { class: 'people', hidden: true });
-  const el = h('section', { class: 'view' }, header(title, { back: handle ? '#/new' : '#/' }), h('div', { class: 'scroll' }, seek, body));
+  const toast = toaster();
+  const notes = handle ? null : voiceNotes({ toast, open: (id) => location.assign(chatHref(id)) });
+  const el = h('section', { class: 'view newchat' }, header(title, { back: handle ? '#/new' : '#/' }), h('div', { class: 'scroll' }, seek, body), notes?.bar, toast.el);
   let gone = false, busy = false;
+  const cachedChats = () => stored(CACHE_KEY, (v) => JSON.parse(v), null)?.chats;
+  const mic = (b) => rowMic(b, (being, from) => notes.take({ ...being, chat: ownChat(cachedChats(), being.handle) ?? voiceButtons().find((x) => x.being === being.handle)?.chat }, from));
 
   async function open(req) {
     if (busy) return;
@@ -732,12 +744,16 @@ export function newChatView(handle) {
         : h('a', { ...attrs, href: `#/new/${encodeURIComponent(b.handle)}` }, ...inside);
     };
     body.replaceChildren(said(t('Who do you want to talk to?')),
-      ...all.map((b) => (guest ? being(b) : h('div', { class: 'item' }, being(b), pinButton(b)))),
+      ...all.map((b) => {
+        const here = !b.at || b.at.here, say = here ? mic(b) : null;
+        return guest && !say ? being(b) : h('div', { class: 'item' }, being(b), say, guest ? null : pinButton(b));
+      }),
       recent,
       ...people.map((p) => h('button', { type: 'button', class: 'row', onclick: () => open({ person: p.id }) },
         h('span', { class: 'avatar' }, icon('user')),
         h('span', { class: 'grow' }, h('span', { class: 'title' }, p.name), h('span', { class: 'sub' }, t('{id} · direct message', { id: p.id }))))));
     if (!all.length && !people.length) body.append(said(t('No one to talk to on this node.')));
+    notes.watch(all.filter((b) => !b.at || b.at.here).map((b) => ({ ...b, chat: ownChat(cachedChats(), b.handle) })));
   }
   function fromCopy(c) {
     if (!live) guest = !!c.guest;
@@ -806,5 +822,5 @@ export function newChatView(handle) {
   load();
   window.addEventListener('egpt-back', load);
   if (who) window.addEventListener('egpt-beings', load);
-  return { el, dispose() { gone = true; clearTimeout(typed); book?.dispose(); window.removeEventListener('egpt-back', load); window.removeEventListener('egpt-beings', load); } };
+  return { el, back: () => !!notes?.cancel(), dispose() { gone = true; clearTimeout(typed); notes?.dispose(); toast.hide(); book?.dispose(); window.removeEventListener('egpt-back', load); window.removeEventListener('egpt-beings', load); } };
 }

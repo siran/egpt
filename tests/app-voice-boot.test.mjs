@@ -122,3 +122,50 @@ describe('a voice note in an app chat, through boot', () => {
     expect(listed.find((f) => f.name === voice.file.name)).toMatchObject({ type: 'audio', from: 'E' });
   });
 });
+
+// The chat list's voice button uploads to the being's own chat (X-Voice), so that chat's being alone must take it.
+describe('a voice note to a being\'s own chat wakes that being alone, through boot', () => {
+  it('no handle, another being\'s spoken name, its @handle, mode accum: one turn each, never the other being\'s', async () => {
+    const { boot } = await import('../src/spine/boot.mjs');
+    const { emptyState, getContact } = await import('../src/conversations-state.mjs');
+    const port = await freeSafeHttpPort();
+    let state = emptyState();
+    const agent = (handle, emoji) => ({ configuration: 'egpt', handles: [handle], voice_handles: [`${handle}voz`], body_emoji: emoji, name: handle });
+    const node = await boot({
+      readConfig: () => ({ node_name: 'kg', user_name: 'John', limbs: { app: { port, operator_name: 'An' } }, agents: { uno: agent('uno', '🐶'), dos: agent('dos', '🐦') } }),
+      startBridge: async () => { throw new Error('no Beeper on this node'); },
+      makeSession: () => ({ sessionId: 's', async turn() { return { text: 'claro', sessionId: 's' }; }, close() {} }),
+      probeEndpoint: async () => ({ ok: false, status: 0 }),
+      loadState: async () => state,
+      writeState: async (s) => { state = s; },
+      ingest: false, tickMs: 0, log: { line: () => {} },
+    });
+    live.push(() => node.stop());
+    const base = `http://127.0.0.1:${port}/app/`;
+    let auth = {};
+    const call = (method, path, body, headers = { 'Content-Type': 'application/json' }) => fetch(`${base}${path}`, { method, headers: { ...headers, ...auth }, body });
+    const { token } = await (await call('POST', 'pair', JSON.stringify({ code: node.appDevices.issue('pixel').code, device: 'Pixel' }))).json();
+    auth = { Authorization: `Bearer ${token}` };
+    const { id } = await (await call('POST', 'chats', JSON.stringify({ being: 'uno' }))).json();
+    const chat = `chats/${encodeURIComponent(id)}`;
+    const stream = sse(`${base}${chat}/events?since=0`, auth);
+    live.push(async () => stream.close());
+    const replies = () => [...new Map(stream.events.filter((e) => e.from && e.from !== 'operator' && e.done).map((e) => [e.id, e.from])).values()];
+
+    let n = 0;
+    const note = async (heard) => {
+      _T.decode = async () => heard;
+      await call('POST', `${chat}/files`, 'opus', { 'Content-Type': 'audio/ogg', 'X-Filename': `voice-${++n}.ogg`, 'X-Voice': '1' });
+      await until(() => expect(replies()).toHaveLength(n));
+    };
+    await note('hola');
+    await note('dosvoz, dime la hora');
+    await note('@dos dime la hora');
+    const { slug } = getContact(state, 'app', id);
+    state.contacts.app[id].agents.uno.mode = 'accum';
+    expect(slug).toBeTruthy();
+    await note('dosvoz otra vez');
+    await note('hola');   // a turn of dos's from the note before would have replied by now
+    expect(replies()).toEqual(['uno', 'uno', 'uno', 'uno', 'uno']);
+  });
+});
