@@ -263,13 +263,15 @@ export function chatView(chatId) {
     return a;
   }
 
+  // The engine wants a tap first, or something else was played meanwhile: the chain just stops.
+  const UNPLAYED = new Set(['NotAllowedError', 'AbortError']);
   function playAfter(is) {
     const ms = [...shown.values()].map((x) => x.m);
     const at = ms.findIndex(is);
     if (at < 0) return;
     for (const n of ms.slice(at + 1)) {
       const f = n.file;
-      if (f && f.ready !== false && !f.failed && isAudio(f)) return void player(f).play()?.catch(showError);
+      if (f && f.ready !== false && !f.failed && isAudio(f)) return void player(f).play()?.catch((e) => { if (!UNPLAYED.has(e?.name)) showError(e); });
       if (speakable(n)) return speak(n);
     }
   }
