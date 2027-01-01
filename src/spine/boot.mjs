@@ -19,6 +19,7 @@ import { createScreenHub } from '../bridges/browser-screen.mjs';
 import { createSecretSessions, createSecretsPage, createSecretsDoor, createSecretLink, secretScreens } from '../bridges/http-secrets.mjs';
 import { startAppBridge, isAppChatId, appChatOf, guestChatId } from '../bridges/app.mjs';
 import { createAppConfig } from './app-config.mjs';
+import { createConfigReturn } from './config-return.mjs';
 import { createAppPeople } from './app-people.mjs';
 import { createAppPics, beeperMediaRoots } from './app-pics.mjs';
 import { createChatMap, beeperDatabases, CHAT_MAP_FILE } from './chat-map.mjs';
@@ -807,7 +808,13 @@ export async function boot({
 
   // Swapped by applyConfig when no restart-only key changed: read through getConfig() or `cfg`
   // at use time.
+  // A text saved from the app's advanced page that the node did not start with is taken back before it is read.
+  const edits = createConfigReturn({ files: { config: CONFIG_YAML_PATH, conversations: CONV_YAML_PATH }, stateFile: join(EGPT_HOME, 'state', 'config-edit.json'), now, log: (m) => log.line?.(`[config-return] ${m}`) });
+  edits.start();
   let cfg = readConfig() ?? {};
+  if (edits.trying('config')) {
+    try { assertConfig(cfg); } catch { if (edits.refused('config')) cfg = readConfig() ?? {}; }
+  }
   const configBootHash = readConfigHash();
   const getConfig = () => cfg;
   // Log-channel lines are config.yaml `system_messages.<kind>`: unset = built-in text, blank = null.
@@ -1856,7 +1863,7 @@ ${more}`, 'utf8');
       // Same exit and drain as /restart, audited.
       restart: async (device) => { await commands.audit({ chatName: 'app', senderName: device }, 'restart'); await announceAndExit(43); },
       // GET/PUT /app/config, audited as /config.
-      config: createAppConfig({ path: CONFIG_YAML_PATH, running: () => cfg, check: assertConfig, audit: (device, path) => commands.audit({ chatName: 'app', senderName: device }, `config ${path}`), log: alog }),
+      config: createAppConfig({ path: CONFIG_YAML_PATH, conversationsPath: CONV_YAML_PATH, writeState: _writeState, edits, running: () => cfg, check: assertConfig, audit: (device, path) => commands.audit({ chatName: 'app', senderName: device }, `config ${path}`), log: alog }),
       beingOf: appBeingOf,
       signsOf: (being) => [cfg.bridge_signature_close ?? '', agentSignatureCloseOf(being)],
       // Every local being; for a guest, those that admit it by id or guest:* (never '*').
@@ -3401,6 +3408,12 @@ ${more}`, 'utf8');
     if (line) Promise.resolve().then(() => noticeToChannel({ configKey: 'admin_channel', text: line, what: 'sync', tag: 'sync' })).catch((e) => log.line?.(`[sync] ${e?.message ?? e}`));
   }
 
+  // What this start took back, once, to the admin chat.
+  for (const { file, kept } of edits.back) {
+    const line = logMsg('config_returned', { file, kept });
+    if (line) Promise.resolve().then(() => noticeToChannel({ configKey: 'admin_channel', text: line, what: 'sync', tag: 'config-return' })).catch((e) => log.line?.(`[config-return] ${e?.message ?? e}`));
+  }
+
   // Drain the outboxes once at boot, for what was left while the spine was down.
   if (ingest) Promise.resolve().then(() => outboxDrain.atBoot({ chatId: selfChatId() })).catch((e) => log.line?.(`[outbox] boot sweep: ${e?.message ?? e}`));
 
@@ -3791,6 +3804,8 @@ ${more}`, 'utf8');
       await addressedWatchers[0].start();
     }
   }
+
+  edits.healthy();   // boot is done: a saved text this start tried is good
 
   return {
     spine, bridge, shellPort, pool, peerNodes,   // shellPort exposed for tests

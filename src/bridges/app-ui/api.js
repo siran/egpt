@@ -30,12 +30,12 @@ const disconnected = (lost) => { document.getElementById('disconnected').hidden 
 
 export async function failure(r) {
   const text = await r.text().catch(() => '');
-  let said = text, own = null, shut = false;   // own: the node's words; shut: this chat takes no line
+  let said = text, own = null, shut = false, rest = null;   // own: the node's words; shut: this chat takes no line; rest: what came beside the words
   try {
     const { error, ...more } = JSON.parse(text);
-    if (error) { own = String(error); shut = more.read_only === true; said = Object.keys(more).length ? `${error} ${JSON.stringify(more)}` : error; }
+    if (error) { own = String(error); rest = more; shut = more.read_only === true; said = Object.keys(more).length ? `${error} ${JSON.stringify(more)}` : error; }
   } catch { /* not JSON: the body as it came */ }
-  return Object.assign(new ApiError(r.status, `HTTP ${r.status}${said ? ` — ${said.slice(0, 500)}` : ''}`), { said: own, shut: shut ? own : null });
+  return Object.assign(new ApiError(r.status, `HTTP ${r.status}${said ? ` — ${said.slice(0, 500)}` : ''}`), { said: own, more: rest, shut: shut ? own : null });
 }
 
 // The node's reason for a chat only the agents' account is in (own-chats.mjs), in the page's language.

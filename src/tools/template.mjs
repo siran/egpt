@@ -53,6 +53,7 @@ export const SYSTEM_MESSAGES = {
   drain_waiting: { vars: { node: NODE, elapsed: 'how long the restart has waited', details: 'the turns and background work it waits for' } },
   config_refused: { vars: { node: NODE, error: 'why the new config.yaml was refused' } },
   sync_refused: { vars: { node: NODE, why: 'what keeps sync off (config sync)' }, note: 'goes to admin_channel, once at start' },
+  config_returned: { vars: { node: NODE, file: 'the file', kept: 'the name the saved one is kept under' }, note: 'goes to admin_channel, at a start that took a saved file back' },
   folder_mixed: { vars: { node: NODE, folder: '<surface>/<folder>', chat: 'the chat whose folder it is', other: 'the other chat its transcripts name' }, note: 'goes to admin_channel, once per pair of chats while the node runs' },
   untranscribed_notes: { vars: { node: NODE, count: 'how many voice notes of the last 7 days have no text', chats: 'the chats they are in, with how many when more than one' }, note: 'once a day, only on a node with a `synced` transcription rung' },
   background_unanswered: { vars: { node: NODE, being: "the being's name", chat: 'the conversation', what: 'the background work', elapsed: 'how long it has run' } },

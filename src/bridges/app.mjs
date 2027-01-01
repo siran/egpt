@@ -25,6 +25,11 @@
 //                                                    path: a dotted string, or segments for an option of a named entry (GET's lists: agents, engines, profiles)
 //   POST /app/config/entries {list, name, type?} · PATCH {path, name, confirm: true} · DELETE {path, confirm: true}
 //                                                    → as GET: an engine or a profile added, renamed (its references with it) or removed; 409 still in use
+//   GET  /app/config/file?name=config|conversations  → {name, text, hash, backups: [{id, at}], returned, pending?, auto_restart?}: the whole file, each secret
+//                                                    as <hidden xxxxxx>; one that does not parse: text null, broken: {error, line}; &version=<id>: that backup
+//   PUT  /app/config/file {name, text, hash}         → as GET: checked, then saved, a kept marker giving its own value back; 400 {error, line?}; 409
+//                                                    {error, text, hash} of the file now; returned: {at, kept} once the node took a save back
+//   POST /app/config/file/restore {name, id, hash}   → as PUT: that backup, checked, the present one kept
 //   GET  /app/chats                                  → [{id, title, being, emoji, last_ts, conversation, surface?, read_only?, in?, last?}]; conversation: null but
 //                                                    in a door (surface: its network; title: the conversation's own name); read_only: why a door takes no line;
 //                                                    in: the times (epoch ms, oldest first, at most 10) of the newest lines from others, people or beings (not
@@ -235,6 +240,7 @@ const REPLY_CLIP = 120;
 const DOOR_RE = /^[a-z0-9][a-z0-9_-]*\.[0-9a-f]{12}$/;   // <being key>.<12 hex of its conversation>
 const GUEST_RE = /^g\.([a-z0-9_-]+)\.([a-z0-9][a-z0-9_-]*)$/;   // g.<guest key>.<being key>
 const DM_RE = /^dm\.([a-z0-9_-]+)$/;                            // never 12 hex: guestKey
+const CONFIG_TEXT_BYTES = 4 * 1024 * 1024;   // a whole conversations.yaml as JSON
 const PERSON_RE = /^~\.[0-9a-f]{12}$/;                           // a door with no being, the operator's
 const HOUR_MS = 3600_000;
 const FILE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -1627,6 +1633,20 @@ export async function startAppBridge({
     const r = await answerPending(chatId, decodeURIComponent(action), answer);
     return r === 'ok' ? json(res, 200, { ok: true }) : r === 'bad' ? json(res, 400, { error: 'not an answer to that question' }) : json(res, 410, { error: 'already answered or expired' });
   }
+  // /app/config/file: config.yaml and conversations.yaml as text (app-config.mjs).
+  async function configFileCall(req, res, device, url, restore) {
+    const { method } = req;
+    if (!(restore ? ['POST'] : ['GET', 'PUT']).includes(method)) { req.resume(); return json(res, 405, { error: 'method not allowed' }); }
+    const body = method === 'GET' ? null : await bodyOf(req, res, CONFIG_TEXT_BYTES, {});
+    if (method !== 'GET' && !body) return;
+    try {
+      return json(res, 200, restore ? await config.restore(body, device) : method === 'PUT' ? await config.save(body, device)
+        : await config.file(url.searchParams.get('name'), url.searchParams.get('version')));
+    } catch (e) {
+      if (!e?.refused) log(`config: ${e?.code ?? e?.name ?? 'failed'}`);
+      return json(res, e?.refused ? e.status : 500, e?.refused ? { error: e.message, ...(e.line ? { line: e.line } : {}), ...e.more } : { error: 'the file was not read or written' });
+    }
+  }
   // /app/config: config.yaml's options. serve() lets only an operator device in.
   async function configCall(req, res, device, entries) {
     const { method } = req;
@@ -1854,6 +1874,7 @@ export async function startAppBridge({
     const who = whoOf(device);
     if (what === 'ui') return ui(req, res, device, bearer != null, id, action != null);
     if (what === 'node') return operatorOnly(device) ? nodeCall(req, res, device, [id, action, ...more]) : json(res, 403, { error: 'operator devices only' });
+    if (what === 'config' && id === 'file' && (action == null || action === 'restore') && !more.length && config) return operatorOnly(device) ? configFileCall(req, res, device, url, action != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'config' && (id == null || id === 'entries') && action == null && config) return operatorOnly(device) ? configCall(req, res, device, id != null) : json(res, 403, { error: 'operator devices only' });
     if (what === 'pending') return operatorOnly(device) ? pendingCall(req, res, id, action, more) : json(res, 403, { error: 'operator devices only' });
     if (what === 'notes') return operatorOnly(device) ? notesCall(req, res, device, url, id, action, more) : json(res, 403, { error: 'operator devices only' });

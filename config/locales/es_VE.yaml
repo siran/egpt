@@ -24,6 +24,7 @@ system_messages:
   drain_waiting: "{node} · el reinicio lleva {elapsed} esperando {details}. Envía /restart force para continuar."
   config_refused: "{node} · cambio de config.yaml rechazado, la configuración en ejecución se mantiene: {error}"
   sync_refused: "{node} · la sincronización sigue apagada: {why}"
+  config_returned: "{node} · ⚠ el nodo no arrancó con el {file} guardado: volvió la versión anterior; el guardado quedó como {kept}."
   folder_mixed: "{node} · ⚠ dos chats en una carpeta, {folder}: {chat} y {other}. No se movió nada; sepáralos a mano."
   untranscribed_notes: "{node} · notas de voz aún sin texto (últimos 7 días): {count}, en {chats}"
   background_unanswered: "{node} · {being} en {chat}: la(s) tarea(s) en segundo plano {what} llevan {elapsed} en ejecución, el ser no respondió si todavía se necesitan."
