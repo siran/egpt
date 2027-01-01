@@ -11,6 +11,11 @@ const d = '2026-12-17', id = `links-${d}`;
 const h = '# Links 2026-12-17\n', a = '- 09:05 https://a.com/ (via Chrome)\n', b = '- 10:00 https://b.com/\n';
 const at = (day, hh, mm) => Date.UTC(2026, 11, day, hh, mm);
 
+it('a link leaves with its notes, each once; alone without any', () => {
+  expect(log.shared({ url: 'https://a.com/', notes: [] })).toBe('https://a.com/');
+  expect(log.shared({ url: 'https://a.com/', notes: ['fake soup', 'for lunch', 'fake soup'] })).toBe('fake soup\nfor lunch\nhttps://a.com/');
+});
+
 describe('LinksLog', () => {
   it('append makes the header, then adds lines; parse reads them back', () => {
     const one = log.append(null, d, '09:05', 'https://a.com/', 'Chrome');
