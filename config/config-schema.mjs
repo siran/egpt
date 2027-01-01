@@ -1004,7 +1004,7 @@ export const CONFIG_SCHEMA = {
               - bot: "123456789"             # the peer bot's Telegram user id (its posts' sender id; Telegram's own word)
                 node: nu                     # its node name: the lines it vouches for are signed with it
                 chat: "tg:-100…"             # the one group; the bot gains nothing in any other
-                operator_name: An            # the name its spine puts on the operator's lines: "🤖 An: …" (its limbs.app.operator_name)
+                operator_name: An            # the name its spine puts on the operator's lines: "🤖 An: …" or "[ 🧑 An ] …" (its limbs.app.operator_name)
                 beings: [mimi]               # the beings of the peer whose reply may relay his turn ("🌸 Mimi: …")
                 wake: [wren]                 # the beings of THIS node a line may wake, and only the one the line OPENS with
           Two kinds of line carry it, both from that bot in that group, settled (no ⏳), once per post (later edits repeat nothing):
@@ -1416,6 +1416,9 @@ export const CONFIG_SCHEMA = {
                     (transcripts, the being's prompt, accumulated context), as on WhatsApp ("An").
                     Display only: the API's from stays "operator", and so does the identity
                     (userId) the operator is authorized by.
+        operator_emoji optional: an emoji for the head of the operator's lines the bot posts in a Telegram group:
+                    "[ 🧑 An ] …"; unset, "🤖 An: …". A node that reads them (limbs.telegram.<connection>.peers)
+                    must know this head first.
         plugins     optional (API v1.4): { <name>: { title, url, pending } } — a web of its own on this machine, one tab in the app.
                     name: letters, digits, - and _. url: loopback only (127.0.0.1, localhost, ::1), origin only, e.g.
                     http://127.0.0.1:8790. Its token, if it has one (the first path segment of its URL), is the file
