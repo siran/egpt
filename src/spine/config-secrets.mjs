@@ -7,7 +7,8 @@ import { OPTIONS, LISTS } from '../../config/config-catalog.mjs';
 const CATALOG_PATHS = new Set(OPTIONS.filter((o) => o.secret).map((o) => o.path));
 const CATALOG_KEYS = new Set(LISTS.flatMap((l) => [...(l.fields ?? []), ...Object.values(l.engines?.types ?? {}).flat()]).filter((f) => f.secret).map((f) => f.path.split('.').at(-1)));
 const NAME = /token|secret|passw|passphrase|pwd|api[_-]?key|access[_-]?key|private[_-]?key|(^|[_-])keys?($|[_-])|_key|credential|recovery|cookie|signing|hmac|bearer|authorization|webhook|ics_url|pairing|(^|[_-])(auth|pass|pin|psk|otp|salt)($|[_-])/;
-const secretName = (key) => key !== 'sandbox_pin' && NAME.test(String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
+const NOT_SECRET = new Set(['sandbox_pin', 'otp_sources']);   // named like one, and none
+const secretName = (key) => !NOT_SECRET.has(key) && NAME.test(String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
 const SHAPES = /:\/\/[^/\s"']+@|[?&](token|key|secret|sig|signature|auth|password|access_token)=|\b(sk-[\w-]{8,}|gh[pousr]_\w{16,}|github_pat_\w{20,}|xox[abprs]-[\w-]{8,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|\d{6,12}:[\w-]{30,}|private-[0-9a-f]{16,})|\bBearer\s+\S{8,}|hooks\.slack\.com\/|\/api\/webhooks\/|-----BEGIN [A-Z ]*PRIVATE KEY/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const opaque = (s, min) => s.length >= min && /^[\w+=-]+$/.test(s) && /[a-z]/i.test(s) && /\d/.test(s) && !UUID.test(s);
@@ -175,6 +176,15 @@ export function unmaskText(submitted, current, kind = 'config') {
   }
   return { text, items };
 }
+
+const MARKER = /<hidden [0-9a-f]{6}>/;
+/** config.yaml's data as the text page would show it (LF text): every hidden value is its marker. For the settings page. */
+export const hiddenData = (text) => parseText(maskText(text, 'config').text).toJS() ?? {};
+/** Does a value of hiddenData hold anything hidden? */
+export const isHidden = (v) => (typeof v === 'string' ? MARKER.test(v)
+  : v != null && typeof v === 'object' && Object.entries(v).some(([k, x]) => MARKER.test(k) || isHidden(x)));
+/** A key that looks like a secret itself: nothing under its map is shown. */
+export const secretShaped = (s) => MARKER.test(s) || SHAPES.test(s) || opaque(s, 32);
 
 /** A message with no hidden value of either text in it. */
 export function scrub(message, ...itemMaps) {

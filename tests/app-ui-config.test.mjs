@@ -111,7 +111,6 @@ describe('Node settings', () => {
     expect(row(v, 'transcription.server.token').all((e) => e.tagName === 'input')[0].value).toBe('');
     expect(row(v, 'user_name').text()).toContain('Not set');
     expect(btn(row(v, 'user_name'), 'Clear')).toBeUndefined();
-    expect(row(v, 'node_name').all((e) => e.tagName === 'input')).toEqual([]);
     v.dispose();
   });
 
@@ -277,6 +276,68 @@ describe('named maps on the page', () => {
     await tap(btn(gpu(), 'Yes, do it'));
     expect(entries.at(-1)).toEqual({ method: 'DELETE', body: { path: ['transcription_service', 'main', 'gpu'], confirm: true } });
     expect(gpu().text()).toContain('still named in main.fallback_order');
+    v.dispose();
+  });
+});
+
+describe('what no description covers', () => {
+  const leaf = (path, type, value, more = {}) => ({ path, key: String(path.at(-1)), type, label: { en: String(path.at(-1)), es: String(path.at(-1)) }, help: { en: '', es: '' }, other: true, set: value != null, value, restart: false, ...more });
+  const secret = (path) => { const { value, ...rest } = leaf(path, 'text', 'x', { secret: true, confirm: true, warn: 'token' }); return rest; };
+  const tree = () => [{ path: ['my_tool'], key: 'my_tool', type: 'map', kids: [
+    leaf(['my_tool', 'on'], 'switch', true), leaf(['my_tool', 'none'], 'nothing', null), secret(['my_tool', 'api_key']),
+    { path: ['my_tool', 'steps'], key: 'steps', type: 'items', kids: [{ path: ['my_tool', 'steps', 0], key: '1 · alpha', type: 'map', kids: [leaf(['my_tool', 'steps', 0, 'every'], 'number', 5, { item: 'sig1' })] }] },
+    { path: ['my_tool', 'odd'], key: 'odd', type: 'byhand' },
+  ] }];
+  const serve = () => {
+    const base = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url, opts = {}) => {
+      if (opts.method === 'PUT') {
+        const body = JSON.parse(opts.body);
+        puts.push(body);
+        return json({ option: leaf(body.path, 'switch', body.value), other: tree(), pending, auto_restart: auto, applies: 'now' });
+      }
+      const r = await (await base(url, opts)).json();
+      return json({ ...r, other: tree() });
+    }));
+  };
+
+  it('is a last group with a control per value, blocks folding to any depth, found by the search', async () => {
+    serve();
+    const v = await open();
+    const groups = v.el.all((e) => e.className === 'cfg-group card');
+    expect(groups.at(-1).text()).toContain('Other options in the file');
+    expect(groups.at(-1).text()).toContain('no description');
+    expect(btn(row(v, 'my_tool.on'), 'On')).toBeTruthy();
+    expect(row(v, 'my_tool.odd').text()).toContain('Edit it in the file.');
+    expect(row(v, 'my_tool.api_key').text()).toContain('Set (not shown)');
+    expect(btn(row(v, 'my_tool.api_key'), 'Clear')).toBeUndefined();
+    const box = v.el.all((e) => e.tagName === 'input' && e.type === 'search')[0];
+    box.value = 'steps.0.every';
+    box.dispatchEvent(new Event('input'));
+    expect(v.el.all((e) => e.className === 'cfg-opt' && !e.hidden)).toHaveLength(1);
+    const shown = v.el.all((e) => e.className === 'cfg-entry' && !e.hidden);
+    expect(shown.map((e) => e.open)).toEqual([true, true, true]);
+    v.dispose();
+  });
+
+  it('saves with the list item it was read in; a secret asks first, saying what may happen', async () => {
+    serve();
+    const v = await open();
+    const every = row(v, 'my_tool.steps.0.every');
+    every.all((e) => e.tagName === 'input')[0].value = '9';
+    await submit(every);
+    expect(puts.at(-1)).toEqual({ path: ['my_tool', 'steps', 0, 'every'], value: 9, was: 5, item: 'sig1' });
+    const none = row(v, 'my_tool.none');
+    none.all((e) => e.tagName === 'input')[0].value = ' 7 ';
+    await submit(none);
+    expect(puts.at(-1)).toEqual({ path: ['my_tool', 'none'], value: '7', was: null });
+    const key = row(v, 'my_tool.api_key');
+    key.all((e) => e.tagName === 'input')[0].value = 'FAKE-new';
+    await submit(key);
+    expect(key.text()).toContain('A wrong secret disconnects');
+    expect(puts).toHaveLength(2);
+    await tap(btn(key, 'Change it'));
+    expect(puts.at(-1)).toEqual({ path: ['my_tool', 'api_key'], value: 'FAKE-new', was: true });
     v.dispose();
   });
 });

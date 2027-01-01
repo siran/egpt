@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { CONFIG_SCHEMA } from '../config/config-schema.mjs';
-import { OPTIONS, GROUPS, NOT_YET, LISTS } from '../config/config-catalog.mjs';
+import { OPTIONS, GROUPS, NO_CONTROL, LISTS } from '../config/config-catalog.mjs';
 import { parseTranscriptionConfig } from '../src/transcription-service.mjs';
 import { POSTS_BACK_DELAY_MS } from '../src/incoming-media.mjs';
 import { LIVENESS_EVERY_MS, LIVENESS_BACKGROUND_EVERY_MS, LIVENESS_BACKGROUND_CHANGE_MS } from '../src/spine/liveness.mjs';
@@ -18,6 +18,8 @@ import { TRANSCRIPTOR_DEFAULT_PORT } from '../src/tools/transcriptor.mjs';
 import { SYNTHESIZER_DEFAULT_PORT } from '../src/tools/synthesizer.mjs';
 import { SUBAGENT_MODELS, DEFAULT_SUBAGENT_MODEL } from '../src/background-agents.mjs';
 import { logLine } from '../src/tools/template.mjs';
+import { HTTP_DEFAULTS } from '../src/bridges/http.mjs';
+import { SHELL_WS_PORT } from '../src/bridges/shell-port.mjs';
 import { INGEST_ASK } from '../src/spine/ingest.mjs';
 import { MIN_DISK_FREE } from '../src/tools/syncthing.mjs';
 import { PASS_MS } from '../src/spine/knowledge.mjs';
@@ -32,6 +34,7 @@ const option = (path) => OPTIONS.find((o) => o.path === path);
 const boot = 'src/spine/boot.mjs', gating = 'src/spine/gating.mjs', compaction = 'src/spine/compaction.mjs', commands = 'src/spine/commands.mjs';
 const synth = 'src/spine/synthesizer-worker.mjs', worker = 'src/spine/transcriptor-worker.mjs', synthesis = 'src/spine/synthesis.mjs';
 const whisper = 'src/tools/whisper-server.mjs', brainpool = 'src/spine/brainpool.mjs', wake = 'setup/register-wake-duty-task.ps1', dirSync = 'docker/scripts/dir-sync';
+const door = 'src/tools/front-door.mjs', http = 'src/bridges/http.mjs', ayde = 'src/bridges/http-ayde.mjs', book = 'src/spine/book.mjs', email = 'src/spine/email.mjs';
 const tx = 'src/spine/transcription.mjs', cli = 'src/tools/transcribe.mjs', lag = LAG_DEFAULTS;
 const CODE = {
   'transcription_service.enabled': () => parseTranscriptionConfig({}).enabled,
@@ -196,22 +199,104 @@ const CODE = {
   'chrome.launch_estimate_mb': [commands, 'const CHROME_LAUNCH_ESTIMATE_MB = 500;'],
   'chrome.memory_margin_mb': [commands, 'const CHROME_MEMORY_MARGIN_MB = 1024;'],
   radio_blocked_senders: [boot, 'Array.isArray(cfg.radio_blocked_senders) ? cfg.radio_blocked_senders : []'],
+  // ── accounts, people, app and web, schedules, services ──
+  echo_priority: [boot, 'cfg.echo_priority'],
+  echo_timeout_ms: [boot, 'cfg.echo_timeout_ms : 20_000;'],
+  'compaction.cooling_ms': [compaction, 'cooling_ms'],
+  'limbs.beeper.use': [boot, 'beeperBlock?.use != null'],
+  ...Object.fromEntries(['windows', 'linux', 'mac'].map((os) => [`limbs.beeper.auto_update.${os}.method`, ['src/tools/beeper-update.mjs', 'auto_update?.[os]?.method']])),
+  'beeper.use': ['src/tools/config-io.mjs', "['beeper']"],
+  beeper_token: [boot, 'cfg.beeper_token'],
+  ...Object.fromEntries(['telegram', 'signal', 'whatsapp'].flatMap((s) => [
+    [`${s}.chat_id`, ['src/spine/router.mjs', 'block.chat_id != null']],
+    [`${s}.allowed_users`, ['src/spine/router.mjs', 'isMap(config?.[s]) ? config[s]']],
+  ])),
+  'whatsapp.user_name': [boot, 'cfg.whatsapp?.user_name'],
+  'whatsapp.beeper_token': ['src/bridges/beeper.mjs', 'cfg?.whatsapp?.beeper_token'],
+  'whatsapp.auto_e_default': [gating, 'auto_e_default'],
+  'whatsapp.auto_e_paused': [gating, 'c.whatsapp?.auto_e_paused'],
+  'whatsapp.media.download': ['src/bridges/beeper.mjs', "media.download ?? 'all'"],
+  'whatsapp.media.audio_transcribe.command': [tx, 'cfg.whatsapp?.media?.audio_transcribe'],
+  'whatsapp.media.audio_transcribe.model_path': [worker, 'cfg?.whatsapp?.media?.audio_transcribe'],
+  'conversation_defaults.allowed_users': ['src/spine/router.mjs', 'conversation_defaults?.allowed_users'],
+  allowed_paths: [brainpool, 'pathMap(config?.allowed_paths)'],
+  privileged_browser: ['src/spine/being-link.mjs', 'privileged_browser === true'],
+  'agents_list.every_ms': [commands, 'msOr(o.every_ms, 60_000)'],
+  'agents_list.ban_after': [commands, 'o.ban_after ?? 5'],
+  'agents_list.ban_window_ms': [commands, 'msOr(o.ban_window_ms, 600_000)'],
+  'limbs.app.port': [boot, 'Number.isInteger(appBlock.port)'],
+  'limbs.app.bind': ['src/tools/front-door.mjs', '127.0.0.1'],
+  'limbs.app.public_url': [door, 'if (app?.public_url) return app.public_url;'],
+  'limbs.app.operator_name': ['src/bridges/app.mjs', "const OPERATOR = 'operator';"],
+  'limbs.app.apk_dir': [boot, 'appBlock.apk_dir'],
+  'limbs.app.phone.beings': [boot, 'limbs?.app?.phone?.beings'],
+  'limbs.app.phone.control': [boot, 'limbs?.app?.phone?.control'],
+  'limbs.app.links.details': [boot, 'appBlock.links?.details === true'],
+  'limbs.app.rate.messages': ['src/bridges/app.mjs', 'rate?.messages'],
+  'limbs.app.rate.minutes': ['src/bridges/app.mjs', 'rate?.minutes'],
+  'limbs.app.rate.turns_per_identity_per_hour': ['src/bridges/app.mjs', 'rate?.turns_per_identity_per_hour'],
+  'limbs.app.front_door.caddy.domain': [door, 'c.domain'],
+  'limbs.app.front_door.caddy.port': [door, 'c.port ?? 443'],
+  'limbs.app.front_door.caddy.email': [door, 'c.email ?? null'],
+  'limbs.app.front_door.caddy.bin': [door, 'c.bin ?? null'],
+  'limbs.app.front_door.caddy.download_domain': [door, 'c.download_domain'],
+  'limbs.app.front_door.caddy.dns.route53.hosted_zone_id': [door, 'dns.route53?.hosted_zone_id'],
+  'limbs.http.port': [boot, 'Number.isInteger(block.port)'],
+  'limbs.http.bind': [http, '127.0.0.1'],
+  'limbs.http.path': () => HTTP_DEFAULTS.path,
+  'limbs.http.trust_proxy': [boot, 'block.trust_proxy === true'],
+  'limbs.http.public_url': ['src/bridges/http-secrets.mjs', 'limbs.http.public_url'],
+  'limbs.http.chatboxes': [http, 'limbs?.http?.chatboxes'],
+  'limbs.http.ui': [http, 'http?.ui'],
+  'limbs.http.ayde.on': [ayde, 'limbs.http.ayde'],
+  'limbs.http.ayde.path': [http, "'/ayde'"],
+  'limbs.http.ayde.public_max_level': [http, 'public_max_level'],
+  'limbs.http.ayde.scope': [ayde, 'limbs.http.ayde.scope'],
+  'shell.token': ['src/shell/auth.mjs', 'cfg?.shell?.token'],
+  'shell.port': () => SHELL_WS_PORT,
+  'shell.being_native_websocket': [boot, 'cfg.shell?.being_native_websocket !== false'],
+  'peer_spine.console_port': ['src/shell/peer-mouth.mjs', 'p.console_port'],
+  'peer_spine.console_token': ['src/shell/peer-mouth.mjs', 'p.console_token'],
+  'peer_spine.accounts': ['src/shell/peer-mouth.mjs', 'p.accounts'],
+  'mesh.timeout_ms': ['src/spine/mesh.mjs', 'cfg().mesh?.timeout_ms ?? 60_000'],
+  'brains.identity': [brainpool, "'../../e_identity.md'"],
+  outbox_targets: ['src/room-outbox.mjs', 'config?.outbox_targets'],
+  'rclone.bin': ['src/room-outbox.mjs', 'config?.rclone?.bin'],
+  'rclone.config': ['src/room-outbox.mjs', 'config?.rclone?.config'],
+  global_read_paths: [brainpool, 'global_read_paths'],
+  'book.ics_url': [book, 'c.ics_url'],
+  'book.calendar_email': [book, 'c.calendar_email'],
+  'book.timezone': [book, "const DEFAULT_TZ = 'America/Caracas';"],
+  'book.duration_minutes': [book, 'const DEFAULT_MINUTES = 30;'],
+  ...Object.fromEntries(['days', 'start', 'end'].map((k) => [`book.working_hours.${k}`, [book, "const DEFAULT_HOURS = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '08:00', end: '17:00' };"]])),
+  'email.from': [email, 'c.from'],
+  'email.to': [email, 'c.to'],
+  'email.subject_prefix': [email, "'[eGPT]'"],
+  'email.region': [email, "c.region || 'us-east-1'"],
+  'email.aws_access_key_id': [email, 'c.aws_access_key_id'],
+  'email.aws_secret_access_key': [email, 'c.aws_secret_access_key'],
+  'email.credentials_file': [email, 'c.credentials_file'],
+  'login.chrome_profile_path': [commands, 'c?.login?.chrome_profile_path'],
+  'login.otp_sources': ['src/spine/login.mjs', "otp_sources: ['gmail', 'google_voice'],"],
+  'login.captcha_channel': ['src/spine/login.mjs', "captcha_channel: 'admin_channel',"],
 };
 
 describe('the catalogue', () => {
-  it('every top-level key of CONFIG_SCHEMA is catalogued or listed as not yet, never both, and nothing else is', () => {
-    const catalogued = new Set([...OPTIONS.map((o) => o.path.split('.')[0]), ...LISTS.map((l) => l.path[0])]);
+  it('every top-level key of CONFIG_SCHEMA has a control (an option or a list) or a reason it has none', () => {
+    const controlled = new Set([...OPTIONS.map((o) => o.path.split('.')[0]), ...LISTS.map((l) => l.path[0]).filter(Boolean)]);
     const keys = Object.keys(CONFIG_SCHEMA);
-    expect(keys.filter((k) => !catalogued.has(k) && !(k in NOT_YET))).toEqual([]);
-    expect(keys.filter((k) => catalogued.has(k) && k in NOT_YET)).toEqual([]);
-    expect([...catalogued, ...Object.keys(NOT_YET)].filter((k) => !keys.includes(k))).toEqual([]);
+    expect(keys.filter((k) => !controlled.has(k) && !(k in NO_CONTROL))).toEqual([]);
+    expect(keys.filter((k) => controlled.has(k) && k in NO_CONTROL)).toEqual([]);
+    expect([...controlled, ...Object.keys(NO_CONTROL)].filter((k) => !keys.includes(k))).toEqual([]);
+    for (const [k, why] of Object.entries(NO_CONTROL)) expect(why.trim(), k).toBeTruthy();
+    expect(Object.keys(NO_CONTROL).length).toBeLessThanOrEqual(15);   // a short list of exceptions
   });
 
   it('each option: one path, a known group and type, a label and a help in both languages, a default among its choices', () => {
     expect(new Set(OPTIONS.map((o) => o.path)).size).toBe(OPTIONS.length);
     for (const o of OPTIONS) {
       expect(GROUPS.map((g) => g.id), o.path).toContain(o.group);
-      expect(['switch', 'choice', 'number', 'text', 'list', 'size', 'duration', 'ttl', 'timezone', 'frequency', 'pairs'], o.path).toContain(o.type);
+      expect(['switch', 'choice', 'number', 'text', 'list', 'size', 'duration', 'ttl', 'timezone', 'frequency', 'pairs', 'mounts'], o.path).toContain(o.type);
       for (const x of [o.label.en, o.label.es, o.help.en, o.help.es]) expect(x?.trim(), o.path).toBeTruthy();
       if (Array.isArray(o.choices) && o.default != null) expect(o.choices, o.path).toContain(o.default);
     }
@@ -221,9 +306,10 @@ describe('the catalogue', () => {
   });
 
   it('named maps: every field has both languages, a known type and group; a default of the engines and agents agrees with the code', () => {
-    const types = ['switch', 'choice', 'number', 'text', 'list', 'picks'];
+    const types = ['switch', 'choice', 'number', 'text', 'list', 'picks', 'pairs'];
     const [transcription, voice, agents] = LISTS;
-    const fields = [...LISTS.flatMap((l) => l.fields), ...LISTS.flatMap((l) => Object.values(l.engines?.types ?? {}).flat())];
+    const within = (l) => [...l.fields, ...(l.kids ?? []).flatMap(within)];
+    const fields = [...LISTS.flatMap(within), ...LISTS.flatMap((l) => Object.values(l.engines?.types ?? {}).flat())];
     for (const l of LISTS) expect(GROUPS.map((g) => g.id)).toContain(l.group);
     for (const f of fields) {
       expect(types, f.path).toContain(f.type);
