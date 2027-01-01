@@ -17,7 +17,8 @@ class El extends EventTarget {
   setAttribute(k, v) { this[k] = k === 'hidden' ? true : v; }
   removeAttribute(k) { delete this[k]; }
   setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
-  focus() {}
+  focus() { focused = this; }
+  select() { this.selected = this.value; }
   append(...k) { for (const x of k) if (x instanceof El) { x.remove(); x.parentNode = this; } this.kids.push(...k); }
   replaceChildren(...k) { for (const x of this.kids) if (x instanceof El) x.parentNode = null; this.kids = []; this.append(...k); }
   remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((x) => x !== this); this.parentNode = null; }
@@ -31,13 +32,13 @@ const json = (v, status = 200) => new Response(JSON.stringify(v), { status, head
 const flush = async (n = 60) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5)); expect(ok()).toBeTruthy(); };
 
-let days, happened, asked = [], dir, node, store, streams, role, native, desktopMark, loc, offline, puts;
+let days, happened, asked = [], dir, node, store, streams, role, native, desktopMark, loc, offline, puts, sent, focused;
 beforeEach(async () => {
   vi.resetModules();
   dir = await mkdtemp(join(tmpdir(), 'egpt-ui-notes-'));
   node = createAppNotes({ dir });
   await node.load();
-  store = {}; streams = []; role = 'operator'; native = undefined; desktopMark = undefined; offline = false; puts = [];
+  store = {}; streams = []; role = 'operator'; native = undefined; desktopMark = undefined; offline = false; puts = []; sent = []; focused = null;
   const win = new EventTarget();
   Object.defineProperty(win, 'egptNative', { get: () => native });
   Object.defineProperty(win, '__egptDesktop', { get: () => desktopMark });
@@ -66,6 +67,11 @@ beforeEach(async () => {
       if (offline) throw new Error('network');
       const u = new URL(url, 'http://x'), id = u.pathname.split('/')[3];
       if (!id) return json(await node.list(Number(u.searchParams.get('since'))));
+      if (u.pathname.endsWith('/files')) {
+        const name = decodeURIComponent(init.headers['X-Filename']);
+        sent.push({ name, type: init.headers['Content-Type'], text: await init.body.text() });
+        return json(await node.append(id, `![${name}](${id}.files/${encodeURIComponent(name)})`, 'web'));
+      }
       const b = JSON.parse(init.body);
       if (method === 'PUT') { puts.push({ id, ...b }); return json(await node.put(id, { body: b.body, base: b.base_rev }, 'web')); }
       return json(await node.remove(id, b.base_rev, 'web'));
@@ -698,6 +704,125 @@ describe('where they are', () => {
     tap(kept);
     await until(() => loc.assign.mock.calls.length);
     expect(loc.assign).toHaveBeenLastCalledWith('#/chat/app%3Ae.0123456789ab');
+    v.dispose();
+  });
+});
+
+describe('naming a pasted picture', () => {
+  // <img> tags with quoted attributes; the page's own parser is the browser's.
+  class FakeDOMParser {
+    parseFromString(html) {
+      const imgs = [...html.matchAll(/<img\b([^>]*)>/g)].map((m) => {
+        const a = Object.fromEntries([...m[1].matchAll(/([\w-]+)="([^"]*)"/g)].map((x) => [x[1], x[2]]));
+        return { getAttribute: (k) => a[k] ?? null };
+      });
+      return { querySelectorAll: () => imgs };
+    }
+  }
+  beforeEach(() => { vi.stubGlobal('DOMParser', FakeDOMParser); });
+  const NOW = new Date(2026, 0, 2, 3, 4, 5), STAMP = '2026-01-02 03-04-05';
+  const picture = (name = 'image.png', type = 'image/png') => new File([`bytes of ${name}`], name, { type });
+  const paste = (v, files, data = {}) => {
+    const e = Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { files, types: Object.keys({ Files: 1, ...data }), getData: (k) => data[k] ?? '' } });
+    area(v).dispatchEvent(e);
+    return e;
+  };
+  const box = (v) => byClass(v, 'savedscrim');
+  const fields = (v) => box(v).all((e) => e.tagName === 'input');
+  const submit = (v) => box(v).find((e) => e.tagName === 'form').dispatchEvent(new Event('submit', { cancelable: true }));
+  async function editing(body = '# Garden plan\nbeds') {
+    await put(ID, body);
+    const { noteView } = await import(`${UI}notes.js`);
+    const v = noteView(ID);
+    await until(() => button(v, 'Edit'));
+    tap(button(v, 'Edit'));
+    return v;
+  }
+
+  it('the suggestion: a real file name, else the copied img\'s alt, else its file name, else the title and the time', async () => {
+    const { suggestName } = await import(`${UI}pastename.js`);
+    const of = (f, html = '', body = '# Garden plan', i = 0) => suggestName(f, i, { html, body, now: NOW });
+    const img = (attrs) => `<meta charset="utf-8"><img ${attrs}>`;
+    expect(of(picture('Roof photo.jpg', 'image/jpeg'), img('alt="A cat"'))).toBe('Roof photo');
+    expect(of(picture(), img('src="https://example.com/a/dog.png" alt="A cat: asleep"'))).toBe('A cat asleep');
+    expect(of(picture('image'), img('src="https://example.com/a/red%20barn.webp?w=2" alt=""'))).toBe('red barn');
+    for (const src of ['data:image/png;base64,AAAA', 'https://example.com/3f2a9c1b8e7d4a60.png', 'https://example.com/123456.jpg',
+      'https://example.com/0b8f6a1e-1111-4222-8333-944455566677', 'https://example.com/aB3dE5fG7hJ9kL2mN4pQ.png', 'https://example.com/image.png']) {
+      expect(of(picture(), img(`src="${src}"`)), src).toBe(`Garden plan ${STAMP}`);
+    }
+    expect(of(picture(), '', '# Plan: a/b\n')).toBe(`Plan a b ${STAMP}`);
+    expect(of(picture(), '', '![old.png](x.files/old.png)')).toBe(`old ${STAMP}`);
+    expect(of(picture(), '', ' \n')).toBe(`image ${STAMP}`);
+    expect(of(picture(), `${img('alt="first"')}${img('alt="second"')}`, '', 1)).toBe('second');
+  });
+
+  it('a dialog with the suggestion selected; the typed name goes up with the type\'s extension; the focus returns to the editor', async () => {
+    const v = await editing();
+    const e = paste(v, [picture()], { 'text/html': '<img alt="Rose bed">' });
+    expect(e.defaultPrevented).toBe(true);
+    expect(box(v).hidden).toBe(false);
+    const [input] = fields(v);
+    expect([input.value, input.selected, focused === input, input['aria-label']]).toEqual(['Rose bed', 'Rose bed', true, 'File name']);
+    expect(box(v).find((x) => x.tagName === 'img').src.startsWith('blob:')).toBe(true);
+    expect(box(v).text()).toContain('.png');
+    expect(sent).toEqual([]);
+    input.value = ' north/south?.png ';
+    submit(v);
+    expect(box(v).hidden).toBe(true);
+    expect(focused).toBe(area(v));
+    await until(() => area(v).value.includes('north_south_'));
+    expect(sent).toEqual([{ name: 'north_south_.png', type: 'image/png', text: 'bytes of image.png' }]);
+    v.dispose();
+  });
+
+  it('Cancel, Escape and Back close it and leave the note as it was', async () => {
+    const v = await editing();
+    for (const cancel of [() => tap(button(v, 'Cancel')), () => press(box(v), 'Escape'), () => expect(v.back()).toBe(true)]) {
+      focused = null;
+      paste(v, [picture()]);
+      expect(box(v).hidden).toBe(false);
+      cancel();
+      expect(box(v).hidden).toBe(true);
+      expect(focused).toBe(area(v));
+    }
+    await flush();
+    expect(sent).toEqual([]);
+    expect(puts).toEqual([]);
+    expect(area(v).value).toBe('# Garden plan\nbeds');
+    v.dispose();
+  });
+
+  it('an emptied name takes the suggestion', async () => {
+    const v = await editing();
+    paste(v, [picture('image.png', 'image/jpeg')], { 'text/html': '<img alt="Shed">' });
+    fields(v)[0].value = '   ';
+    submit(v);
+    await until(() => sent.length === 1);
+    expect(sent[0].name).toBe('Shed.jpg');
+    v.dispose();
+  });
+
+  it('several pictures, a field each; another file pasted with them keeps its name and its place', async () => {
+    const v = await editing();
+    paste(v, [picture(), new File(['x'], 'list.pdf', { type: 'application/pdf' }), picture('Gate.gif', 'image/gif')]);
+    const inputs = fields(v);
+    expect(inputs.map((x) => x['aria-label'])).toEqual(['Name of picture 1', 'Name of picture 2']);
+    expect(inputs[1].value).toBe('Gate');
+    inputs[0].value = 'Fence';
+    submit(v);
+    await until(() => sent.length === 3);
+    expect(sent.map((x) => x.name)).toEqual(['Fence.png', 'list.pdf', 'Gate.gif']);
+    v.dispose();
+  });
+
+  it('a file that is no picture goes up at once; text on the clipboard is pasted as text', async () => {
+    const v = await editing();
+    const text = paste(v, [picture()], { 'text/plain': 'hi' });
+    expect([text.defaultPrevented, box(v).hidden]).toEqual([false, true]);
+    paste(v, [new File(['x'], 'list.pdf', { type: 'application/pdf' })]);
+    expect(box(v).hidden).toBe(true);
+    await until(() => sent.length === 1);
+    expect(sent[0].name).toBe('list.pdf');
     v.dispose();
   });
 });

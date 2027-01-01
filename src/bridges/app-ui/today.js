@@ -2,7 +2,7 @@
 import { api } from './api.js';
 import { h, header, dayKey, refreshing, showError, inAndroid } from './dom.js';
 import { t, locale } from './i18n.js';
-import { loadSeen, firstUse, freshCount, markSeen } from './unread.js';
+import { loadSeen, firstUse, freshCount, markSeen, tellAllRead } from './unread.js';
 import { itemsOf, chatRow, doorOf, nodeSwitch } from './chats.js';
 import { archiveStore } from './archive.js';
 import { pendingView, liveList, taskStore, taskRow, byRank, clocks } from './work.js';
@@ -29,6 +29,7 @@ export function todayView() {
     for (const i of news) markSeen(i.key, i.in);   // every unread chat in the count, not only the rows shown
     Object.assign(marks, loadSeen());
     drawNew();
+    tellAllRead();
   } }, t('Mark all as read'));
   const fresh = section(t('New|today'), list, null, readAll);
   let gone = false;
