@@ -1,6 +1,6 @@
 // app.js — the app's Chats and Status tabs, served by the node (app.mjs, GET /app/ui/). Routes by hash:
 // #/ chats · #/new pick a being · #/new/<handle> its own chat or a door · #/chat/<id> · #/view/<chat id>/<file id>
-// a chat's file in the reader · #/status · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/config its settings · #/config/advanced its files as text · #/pending its open questions · #/today what waits, what is new and what the beings did · #/work/<chat id>
+// a chat's file in the reader · #/status · #/voice-buttons which beings have a button · #/work the node's background work · #/heartbeats its heartbeats · #/scripts its scripts · #/devices its paired phones · #/config its settings · #/config/advanced its files as text · #/pending its open questions · #/today what waits, what is new and what the beings did · #/work/<chat id>
 // that chat's work queue · #/notes the notes, #/notes/saved the saved messages, #/notes/diary[/<day>] the diary · #/note/<id> one note · #/links the links · #/folder/<conversation>/<path> a conversation's folder · #/file/<conversation>/<path> a file of it
 // in the reader · #/goto/<chat id>/<hit> a search result of another node (find.js hitJson): kept for the chat, replaced by it
 // One view at a time; on a wide screen (wide.js) two: the list stays on the left, the hash names the one on the right.
@@ -10,6 +10,7 @@ import { chatView } from './chat.js';
 import { readerView } from './reader.js';
 import { folderView, folderFileView } from './folder.js';
 import { statusView } from './status.js';
+import { voiceButtonsView } from './voicebuttons.js';
 import { devicesView } from './devices.js';
 import { configView } from './config.js';
 import { configFilesView } from './config-files.js';
@@ -60,6 +61,7 @@ const routes = [
   [/^#\/new\/(.+)$/, (m) => newChatView(decodeURIComponent(m[1]))],
   [/^#\/new$/, () => newChatView(null)],
   [/^#\/status$/, () => tabbed(statusView())],
+  [/^#\/voice-buttons$/, () => voiceButtonsView()],
   [/^#\/devices$/, () => devicesView()],
   [/^#\/config$/, () => configView()],
   [/^#\/config\/advanced$/, () => configFilesView()],

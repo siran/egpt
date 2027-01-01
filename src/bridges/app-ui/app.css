@@ -195,6 +195,23 @@ button { font: inherit; color: inherit; }
 .fab { position: absolute; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 18px; background: var(--accent); color: var(--accent-text); box-shadow: 0 3px 10px rgb(0 0 0 / 0.35); }
 .fab .ico { width: 1.6rem; height: 1.6rem; }
 .chats .list { padding-bottom: 88px; }
+.fab[hidden] { display: none; }
+/* voicebuttons.js: round buttons in a row left of the + (sideways when they do not fit), and the recording bar */
+.voicefabs { position: absolute; right: 76px; bottom: max(16px, env(safe-area-inset-bottom)); z-index: 2; display: flex; gap: 8px; max-width: calc(100% - 80px); padding: 4px; overflow-x: auto; scrollbar-width: none; }
+.voicefabs[hidden] { display: none; }
+.voicefab { position: relative; flex: none; width: 48px; height: 48px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--panel); color: var(--text); font-size: 1.4rem; line-height: 1; box-shadow: 0 1px 5px rgb(0 0 0 / 0.35); cursor: pointer; }
+.micmark { position: absolute; right: -3px; bottom: -3px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--accent-text); }
+.micmark .ico { width: 0.8rem; height: 0.8rem; }
+.view.chats.tabbed > .voicefabs { bottom: calc(64px + env(safe-area-inset-bottom)); }
+.view.newchat { position: relative; }
+.voicebar { position: absolute; left: 8px; right: 8px; bottom: max(12px, env(safe-area-inset-bottom)); z-index: 4; display: flex; align-items: center; gap: 8px; max-width: 640px; margin-inline: auto; padding: 8px 10px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--panel); box-shadow: 0 3px 10px rgb(0 0 0 / 0.35); }
+.voicebar[hidden] { display: none; }
+.voicebar > .avatar { flex: none; }
+.voicebar > .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.voicebar .recorder.recording { flex: none; gap: 8px; }
+.voicebar .recorder .icon { width: 44px; height: 44px; }
+.view.tabbed > .voicebar { bottom: calc(60px + env(safe-area-inset-bottom)); }
+.rowmic { flex: none; width: 44px; border: 0; background: none; color: var(--accent); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .when { display: flex; align-items: center; gap: 4px; }
 .pinmark { display: inline-flex; color: var(--accent); font-size: 0.8rem; }

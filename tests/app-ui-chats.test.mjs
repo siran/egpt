@@ -168,16 +168,16 @@ describe('the chats list', () => {
     role = 'guest'; fetched = [];
     r = await show();
     expect(fetched.filter((u) => u === '/app/pending' || u === '/app/node/work')).toEqual([]);
-    expect(openMenu(r.v).map((b) => b.kids[0].text())).toEqual(['Nodes']);
+    expect(openMenu(r.v).map((b) => b.kids[0].text())).toEqual(['Nodes', 'Voice buttons…']);
     r.v.dispose();
   });
 
   it('⋮: Today, Work, Pending, Sort, Nodes (its sub line names the node); Reorder pinned only with two pins; each goes to its page', async () => {
     const { v, click } = await show();
-    expect(openMenu(v).map((b) => b.kids[0].text())).toEqual(['Today', 'Work', 'Pending', 'Sort', 'Nodes']);
+    expect(openMenu(v).map((b) => b.kids[0].text())).toEqual(['Today', 'Work', 'Pending', 'Sort', 'Nodes', 'Voice buttons…']);
     click('Pin Zeta'); click('Pin Alfa');
-    expect(openMenu(v).map((b) => b.kids[0].text())).toEqual(['Today', 'Work', 'Pending', 'Sort', 'Reorder pinned', 'Nodes']);
-    for (const [label, hash] of [['Today', '#/today'], ['Work', '#/work'], ['Pending', '#/pending'], ['Nodes', '#/status']]) {
+    expect(openMenu(v).map((b) => b.kids[0].text())).toEqual(['Today', 'Work', 'Pending', 'Sort', 'Reorder pinned', 'Nodes', 'Voice buttons…']);
+    for (const [label, hash] of [['Today', '#/today'], ['Work', '#/work'], ['Pending', '#/pending'], ['Nodes', '#/status'], ['Voice buttons…', '#/voice-buttons']]) {
       menuItem(v, label).dispatchEvent(new Event('click'));
       expect(loc.hash).toBe(hash);
     }

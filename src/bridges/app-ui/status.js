@@ -5,6 +5,7 @@ import { t, lang, setLang, num } from './i18n.js';
 import { theme, setTheme, MODES, LOOKS } from './theme.js';
 import { photoQuality, setPhotoQuality } from './photo.js';
 import { withKeys, sendKey, setSendKey } from './composer.js';
+import { voiceButtonsCard } from './voicebuttons.js';
 
 function appVersion() {
   try { return window.egptNative?.version?.() ?? null; } catch { return null; }
@@ -89,6 +90,7 @@ function draw(s, ui) {
   return [
     card(t('Node'), facts([[t('Name'), s.node], [t('Version'), s.version], [t('Head'), s.head], [t('Uptime'), Number.isFinite(s.uptime_s) ? uptime(s.uptime_s) : null], [t('App'), appVersion()],
       [t('You'), s.you ? `${s.you.name ?? '?'} (${s.you.role})` : null], [t('Operator'), s.operator?.name]])),
+    beings.length > 0 && voiceButtonsCard(beings),
     // a guest's status (v1.0) has no health or background work
     s.health && card(t('Health'), h('div', { class: 'chips' }, health.map(([k, v]) => h('span', { class: `chip ${v === 'ok' ? 'ok' : 'bad'}` }, `${k}: ${v}`)))),
     s.server && s.you?.role !== 'guest' && serverCard(s.server, ui),

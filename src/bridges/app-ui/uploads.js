@@ -44,8 +44,8 @@ function store(mode, run) {
     tx.onerror = tx.onabort = () => reject(tx.error);
   }));
 }
-const record = ({ chatId, id, n, file, text, batch, voice, document, photo, reply, error, state }) => ({
-  chatId, id, n, text, batch, voice, document, photo, reply, ts: Math.floor(n / 1000), failed: state === 'failed' ? error : null,
+const record = ({ chatId, id, n, file, text, batch, voice, button, document, photo, reply, error, state }) => ({
+  chatId, id, n, text, batch, voice, button, document, photo, reply, ts: Math.floor(n / 1000), failed: state === 'failed' ? error : null,
   ...(file ? { file, name: file.name, type: file.type } : {}),
 });
 // Kept when there is room; once it is, the composer's draft lets go of the line.

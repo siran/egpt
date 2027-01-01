@@ -1,4 +1,4 @@
-// voice.js — the composer's record button. If the microphone permission is answered after the finger is up, that press
+// voice.js — the composer's record button, and the recording behind the chat list's voice buttons (voicebuttons.js). If the microphone permission is answered after the finger is up, that press
 // is dropped. The app's WebView grants the microphone for the node's origin only.
 import { h, showError } from './dom.js';
 import { t } from './i18n.js';
@@ -12,13 +12,16 @@ const TYPES = [['audio/webm;codecs=opus', 'webm'], ['audio/ogg;codecs=opus', 'og
 
 export const voiceSupported = () => typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
 
-export function recorder({ onVoice }) {
+let recording = false;   // one at a time, across recorders
+
+// begin(): records at once with no finger held, as if locked. preview: the locked ⏹. onEnd: a recording is over, sent or not.
+export function recorder({ onVoice, preview = true, onEnd = () => {}, onError = showError }) {
   let rec = null, stream = null, chunks = [], began = 0, pressed = 0, ticker = null, mode = 'send', ready = null, url = null;
   let held = false, locked = false, gen = 0, x0 = 0, y0 = 0, tip = '', tipTimer = null;
   const label = h('span', { class: 'reclabel' });
   const hint = h('span', { class: 'rechint' });
   const lock = h('span', { class: 'reclock', hidden: true, 'aria-hidden': 'true' }, icon('lock'));
-  const cancel = h('button', { type: 'button', class: 'icon', 'aria-label': t('Discard recording'), hidden: true, onclick: () => (rec ? stop('drop') : clear()) }, icon('x'));
+  const cancel = h('button', { type: 'button', class: 'icon', 'aria-label': t('Discard recording'), hidden: true, onclick: () => (rec ? stop('drop') : abandon()) }, icon('x'));
   const halt = h('button', { type: 'button', class: 'icon', 'aria-label': t('Stop recording'), hidden: true, onclick: () => stop('preview') }, icon('square'));
   const send = h('button', { type: 'button', class: 'icon', 'aria-label': t('Send the voice note'), hidden: true, onclick: () => {
     if (rec) return stop('send');
@@ -38,8 +41,8 @@ export function recorder({ onVoice }) {
     lock.hidden = !(rec && held && !locked);
     if (cancelIcon !== (ready ? 'x' : 'trash-2')) { cancelIcon = ready ? 'x' : 'trash-2'; cancel.replaceChildren(icon(cancelIcon)); }
     cancel.hidden = !(locked || ready);
-    halt.hidden = !locked;
-    send.hidden = !(locked || ready);
+    halt.hidden = !(locked && preview);
+    send.hidden = !((locked && rec) || ready);
     player.hidden = !ready;
   };
   function clear() {
@@ -47,6 +50,14 @@ export function recorder({ onVoice }) {
     ready = url = null;
     player.removeAttribute('src');
     draw();
+  }
+  // Before the microphone answered (begin), or of a preview.
+  function abandon() {
+    const pending = held;
+    held = locked = false;
+    gen++;
+    clear();
+    if (pending) onEnd();
   }
   function showTip(text) {
     tip = text;
@@ -76,6 +87,7 @@ export function recorder({ onVoice }) {
         const mime = (r.mimeType || type || 'audio/webm').split(';')[0];
         stream.getTracks().forEach((t) => t.stop());
         rec = null;
+        recording = false;
         locked = false;
         clearInterval(ticker);
         draw();
@@ -90,16 +102,18 @@ export function recorder({ onVoice }) {
           }
         }
         chunks = [];
+        if (!ready) onEnd();
       };
       rec = r;
       began = Date.now();
       r.start();
+      recording = true;
       ticker = setInterval(draw, 500);
       draw();
-    } catch (e) { rec = null; held = false; draw(); showError(e); }
+    } catch (e) { rec = null; held = locked = false; draw(); onError(e); onEnd(); }
   }
   button.addEventListener('pointerdown', (e) => {
-    if (e.button > 0 || rec || ready || held) return;
+    if (e.button > 0 || rec || ready || held || recording) return;
     try { button.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
     held = true; locked = false; pressed = Date.now(); x0 = e.clientX; y0 = e.clientY;
     start(++gen);
@@ -118,5 +132,11 @@ export function recorder({ onVoice }) {
   });
   button.addEventListener('pointercancel', () => { if (held && !locked) stop('drop'); held = false; draw(); });
   button.addEventListener('contextmenu', (e) => e.preventDefault());   // a long press must not open the browser's menu
-  return { el, dispose: () => { stop('drop'); clearTimeout(tipTimer); clear(); } };
+  function begin() {
+    if (rec || ready || held || recording) return;
+    held = locked = true;
+    draw();
+    start(++gen).then(() => { if (rec) send.focus?.(); });
+  }
+  return { el, begin, dispose: () => { stop('drop'); clearTimeout(tipTimer); clear(); } };
 }
